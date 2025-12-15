@@ -1,6 +1,6 @@
 <div align="center">
 
-# miniAWARCH
+<img src="assets/logo.svg" alt="Logo" width="600">
 
 *面向资源受限 Linux 开发板的实时机器人控制框架*
 
@@ -34,13 +34,13 @@ miniAWARCH 是一个专为资源受限 Linux 开发板设计的轻量级实时�
 
 整体框架如下所示：
 
-![架构图](miniAWARCH-main_framework_zh-CN.png)
+![架构图](assets/miniAWARCH-main_framework_zh-CN.png)
 
 ### 通信流程
 
 通过下图可以快速了解框架内部的数据流向：
 
-![数据流图](miniAWARCH-dataflow_zh-CN.png)
+![数据流图](assets/miniAWARCH-dataflow_zh-CN.png)
 
 ---
 
@@ -70,7 +70,7 @@ miniAWARCH 是一个专为资源受限 Linux 开发板设计的轻量级实时�
 
 未来我们将专注于在 Linux 核心和 RTOS 核心双核架构下实现极致性能。
 
-![路线图](miniAWARCH-roadmap_zh-CN.png)
+![路线图](assets/miniAWARCH-roadmap_zh-CN.png)
 
 | 阶段       | 状态     | 描述                         |
 | ---------- | -------- | ---------------------------- |

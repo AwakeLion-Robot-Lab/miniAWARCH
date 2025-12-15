@@ -1,6 +1,6 @@
 <div align="center">
 
-# miniAWARCH
+<img src="docs/assets/logo.svg" alt="Logo" width="600">
 
 *Real-time Robot Control Framework for constrainted Linux board*
 
@@ -33,12 +33,12 @@ miniAWARCH is a lightweight, real-time robot control framework designed for the 
 ## Architecture
 
 main framework is like:
-![Architecture](docs/miniAWARCH-main_framework.png)
+![Architecture](docs/assets/miniAWARCH-main_framework.png)
 
 ### Communication Flow
 
 you can quickly figure out how data flows inside this framework:
-![Data Flow](docs/miniAWARCH-dataflow.png)
+![Data Flow](docs/assets/miniAWARCH-dataflow.png)
 
 ---
 
@@ -67,7 +67,7 @@ you can quickly figure out how data flows inside this framework:
 ## Roadmap
 
 in the future, we will focus on extreme performance within inside dual core, which are Linux core and RTOS core.
-![Roadmap](docs/miniAWARCH-roadmap.png)
+![Roadmap](docs/assets/miniAWARCH-roadmap.png)
 
 | Phase       | Status    | Description                    |
 | ----------- | --------- | ------------------------------ |
