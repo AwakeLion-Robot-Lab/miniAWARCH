@@ -9,6 +9,7 @@
 [![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
 
 English | [简体中文](./docs/README.zh_CN.md)
+
 [dev setup guidance](./docs/DEV_SETUP.md)
 
 </div>
