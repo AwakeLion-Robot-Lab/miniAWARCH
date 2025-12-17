@@ -68,7 +68,7 @@ miniAWARCH 是一个专为资源受限 Linux 开发板设计的轻量级实时�
 
 ## 路线图
 
-未来我们将专注于在 Linux 核心和 RTOS 核心双核架构下实现极致性能。
+未来我们将专注于在 Linux 核心和 RTOS 核心双核架构下实现极致性能：
 
 ![路线图](assets/miniAWARCH-roadmap_zh-CN.png)
 

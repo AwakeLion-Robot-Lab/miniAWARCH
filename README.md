@@ -9,6 +9,7 @@
 [![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
 
 English | [简体中文](./docs/README.zh_CN.md)
+[dev setup guidance](./docs/DEV_SETUP.md)
 
 </div>
 
@@ -66,7 +67,7 @@ you can quickly figure out how data flows inside this framework:
 
 ## Roadmap
 
-in the future, we will focus on extreme performance within inside dual core, which are Linux core and RTOS core.
+in the future, we will focus on extreme performance within inside dual core, which are Linux core and RTOS core:
 ![Roadmap](docs/assets/miniAWARCH-roadmap.png)
 
 | Phase       | Status    | Description                    |
