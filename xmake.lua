@@ -7,4 +7,43 @@
 ╚═╝     ╚═╝╚═╝╚═╝  ╚═══╝╚═╝╚═╝  ╚═╝ ╚══╝╚══╝ ╚═╝  ╚═╝╚═╝  ╚═╝ ╚═════╝╚═╝  ╚═╝                                                                                          
 ]]--
 set_project("miniAWARCH")
+set_version("0.0.1-alpha")
 set_xmakever("2.9.8")
+
+set_defaultplat("linux")
+set_defaultarchs("riscv64")
+set_languages("gnu11", "gnuxx20")
+
+toolchain("ruyi-sg2002")
+    set_kind("gnu")
+    set_description("SG2002 Toolchain with T-Head Extensions.")
+
+    set_toolset("cc", "riscv64-plctxthead-linux-gnu-gcc")
+    set_toolset("cxx", "riscv64-plctxthead-linux-gnu-g++")
+    set_toolset("ld", "riscv64-plctxthead-linux-gnu-g++")
+    set_toolset("as", "riscv64-plctxthead-linux-gnu-gcc")
+    set_toolset("ar", "riscv64-plctxthead-linux-gnu-ar")
+    set_toolset("strip", "riscv64-plctxthead-linux-gnu-strip")
+
+    on_load(function (toolchain)
+        toolchain:add("ldflags", "-static")
+        local march = "-march=rv64gc_xtheadc"
+        local mabi = "-mabi=lp64d"
+        toolchain:add("cxflags", march, mabi)
+        toolchain:add("asflags", march, mabi)
+        toolchain:add("syslinks", "pthread", "m", "rt", "dl")
+        if is_mode("release") then
+            toolchain:add("cxflags", "-funroll-loops", "-finline-functions")
+        end
+    end)
+toolchain_end()
+
+add_rules("mode.debug", "mode.release")
+if is_mode("debug") then
+    set_symbols("debug")
+    set_optimize("none")
+    add_cxflags("-g")
+elseif is_mode("release") then
+    set_optimize("fastest")
+    add_cxflags("-w")
+end 

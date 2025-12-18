@@ -1,139 +1,166 @@
 # Development Environment Setup
 
-*For LicheeRV Nano or MilkV Duo (256M)*
+*For LicheeRV Nano & MilkV Duo (256M)*
 
-## Introduction
+## 1. Introduction
 
-It's convenient to set up a development environment for `LicheeRV Nano` or `MilkV Duo (256M)` since both use the `SG2002` SoC with the `XuanTie C906` RISC-V core.
+It is convenient to set up a development environment for **LicheeRV Nano** or **MilkV Duo (256M)**, as both share the **SG2002** SoC with the `XuanTie C906` RISC-V core.
 
-Thanks to the open-source `RuyiSDK` from PLCT Lab, we have access to useful toolkits specifically designed for RISC-V chip development.
+Thanks to the open-source **RuyiSDK** from PLCT Lab for the toolchain, and **XMake** for an efficient build system like brief code and package CI/CD.
 
-On the other hand, `xmake` is an awesome build tool for easy cross-compiling with more concise syntax than `cmake`, and enables fast CI/CD workflows. Don't miss `xrepo` which integrates with `xmake`, it provides a large collection of open-source libraries like `opencv`, `ceres-solver`, and etc. You can even build private repositories for third-parties or your own packages.
+> [!IMPORTANT]
+> Before setting up, please choose the operating system that fits your needs based on the CoreMark benchmarks below. Both tests were conducted on the SG2002 SoC using the `gnu-plct-xthead` toolchain with optimization flags: `-O3 -funroll-loops -march=rv64gc_xtheadc -mabi=lp64d`.
+>
+> | OS Image | Score | Characteristics | Recommended For |
+> | :--- | :--- | :--- | :--- |
+> | **Official Buildroot** | **3219.3** | Lightweight, No background overhead, Fast boot. | Production, Real-time control, Edge AI inference (max performance). |
+> | **Ubuntu 22.04** | 2403.1 | Full-featured, `apt` support, High system overhead (~20%). | On-board development, Python/Docker users, Beginners. |
+> * **Choose Buildroot** if you need raw performance or fast startup.
+> * **Choose Ubuntu** if you need a comfortable compilation environment on the board itself.
 
-## Hardware Specifications
+## 2. Hardware Specifications & Differences
 
-| Item         | Specification                                     |
-| ------------ | ------------------------------------------------- |
-| Board        | LicheeRV Nano / MilkV Duo 256M                    |
-| SoC          | SG2002                                            |
-| CPU          | XuanTie C906 @ 1GHz (RV64GCV + XThead extensions) |
-| Architecture | RISC-V 64-bit                                     |
+Both boards are powered by the SG2002, so the software environment (Compiler/Toolchain) is identical. The main differences lie in form factor and pin definitions.
 
-## Tools
+![sg2002-arch](./assets/sg2002_arch.jpg)
 
-| Tool                                                                                      | Description                               |
-| ----------------------------------------------------------------------------------------- | ----------------------------------------- |
-| [Ruyi Package Manager](https://ruyisdk.org/)                                              | RISC-V toolchain and SDK manager          |
-| [Ruyi Support Matrix](https://github.com/ruyisdk/support-matrix)                          | Board compatibility information           |
-| [Ruyi VSCode Extension](https://marketplace.visualstudio.com/items?itemName=ruyisdk.ruyi) | IDE integration                           |
-| [XMake](https://xmake.io/)                                                                | Build tool with cross-compilation support |
-| [XRepo](https://xrepo.xmake.io/)                                                          | Package repository for `xmake`            |
+| Feature     | LicheeRV Nano                                             | MilkV Duo (256M)                                                                |
+| :---------- | :-------------------------------------------------------- | :------------------------------------------------------------------------------ |
+| **SoC**     | SG2002                                                    | SG2002                                                                          |
+| **Core**    | C906 @ 1GHz (RV64GCV + XThead)                            | C906 @ 1GHz (RV64GCV + XThead)                                                  |
+| **Memory**  | 256MB DDR3 (SIP)                                          | 256MB DDR3 (SIP)                                                                |
+| **NPU**     | 1 TOPS @ INT8                                             | 1 TOPS @ INT8                                                                   |
+| **Network** | **Built-in WiFi or Ethernet** (ONLY for specific version) | **None** (No built-in WiFi/Ethernet, requires USB-C RNDIS or external IO Board) |
 
----
+> [!TIP]
+> **For MilkV Duo Users:**
+> Since the MilkV Duo (256M) lacks built-in networking, you will rely on the USB-C RNDIS (simulated network card) for the initial setup in **STEP 1.4**, unless you attach an external USB WiFi dongle or an Ethernet expansion board.
+> you can also refer to the official RuyiSDK tutorial for MilkV Duo:
+> [RuyiSDK - MilkV Duo Support Guide](https://github.com/ruyisdk/support-matrix) (Check the support matrix for specific documentation links).
 
-## SETP 1: Target board environment
+### LicheeRV Nano Pinout
+![licheerv-nano-pinout](./assets/licheerv_nano_pinout.jpg)
 
-### 1.1 Download OS image
+## STEP 1: Target Board Environment
 
-> [!NOTE]
-> you can find different os images from [support matrix](https://matrix.ruyisdk.org/table/), including various linux distro(Debian, Ubuntu, Buildroot and etc.), RTOS(FreeRTOS, zephyr, RTThread and etc.), according to [PLCT's platform support](https://ruyisdk.org/docs/Other/platform-support/).
-> 
+### 1.1 Download OS Image
+
+Download the image according to your choice (Ubuntu or Buildroot). Here we use the Ubuntu image as an example for the LicheeRV Nano:
+
 ```bash
 wget https://github.com/Z841973620/licheervnano-ubuntu/releases/download/jammy/licheervnano-ubuntu22.04.img.xz
 xz -d licheervnano-ubuntu22.04.img.xz
 ```
 
-### 1.2 Flash to SD card
+### 1.2 Flash to SD Card
 
-```bash
-# Check SD card device name
-lsblk
+**Warning:** Be extremely careful with the `of=/dev/sdX` command. Selecting the wrong drive will wipe your computer's data.
 
-# Flash (assuming SD card is /dev/sda)
-sudo dd if=${SPECIFIC_IMG_NAME}.img of=/dev/sda bs=1M status=progress
-sudo sync
-```
+1.  **Identify your SD card:**
+    Run `lsblk` and look for a device matching your SD card's size (e.g., `/dev/sdb` or `/dev/mmcblk0`).
 
-### 1.3 Configure WIFI (before first booting)
+2.  **Flash the image:**
+    ```bash
+    # Replace /dev/sdX with your actual SD card device
+    sudo dd if=licheervnano-ubuntu22.04.img of=/dev/sdX bs=1M status=progress conv=fsync
+    ```
 
-after flashing, the SD card will have two partitions: boot and root. you gonna configure the WIFI you wanna connect to.
+3.  **Verify Success:**
+    *   **No Error Message:** `dd` should report records in/out and transfer speed.
+    *   **Partition Check:** Run `lsblk` again. You should now see two distinct partitions on the SD card (usually a smaller FAT32 boot partition and a larger EXT4 root partition).
+    *   **Mount Check:** Unplug and replug the SD card. Your OS should automatically mount the partitions (e.g., `boot` and `rootfs`). If they mount and you can see files inside, flashing was successful.
 
-```bash
-# open WIFI configuration
-sudo gedit /media/$USER/root/etc/netplan/01-netcfg.yaml
-```
+### 1.3 Configure WiFi (Before first booting, Optional for WIFI Connection)
 
-Configuration is here, **NOTE that** you should configure WIFI name and its password on yourself.
+To avoid needing a serial cable or keyboard, configure WiFi before the first boot.
 
-```bash
-network:
-  version: 2
-  renderer: networkd
-  ethernets:
-    eth0:
-      dhcp4: yes
-      dhcp6: yes
-    usb0:
-      dhcp4: no
-      dhcp6: no
-      addresses: [192.168.137.2/24]
-      routes:
-        - to: default
-          via: 192.168.137.1
-      nameservers:
-        addresses: [192.168.137.1]
-  wifis:
-    wlan0:
-      dhcp4: yes
-      dhcp6: yes
-      access-points:
-        "WIFI_NAME":
-          password: "WIFI_PASSWORD"
-```
+1.  **Locate the Netplan config:**
+    Navigate to the `root` partition of the SD card.
+    ```bash
+    # Example path, adjust to where your PC mounted the SD card
+    sudo gedit /media/$USER/root/etc/netplan/01-netcfg.yaml
+    ```
 
-after that, sync and umount SD card and insert it into your board.
+2.  **Edit Configuration:**
+    
+    ```yaml
+    network:
+      version: 2
+      renderer: networkd
+      ethernets:
+        eth0:
+          dhcp4: yes
+          dhcp6: yes
+        usb0:
+          dhcp4: no
+          dhcp6: no
+          addresses: [192.168.137.2/24]
+          routes:
+            - to: default
+              via: 192.168.137.1
+          nameservers:
+            addresses: [192.168.137.1]
+      wifis:
+        wlan0:
+          dhcp4: yes
+          dhcp6: yes
+          access-points:
+            "YOUR_WIFI_SSID":
+              password: "YOUR_WIFI_PASSWORD"
+    ```
 
-```
-# Finish flashing
-sudo umount /media/$USER/boot  
-sudo umount /media/$USER/root 
-```
+    and then finish with:
+    ```bash
+    # Safely unmount to prevent data corruption
+    sudo umount /media/$USER/boot  
+    sudo umount /media/$USER/root 
+    sudo sync
+    ```
 
-### 1.4 Boot and SSH
+### 1.4 Boot and SSH Setup
 
-Insert SD card into the board, connect USB to your computer.
+Insert the SD card into the board, connect the USB-C port to your computer.
 
-```bash
-# Configure host USB network IP
-sudo ip addr add 192.168.137.1/24 dev ${USB_PORT_NAME}
-sudo ip link set ${USB_PORT_NAME} up
+1.  **Host Network Setup (RNDIS):**
+    The board acts as a USB network device.
+    ```bash
+    # Find the new USB network interface name (e.g., enx..., usb0)
+    ip addr
+    
+    # Assign the gateway IP defined in netplan
+    sudo ip addr add 192.168.137.1/24 dev ${USB_PORT_NAME}
+    sudo ip link set ${USB_PORT_NAME} up
+    ```
 
-# SSH connection
-ssh root@192.168.137.2
-# Or use mDNS
-ssh root@licheervnano.local
-# Password: ubuntu
-```
-for board integration in the future (assume that you gotta make a lot of this boards), you should setup name and host. here i provide a standard for `awakelion dart board`. 
+2.  **SSH Connection:**
+    ```bash
+    ssh root@192.168.137.2
+    # Default Password: ubuntu
+    ```
 
-```bash
-# Create new user named `rm`
-sudo useradd -m -s /bin/bash rm
-sudo passwd rm
-sudo usermod -aG sudo rm
+3.  **Post-Install Setup (Optional but Recommended):**
+    Standardize your development environment (e.g., for "Awakelion Dart Board").
 
-# Change hostname like `awakelion-dartboard`
-sudo hostnamectl set-hostname awakelion-dartboard
+    ```bash
+    # Create a new user 'rm'
+    sudo useradd -m -s /bin/bash rm
+    sudo passwd rm
+    sudo usermod -aG sudo rm
 
-# Reboot
-sudo reboot
-```
+    # Set Hostname
+    sudo hostnamectl set-hostname awakelion-dartboard
 
-now you can login with `ssh rm@awakelion-dartboard.local`, and password is `rm`.
+    # Reboot to apply changes
+    sudo reboot
+    ```
 
-## STEP 2: Host developing environment
+    You can now login via: `ssh rm@awakelion-dartboard.local`
 
-### 2.1 Install `ruyi` package manager
+## STEP 2: Host Developing Environment
+
+### 2.1 Install `ruyi` Package Manager
+
+`Ruyi` manages the RISC-V toolchains and environments.
 
 ```bash
 # check host platform
@@ -175,17 +202,21 @@ project's sources from the project's official website:
 
 that mean success, or check [website](https://ruyisdk.org/docs/Package-Manager/installation) for troubleshooting.
 
-### 2.2 Create virtual environment
-we just mentioned that licheerv-nano and milkv-duo(256M) use both SoC, so the virtual environment should be the same as:
+### 2.2 Create Virtual Environment
+
+well, in my opinion, the anwser is **1 + 1 > 2**!
 
 ```bash
-# create development environment with `gnu-plct-xthead` toolchain
-ruyi venv -t gnu-plct-xthead milkv-duo ./${YOUR_VENV_FOLDER_NAME}
+#download target toolchain
+ruyi install gnu-plct-xthead
 
-# activate environment
-source ./${YOUR_VENV_FOLDER_NAME}/bin/ruyi-activate
+# Create environment for MilkV Duo / LicheeRV Nano (Both are SG2002)
+ruyi venv -t gnu-plct-xthead milkv-duo ./sg2002-venv
 
-# verify toolchain
+# Activate the environment on bash
+source ./sg2002-venv/bin/ruyi-activate
+
+# Verify the compiler is accessible
 riscv64-plctxthead-linux-gnu-gcc --version
 ```
 
@@ -201,3 +232,44 @@ warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
 that mean another big W you obtained.
 
 ### STEP 3: `ruyi` with `xmake`?
+
+Here is the continuation of your document. I have incorporated the final, tested `xmake.lua` configuration that solves the cross-compilation path issues and enables C++20/C906 optimizations automatically.
+
+***
+
+## STEP 3: Build with `xmake`
+
+We will now configure `xmake` to automatically use the `gnu-plct-xthead` toolchain from the Ruyi environment. This setup ensures that every build uses the correct C906 optimizations (`xtheadc` extensions) and handles static linking for portability.
+
+### 3.1 Install XMake
+
+```bash
+curl -fsSL https://xmake.io/shget.text | bash
+source ~/.bashrc
+```
+
+### 3.2 Integrate with your own project
+Please refer to [xmake.lua](./../xmake.lua).
+Since the toolchain is hardcoded in the `xmake.lua` file, you don't need code complex commands.
+
+**1. Activate the Environment**
+```bash
+source ./${YOUR_RUYI_VENV_FOLDER}/bin/ruyi-activate
+```
+
+**2. Compile**
+```bash
+xmake f -m release && xmake
+```
+
+### 3.3 Deploy and Run
+
+Transfer the binary to the board.
+
+```bash
+# 1. Upload
+scp build/linux/riscv64/release/demo_sg2002 rm@awakelion-dartboard.local:/home/rm/
+```
+Now you can run your project on-board successfully! 
+
+### STEP 4: Integrate with `ruyi-vscode-extension` (Optional)

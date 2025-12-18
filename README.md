@@ -10,11 +10,12 @@
 
 English | [简体中文](./docs/README.zh_CN.md)
 
-[dev setup guidance](./docs/DEV_SETUP.md)
-
 </div>
 
 ---
+
+## Prerequisites for Devlopment
+please refer [dev setup guidance](./docs/DEV_SETUP.md) to build your own developing environment, this is **quite essential**!
 
 ## Overview
 
