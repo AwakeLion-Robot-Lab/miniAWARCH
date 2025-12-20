@@ -14,9 +14,10 @@ set_defaultplat("linux")
 set_defaultarchs("riscv64")
 set_languages("gnu11", "gnuxx20")
 
+-- 
 toolchain("ruyi-sg2002")
     set_kind("gnu")
-    set_description("SG2002 Toolchain with T-Head Extensions.")
+    set_description("gnu-plct-xthead toolchain with T-Head extensions for sg2002.")
 
     set_toolset("cc", "riscv64-plctxthead-linux-gnu-gcc")
     set_toolset("cxx", "riscv64-plctxthead-linux-gnu-g++")
@@ -47,3 +48,22 @@ elseif is_mode("release") then
     set_optimize("fastest")
     add_cxflags("-w")
 end 
+
+add_requires("nanopb 0.4.9")
+-- add_requires("rapidyaml", "easylogger")
+
+namespace("fosu-awakelion")
+    target("miniawarch-comm")
+        set_kind("static")
+        set_description("communication library includes ipc and web communication.")
+        add_packages("nanopb")   
+
+    target("miniawarch-core")
+        set_kind("headeronly")
+        set_description("core for node and their lifecycle.")
+             
+    target("miniawarch-al")
+        set_kind("headeronly")
+        set_description("abstract layer include hal and osal.")
+
+namespace_end() --namespace fosu-awakelion

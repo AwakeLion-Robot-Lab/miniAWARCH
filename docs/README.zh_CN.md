@@ -47,28 +47,6 @@ miniAWARCH 是一个专为资源受限 Linux 开发板设计的轻量级实时�
 
 ---
 
-## 硬件要求
-
-| 组件       | 规格                         |
-| ---------- | ---------------------------- |
-| **开发板** | LicheeRV Nano (SG2002 SoC)   |
-| **CPU**    | C906 @ 1GHz (RISC-V 64GCV)   |
-| **NPU**    | 1 TOPS INT8                  |
-| **内存**   | 256MB DDR3                   |
-| **IMU**    | ICM45686 (SPI 接口)          |
-| **舵机**   | PWM 333Hz，脉宽 500-2500μs   |
-| **摄像头** | MIPI CSI (OV5640 或兼容型号) |
-
-## 软件要求
-
-- Linux 内核 5.10+ 并打上**PREEMPT_RT**实时补丁
-- Xmake >= 2.9.8
-- GCC >= 13（支持 C++20）
-- nanopb (Protobuf)
-- Zenoh-Pico 1.7+
-
----
-
 ## 路线图
 
 未来我们将专注于在 Linux 核心和 RTOS 核心双核架构下实现极致性能：

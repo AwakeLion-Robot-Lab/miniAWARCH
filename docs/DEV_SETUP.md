@@ -35,8 +35,7 @@ Both boards are powered by the SG2002, so the software environment (Compiler/Too
 > [!TIP]
 > **For MilkV Duo Users:**
 > Since the MilkV Duo (256M) lacks built-in networking, you will rely on the USB-C RNDIS (simulated network card) for the initial setup in **STEP 1.4**, unless you attach an external USB WiFi dongle or an Ethernet expansion board.
-> you can also refer to the official RuyiSDK tutorial for MilkV Duo:
-> [RuyiSDK - MilkV Duo Support Guide](https://github.com/ruyisdk/support-matrix) (Check the support matrix for specific documentation links).
+> It's more directly to follow the [getting started](https://milkv.io/docs/duo/getting-started/duo256m) of  MilkV Duo (256M) .
 
 ### LicheeRV Nano Pinout
 ![licheerv-nano-pinout](./assets/licheerv_nano_pinout.jpg)
@@ -46,6 +45,9 @@ Both boards are powered by the SG2002, so the software environment (Compiler/Too
 ### 1.1 Download OS Image
 
 Download the image according to your choice (Ubuntu or Buildroot). Here we use the Ubuntu image as an example for the LicheeRV Nano:
+
+> [!TIP]
+> if you wanna flash other images，you can check [ruyi support matrix](https://matrix.ruyisdk.org/) out for every singal board.
 
 ```bash
 wget https://github.com/Z841973620/licheervnano-ubuntu/releases/download/jammy/licheervnano-ubuntu22.04.img.xz
@@ -160,9 +162,11 @@ Insert the SD card into the board, connect the USB-C port to your computer.
 
 ### 2.1 Install `ruyi` Package Manager
 
-`Ruyi` manages the RISC-V toolchains and environments.
+`Ruyi` manages the RISC-V toolchains and environments. here we use `gnu-plct-xthead` as cross compiling toolchain, and do not integrate with `qemu`, if you choose other toolchains or `qemu`, please refer to [env tutorial of ruyisdk](https://ruyisdk.org/docs/Package-Manager/intergration/). ruyi provides several ways to install, here choose `wget` and `pip`.
 
 ```bash
+# approach 1: wget installation
+
 # check host platform
 uname -m
 
@@ -176,6 +180,9 @@ wget https://mirror.iscas.ac.cn/ruyisdk/ruyi/tags/0.43.0/ruyi-0.43.0.riscv64
 # after downloading
 chmod +x ./${DOWNLOAD_THING}
 sudo cp -v ./${DOWNLOAD_THING} /usr/local/bin/ruyi
+
+# approach 2: pip installation (you should manage venv by yourself)
+pip install ruyi
 
 # check it out
 ruyi version

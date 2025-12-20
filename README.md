@@ -38,32 +38,10 @@ miniAWARCH is a lightweight, real-time robot control framework designed for the 
 main framework is like:
 ![Architecture](docs/assets/miniAWARCH-main_framework.png)
 
-### Communication Flow
+### Communication Flowchart
 
 you can quickly figure out how data flows inside this framework:
 ![Data Flow](docs/assets/miniAWARCH-dataflow.png)
-
----
-
-## Hardware Requirements
-
-| Component  | Specification                   |
-| ---------- | ------------------------------- |
-| **Board**  | LicheeRV Nano (SG2002 SoC)      |
-| **CPU**    | C906 @ 1GHz (RISC-V 64GCV)      |
-| **NPU**    | 1 TOPS INT8                     |
-| **RAM**    | 256MB DDR3                      |
-| **IMU**    | ICM45686 (SPI)                  |
-| **Servo**  | PWM 333Hz, 500-2500μs pulse     |
-| **Camera** | MIPI CSI (OV5640 or compatible) |
-
-## Software Requirements
-
-- Linux Kernel 5.10+ with **PREEMPT_RT** patch
-- Xmake >= 2.9.8
-- GCC >= 13 (C++20 support)
-- nanopb (Protobuf)
-- Zenoh-Pico 1.7+
 
 ---
 

@@ -6,11 +6,9 @@
 
 为 **LicheeRV Nano** 或 **MilkV Duo (256M)** 搭建开发环境非常便捷，因为这两款开发板都搭载了基于 `XuanTie C906` RISC-V 核心的 **SG2002** SoC。
 
-我们要感谢 PLCT 实验室提供的开源 **RuyiSDK** 工具链，以及 **XMake** 构建系统，它能像简洁的代码一样高效管理构建和包的 CI/CD。
+在此感谢PLCT实验室提供的开源 **RuyiSDK** 工具链，以及 **XMake** 构建系统，只需简洁的几行代码就能高效编译，同时可以像pip一样高效管理构建和包的 CI/CD。
 
 > [!IMPORTANT]
-> **重要提示**
->
 > 在开始搭建之前，请根据下方的 CoreMark 跑分数据选择适合你的操作系统。这两项测试均在 SG2002 SoC 上进行，使用 `gnu-plct-xthead` 工具链，并开启了优化参数：`-O3 -funroll-loops -march=rv64gc_xtheadc -mabi=lp64d`。
 >
 > | 操作系统镜像 | 分数 | 特性 | 推荐用途 |
@@ -37,11 +35,8 @@
 
 > [!TIP]
 > **对于 MilkV Duo 用户：**
->
 > 由于 MilkV Duo (256M) 缺少板载网络功能，除非你外接 USB WiFi 适配器或以太网扩展板，否则在 **步骤 1.4** 中你需要依赖 USB-C RNDIS（模拟网卡）进行初始设置。
->
-> 你也可以参考 RuyiSDK 关于 MilkV Duo 的官方教程：
-> [RuyiSDK - MilkV Duo 支持指南](https://github.com/ruyisdk/support-matrix) (请查看支持列表中的具体文档链接)。
+> 我的建议是直接参考MilkV Duo (256M)的[官方教程](https://milkv.io/zh/docs/duo/getting-started/duo256m)。
 
 ### LicheeRV Nano 引脚图
 ![licheerv-nano-pinout](./assets/licheerv_nano_pinout.jpg)
@@ -51,6 +46,9 @@
 ### 1.1 下载操作系统镜像
 
 根据你的需求下载镜像（Ubuntu 或 Buildroot）。这里我们以 LicheeRV Nano 的 Ubuntu 镜像为例：
+
+> [!TIP]
+> 如果你想构建别的镜像，可以看看[支持矩阵](https://matrix.ruyisdk.org/)上的教程。
 
 ```bash
 wget https://github.com/Z841973620/licheervnano-ubuntu/releases/download/jammy/licheervnano-ubuntu22.04.img.xz
@@ -75,7 +73,7 @@ xz -d licheervnano-ubuntu22.04.img.xz
     *   **分区检查：** 再次运行 `lsblk`。你应该能看到 SD 卡上出现了两个分区（通常是一个较小的 FAT32 boot 分区和一个较大的 EXT4 root 分区）。
     *   **挂载检查：** 拔出并重新插入 SD 卡。你的操作系统应该会自动挂载这些分区（例如 `boot` 和 `rootfs`）。如果你能看到里面的文件，说明烧录成功。
 
-### 1.3 配置 WiFi（首次启动前，WiFi 连接可选步骤）
+### 1.3 配置 WiFi（首次启动前，可选）
 
 为了避免需要串口线或键盘，建议在首次启动前配置好 WiFi。
 
@@ -166,9 +164,11 @@ xz -d licheervnano-ubuntu22.04.img.xz
 
 ### 2.1 安装 `ruyi` 包管理器
 
-`Ruyi` 用于管理 RISC-V 工具链和环境。
+`Ruyi` 用于管理 RISC-V 工具链和环境。这里教程是以`gnu-plct-xthead`作为交叉编译工具链，且没有使用ruyisdk提供的`qemu`，若需要用别的工具链或要集成`qemu`,请参考[ruyisdk虚拟环境例程](https://ruyisdk.org/docs/Package-Manager/intergration/)。官方提供了多种安装途径，这里展示通过`wget`和`pip`安装。
 
 ```bash
+# 方式一：wget安装
+
 # 检查主机架构
 uname -m
 
@@ -185,6 +185,9 @@ sudo cp -v ./${DOWNLOAD_THING} /usr/local/bin/ruyi
 
 # 检查版本
 ruyi version
+
+# 方式二：pip安装（venv自行管理）
+pip install ruyi
 ```
 
 如果终端输出类似以下内容：
