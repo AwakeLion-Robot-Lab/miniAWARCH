@@ -49,8 +49,8 @@ elseif is_mode("release") then
     add_cxflags("-w")
 end 
 
-add_requires("nanopb 0.4.9")
--- add_requires("rapidyaml", "easylogger")
+add_repositories("awakelion-xmake-repo https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
+add_requires("eigen 5.0.0", "nanopb 0.4.9", "rapidyaml 0.10.0")
 
 namespace("fosu-awakelion")
     target("miniawarch-comm")
@@ -65,5 +65,19 @@ namespace("fosu-awakelion")
     target("miniawarch-al")
         set_kind("headeronly")
         set_description("abstract layer include hal and osal.")
+
+    target("miniawarch-utils")
+        set_kind("headeronly")
+        set_description("maths, data structure and other utils are useful here.")
+        add_packages("eigen")
+        add_packages("eigen", "rapidyaml")
+
+    for _, file in ipairs(os.files("test/*.cpp")) do
+        local name = path.basename(file)
+        target("miniawarch-test-" .. name)
+            set_kind("binary")
+            set_default(false)
+            add_files(file)
+    end
 
 namespace_end() --namespace fosu-awakelion
