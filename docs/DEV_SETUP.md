@@ -280,3 +280,5 @@ scp build/linux/riscv64/release/demo_sg2002 rm@awakelion-dartboard.local:/home/r
 Now you can run your project on-board successfully! 
 
 ### STEP 4: Integrate with `ruyi-vscode-extension` (Optional)
+
+Now you can download ruyi vscode-extension file (file extension: `.vsix`) from [github releases](https://github.com/ruyisdk/ruyisdk-vscode-extension/releases/), after downloading, you can install it in `extension` of dock, then click `...` upper right corner of current page, the last step just click `load VSIX file...` and load your downloaded vscode-extension file. 

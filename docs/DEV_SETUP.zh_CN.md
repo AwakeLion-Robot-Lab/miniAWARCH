@@ -266,3 +266,5 @@ scp build/linux/riscv64/release/demo_sg2002 rm@awakelion-dartboard.local:/home/r
 现在你可以在板子上成功运行你的项目了！
 
 ## 步骤 4：集成 `ruyi-vscode-extension`（可选）
+
+现在你可以在[ruyi-vscode-extension releases](https://github.com/ruyisdk/ruyisdk-vscode-extension/releases/)下载vscode `.vsix`文件，在vscode的活动栏点击`拓展`，然后点击右上角的`...`，最下面一条就是`从VSIX安装...`，直接把下载的`.vsix`文件丢进去即可安装成功。
