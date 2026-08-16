@@ -1,285 +1,324 @@
-/*
- * This file is part of the EasyLogger Library.
- *
- * Copyright (c) 2015-2019, Armink, <armink.ztl@gmail.com>
- *
- * Permission is hereby granted, free of charge, to any person obtaining
- * a copy of this software and associated documentation files (the
- * 'Software'), to deal in the Software without restriction, including
- * without limitation the rights to use, copy, modify, merge, publish,
- * distribute, sublicense, and/or sell copies of the Software, and to
- * permit persons to whom the Software is furnished to do so, subject to
- * the following conditions:
- *
- * The above copyright notice and this permission notice shall be
- * included in all copies or substantial portions of the Software.
- *
- * THE SOFTWARE IS PROVIDED 'AS IS', WITHOUT WARRANTY OF ANY KIND,
- * EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
- * MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.
- * IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
- * CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT,
- * TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
- * SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
- *
- * Function: It is an head file for this library. You can see all be called functions.
- * Created on: 2015-04-28
- */
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
-#ifndef LOGGER_HPP
-#define LOGGER_HPP
+#ifndef UTILS__LOGGER_HPP
+#define UTILS__LOGGER_HPP
 
-#include <array>
-#include <cerrno>
-#include <cstdbool>
+// C++ standard library
 #include <cstddef>
 #include <cstdint>
-#include <cstdio>
-#include <cstdarg>
-#include <cstring>
-#include <pthread.h>
+#include <source_location>
 #include <string_view>
-#include <unistd.h>
 
-#define ELOG_LVL_ASSERT 0
-#define ELOG_LVL_ERROR 1
-#define ELOG_LVL_WARN 2
-#define ELOG_LVL_INFO 3
-#define ELOG_LVL_DEBUG 4
-#define ELOG_LVL_VERBOSE 5
+#define LOG_LVL_ASSERT 0
+#define LOG_LVL_ERROR 1
+#define LOG_LVL_WARN 2
+#define LOG_LVL_INFO 3
+#define LOG_LVL_DEBUG 4
+#define LOG_LVL_VERBOSE 5
+#define LOG_LVL_TOTAL_NUM 6
 
-#ifndef ELOG_OUTPUT_LVL
-    #define ELOG_OUTPUT_LVL ELOG_LVL_VERBOSE
+#define LOG_FILTER_LVL_SILENT LOG_LVL_ASSERT
+#define LOG_FILTER_LVL_ALL LOG_LVL_VERBOSE
+#define LOG_SW_VERSION "2.2.99-posix"
+
+#ifndef LOG_OUTPUT_ENABLE
+    #define LOG_OUTPUT_ENABLE 1
 #endif
 
-#ifndef ELOG_LINE_BUF_SIZE
-    #define ELOG_LINE_BUF_SIZE 1024
+#ifndef LOG_OUTPUT_LVL
+    #define LOG_OUTPUT_LVL LOG_LVL_VERBOSE
 #endif
 
-#ifndef ELOG_ASYNC_OUTPUT_ENABLE
-    #define ELOG_ASYNC_OUTPUT_ENABLE 1
+#ifndef LOG_LINE_BUF_SIZE
+    #define LOG_LINE_BUF_SIZE 1024
 #endif
 
-#ifndef ELOG_BUF_OUTPUT_ENABLE
-    #define ELOG_BUF_OUTPUT_ENABLE 0
+#ifndef LOG_ASYNC_OUTPUT_ENABLE
+    #define LOG_ASYNC_OUTPUT_ENABLE 1
 #endif
 
-static_assert(ELOG_LINE_BUF_SIZE >= 16, "ELOG_LINE_BUF_SIZE must be at least 16 bytes");
+#ifndef LOG_ASYNC_OUTPUT_BUF_SIZE
+    #define LOG_ASYNC_OUTPUT_BUF_SIZE (LOG_LINE_BUF_SIZE * 10)
+#endif
 
-enum ElogErrCode : int
-{
-    ELOG_NO_ERR = 0,
-    ELOG_ERR_PTHREAD = 1,
-    ELOG_ERR_INVALID_ARGUMENT = 2,
-};
+#ifndef LOG_ASYNC_OUTPUT_LVL
+    #define LOG_ASYNC_OUTPUT_LVL LOG_LVL_ASSERT
+#endif
 
-enum ElogFmtIndex : std::uint32_t
-{
-    ELOG_FMT_LVL = 1U << 0U,
-    ELOG_FMT_TAG = 1U << 1U,
-    ELOG_FMT_TIME = 1U << 2U,
-    ELOG_FMT_P_INFO = 1U << 3U,
-    ELOG_FMT_T_INFO = 1U << 4U,
-    ELOG_FMT_DIR = 1U << 5U,
-    ELOG_FMT_FUNC = 1U << 6U,
-    ELOG_FMT_LINE = 1U << 7U,
-};
+#ifndef LOG_BUF_OUTPUT_ENABLE
+    #define LOG_BUF_OUTPUT_ENABLE 0
+#endif
 
-namespace miniawarch::logger_detail {
+#ifndef LOG_BUF_OUTPUT_BUF_SIZE
+    #define LOG_BUF_OUTPUT_BUF_SIZE (LOG_LINE_BUF_SIZE * 4)
+#endif
 
-struct logger_state
-{
-    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-    pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
-    bool initialized = false;
-    bool output_enabled = false;
-    bool text_color_enabled = true;
-    std::array<std::uint32_t, ELOG_LVL_VERBOSE + 1> format_masks{};
-};
+#ifndef LOG_COLOR_ENABLE
+    #define LOG_COLOR_ENABLE 1
+#endif
 
-inline logger_state state;
+#ifndef LOG_FILTER_TAG_MAX_LEN
+    #define LOG_FILTER_TAG_MAX_LEN 16
+#endif
 
-inline constexpr std::array<char, ELOG_LVL_VERBOSE + 1> level_labels = {
-    'A', 'E', 'W', 'I', 'D', 'V'};
+#ifndef LOG_FILTER_KW_MAX_LEN
+    #define LOG_FILTER_KW_MAX_LEN 32
+#endif
 
-inline void write_all(const int fd, const char* data, std::size_t size) noexcept
-{
-    while (size > 0)
-    {
-        const ssize_t written = ::write(fd, data, size);
-        if (written > 0)
-        {
-            data += written;
-            size -= static_cast<std::size_t>(written);
-            continue;
-        }
-        if (written < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        break;
-    }
-}
+#ifndef LOG_FILTER_TAG_LVL_MAX_NUM
+    #define LOG_FILTER_TAG_LVL_MAX_NUM 8
+#endif
 
-inline void terminal_write(const char* data, const std::size_t size) noexcept
-{
-    pthread_mutex_lock(&state.output_mutex);
-    write_all(STDOUT_FILENO, data, size);
-    pthread_mutex_unlock(&state.output_mutex);
-}
+#ifndef LOG_NEWLINE_SIGN
+    #define LOG_NEWLINE_SIGN "\n"
+#endif
 
-inline std::size_t append_text(char* buffer,
-                               const std::size_t capacity,
-                               std::size_t position,
-                               const std::string_view text) noexcept
-{
-    if (position >= capacity)
-    {
-        return position;
-    }
-    const std::size_t count =
-        text.size() < capacity - position ? text.size() : capacity - position;
-    std::memcpy(buffer + position, text.data(), count);
-    return position + count;
-}
+static_assert(LOG_LINE_BUF_SIZE >= 16, "LOG_LINE_BUF_SIZE must be at least 16 bytes");
+static_assert(LOG_FILTER_TAG_MAX_LEN > 0, "LOG_FILTER_TAG_MAX_LEN must be positive");
+static_assert(LOG_FILTER_KW_MAX_LEN > 0, "LOG_FILTER_KW_MAX_LEN must be positive");
+static_assert(LOG_FILTER_TAG_LVL_MAX_NUM > 0, "LOG_FILTER_TAG_LVL_MAX_NUM must be positive");
+#if LOG_BUF_OUTPUT_ENABLE
+static_assert(LOG_BUF_OUTPUT_BUF_SIZE > 0, "LOG_BUF_OUTPUT_BUF_SIZE must be positive");
+#endif
+#if LOG_ASYNC_OUTPUT_ENABLE
+static_assert(
+    LOG_LINE_BUF_SIZE <= 65535,
+    "LOG_LINE_BUF_SIZE must fit the async record header (uint16)"
+);
+static_assert(
+    LOG_ASYNC_OUTPUT_BUF_SIZE >= LOG_LINE_BUF_SIZE + 2,
+    "LOG_ASYNC_OUTPUT_BUF_SIZE must hold at least one record incl. its 2-byte header"
+);
+static_assert(
+    LOG_ASYNC_OUTPUT_LVL <= LOG_LVL_VERBOSE,
+    "LOG_ASYNC_OUTPUT_LVL must be a valid log level"
+);
+#endif
 
-} // namespace miniawarch::logger_detail
+#if LOG_ASYNC_OUTPUT_ENABLE && LOG_BUF_OUTPUT_ENABLE
+    #error "Buffered and asynchronous logger modes are mutually exclusive"
+#endif
 
-inline ElogErrCode elog_init() noexcept
-{
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    if (!state.initialized)
-    {
-        state.initialized = true;
-        state.output_enabled = false;
-        state.text_color_enabled = true;
-        state.format_masks.fill(0U);
-    }
-    pthread_mutex_unlock(&state.mutex);
-    return ELOG_NO_ERR;
-}
+/***
+ * @brief a lightweighted framework for constrained ARM linux board
+ * @author jinhua "siyiovo" deng
+ */
+namespace miniawarch {
+/***
+ * @brief fast and lightweighted POSIX logger for constrained ARM linux boards,
+ * @details inspired by [EasyLogger](https://github.com/armink/EasyLogger)
+ */
+namespace logger {
 
-inline void elog_start() noexcept
-{
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    if (state.initialized)
-    {
-        state.output_enabled = true;
-    }
-    pthread_mutex_unlock(&state.mutex);
-}
+    enum LogErrCode : int {
+        LOG_NO_ERR = 0,
+        LOG_ERR_PTHREAD = 1,
+        LOG_ERR_INVALID_ARGUMENT = 2,
+    };
 
-inline void elog_flush() noexcept {}
+    enum LogFmtIndex : std::uint32_t {
+        LOG_FMT_LVL = 1U << 0U,
+        LOG_FMT_TAG = 1U << 1U,
+        LOG_FMT_TIME = 1U << 2U,
+        LOG_FMT_P_INFO = 1U << 3U,
+        LOG_FMT_T_INFO = 1U << 4U,
+        LOG_FMT_DIR = 1U << 5U,
+        LOG_FMT_FUNC = 1U << 6U,
+        LOG_FMT_LINE = 1U << 7U,
+    };
 
-inline void elog_stop() noexcept
-{
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    state.output_enabled = false;
-    pthread_mutex_unlock(&state.mutex);
-    elog_flush();
-}
+    inline constexpr std::size_t log_fmt_all = LOG_FMT_LVL | LOG_FMT_TAG | LOG_FMT_TIME
+        | LOG_FMT_P_INFO | LOG_FMT_T_INFO | LOG_FMT_DIR | LOG_FMT_FUNC | LOG_FMT_LINE;
 
-inline void elog_deinit() noexcept
-{
-    auto& state = miniawarch::logger_detail::state;
-    elog_stop();
-    pthread_mutex_lock(&state.mutex);
-    state.initialized = false;
-    pthread_mutex_unlock(&state.mutex);
-}
+    using LogAssertHook =
+        void (*)(std::string_view expression, const std::source_location& location) noexcept;
 
-inline void elog_set_text_color_enabled(const bool enabled) noexcept
-{
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    state.text_color_enabled = enabled;
-    pthread_mutex_unlock(&state.mutex);
-}
+    /***
+     * @brief global logger singleton facade over the process-wide logger state
+     */
+    class Logger final {
+    public:
+        Logger(const Logger&) = delete;
+        Logger& operator=(const Logger&) = delete;
 
-inline void elog_set_fmt(const std::uint8_t level, const std::uint32_t format_mask) noexcept
-{
-    if (level > ELOG_LVL_VERBOSE)
-    {
-        return;
-    }
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    state.format_masks[level] = format_mask;
-    pthread_mutex_unlock(&state.mutex);
-}
+        LogErrCode init() noexcept;
+        void start() noexcept;
+        void stop() noexcept;
+        void flush() noexcept;
+        void deinit() noexcept;
 
-inline void elog_output(const std::uint8_t level,
-                        const char* tag,
-                        const char* file,
-                        const char* function,
-                        const long line,
-                        const char* format,
-                        ...) noexcept
-{
-    (void)file;
-    (void)function;
-    (void)line;
-    if (level > ELOG_LVL_VERBOSE || format == nullptr)
-    {
-        return;
-    }
+        void set_async_enabled(bool enabled) noexcept;
+        [[nodiscard]] std::size_t dropped_logs() noexcept;
+        void set_buf_enabled(bool enabled) noexcept;
 
-    auto& state = miniawarch::logger_detail::state;
-    pthread_mutex_lock(&state.mutex);
-    const bool enabled = state.initialized && state.output_enabled;
-    const std::uint32_t format_mask = state.format_masks[level];
-    pthread_mutex_unlock(&state.mutex);
-    if (!enabled)
-    {
-        return;
-    }
+        void set_output_enabled(bool enabled) noexcept;
+        [[nodiscard]] bool get_output_enabled() noexcept;
+        void set_color_enabled(bool enabled) noexcept;
+        [[nodiscard]] bool get_color_enabled() noexcept;
+        void set_format(std::uint8_t level, std::size_t format_mask) noexcept;
+        void set_level(std::uint8_t level) noexcept;
+        void set_filter_tag(const char* tag) noexcept;
+        void set_filter_keyword(const char* keyword) noexcept;
+        void set_filter(std::uint8_t level, const char* tag, const char* keyword) noexcept;
+        void set_filter_tag_level(const char* tag, std::uint8_t level) noexcept;
+        [[nodiscard]] std::uint8_t get_filter_tag_level(const char* tag) noexcept;
+        void set_output_lock_enabled(bool enabled) noexcept;
+        void lock_output() noexcept;
+        void unlock_output() noexcept;
 
-    std::array<char, ELOG_LINE_BUF_SIZE> output{};
-    std::size_t size = 0;
-    const std::size_t content_capacity = output.size() - 1U;
-    if ((format_mask & ELOG_FMT_LVL) != 0U)
-    {
-        output[size++] = miniawarch::logger_detail::level_labels[level];
-        output[size++] = '/';
-    }
-    if ((format_mask & ELOG_FMT_TAG) != 0U)
-    {
-        const std::string_view safe_tag = tag == nullptr ? std::string_view{} : tag;
-        size = miniawarch::logger_detail::append_text(
-            output.data(), content_capacity, size, safe_tag);
-        if (size < content_capacity)
-        {
-            output[size++] = ' ';
-        }
-    }
+        void output(
+            std::uint8_t level,
+            const char* tag,
+            const std::source_location& location,
+            const char* format,
+            ...
+        ) noexcept;
 
-    va_list args;
-    va_start(args, format);
-    if (size < content_capacity)
-    {
-        const int result =
-            std::vsnprintf(output.data() + size, content_capacity - size + 1U, format, args);
-        if (result > 0)
-        {
-            const std::size_t available = content_capacity - size;
-            const std::size_t formatted = static_cast<std::size_t>(result);
-            size += formatted < available ? formatted : available;
-        }
-    }
-    va_end(args);
+        void raw_output(const char* format, ...) noexcept;
 
-    output[size++] = '\n';
-    miniawarch::logger_detail::terminal_write(output.data(), size);
-}
+        void set_assert_hook(LogAssertHook hook) noexcept;
+        void assert_failed(
+            std::string_view expression,
+            const std::source_location& location = std::source_location::current()
+        ) noexcept;
 
-#if ELOG_OUTPUT_LVL >= ELOG_LVL_INFO
-    #define elog_i(tag, ...)                                                                    \
-        elog_output(ELOG_LVL_INFO, (tag), __FILE__, __func__, __LINE__, __VA_ARGS__)
+        [[nodiscard]] std::int8_t find_level(const char* log) noexcept;
+        [[nodiscard]] std::string_view find_tag(const char* log, std::uint8_t level) noexcept;
+
+    private:
+        Logger() noexcept = default;
+        friend Logger& get_logger() noexcept;
+    };
+
+    /***
+     * @brief the process-wide logger singleton
+     */
+    [[nodiscard]] Logger& get_logger() noexcept;
+
+} // namespace logger
+} // namespace miniawarch
+
+#include "miniawarch/impl/utils/logger_impl.hpp"
+
+#define LOG_FMT_ALL (::miniawarch::logger::log_fmt_all)
+
+#define LOG_ASSERT(expression) \
+    do \
+    { \
+        if (!(expression)) \
+        { \
+            ::miniawarch::logger::get_logger().assert_failed( \
+                #expression, \
+                std::source_location::current() \
+            ); \
+        } \
+    } while (false)
+
+#if LOG_OUTPUT_ENABLE
+
+    #define log_raw(...) ::miniawarch::logger::get_logger().raw_output(__VA_ARGS__)
+
+    #define LOG_CALL(level, tag, ...) \
+        ::miniawarch::logger::get_logger() \
+            .output((level), (tag), std::source_location::current(), __VA_ARGS__)
+
 #else
-    #define elog_i(tag, ...) ((void)0)
+
+    #define log_raw(...) ((void)0)
+    #define LOG_CALL(level, tag, ...) ((void)0)
+
 #endif
 
-#endif //! LOGGER_HPP
+#if LOG_OUTPUT_LVL >= LOG_LVL_ASSERT
+    #define log_assert_tag(tag, ...) LOG_CALL(LOG_LVL_ASSERT, tag, __VA_ARGS__)
+#else
+    #define log_assert_tag(tag, ...) ((void)0)
+#endif
+
+#if LOG_OUTPUT_LVL >= LOG_LVL_ERROR
+    #define log_error_tag(tag, ...) LOG_CALL(LOG_LVL_ERROR, tag, __VA_ARGS__)
+#else
+    #define log_error_tag(tag, ...) ((void)0)
+#endif
+
+#if LOG_OUTPUT_LVL >= LOG_LVL_WARN
+    #define log_warn_tag(tag, ...) LOG_CALL(LOG_LVL_WARN, tag, __VA_ARGS__)
+#else
+    #define log_warn_tag(tag, ...) ((void)0)
+#endif
+
+#if LOG_OUTPUT_LVL >= LOG_LVL_INFO
+    #define log_info_tag(tag, ...) LOG_CALL(LOG_LVL_INFO, tag, __VA_ARGS__)
+#else
+    #define log_info_tag(tag, ...) ((void)0)
+#endif
+
+#if LOG_OUTPUT_LVL >= LOG_LVL_DEBUG
+    #define log_debug_tag(tag, ...) LOG_CALL(LOG_LVL_DEBUG, tag, __VA_ARGS__)
+#else
+    #define log_debug_tag(tag, ...) ((void)0)
+#endif
+
+#if LOG_OUTPUT_LVL >= LOG_LVL_VERBOSE
+    #define log_verbose_tag(tag, ...) LOG_CALL(LOG_LVL_VERBOSE, tag, __VA_ARGS__)
+#else
+    #define log_verbose_tag(tag, ...) ((void)0)
+#endif
+
+#ifndef LOG_TAG
+    #define LOG_TAG "NO_TAG"
+#endif
+
+#ifndef LOG_LVL
+    #define LOG_LVL LOG_LVL_VERBOSE
+#endif
+
+#if LOG_LVL >= LOG_LVL_ASSERT
+    #define log_assert(...) LOG_CALL(LOG_LVL_ASSERT, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_assert(...) ((void)0)
+#endif
+
+#if LOG_LVL >= LOG_LVL_ERROR
+    #define log_error(...) LOG_CALL(LOG_LVL_ERROR, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_error(...) ((void)0)
+#endif
+
+#if LOG_LVL >= LOG_LVL_WARN
+    #define log_warn(...) LOG_CALL(LOG_LVL_WARN, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_warn(...) ((void)0)
+#endif
+
+#if LOG_LVL >= LOG_LVL_INFO
+    #define log_info(...) LOG_CALL(LOG_LVL_INFO, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_info(...) ((void)0)
+#endif
+
+#if LOG_LVL >= LOG_LVL_DEBUG
+    #define log_debug(...) LOG_CALL(LOG_LVL_DEBUG, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_debug(...) ((void)0)
+#endif
+
+#if LOG_LVL >= LOG_LVL_VERBOSE
+    #define log_verbose(...) LOG_CALL(LOG_LVL_VERBOSE, LOG_TAG, __VA_ARGS__)
+#else
+    #define log_verbose(...) ((void)0)
+#endif
+
+#endif //! UTILS__LOGGER_HPP

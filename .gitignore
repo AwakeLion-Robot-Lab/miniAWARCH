@@ -7,11 +7,9 @@ build/
 # Vscode setting files
 .vscode/
 
-# Virtual environment
-.venv/
-
-# Node modules
-viewer/node_modules/
+# AI generated files
+.agents/
+.codex/
 
 # Prerequisites
 *.d
