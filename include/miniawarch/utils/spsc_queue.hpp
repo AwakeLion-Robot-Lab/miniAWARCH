@@ -47,7 +47,7 @@ namespace utils {
             buffer_(nullptr),
             wIdx_(0),
             rIdx_(0),
-            mask_(roundUpPow2(capacity) - 1)
+            mask_(round_up_pow2(capacity) - 1)
         {
             /* judge size */
             if (capacity < 2)
@@ -93,7 +93,7 @@ namespace utils {
          * @brief get the available size of the queue
          * @return the available size of the queue
          */
-        std::size_t getSize() const noexcept
+        std::size_t size() const noexcept
         {
             const std::size_t curr_wIdx = wIdx_.load(std::memory_order_acquire);
             const std::size_t curr_rIdx = rIdx_.load(std::memory_order_acquire);
@@ -169,7 +169,7 @@ namespace utils {
          * @param num input number
          * @return rounded number
          */
-        inline std::size_t roundUpPow2(std::size_t num) const noexcept
+        inline std::size_t round_up_pow2(std::size_t num) const noexcept
         {
             num--;
             num |= num >> 1;

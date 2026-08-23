@@ -62,7 +62,7 @@ namespace osal {
     } // namespace details
 
     template<SHMType Type>
-    SHM<Type>::SHM(std::string_view name, std::size_t size)
+    SHM<Type>::SHM(std::string_view name, std::size_t size): fd_(-1), ptr_(nullptr), owner_(false)
     {
         /* check SHM type */
         /* anonymous SHM has no name */

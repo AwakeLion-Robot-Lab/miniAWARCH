@@ -63,16 +63,28 @@ namespace osal {
         SHM& operator=(SHM&&) noexcept;
 
         /***
+         * @brief get data from shared memory
+         * @return data from shared memory
+         */
+        inline std::byte* data() noexcept;
+
+        /***
+         * @brief get const data from shared memory
+         * @return const data from shared memory
+         */
+        inline const std::byte* data() const noexcept;
+
+        /***
          * @brief get size of shared memory
          * @return size in bytes of shared memory
          */
-        std::size_t getSize() const noexcept;
+        inline std::size_t size() const noexcept;
 
         /***
          * @brief judge whether the current process is the owner of the shared memory
          * @note e.g. publisher/subscriber model: publisher is the owner, subscriber is not
          */
-        bool is_owner() const noexcept;
+        inline bool is_owner() const noexcept;
 
     private:
         /***
@@ -89,7 +101,7 @@ namespace osal {
          * @brief file descriptor of shared memory
          * @note normal: tmpfs, persistent: custom file, anonymous: -1
          */
-        int fd_ = -1;
+        int fd_;
 
         /***
          * @brief pointer to the shared memory
@@ -98,6 +110,7 @@ namespace osal {
 
         /***
          * @brief flag of whether the current process is the owner of the shared memory
+         * @note joiner branch does not assign it, must default to false
          */
         bool owner_;
 

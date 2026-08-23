@@ -28,7 +28,7 @@ toolchain("aarch64-none-linux-gnu")
     on_check(function (toolchain)
         local cxx = toolchain:tool("cxx")
         if not cxx or not cxx:find("aarch64-none-linux-gnu", 1, true) then
-            os.raise("Arm GNU Toolchain (aarch64-none-linux-gnu) not found in PATH - see docs/DEV_SETUP.md STEP 2.1")
+            os.raise("Arm GNU Toolchain (aarch64-none-linux-gnu) not found in PATH")
         end
         return cxx
     end)
@@ -45,7 +45,16 @@ toolchain("aarch64-none-linux-gnu")
     end)
 toolchain_end()
 
-set_toolchains("aarch64-none-linux-gnu")
+if is_plat("cross") then
+    add_cxflags("-mcpu=cortex-a53")
+    add_asflags("-mcpu=cortex-a53")
+    add_ldflags("-static")
+    add_syslinks("pthread", "m", "rt", "dl")
+    if is_mode("release") then
+        add_cxflags("-flto")
+        add_ldflags("-flto")
+    end
+end
 
 add_rules("mode.debug", "mode.release")
 if is_mode("debug") then
@@ -65,7 +74,9 @@ namespace("fosu-awakelion")
     -- communication library includes ipc and web communication
     target("miniawarch-comm")
         set_kind("static")
-        add_packages("nanopb")   
+        add_packages("nanopb")
+        add_includedirs("msg")
+        add_files("msg/*.pb.c")
 
     -- core for node and their lifecycle        
     target("miniawarch-core")
@@ -85,6 +96,7 @@ namespace("fosu-awakelion")
         target("miniawarch-test-" .. name)
             set_kind("binary")
             set_default(false)
+            add_includedirs("include")
             add_files(file)
     end
 

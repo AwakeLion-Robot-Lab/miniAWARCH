@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <utility>
 
 /***
  * @brief a lightweighted framework for constrained ARM linux board
@@ -143,6 +144,85 @@ namespace utils {
             return val;
         }
         return std::nullopt;
+    }
+
+    /***
+     * @brief batch read from specific slot of seqlock in parallel with write operation
+     * @tparam DataT the type of the data to read
+     * @tparam ReadFunc the type of the read slot function
+     * @tparam DiscardFunc the type of the discard function
+     * @param seq specific slot sequence number
+     * @param mask mask
+     * @param wIdx write index pointer
+     * @param rIdx read index pointer
+     * @param read_slot read slot function
+     * @param discard discard function
+     */
+    template<typename DataT, typename ReadFunc, typename DiscardFunc>
+    std::optional<DataT> seqlock_batch_read(
+        std::atomic<std::uint64_t>* seq,
+        std::uint64_t mask,
+        std::atomic<std::uint64_t>* wIdx,
+        std::atomic<std::uint64_t>* rIdx,
+        ReadFunc&& read_slot,
+        DiscardFunc&& discard
+    )
+    {
+        /* get the target sequence (current read index) number to read */
+        std::uint64_t target_seq = rIdx->load(std::memory_order_acquire);
+        std::optional<DataT> latest;
+        for (std::size_t attempt = 0; attempt < details::seqlock_max_attempts;)
+        {
+            /* calculate available slots size */
+            const std::uint64_t curr_wIdx = wIdx->load(std::memory_order_acquire);
+            const std::uint64_t avail = curr_wIdx - target_seq;
+            if (avail == 0)
+                break;
+            /* mask + 1 = capacity */
+            const std::uint64_t capacity = mask + 1;
+            /* if available slots exceed capacity, adjust target sequence to the latest written slot */
+            if (avail > capacity)
+                target_seq = curr_wIdx - 1;
+
+            /* get current slot index */
+            const std::size_t idx = static_cast<std::size_t>(target_seq & mask);
+            const std::uint64_t expected = target_seq << 1;
+
+            /* get current slot pointer */
+            auto* ptr = seq + idx;
+            /* first check whether the slot is on writting or written, if so, retry */
+            if (ptr->load(std::memory_order_acquire) != expected)
+            {
+                ++attempt;
+                continue;
+            }
+
+            DataT val = read_slot(idx);
+            /* set acquire fence to ensure this read operation can synchronize with latest write operation within the marker */
+            std::atomic_thread_fence(std::memory_order_acquire);
+
+            /***
+             * second check whether the slot has written during reading from the slot just now
+             * if so, discard it to prevent mixed old-and-new data
+             */
+            if (ptr->load(std::memory_order_relaxed) != expected)
+            {
+                discard(std::forward<DataT>(val));
+                ++attempt;
+                continue;
+            }
+
+            /* consume this message and keep reading — successful reads do not
+             * consume an attempt, so one call drains everything published
+             * since the last call (latest-wins semantics) */
+            ++target_seq;
+            latest = std::move(val);
+        }
+
+        /* flush the shared read index exactly once per call */
+        if (latest)
+            rIdx->store(target_seq, std::memory_order_release);
+        return latest;
     }
 
 } // namespace utils
