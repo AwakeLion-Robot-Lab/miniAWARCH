@@ -17,6 +17,7 @@
 
 // POSIX library
 #include <fcntl.h>
+#include <sched.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
@@ -86,33 +87,72 @@ namespace osal {
                     return open(shm_path.c_str(), flags, mode);
             };
 
-            int shm_fd = open_shm(O_CREAT | O_EXCL | O_RDWR, 0600);
-            /* SHM already exists */
-            if (shm_fd == -1)
+            int shm_fd;
+            if (size > 0)
             {
-                if (errno != EEXIST)
-                    details::throwSysError("open(O_CREAT|O_EXCL)", shm_path);
+                /* owner path: O_EXCL makes exactly one constructor win the
+                 * create; a racing loser (a second owner) joins the region
+                 * the winner just built */
+                shm_fd = open_shm(O_CREAT | O_EXCL | O_RDWR, 0600);
+                if (shm_fd == -1)
+                {
+                    /* SHM already exists */
+                    if (errno != EEXIST)
+                        details::throwSysError("open(O_CREAT|O_EXCL)", shm_path);
+                    shm_fd = open_shm(O_RDWR, 0);
+                    if (shm_fd == -1)
+                        details::throwSysError("open", shm_path);
+                }
+                else /* create SHM */
+                {
+                    owner_ = true;
+                    /* allocate shared memory size */
+                    if (ftruncate(shm_fd, static_cast<off_t>(size)) == -1)
+                    {
+                        close(shm_fd);
+                        details::throwSysError("ftruncate", shm_path);
+                    }
+                }
+            }
+            else
+            {
+                /* joiner path: never O_CREAT. A size-0 caller (a subscriber)
+                 * must not race the owner for the create — if it won, the
+                 * owner's EEXIST->open would fstat an empty file and mmap
+                 * would fail EINVAL, breaking a perfectly valid construction.
+                 * Open without O_CREAT: a missing region fails cleanly with
+                 * ENOENT (construct the Publisher first). */
                 shm_fd = open_shm(O_RDWR, 0);
                 if (shm_fd == -1)
                     details::throwSysError("open", shm_path);
-                struct stat st;
+            }
+
+            /* the owner creates the file and ftruncates it in two steps, so a
+             * joiner opening in between may see a transient empty file; the
+             * region stamp + magic release land within microseconds, so a
+             * bounded wait suffices — a file that stays empty is a stale
+             * leftover and mmap(NULL, 0, ...) would fail EINVAL, so fail
+             * loudly instead */
+            struct stat st;
+            int attempts = 0;
+            for (;;)
+            {
                 if (fstat(shm_fd, &st) == -1)
                 {
                     close(shm_fd);
                     details::throwSysError("fstat", shm_path);
                 }
-                size = static_cast<std::size_t>(st.st_size);
-            }
-            else /* create SHM */
-            {
-                owner_ = true;
-                /* allocate shared memory size */
-                if (ftruncate(shm_fd, static_cast<off_t>(size)) == -1)
+                if (st.st_size != 0)
+                    break;
+                if (++attempts > 1000)
                 {
                     close(shm_fd);
-                    details::throwSysError("ftruncate", shm_path);
+                    errno = EINVAL;
+                    details::throwSysError("fstat", shm_path);
                 }
+                sched_yield();
             }
+            size = static_cast<std::size_t>(st.st_size);
 
             if (flock(shm_fd, LOCK_SH) == -1)
             {
@@ -166,13 +206,25 @@ namespace osal {
     }
 
     template<SHMType Type>
-    std::size_t SHM<Type>::getSize() const noexcept
+    inline std::byte* SHM<Type>::data() noexcept
+    {
+        return static_cast<std::byte*>(ptr_);
+    }
+
+    template<SHMType Type>
+    inline const std::byte* SHM<Type>::data() const noexcept
+    {
+        return static_cast<std::byte*>(ptr_);
+    }
+
+    template<SHMType Type>
+    inline std::size_t SHM<Type>::size() const noexcept
     {
         return size_;
     }
 
     template<SHMType Type>
-    bool SHM<Type>::is_owner() const noexcept
+    inline bool SHM<Type>::is_owner() const noexcept
     {
         return owner_;
     }

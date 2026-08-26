@@ -15,8 +15,8 @@ set_defaultarchs("arm64")
 set_languages("gnu17", "gnuxx20")
 
 toolchain("aarch64-none-linux-gnu")
-    set_kind("standalone")
-    set_description("Arm GNU Toolchain for the SG2002 Cortex-A53 core (arm64).")
+    set_kind("gnu")
+    set_description("Arm GNU Toolchain.")
 
     set_toolset("cc", "aarch64-none-linux-gnu-gcc")
     set_toolset("cxx", "aarch64-none-linux-gnu-g++")
@@ -35,8 +35,6 @@ toolchain("aarch64-none-linux-gnu")
 
     on_load(function (toolchain)
         toolchain:add("ldflags", "-static")
-        toolchain:add("cxflags", "-mcpu=cortex-a53")
-        toolchain:add("asflags", "-mcpu=cortex-a53")
         toolchain:add("syslinks", "pthread", "m", "rt", "dl")
         if is_mode("release") then
             toolchain:add("cxflags", "-flto")
@@ -46,8 +44,6 @@ toolchain("aarch64-none-linux-gnu")
 toolchain_end()
 
 if is_plat("cross") then
-    add_cxflags("-mcpu=cortex-a53")
-    add_asflags("-mcpu=cortex-a53")
     add_ldflags("-static")
     add_syslinks("pthread", "m", "rt", "dl")
     if is_mode("release") then
@@ -64,7 +60,7 @@ if is_mode("debug") then
 elseif is_mode("release") then
     set_optimize("fastest")
     add_cxflags("-w")
-end 
+end
 
 add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
 
@@ -75,8 +71,6 @@ namespace("fosu-awakelion")
     target("miniawarch-comm")
         set_kind("static")
         add_packages("nanopb")
-        add_includedirs("msg")
-        add_files("msg/*.pb.c")
 
     -- core for node and their lifecycle        
     target("miniawarch-core")
@@ -98,6 +92,7 @@ namespace("fosu-awakelion")
             set_default(false)
             add_includedirs("include")
             add_files(file)
+            add_syslinks("pthread")
     end
 
 namespace_end() --namespace fosu-awakelion

@@ -18,15 +18,12 @@
 // C++ standard library
 #include <atomic>
 #include <cstddef>
-#include <limits>
-#include <stdexcept>
 #include <type_traits>
 
 /***
  * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
  * @author jinhua "siyiovo" deng
  */
-
 namespace miniawarch {
 /***
  * @brief miniawarch utilities
@@ -42,49 +39,14 @@ namespace utils {
         /***
          * @brief constructor
          * @param capacity capacity of queue
+         * @throw std::invalid_argument capacity < 2 or too large
          */
-        explicit SpscQueue(std::size_t capacity):
-            buffer_(nullptr),
-            wIdx_(0),
-            rIdx_(0),
-            mask_(round_up_pow2(capacity) - 1)
-        {
-            /* judge size */
-            if (capacity < 2)
-                throw std::invalid_argument("capacity must be greater than 1!");
-
-            const size_t r_capacity = mask_ + 1;
-            const size_t e_size = sizeof(DataT);
-            if (r_capacity > (std::numeric_limits<size_t>::max() / e_size))
-                throw std::invalid_argument("requested capacity too large!");
-
-            /* allocate buffer */
-            buffer_ = new std::aligned_storage_t<sizeof(DataT), alignof(DataT)>[r_capacity];
-        }
+        explicit SpscQueue(std::size_t capacity);
 
         /***
          * @brief destructor
          */
-        ~SpscQueue()
-        {
-            /* destroy all remaining data */
-            const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
-            const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
-            if (curr_wIdx >= curr_rIdx)
-            {
-                for (std::size_t i = curr_rIdx; i < curr_wIdx; ++i)
-                    reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
-            }
-            else
-            {
-                for (std::size_t i = curr_rIdx; i <= mask_; ++i)
-                    reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
-                for (std::size_t i = 0; i < curr_wIdx; ++i)
-                    reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
-            }
-            /* deallocate buffer */
-            delete[] buffer_;
-        }
+        ~SpscQueue();
 
         SpscQueue(const SpscQueue&) = delete;
         SpscQueue& operator=(const SpscQueue&) = delete;
@@ -93,59 +55,29 @@ namespace utils {
          * @brief get the available size of the queue
          * @return the available size of the queue
          */
-        std::size_t size() const noexcept
-        {
-            const std::size_t curr_wIdx = wIdx_.load(std::memory_order_acquire);
-            const std::size_t curr_rIdx = rIdx_.load(std::memory_order_acquire);
-            return (curr_wIdx >= curr_rIdx) ? (curr_wIdx - curr_rIdx)
-                                            : (mask_ + 1 - (curr_rIdx - curr_wIdx));
-        }
+        std::size_t size() const noexcept;
 
         /***
          * @brief push an element into the queue
          * @tparam Args universal reference types of `DataT`
          * @param args element which wait to push
+         * @return true on success; false when the queue is full
          */
         template<typename... Args>
-        bool push(Args&&... args)
-        {
-            const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
-            const std::size_t next_wIdx = (curr_wIdx + 1) & mask_;
-            /* check whether the queue is full */
-            if (next_wIdx == rIdx_.load(std::memory_order_acquire))
-                return false;
-
-            /* write data within placement new operation */
-            new (buffer_ + curr_wIdx) DataT(std::forward<Args>(args)...);
-            /* update write index */
-            wIdx_.store(next_wIdx, std::memory_order_release);
-            return true;
-        }
+        bool push(Args&&... args);
 
         /***
          * @brief pop an element from the queue
          * @param val value which wait to pop
+         * @return true on success; false when the queue is empty
          */
-        bool pop(DataT& val)
-        {
-            const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
-            /* check whether the queue is empty */
-            if (curr_rIdx == wIdx_.load(std::memory_order_acquire))
-                return false;
-
-            /* get read data and destroy it */
-            val = *reinterpret_cast<DataT*>(buffer_ + curr_rIdx);
-            reinterpret_cast<DataT*>(buffer_ + curr_rIdx)->~DataT();
-            /* update read index */
-            rIdx_.store((curr_rIdx + 1) & mask_, std::memory_order_release);
-            return true;
-        }
+        bool pop(DataT& val);
 
     private:
         /***
          * @brief buffer
          */
-        std::aligned_storage_t<sizeof(DataT), alignof(DataT)>* buffer_;
+        std::aligned_storage_t<sizeof(DataT), alignof(DataT)>* buffer_ = nullptr;
 
         /***
          * @brief atomic write index
@@ -169,23 +101,12 @@ namespace utils {
          * @param num input number
          * @return rounded number
          */
-        inline std::size_t round_up_pow2(std::size_t num) const noexcept
-        {
-            num--;
-            num |= num >> 1;
-            num |= num >> 2;
-            num |= num >> 4;
-            num |= num >> 8;
-            num |= num >> 16;
-#if SIZE_MAX > UINT32_MAX
-            num |= num >> 32;
-#endif
-            num++;
-            return num;
-        }
+        std::size_t round_up_pow2(std::size_t num) const noexcept;
     };
 
 } // namespace utils
 } // namespace miniawarch
+
+#include "miniawarch/impl/utils/spsc_queue_impl.hpp"
 
 #endif //! UTILS__SPSC_QUEUE_HPP

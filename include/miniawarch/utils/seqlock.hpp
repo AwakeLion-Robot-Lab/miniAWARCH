@@ -50,6 +50,7 @@ namespace utils {
      * @param wIdx write index pointer
      * @param write_slot write slot function
      * @note here write operation is non-blocking, and `mask` must be a power of 2 minus 1
+     * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename WriteFunc>
     inline void seqlock_write(
@@ -69,7 +70,7 @@ namespace utils {
         ptr->store((curr_seq << 1) | 1, std::memory_order_relaxed);
         /* set release fence to ensure the sequence about all written data before this one is fixed, so next read will see this marker */
         std::atomic_thread_fence(std::memory_order_release);
-        write_slot(idx);
+        write_slot(idx); /* payload is intentionally racy-under-seqlock */
 
         /* mark the slot as already written to (finished operation, even sequence number) */
         ptr->store(curr_seq << 1, std::memory_order_release);
@@ -89,6 +90,7 @@ namespace utils {
      * @param read_slot read slot function
      * @param discard discard function
      * @note `mask` must be a power of 2 minus 1
+     * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename DataT, typename ReadFunc, typename DiscardFunc>
     std::optional<DataT> seqlock_read(
@@ -125,15 +127,17 @@ namespace utils {
             if (ptr->load(std::memory_order_acquire) != expected)
                 continue;
 
+            /* the payload read is intentionally racy-under-seqlock; the second
+             * marker check below catches a torn read and retries */
             DataT val = read_slot(idx);
             /* set acquire fence to ensure this read operation can synchronize with latest write operation within the marker */
             std::atomic_thread_fence(std::memory_order_acquire);
-
             /***
              * second check whether the slot has written during reading from the slot just now
              * if so, discard it to prevent mixed old-and-new data
              */
-            if (ptr->load(std::memory_order_relaxed) != expected)
+            const bool consistent = (ptr->load(std::memory_order_relaxed) == expected);
+            if (!consistent)
             {
                 discard(std::forward<DataT>(val));
                 continue;
@@ -157,6 +161,7 @@ namespace utils {
      * @param rIdx read index pointer
      * @param read_slot read slot function
      * @param discard discard function
+     * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename DataT, typename ReadFunc, typename DiscardFunc>
     std::optional<DataT> seqlock_batch_read(
@@ -200,21 +205,18 @@ namespace utils {
             DataT val = read_slot(idx);
             /* set acquire fence to ensure this read operation can synchronize with latest write operation within the marker */
             std::atomic_thread_fence(std::memory_order_acquire);
-
             /***
              * second check whether the slot has written during reading from the slot just now
              * if so, discard it to prevent mixed old-and-new data
              */
-            if (ptr->load(std::memory_order_relaxed) != expected)
+            const bool consistent = (ptr->load(std::memory_order_relaxed) == expected);
+            if (!consistent)
             {
                 discard(std::forward<DataT>(val));
                 ++attempt;
                 continue;
             }
 
-            /* consume this message and keep reading — successful reads do not
-             * consume an attempt, so one call drains everything published
-             * since the last call (latest-wins semantics) */
             ++target_seq;
             latest = std::move(val);
         }
