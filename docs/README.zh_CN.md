@@ -1,63 +1,237 @@
 <div align="center">
-
-<img src="assets/logo.svg" alt="Logo" width="600">
-
-*面向 LicheeRV Nano 的实时机器人控制框架*
-
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE) 
-[![Platform](https://img.shields.io/badge/Platform-LicheeRV%20Nano%20(A53)-green.svg)](https://wiki.sipeed.com/hardware/zh/lichee/RV_Nano/1_intro.html)
-[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
-
-[English](../README.md) | 简体中文
-
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo/logo.svg" />
+    <img alt="miniAWARCH logo" src="assets/logo/logo.svg" width="420" />
+  </picture>
 </div>
 
----
+> [!NOTE]
+> `miniAWARCH` 当前处于 `0.0.1-alpha` 早期开发阶段，请稍安勿躁。
 
-## 开发前提
-请务必阅读 [开发设置手册](./DEV_SETUP.zh_CN.md)！
+## 目标用户与使用场景
 
-## 概述
+`miniAWARCH` 面向嵌入式 C++ 开发者，服务资源受限 Linux 单板计算机上的开发板端多进程零拷贝通信、高频传感解算与执行器闭环控制、外设驱动接入及轻量远程调试场景。
 
-miniAWARCH 是一个专为 **LicheeRV Nano**（SG2002 SoC）设计的轻量级实时机器人控制框架。它在 Cortex-A53（arm64）核心上运行 Linux，通过 PREEMPT_RT 实现软实时性能。RISC-V C906 核心保留给 Phase 2 的 FreeRTOS 硬实时控制。
+## 核心能力与实时约束
 
-此框架支持精确的电机控制、传感器融合和板上视觉处理。
+框架将实时热路径与初始化及辅助路径分层管理：
 
-### 主要特性
-- **实时控制**：PREEMPT_RT 内核 + SCHED_FIFO（50-150μs 延迟）
-- **异构处理**：RT 节点处理时间敏感任务，NRT 处理计算密集任务；硬实时任务卸载到 C906 FreeRTOS（阶段 2）
-- **SIMD 加速**：Eigen 矩阵运算（ESKF / 传感器融合）由 arm64 NEON 后端加速
-- **零拷贝 IPC**：无锁 SPSC 队列 + POSIX SHM + Seqlock 同步
-- **板上视觉**：通过 opencv-mobile（arm64 预编译）实现轻量级 OpenCV
-- **现代 C++20**：使用 Xmake 构建系统
-- **远程监控**：Zenoh-Pico + WebSocket 支持 PlotJuggler
-- **异步日志**：集成 awakelion-logger
+- **热路径实时保障**：发布、订阅与周期控制热路径遵循无锁、无堆内存分配、`noexcept`、64 字节缓存行隔离与最新帧广播语义。
+- **双通道共享内存通信**：小载荷消息（默认不超过 64 字节）经由内联顺序锁环形缓冲传输；大载荷消息经由带引用计数的共享内存池（`PacketBuffer` 与 `MemPool`）以零拷贝借用视图方式读取。
+- **显式错误与丢帧可观测性**：初始化阶段的配置解析、系统调用与消息类型校验立即失败；内存池满载导致的丢帧通过返回值与原子计数器（`dropped()`）显式上报。
+- **配套基础能力**：提供节点生命周期调度、操作系统与外设抽象、日志、配置解析与 SIMD 数学工具。
 
-### 架构
-Linux 运行在 Cortex-A53 核心上，C906 核心保留给 FreeRTOS（阶段 2）。
+## 架构分层与模块边界
 
-（架构图和数据流图见 `docs/assets/`）
+框架按自底向上单向依赖划分四个层次。核心库仅包含通用 Linux 抽象，板级私有 SDK 适配与机器人业务逻辑置于外围扩展或下游应用仓库。
+
+```mermaid
+flowchart TB
+    App["下游应用与板级私有适配"]
+    Core["miniawarch-core（Node、RtNode、Executor、Lifecycle）"]
+    Comm["miniawarch-comm（共享内存 IPC、miniawarch-comm-msgs、zenoh-pico 桥接）"]
+    Utils["miniawarch-utils（无锁队列、MemPool、Seqlock、Logger、YAML、数学工具）"]
+    AL["miniawarch-al（OSAL 与通用 Linux HAL）"]
+
+    App --> Core
+    App --> Comm
+    Core --> Comm
+    Core --> Utils
+    Core --> AL
+    Comm --> Utils
+    Comm --> AL
+    Utils --> AL
+```
+
+| 构建目标               | 类型             | 头文件目录                                            | 职责范围                                                                                                       |
+| ---------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `miniawarch-al`        | 纯头文件         | `include/miniawarch/osal/`、`include/miniawarch/hal/` | POSIX 共享内存、普通线程与实时线程、时钟、事件以及通用 Linux GPIO、PWM、SPI、UART 抽象。                       |
+| `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、日志、YAML 配置解析与数学工具。                           |
+| `miniawarch-comm`      | 静态库           | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、`PacketBuffer`、CRC 校验以及 `zenoh-pico` C++ 远程通道封装。           |
+| `miniawarch-comm-msgs` | 静态库（规划中） | `include/miniawarch/comm/msg/`                        | 基于 `.proto` 与 `nanopb` 生成的内置标准固定宽度消息集合，默认开启编译并随安装导出 `*.pb.h` 与 `.proto` 文件。 |
+| `miniawarch-core`      | 纯头文件         | `include/miniawarch/core/`                            | 节点生命周期、普通节点与实时节点抽象以及执行器调度。                                                           |
+
+## 硬件平台与软件依赖
+
+### 运行环境
+
+| 架构平台                  | 定位                     | 内核说明                                                                               |
+| ------------------------- | ------------------------ | -------------------------------------------------------------------------------------- |
+| `aarch64`（ARMv8-A）Linux | 嵌入式开发板部署目标     | 兼容标准 Linux 内核；使用 `rt_thread` 执行强实时调度任务时推荐搭配 `PREEMPT_RT` 内核。 |
+| `x86_64`（`amd64`）Linux  | 主机开发、单元测试与仿真 | 支持标准 Linux 内核，Windows 主机可通过 WSL2 或 Linux 容器开展开发与交叉编译。         |
+
+### 工具链与第三方依赖
+
+| 类别         | 要求                                                        | 说明                                                                                                        |
+| ------------ | ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| 构建工具     | `xmake >= 2.9.8`                                            | 构建规则位于 [xmake.lua](../xmake.lua)，命名空间为 `fosu-awakelion`。                                       |
+| 编译器       | 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang | 交叉编译使用 `aarch64-linux-gnu` 工具链。                                                                   |
+| 系统库       | `pthread`、`rt`、`m`、`dl`                                  | 标准 POSIX Linux 运行库。                                                                                   |
+| 依赖包仓库   | `awakelion-xmake-repo` 与 `xmake-repo`                      | 固定版本接入 `eigen 5.0.0`、`rapidyaml 0.16.0`、`nanopb 0.4.9.3` 及测试框架 `gtest 1.17.0`。                |
+| 消息代码生成 | `protoc` 与 `nanopb` 代码生成器                             | 编译 `include/miniawarch/comm/msg/` 中的 `.proto` 定义文件时需要安装。                                      |
+| 远程遥测通道 | `zenoh-pico`（必需依赖，阶段一接入）                        | 通过 C++ 类封装并共用本地 IPC 共享内存主题名称与数据路径，向 `rqt` 或 `Foxglove` 等外部工具提供零拷贝访问。 |
+
+## 快速开始
+
+完整的环境安装与交叉编译配置步骤见 [配置 miniAWARCH 开发环境](DEV_SETUP.zh_CN.md)。
+
+### amd64（x86_64）Linux
+
+1. 克隆仓库：
+
+   ```bash
+   git clone https://github.com/AwakeLion-Robot-Lab/miniAWARCH.git
+   cd miniAWARCH
+   ```
+2. 以发布模式配置并编译：
+
+   ```bash
+   xmake f -m release
+   xmake
+   ```
+3. 阶段一补齐 `examples/` 目录后，编译并运行 `Imu` 两个独立进程共享内存发布与订阅最小示例：
+
+   ```bash
+   xmake build miniawarch-example-imu-pub miniawarch-example-imu-sub
+   ```
+
+### arm64（aarch64）Linux
+
+- **在 `aarch64` 开发板上本机编译**：
+
+  ```bash
+  git clone https://github.com/AwakeLion-Robot-Lab/miniAWARCH.git
+  cd miniAWARCH
+  xmake f -m release
+  xmake
+  ```
+- **在 `x86_64` Linux 主机交叉编译**：
+
+  ```bash
+  xmake f -p linux -a arm64 -m release \
+      --sdk=/usr \
+      --cross=aarch64-linux-gnu- \
+      --target_cpu=cortex-a53 \
+      --sysroot=/path/to/aarch64-sysroot
+  xmake
+  ```
+
+  将编译生成的可执行文件复制至目标开发板，在两个终端窗口分别启动发布端与订阅端进程。
+
+### 最小发布与订阅示例片段
+
+以下代码演示当前 [publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp) 与 [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) 提供的共享内存发布与订阅接口：
+
+```cpp
+#include <cstdint>
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+
+struct ImuSample {
+    std::uint64_t timestamp_us;
+    std::uint32_t seq;
+    float gyro_x;
+    float gyro_y;
+    float gyro_z;
+    float accel_x;
+    float accel_y;
+    float accel_z;
+};
+
+// 进程 A：通过共享内存发布最新 IMU 数据帧
+miniawarch::comm::ipc::Publisher<ImuSample> pub("imu");
+ImuSample tx { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
+pub.publish(tx);
+
+// 进程 B：读取最新 IMU 数据帧
+miniawarch::comm::ipc::Subscriber<ImuSample> sub("imu");
+ImuSample rx {};
+if (sub.try_recv(rx))
+{
+    // 处理 rx.seq 与传感器数据字段
+}
+```
+
+当消息大小超过 64 字节时，`Publisher` 自动切换为内存池模式，订阅端可调用 `Subscriber::try_recv_frame()` 获取指向共享内存的 RAII `PacketBuffer::Borrow` 零拷贝句柄。
+
+## 开发与集成规范
+
+### 仓库目录结构
+
+| 路径                               | 用途                                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
+| `include/miniawarch/<layer>/`      | 公共头文件（`osal`、`hal`、`utils`、`comm`、`core`）。                                                       |
+| `include/miniawarch/impl/<layer>/` | 与公共头文件配对的模板与内联实现文件。                                                                       |
+| `include/miniawarch/comm/msg/`     | 内置 `.proto` 标准消息定义（`imu.proto`、`servo.proto`）。                                                   |
+| `docs/`                            | 中英文文档与图标资源。                                                                                       |
+| `examples/`                        | 可运行示例程序（阶段一建立，通过显式 `xmake` 目标构建）。                                                    |
+| `test/`                            | 基于 GoogleTest 的单元测试与并发验证套件（含 `utils.hpp` 与 `*.cpp`，自动注册为 `miniawarch-test-*` 目标）。 |
+| `xmake.lua`                        | 模块目标、固定版本依赖与交叉编译配置。                                                                       |
+
+### 构建选项与代码风格
+
+[xmake.lua](../xmake.lua) 仅暴露以下三个命令行构建选项：
+
+| 选项            | 默认值  | 作用                                                                         |
+| --------------- | ------- | ---------------------------------------------------------------------------- |
+| `--target_cpu`  | `""`    | 在 `arm64`/`aarch64` 架构下指定 `-mcpu=<cpu>`（留空默认 `-march=armv8-a`）。 |
+| `--sysroot`     | `""`    | 为编译器、汇编器与链接器传入 `--sysroot=<path>`。                            |
+| `--static_link` | `false` | 链接可执行文件时附加 `-static`。                                             |
+
+- 调试模式（`xmake f -m debug`）保持精简，仅启用 `-g` 与 `-O0`。
+- 内置标准消息、示例与单元测试（`xmake test`）均通过 `xmake` 目标控制编译。
+- 代码排版与注释风格以 [.clang-format](../.clang-format)、[mpmc_queue.hpp](../include/miniawarch/utils/mpmc_queue.hpp) 及 [mpmc_queue_impl.hpp](../include/miniawarch/impl/utils/mpmc_queue_impl.hpp) 为基准。
+
+### 下游项目集成方式
+
+下游工程可通过以下方式集成 `miniAWARCH`：
+
+- **`xmake` 私有包仓库引入**：声明 `awakelion-xmake-repo` 并通过 `add_requires("miniawarch")` 按模块选择链接目标。
+- **CMake 工程通过 `xrepo-cmake` 集成**：引入 `xrepo.cmake` 并调用 `xrepo_package("miniawarch")`，直接复用 `awakelion-xmake-repo` 中的包定义及全部传递依赖。
+- **通过 `xmake install` 安装导出**：在库目标启用 `utils.install.cmake_importfiles` 与 `utils.install.pkgconfig_importfiles` 后执行 `xmake install -o <prefix>`，向目标前缀目录安装公共头文件（含生成的 `*.pb.h` 与 `.proto` 文件）、`*Config.cmake` 与 `.pc` 导入文件，供下游 CMake（`find_package`）或 `pkg-config` 工程查找链接。
+
+## 项目状态、路线图与贡献指引
+
+### 模块进度（`0.0.1-alpha`）
+
+| 模块                   | 文件                                                                                                     | 当前状态                                |
+| ---------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------- |
+| `osal/shm`             | `shm.hpp`、`shm_impl.hpp`                                                                                | 已实现                                  |
+| `osal/time`            | `time.hpp`、`time_impl.hpp`                                                                              | 已实现                                  |
+| `utils` 无锁原语       | `seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`、`mempool.hpp`                                         | 已实现                                  |
+| `utils/logger`         | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                  |
+| `utils/yaml_parser`    | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                  |
+| `comm` 本地 IPC 与消息 | `packet.hpp`、`publisher.hpp`、`subscriber.hpp`、`imu.proto`、`servo.proto`                              | 已实现（`nanopb` 构建目标于阶段一接入） |
+| `osal` 运行时原语      | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                  |
+| `comm` 远程与同步      | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`、`crc.hpp`、`seam_synchronizer.hpp` | 规划中                                  |
+| `core` 运行时          | `node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`                                               | 规划中                                  |
+| `hal` 与其余工具       | `gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`、`eigen.hpp`、`tf.hpp`                                      | 规划中                                  |
 
 ### 路线图
-| 阶段       | 状态     | 描述                                |
-| ---------- | -------- | ----------------------------------- |
-| **阶段 1** | ✅ 当前   | 纯 Linux + PREEMPT_RT（Cortex-A53） |
-| **阶段 2** | 🔜 计划中 | Linux（A53）+ FreeRTOS（C906）双核  |
-| **阶段 3** | 💭 远期   | 双核架构全面优化                    |
 
-### 依赖库
-- Zenoh-Pico（网络）
-- nanopb（Protobuf）
-- awakelion-logger（异步日志）
-- opencv-mobile（视觉）
+1. **阶段一（通信与基础设施完善）**：补齐剩余 `osal` 原语（普通线程与 `rt_thread`、`event`），接入 `comm/msg` 的 `nanopb` 代码生成与头文件安装，完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接，扩充 `test/` 单元测试与 `examples/` 最小示例。
+2. **阶段二（核心运行时、外设与算法模块）**：实现 `miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）、基于双原子缓冲的实时参数热更新通道、通用 Linux `hal`（GPIO、PWM、SPI、UART）及 `utils/eigen` 与 `utils/tf` 工具。
+3. **阶段三（目标开发板验证）**：在 ARM64 Cortex-A 目标开发板上完成整机运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
+4. **阶段四（多架构扩展）**：扩展 32 位 ARM 与 RISC-V Linux 平台支持。
 
-## 板卡重点说明
-- **主要开发目标**：**LicheeRV Nano** 的 A53 Linux 路径（按您的指示）。
-- RISC-V 路径（LicheeRV-Nano-Build）作为可选参考，但非主线。
-- 通过搜索，未找到该板卡上成熟的机器人控制框架，miniAWARCH 将填补这一空白。
+### 开源许可与参与贡献
 
----
+仓库采用 [Apache License 2.0](../LICENSE) 协议开源。提交缺陷报告、功能建议或 Pull Request 前，请阅读 [贡献指南](../CONTRIBUTING.md)。
 
-## 贡献
-请先阅读 [CONTRIBUTING.md](../CONTRIBUTING.md)。
+## 致谢
 
+`miniAWARCH` 在设计中参考了以下开源项目：
+
+| 项目                                                                        | 开源协议   | 参考内容                                                                                                                                                                                             |
+| --------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。 |
+| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                     |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对时间相位网格等待、O(1) 跳过错过周期的计数方式，以及操作系统计时原语与上层实时调度策略的职责划分。                                      |
+
+## 下一步
+
+- [分层架构与设计方案](ARCHITECTURE.zh_CN.md)
+- [配置 miniAWARCH 开发环境](DEV_SETUP.zh_CN.md)
+- [贡献指南](../CONTRIBUTING.md)
+- [更新日志](../CHANGELOG.md)

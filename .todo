@@ -1,0 +1,9 @@
+Logger & AL / Comm Integration Notes:
+  ☐ bound async `Logger` worker thread stack size via `pthread_attr_setstacksize` (or `osal::Thread`) so real-time processes calling `mlockall(MCL_CURRENT | MCL_FUTURE)` do not pin the default 8 MB glibc reservation. @al @medium
+  ☐ defer or skip `MpmcQueue` ring allocation when `Logger::Options::async == false` so synchronous loggers do not allocate unused async queues. @utils @low
+  ☐ review `sizeof(Logger)` (`config_slots_[2]` tag-level table sizing) when downstream processes instantiate many independent `Logger` instances. @utils @low
+  ☐ implement fixed-width `comm/msg/log.proto` and `utils::BaseAppender` to forward structured `LogEvent` records over shared-memory IPC and `zenoh-pico` with namespace/`hostname` topic prefixing. @comm @high
+  ☐ expose async logger drop counters (`getNormalDroppedCount()` / `getCriticalDroppedCount()`) alongside `comm` diagnostics under multi-device telemetry bursts. @comm @medium
+
+YAML Parser & Real-Time Reconfigure Notes:
+  ☐ implement a lock-free double-buffered atomic snapshot primitive (`std::is_trivially_copyable_v<T>`) for publishing validated parameter structs from `YamlConfig::onChange` into hard real-time control loops in a later roadmap phase. @utils @core @medium

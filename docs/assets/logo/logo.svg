@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 936 220" width="936" height="220" role="img" aria-labelledby="title">
+  <title id="title">miniAWARCH Logo</title>
+  <g id="symbol" transform="translate(16 14) scale(0.75)">
+    <path fill="#0078D4" d="M46 176 C70 132 102 86 140 46 C152 34 180 38 174 60 C154 96 132 130 112 158 L46 176 Z"/>
+    <path fill="#0093C4" d="M40 196 L148 167 L159 208 H33 Z"/>
+    <path fill="#005A9E" d="M188 81 L222 208 H178 L158 133 Z"/>
+  </g>
+  <g id="wordmark">
+    <g id="wordmark-mini" fill="#0078D4">
+      <path d="M228 150 V92 H240 V93.7 A20 20 0 0 1 262 97.7 A20 20 0 0 1 296 112 V150 H284 V112 A8 8 0 0 0 268 112 V150 H256 V112 A8 8 0 0 0 240 112 V150 Z"/>
+      <path d="M310 92 H322 V150 H310 Z"/>
+      <circle cx="316" cy="75" r="7"/>
+      <path d="M336 150 V92 H348 V94.8 A23 23 0 0 1 382 115 V150 H370 V115 A11 11 0 0 0 348 115 V150 Z"/>
+      <path d="M396 92 H408 V150 H396 Z"/>
+      <circle cx="402" cy="75" r="7"/>
+    </g>
+    <g id="wordmark-awarch" fill="#0F172A">
+      <path fill-rule="evenodd" d="M446 68 H466 L488 150 H472 L467.7 134 H444.3 L440 150 H424 Z M456 90.4 L448.1 120 H463.9 Z"/>
+      <path d="M494 68 H510 L523.5 118.4 L537 68 H555 L568.5 118.4 L582 68 H598 L576 150 H561 L546 94 L531 150 H516 Z"/>
+      <path fill-rule="evenodd" d="M622 68 H642 L664 150 H648 L643.7 134 H620.3 L616 150 H600 Z M632 90.4 L624.1 120 H639.9 Z"/>
+      <path fill-rule="evenodd" d="M678 68 H711 A25 25 0 0 1 718 117 L737 150 H719.5 L701 118 H694 V150 H678 Z M694 83 V103 H711 A10 10 0 0 0 711 83 Z"/>
+      <path d="M821.7 79.3 A42 42 0 1 0 821.7 138.7 L811.1 128.1 A27 27 0 1 1 811.1 89.9 Z"/>
+      <path d="M836 68 H852 V102 H880 V68 H896 V150 H880 V116 H852 V150 H836 Z"/>
+    </g>
+  </g>
+</svg>

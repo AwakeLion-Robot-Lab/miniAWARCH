@@ -1,63 +1,237 @@
 <div align="center">
-
-<img src="docs/assets/logo.svg" alt="Logo" width="600">
-
-*Real-time Robot Control Framework for SG2002 / LicheeRV Nano boards*
-
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE) 
-[![Platform](https://img.shields.io/badge/Platform-LicheeRV%20Nano%20(A53)-green.svg)](https://wiki.sipeed.com/hardware/zh/lichee/RV_Nano/1_intro.html)
-[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
-
-English | [简体中文](./docs/README.zh_CN.md)
-
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/logo.svg" />
+    <img alt="miniAWARCH logo" src="docs/assets/logo/logo.svg" width="420" />
+  </picture>
 </div>
 
----
+> [!NOTE]
+> `miniAWARCH` is currently at version `0.0.1-alpha`, please just stay tuned.
 
-## Prerequisites for Development
-Please refer to [dev setup guidance](./docs/DEV_SETUP.md) to build your own developing environment.
+## Target users and scenarios
 
-## Overview
+`miniAWARCH` serves embedded C++ developers building robotics applications on resource-constrained Linux single-board computers. Typical workloads include multi-process zero-copy data exchange on the board, high-frequency sensor estimation, closed-loop actuator control, peripheral driver integration, and lightweight remote debugging.
 
-miniAWARCH is a lightweight, real-time robot control framework designed for constrained Linux boards, specifically the **LicheeRV Nano** (SG2002 SoC). It runs Linux on the **Cortex-A53 (arm64)** core with **PREEMPT_RT** for soft real-time performance. The RISC-V C906 core is reserved for Phase 2 FreeRTOS-based hard real-time control.
+## Core capabilities and real-time constraints
 
-This framework enables precise motor control, sensor fusion, and on-board vision on a single low-cost board.
+The framework separates real-time hot paths from startup and auxiliary paths:
 
-### Key Features
-- **Real-Time Control**: PREEMPT_RT kernel with SCHED_FIFO on Cortex-A53 (50-150μs latency).
-- **Heterogeneous Processing**: RT nodes for time-critical tasks, NRT for heavy computation; hard RT offloaded to C906 FreeRTOS (Phase 2).
-- **SIMD Acceleration**: Eigen matrix operations (ESKF / sensor fusion) with arm64 NEON backend.
-- **Zero-Copy IPC**: Lock-free SPSC queues + POSIX SHM with Seqlock synchronization.
-- **On-board Vision**: Lightweight OpenCV via opencv-mobile (arm64 prebuilt).
-- **Modern C++20**: Type-safe codebase with Xmake build system.
-- **Remote Monitoring**: Zenoh-Pico + WebSocket for PlotJuggler visualization.
-- **Async Logging**: Integration with awakelion-logger.
+- **Real-time hot paths**: Publishing, subscribing, and periodic control loops stay lock-free, heap-allocation-free, and `noexcept`, with 64-byte cache-line isolation and latest-wins broadcast semantics.
+- **Dual-channel shared-memory IPC**: Small messages (up to 64 bytes by default) travel over an inline seqlock ring, while larger payloads travel through a reference-counted shared-memory pool (`PacketBuffer` and `MemPool`) with zero-copy reader borrows.
+- **Explicit failure and drop visibility**: Configuration checks, system calls, and type compatibility checks fail fast during initialization. Pool-full frame drops are reported through explicit return values and atomic counters (`dropped()`).
+- **Supporting modules**: Node lifecycle and execution scheduling, OS and peripheral abstraction, asynchronous logging, YAML configuration parsing, and SIMD-capable math utilities.
 
-### Architecture
-Linux runs on Cortex-A53 core. C906 reserved for FreeRTOS (Phase 2).
+## Architecture and module boundaries
 
-(Architecture diagram and data flow images available in `docs/assets/`)
+`miniAWARCH` follows a bottom-up unidirectional dependency hierarchy. Core libraries contain generic Linux abstractions, while board-specific vendor SDK adapters and robot application logic live in external adapters or downstream repositories.
+
+```mermaid
+flowchart TB
+    App["Downstream applications and board adapters"]
+    Core["miniawarch-core (Node, RtNode, Executor, Lifecycle)"]
+    Comm["miniawarch-comm (SHM IPC, miniawarch-comm-msgs, zenoh-pico bridge)"]
+    Utils["miniawarch-utils (Lock-free queues, MemPool, Seqlock, Logger, YAML, Maths)"]
+    AL["miniawarch-al (OSAL and Linux HAL)"]
+
+    App --> Core
+    App --> Comm
+    Core --> Comm
+    Core --> Utils
+    Core --> AL
+    Comm --> Utils
+    Comm --> AL
+    Utils --> AL
+```
+
+| Build target           | Kind                     | Header directory                                      | Scope                                                                                                                                        |
+| ---------------------- | ------------------------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `miniawarch-al`        | Header-only              | `include/miniawarch/osal/`, `include/miniawarch/hal/` | POSIX shared memory, threads and real-time threads, clocks, events, and generic Linux GPIO, PWM, SPI, and UART interfaces.                   |
+| `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, logger, YAML parser, and math utilities.                                           |
+| `miniawarch-comm`      | Static library           | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, `PacketBuffer`, CRC utilities, and `zenoh-pico` C++ remote channel wrappers.                        |
+| `miniawarch-comm-msgs` | Static library (planned) | `include/miniawarch/comm/msg/`                        | Standard fixed-width `.proto` messages generated via `nanopb`, compiled by default and installed with generated `*.pb.h` and `.proto` files. |
+| `miniawarch-core`      | Header-only              | `include/miniawarch/core/`                            | Node lifecycle management, regular and real-time node abstractions, and executors.                                                           |
+
+## Hardware platforms and software dependencies
+
+### Runtime environments
+
+| Platform                  | Role                                           | Kernel guidance                                                                                            |
+| ------------------------- | ---------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `aarch64` (ARMv8-A) Linux | Embedded target deployment                     | Compatible with standard Linux kernels; `PREEMPT_RT` is recommended when scheduling `rt_thread` workloads. |
+| `x86_64` (`amd64`) Linux  | Host development, unit testing, and simulation | Standard Linux kernel (WSL2 or Linux containers are supported on Windows hosts).                           |
+
+### Toolchain and third-party dependencies
+
+| Category           | Requirement                                                     | Notes                                                                                                                                            |
+| ------------------ | --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Build system       | `xmake >= 2.9.8`                                                | Configured in [xmake.lua](xmake.lua) under namespace `fosu-awakelion`.                                                                           |
+| Compiler           | GCC or Clang supporting `C17` (`gnu17`) and `C++20` (`gnuxx20`) | Cross-compilation targets `aarch64-linux-gnu`.                                                                                                   |
+| System libraries   | `pthread`, `rt`, `m`, `dl`                                      | Standard POSIX Linux libraries.                                                                                                                  |
+| Package repository | `awakelion-xmake-repo` & `xmake-repo`                           | Supplies pinned versions `eigen 5.0.0`, `rapidyaml 0.16.0`, `nanopb 0.4.9.3`, and `gtest 1.17.0` (test suites).                                  |
+| Message generation | `protoc` and `nanopb` generator                                 | Required when compiling `.proto` definitions in `include/miniawarch/comm/msg/`.                                                                  |
+| Remote telemetry   | `zenoh-pico` (required dependency, integration in Phase 1)      | Wrapped in C++ classes that reuse local IPC shared-memory topic names and payloads for zero-copy exposure to tools such as `rqt` and `Foxglove`. |
+
+## Quick start
+
+For complete toolchain installation on Linux, WSL2, or cross-compilation hosts, see [Set up the development environment](docs/DEV_SETUP.md).
+
+### amd64 (x86_64) Linux
+
+1. Clone the repository:
+
+   ```bash
+   git clone https://github.com/AwakeLion-Robot-Lab/miniAWARCH.git
+   cd miniAWARCH
+   ```
+2. Configure and build in release mode:
+
+   ```bash
+   xmake f -m release
+   xmake
+   ```
+3. Build and run the two-process `Imu` shared-memory publish and subscribe example under `examples/` once Phase 1 example targets are added:
+
+   ```bash
+   xmake build miniawarch-example-imu-pub miniawarch-example-imu-sub
+   ```
+
+### arm64 (aarch64) Linux
+
+- **Native build on an `aarch64` board**:
+
+  ```bash
+  git clone https://github.com/AwakeLion-Robot-Lab/miniAWARCH.git
+  cd miniAWARCH
+  xmake f -m release
+  xmake
+  ```
+- **Cross-compilation from an `x86_64` Linux host**:
+
+  ```bash
+  xmake f -p linux -a arm64 -m release \
+      --sdk=/usr \
+      --cross=aarch64-linux-gnu- \
+      --target_cpu=cortex-a53 \
+      --sysroot=/path/to/aarch64-sysroot
+  xmake
+  ```
+
+  Copy the built example binaries to the target board and run the publisher and subscriber processes in two shells.
+
+### Minimal publish and subscribe snippet
+
+The snippet below shows the current `Publisher` and `Subscriber` interface in [publisher.hpp](include/miniawarch/comm/ipc/publisher.hpp) and [subscriber.hpp](include/miniawarch/comm/ipc/subscriber.hpp):
+
+```cpp
+#include <cstdint>
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+
+struct ImuSample {
+    std::uint64_t timestamp_us;
+    std::uint32_t seq;
+    float gyro_x;
+    float gyro_y;
+    float gyro_z;
+    float accel_x;
+    float accel_y;
+    float accel_z;
+};
+
+// Process A: publish latest IMU frames over shared memory
+miniawarch::comm::ipc::Publisher<ImuSample> pub("imu");
+ImuSample tx { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
+pub.publish(tx);
+
+// Process B: read the latest IMU frame
+miniawarch::comm::ipc::Subscriber<ImuSample> sub("imu");
+ImuSample rx {};
+if (sub.try_recv(rx))
+{
+    // Process rx.seq and sensor fields
+}
+```
+
+For payloads larger than 64 bytes, `Publisher` switches automatically to a pool topic, and `Subscriber::try_recv_frame()` returns an RAII `PacketBuffer::Borrow` handle pointing directly into shared memory.
+
+## Development and integration
+
+### Repository layout
+
+| Path                               | Purpose                                                                                                          |
+| ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| `include/miniawarch/<layer>/`      | Public headers (`osal`, `hal`, `utils`, `comm`, `core`).                                                         |
+| `include/miniawarch/impl/<layer>/` | Template and inline implementation headers paired with public headers.                                           |
+| `include/miniawarch/comm/msg/`     | Built-in `.proto` standard message definitions (`imu.proto`, `servo.proto`).                                     |
+| `docs/`                            | Bilingual documentation and visual assets.                                                                       |
+| `examples/`                        | Runnable example programs (added in Phase 1, built via explicit `xmake` targets).                                |
+| `test/`                            | GoogleTest unit and concurrency tests (`utils.hpp` and `*.cpp`, auto-registered as `miniawarch-test-*` targets). |
+| `xmake.lua`                        | Build targets, pinned packages, and cross-compilation configuration.                                             |
+
+### Build options and code style
+
+`xmake.lua` exposes three command-line build options:
+
+| Option          | Default | Effect                                                                    |
+| --------------- | ------- | ------------------------------------------------------------------------- |
+| `--target_cpu`  | `""`    | Sets `-mcpu=<cpu>` on `arm64`/`aarch64` (falls back to `-march=armv8-a`). |
+| `--sysroot`     | `""`    | Passes `--sysroot=<path>` to compiler, assembler, and linker flags.       |
+| `--static_link` | `false` | Passes `-static` when linking executables.                                |
+
+- Debug mode (`xmake f -m debug`) stays minimal with `-g` and `-O0`.
+- Standard messages, examples, and tests (`xmake test`) are controlled through `xmake` targets.
+- Code formatting and comment style follow [.clang-format](.clang-format) and the reference implementations in [mpmc_queue.hpp](include/miniawarch/utils/mpmc_queue.hpp) and [mpmc_queue_impl.hpp](include/miniawarch/impl/utils/mpmc_queue_impl.hpp).
+
+### Downstream integration
+
+Downstream projects can consume `miniAWARCH` through three paths:
+
+- **`xmake` package repository**: Declare `awakelion-xmake-repo` and `add_requires("miniawarch")` to link only the required module targets.
+- **`xrepo-cmake` in CMake projects**: Include `xrepo.cmake` and call `xrepo_package("miniawarch")` to inherit the package definition and transitive dependencies directly from `awakelion-xmake-repo`.
+- **Installed prefix for CMake and `pkg-config`**: Run `xmake install -o <prefix>` with `utils.install.cmake_importfiles` and `utils.install.pkgconfig_importfiles` enabled on library targets to export headers (including generated `*.pb.h` and `.proto` files), `*Config.cmake`, and `.pc` files for standard `find_package` discovery.
+
+## Project status, roadmap, and contributing
+
+### Module status (`0.0.1-alpha`)
+
+| Module                        | Files                                                                                                    | Status                                                 |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
+| `osal/shm`                    | `shm.hpp`, `shm_impl.hpp`                                                                                | Implemented                                            |
+| `osal/time`                   | `time.hpp`, `time_impl.hpp`                                                                              | Implemented                                            |
+| `utils` lock-free primitives  | `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`, `mempool.hpp`                                         | Implemented                                            |
+| `utils/logger`                | `logger.hpp`, `logger_impl.hpp`                                                                          | Implemented                                            |
+| `utils/yaml_parser`           | `yaml_parser.hpp`, `yaml_parser_impl.hpp`                                                                | Implemented                                            |
+| `comm` local IPC and messages | `packet.hpp`, `publisher.hpp`, `subscriber.hpp`, `imu.proto`, `servo.proto`                              | Implemented (`nanopb` build target pending in Phase 1) |
+| `osal` runtime primitives     | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                                |
+| `comm` remote and sync        | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`, `crc.hpp`, `seam_synchronizer.hpp` | Planned                                                |
+| `core` runtime                | `node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`                                               | Planned                                                |
+| `hal` and `utils` extras      | `gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`, `eigen.hpp`, `tf.hpp`                                      | Planned                                                |
 
 ### Roadmap
-| Phase       | Status    | Description                             |
-| ----------- | --------- | --------------------------------------- |
-| **Phase 1** | ✅ Current | Pure Linux + PREEMPT_RT (Cortex-A53)    |
-| **Phase 2** | 🔜 Planned | Linux (A53) + FreeRTOS (C906) Dual Core |
-| **Phase 3** | 💭 Future  | Enhanced dual-core                    |
 
-### Dependencies
-- Zenoh-Pico (network)
-- nanopb (protobuf)
-- awakelion-logger (async logging)
-- opencv-mobile (vision)
+1. **Phase 1: Communication and infrastructure**: Implement remaining `osal` primitives (regular threads, `rt_thread`, and `event`), wire `comm/msg` `nanopb` generation and header installation, integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging, and expand `test/` and `examples/` suites.
+2. **Phase 2: Core runtime, peripherals, and math**: Implement `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), a lock-free double-buffered atomic parameter reconfigure channel for real-time loops, generic Linux `hal` drivers (GPIO, PWM, SPI, UART), and `utils/eigen` and `utils/tf` utilities.
+3. **Phase 3: Target board validation**: Complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
+4. **Phase 4: Architecture expansion**: Extend platform support to 32-bit ARM and RISC-V Linux targets.
 
-## Notes on Board Focus
-- **Primary focus**: Development on **LicheeRV Nano** using A53 Linux path (as requested).
-- The RISC-V path (LicheeRV-Nano-Build) is supported but not the main development target at this stage.
-- No existing mature robot control frameworks were found for this board via search — miniAWARCH fills this gap.
+### License and contributing
 
----
+`miniAWARCH` is licensed under the [Apache License 2.0](LICENSE). To report bugs, propose features, or submit pull requests, see [Contribute to miniAWARCH](CONTRIBUTING.md).
 
-## Contributing
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+## Acknowledgments
 
+`miniAWARCH` draws design inspiration from the following open-source projects:
+
+| Project                                                                     | License    | Referenced design                                                                                                                                                                                             |
+| --------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `LogLevel`, `LogEvent`, `BaseAppender`, `ConsoleAppender`, `FileAppender`, `Logger`, and `LoggerManager` class hierarchy in `utils/logger`, plus `TicToc` and `Latency` test utilities in `test/utils.hpp`.   |
+| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | Compile-time log level stripping, per-tag/substring/keyword filtering, bitmask metadata formatting, ANSI level coloring, `hexdump`, and size-based rotating file naming in `utils/logger`.                    |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing primitives and upper-layer scheduling policies in `osal/time`.              |
+
+## Next steps
+
+- [Layered architecture and design](docs/ARCHITECTURE.md)
+- [Set up the development environment](docs/DEV_SETUP.md)
+- [Contribute to miniAWARCH](CONTRIBUTING.md)
+- [View changelog](CHANGELOG.md)

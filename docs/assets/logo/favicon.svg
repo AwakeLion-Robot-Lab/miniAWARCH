@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
+  <title id="title">miniAWARCH Favicon</title>
+  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0078D4"/>
+  <g id="symbol" transform="translate(32 32) scale(0.75)">
+    <path fill="#FFFFFF" d="M46 176 C70 132 102 86 140 46 C152 34 180 38 174 60 C154 96 132 130 112 158 L46 176 Z"/>
+    <path fill="#BAE6FD" d="M40 196 L148 167 L159 208 H33 Z"/>
+    <path fill="#FFFFFF" d="M188 81 L222 208 H178 L158 133 Z"/>
+  </g>
+</svg>
