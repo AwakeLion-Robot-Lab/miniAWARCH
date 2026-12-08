@@ -1,6 +1,3 @@
-// Servo actuator message — fixed-size POD for zero-copy SHM transport.
-// Same constraints as imu.proto: fixed-width primitives only.
-
 syntax = "proto3";
 
 package miniawarch.msg;

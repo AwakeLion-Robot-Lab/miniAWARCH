@@ -16,7 +16,8 @@
 #define IMPL__UTILS__MPMC_QUEUE_IMPL_HPP
 
 // C++ standard library
-#include <cstddef>
+#include <limits>
+#include <new>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -34,229 +35,271 @@ namespace miniawarch {
  */
 namespace utils {
     /***
-     * @brief implementation details
+     * @brief constructor
+     * @param capacity capacity of ring buffer, rounded up to power of 2 (must be >= 2)
+     * @param alloc allocator instance rebound to internal cell storage
+     * @throw std::invalid_argument capacity < 2 or rounded capacity overflows
      */
-    namespace details {
-        /***
-         * @brief MpmcQueue state block layout (bytes, relative to `state`):
-         *        wIdx@0, rIdx@64, mask@128, cells@144
-         * @details wIdx and rIdx sit 64 bytes apart so they land on different
-         *          cache lines regardless of the state base alignment (no false
-         *          sharing, mirroring the original `alignas(64)` counters).
-         *          Cells start at 144, which is 16-aligned, so a 16-byte cell
-         *          stays 16-aligned across the whole ring.
-         */
-        inline constexpr std::size_t mpmc_widx_offset = 0;
-        inline constexpr std::size_t mpmc_ridx_offset = 64;
-        inline constexpr std::size_t mpmc_mask_offset = 128;
-        inline constexpr std::size_t mpmc_state_control_size = 144;
-    } // namespace details
-
-    /***
-     * @brief constructor: build a view onto external storage
-     * @param state pointer to at least state_size(capacity) bytes of storage
-     * @param capacity capacity, rounded up to a power of 2, must be >= 2
-     * @param initialize true = owner, false = joiner (see the header)
-     */
-    template<typename DataT>
-    inline MpmcQueue<DataT>::MpmcQueue(void* state, std::size_t capacity, bool initialize)
+    template<typename DataT, typename Allocator>
+    inline MpmcQueue<DataT, Allocator>::MpmcQueue(std::size_t capacity, const Allocator& alloc):
+        mask_(roundUpPow2(capacity) - 1),
+        alloc_(alloc),
+        buffer_(nullptr),
+        wIdx_(0),
+        rIdx_(0)
     {
-        if (state == nullptr)
-            throw std::invalid_argument("MpmcQueue: state must not be null");
-        if (capacity < 2)
-            throw std::invalid_argument("MpmcQueue: capacity must be greater than 1");
-
-        /* wire the pointers into the caller-owned state block */
-        auto* control = static_cast<std::byte*>(state);
-        wIdx_ = reinterpret_cast<std::atomic<std::uint64_t>*>(control + details::mpmc_widx_offset);
-        rIdx_ = reinterpret_cast<std::atomic<std::uint64_t>*>(control + details::mpmc_ridx_offset);
-        auto* mask =
-            reinterpret_cast<std::atomic<std::uint64_t>*>(control + details::mpmc_mask_offset);
-        cells_ = reinterpret_cast<cell_t*>(control + details::mpmc_state_control_size);
-
-        /* a non-power-of-2 stride or a misaligned cell start would break the
-         * index&mask addressing, so pin both down at compile time */
         static_assert(
-            sizeof(cell_t) % alignof(cell_t) == 0,
-            "MpmcQueue: cell stride must keep every cell aligned across the ring"
+            std::atomic<std::size_t>::is_always_lock_free,
+            "MpmcQueue requires lock-free std::atomic<std::size_t>"
         );
         static_assert(
-            details::mpmc_state_control_size % alignof(cell_t) == 0,
-            "MpmcQueue: cells must start aligned"
+            std::is_default_constructible_v<value_t>,
+            "MpmcQueue pre-constructs all ring cells at initialization"
         );
 
-        if (initialize)
-        {
-            const std::size_t rounded = round_up_pow2(capacity);
-            if (rounded == 0)
-                throw std::invalid_argument("MpmcQueue: requested capacity too large");
-            const std::uint64_t mask_value = static_cast<std::uint64_t>(rounded) - 1;
+        if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())
+            throw std::invalid_argument(
+                "MpmcQueue capacity must be >= 2 and fit in a power-of-2 size_t"
+            );
 
-            mask->store(mask_value, std::memory_order_relaxed);
-            mask_ = mask_value;
-            wIdx_->store(0, std::memory_order_relaxed);
-            rIdx_->store(0, std::memory_order_relaxed);
-            for (std::size_t i = 0; i < rounded; ++i)
-                cells_[i].sequence_.store(i, std::memory_order_relaxed);
-        }
-        else
+        const std::size_t r_capacity = mask_ + 1;
+        if (r_capacity > allocator_trait::max_size(alloc_)
+            || r_capacity > (std::numeric_limits<std::size_t>::max() / sizeof(cell_t)))
+            throw std::invalid_argument("MpmcQueue: requested capacity too large");
+
+        buffer_ = allocator_trait::allocate(alloc_, r_capacity);
+        if (buffer_ == nullptr)
+            throw std::bad_alloc();
+
+        std::size_t constructed = 0;
+        try
         {
-            mask_ = mask->load(std::memory_order_relaxed);
+            for (; constructed < r_capacity; ++constructed)
+            {
+                allocator_trait::construct(alloc_, buffer_ + constructed);
+                buffer_[constructed].sequence_.store(constructed, std::memory_order_relaxed);
+            }
+        } catch (...)
+        {
+            for (std::size_t i = constructed; i > 0; --i)
+                allocator_trait::destroy(alloc_, buffer_ + (i - 1));
+            allocator_trait::deallocate(alloc_, buffer_, r_capacity);
+            buffer_ = nullptr;
+            throw;
         }
     }
 
     /***
-     * @brief push data into the queue
-     * @tparam U forwarding reference type of `DataT`
-     * @param data data to be pushed
-     * @return true on success; false when the queue is full
+     * @brief destructor
      */
-    template<typename DataT>
+    template<typename DataT, typename Allocator>
+    inline MpmcQueue<DataT, Allocator>::~MpmcQueue()
+    {
+        if (buffer_ != nullptr)
+        {
+            const std::size_t capacity = mask_ + 1;
+            for (std::size_t i = capacity; i > 0; --i)
+                allocator_trait::destroy(alloc_, buffer_ + (i - 1));
+            allocator_trait::deallocate(alloc_, buffer_, capacity);
+            buffer_ = nullptr;
+        }
+    }
+
+    /***
+     * @brief push data into ring buffer without locking
+     * @tparam U forwarding reference type assignable to value_t without throwing
+     * @param data data to be pushed
+     * @return true on success; false when the ring buffer is full
+     */
+    template<typename DataT, typename Allocator>
     template<typename U>
-    inline bool MpmcQueue<DataT>::push(U&& data) noexcept
+    inline bool MpmcQueue<DataT, Allocator>::push(U&& data) noexcept
     {
         static_assert(
-            std::is_nothrow_assignable_v<DataT&, U>,
-            "MpmcQueue::push requires noexcept assignment of DataT: "
-            "a throw between slot claim and sequence publish deadlocks the queue"
+            std::is_nothrow_assignable_v<value_t&, U>,
+            "a throw between slot claim and sequence publish would deadlock consumers"
         );
 
-        /* relaxed load: on retry a producer only re-reads its own write index */
-        std::uint64_t curr_wIdx = wIdx_->load(std::memory_order_relaxed);
-        cell_t* curr_cell;
+        /* relaxed: wIdx_ is only a ticket counter; slot visibility goes through sequence_ */
+        std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
+        cell_t* curr_cell = nullptr;
+
         while (true)
         {
-            curr_cell = cells_ + static_cast<std::size_t>(curr_wIdx & mask_);
+            curr_cell = buffer_ + toPtr(curr_wIdx);
 
-            /* shared cell state, acquire pairs with the previous pop's release */
-            const std::uint64_t curr_seq = curr_cell->sequence_.load(std::memory_order_acquire);
-            /* signed difference detects the cell state phase */
-            const std::int64_t used_size =
-                static_cast<std::int64_t>(curr_seq) - static_cast<std::int64_t>(curr_wIdx);
+            /* acquire pairs with the previous consumer's release store on sequence_ */
+            const std::size_t curr_seq = curr_cell->sequence_.load(std::memory_order_acquire);
+            /* unsigned difference before signed cast avoids signed overflow across wraparound */
+            const auto diff = static_cast<std::make_signed_t<std::size_t>>(curr_seq - curr_wIdx);
 
-            if (used_size == 0)
+            if (diff == 0)
             {
-                /* release so the claim is visible to other producers in arrival order */
-                if (wIdx_->compare_exchange_weak(
+                /* relaxed CAS: payload publication happens on the sequence_ release store below */
+                if (wIdx_.compare_exchange_weak(
                         curr_wIdx,
                         curr_wIdx + 1,
-                        std::memory_order_release
+                        std::memory_order_relaxed,
+                        std::memory_order_relaxed
                     ))
                     break;
             }
-            else if (used_size < 0)
+            else if (diff < 0)
             {
-                /* the slot still holds data from the previous round: full */
                 return false;
             }
             else
             {
-                /* another producer is writing this cell, reload and retry */
-                curr_wIdx = wIdx_->load(std::memory_order_relaxed);
+                curr_wIdx = wIdx_.load(std::memory_order_relaxed);
             }
         }
 
-        /* write the payload then publish it */
         curr_cell->data_ = std::forward<U>(data);
+        /* release pairs with the next consumer's acquire load on sequence_ */
         curr_cell->sequence_.store(curr_wIdx + 1, std::memory_order_release);
         return true;
     }
 
     /***
-     * @brief pop data out of the queue, FIFO
+     * @brief pop data from ring buffer in FIFO order without locking
      * @param data pop-out data
-     * @return true on success; false when the queue is empty
+     * @return true on success; false when the ring buffer is empty or head cell is mid-write
      */
-    template<typename DataT>
-    inline bool MpmcQueue<DataT>::pop(DataT& data) noexcept
+    template<typename DataT, typename Allocator>
+    inline bool MpmcQueue<DataT, Allocator>::pop(value_t& data) noexcept
     {
         static_assert(
-            std::is_nothrow_move_assignable_v<DataT>,
-            "MpmcQueue::pop requires noexcept move-assignment of DataT: "
-            "a throw between slot claim and sequence publish deadlocks the queue"
+            std::is_nothrow_move_assignable_v<value_t>,
+            "a throw between slot claim and sequence publish would deadlock producers"
         );
 
-        std::uint64_t curr_rIdx = rIdx_->load(std::memory_order_relaxed);
-        cell_t* curr_cell;
+        /* relaxed: rIdx_ is only a ticket counter; slot visibility goes through sequence_ */
+        std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
+        cell_t* curr_cell = nullptr;
+
         while (true)
         {
-            curr_cell = cells_ + static_cast<std::size_t>(curr_rIdx & mask_);
+            curr_cell = buffer_ + toPtr(curr_rIdx);
 
-            const std::uint64_t curr_seq = curr_cell->sequence_.load(std::memory_order_acquire);
-            /* curr_rIdx + 1 is the expected sequence right after the write */
-            const std::int64_t used_size =
-                static_cast<std::int64_t>(curr_seq) - static_cast<std::int64_t>(curr_rIdx + 1);
+            /* acquire pairs with the producer's release store on sequence_ */
+            const std::size_t curr_seq = curr_cell->sequence_.load(std::memory_order_acquire);
+            /* unsigned difference before signed cast avoids signed overflow across wraparound */
+            const auto diff =
+                static_cast<std::make_signed_t<std::size_t>>(curr_seq - (curr_rIdx + 1));
 
-            if (used_size == 0)
+            if (diff == 0)
             {
-                if (rIdx_->compare_exchange_weak(
+                /* relaxed CAS: slot reclamation happens on the sequence_ release store below */
+                if (rIdx_.compare_exchange_weak(
                         curr_rIdx,
                         curr_rIdx + 1,
-                        std::memory_order_release
+                        std::memory_order_relaxed,
+                        std::memory_order_relaxed
                     ))
                     break;
             }
-            else if (used_size < 0)
+            else if (diff < 0)
             {
-                if (wIdx_->load(std::memory_order_acquire) != curr_rIdx)
-                    continue;
                 return false;
             }
             else
             {
-                /* the producer is still writing this cell, reload and retry */
-                curr_rIdx = rIdx_->load(std::memory_order_relaxed);
+                curr_rIdx = rIdx_.load(std::memory_order_relaxed);
             }
         }
 
         data = std::move(curr_cell->data_);
-        /* release the cell for the next round: index + mask + 1 */
+        /* release pairs with the next-lap producer's acquire load on sequence_ */
         curr_cell->sequence_.store(curr_rIdx + mask_ + 1, std::memory_order_release);
         return true;
     }
 
     /***
-     * @brief get the used size of the queue
-     * @retval number of pending elements
+     * @brief get rounded power-of-2 capacity of ring buffer
+     * @retval capacity of ring buffer
      */
-    template<typename DataT>
-    inline std::size_t MpmcQueue<DataT>::size() const noexcept
+    template<typename DataT, typename Allocator>
+    inline std::size_t MpmcQueue<DataT, Allocator>::getCapacity() const noexcept
     {
-        const std::uint64_t curr_wIdx = wIdx_->load(std::memory_order_acquire);
-        const std::uint64_t curr_rIdx = rIdx_->load(std::memory_order_acquire);
-        return static_cast<std::size_t>(curr_wIdx - curr_rIdx);
+        return mask_ + 1;
     }
 
     /***
-     * @brief external storage size required for a given capacity
-     * @param capacity capacity
-     * @return number of bytes `state` must provide
+     * @brief get approximate number of used slots in ring buffer
+     * @retval clamped used slot count in [0, getCapacity()]
      */
-    template<typename DataT>
-    inline constexpr std::size_t MpmcQueue<DataT>::state_size(std::size_t capacity) noexcept
+    template<typename DataT, typename Allocator>
+    inline std::size_t MpmcQueue<DataT, Allocator>::getSize() const noexcept
     {
-        return details::mpmc_state_control_size + round_up_pow2(capacity) * sizeof(cell_t);
+        /* relaxed loads may observe skewed indices; clamp signed diff to [0, capacity] */
+        const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
+        const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
+        const auto diff = static_cast<std::make_signed_t<std::size_t>>(curr_wIdx - curr_rIdx);
+        if (diff <= 0)
+            return 0;
+
+        const std::size_t used = static_cast<std::size_t>(diff);
+        const std::size_t capacity = mask_ + 1;
+        return used > capacity ? capacity : used;
+    }
+
+    /***
+     * @brief get approximate number of free slots in ring buffer
+     * @retval clamped remaining slot count in [0, getCapacity()]
+     */
+    template<typename DataT, typename Allocator>
+    inline std::size_t MpmcQueue<DataT, Allocator>::getRestSize() const noexcept
+    {
+        return (mask_ + 1) - getSize();
+    }
+
+    /***
+     * @brief get monotonic write position
+     * @retval current write ticket index
+     */
+    template<typename DataT, typename Allocator>
+    inline std::size_t MpmcQueue<DataT, Allocator>::getWritePosition() const noexcept
+    {
+        /* relaxed: exposes monotonic ticket counter without payload synchronization */
+        return wIdx_.load(std::memory_order_relaxed);
     }
 
     /***
      * @brief round up to power of 2
      * @param num input number
-     * @return rounded number; 0 when the rounding overflowed (num was too big)
+     * @return rounded power-of-2 value, or 0 on overflow / zero input
      */
-    template<typename DataT>
-    inline constexpr std::size_t MpmcQueue<DataT>::round_up_pow2(std::size_t num) noexcept
+    template<typename DataT, typename Allocator>
+    inline constexpr std::size_t MpmcQueue<DataT, Allocator>::roundUpPow2(std::size_t num) noexcept
     {
-        num--;
+        static_assert(
+            sizeof(std::size_t) == 4 || sizeof(std::size_t) == 8,
+            "roundUpPow2 supports 32-bit and 64-bit std::size_t"
+        );
+
+        if (num == 0)
+            return 0;
+
+        --num;
         num |= num >> 1;
         num |= num >> 2;
         num |= num >> 4;
         num |= num >> 8;
         num |= num >> 16;
-#if SIZE_MAX > UINT32_MAX
-        num |= num >> 32;
-#endif
-        num++;
-        return num;
+        if constexpr (sizeof(std::size_t) > 4)
+            num |= num >> 32;
+        return num + 1;
+    }
+
+    /***
+     * @brief map monotonic ticket index to physical ring slot index
+     * @param idx monotonic index
+     * @return slot offset in [0, mask_]
+     */
+    template<typename DataT, typename Allocator>
+    inline std::size_t MpmcQueue<DataT, Allocator>::toPtr(std::size_t idx) const noexcept
+    {
+        return idx & mask_;
     }
 
 } // namespace utils

@@ -16,1310 +16,1789 @@
 #define IMPL__UTILS__LOGGER_IMPL_HPP
 
 // POSIX library
+#include <fcntl.h>
 #include <pthread.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 
 // C++ standard library
-#include <array>
-#include <atomic>
-#include <cassert>
+#include <algorithm>
 #include <cerrno>
-#include <cstdarg>
-#include <cstddef>
-#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <span>
-#include <string_view>
+#include <exception>
+#include <stdexcept>
+#include <system_error>
+#include <utility>
 
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
 
 /***
- * @brief a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief fast and lightweighted POSIX logger for constrained ARM linux boards,
- * @details inspired by [EasyLogger](https://github.com/armink/EasyLogger)
+ * @brief miniawarch utilities
  */
-namespace logger {
-    /***
-     * @brief logger implementation details
-     */
+namespace utils {
     namespace details {
-
-        using LogLevel = std::uint8_t;
-        using LogFormatMask = std::size_t;
-
-        inline constexpr LogLevel kAssertLevel = LOG_LVL_ASSERT;
-        inline constexpr LogLevel kMaxLevel = LOG_LVL_VERBOSE;
-        inline constexpr LogLevel kAllLevels = LOG_FILTER_LVL_ALL;
-        inline constexpr LogLevel kDisabledLevel = kMaxLevel + 1U;
-        inline constexpr std::size_t kLineBufferCapacity = LOG_LINE_BUF_SIZE;
-        inline constexpr std::size_t kTagFilterCapacity = LOG_FILTER_TAG_MAX_LEN;
-        inline constexpr std::size_t kKeywordFilterCapacity = LOG_FILTER_KW_MAX_LEN;
-        inline constexpr std::size_t kTagLevelFilterCount = LOG_FILTER_TAG_LVL_MAX_NUM;
-        inline constexpr bool kColorCompiledIn = LOG_COLOR_ENABLE != 0;
-
-        class PthreadMutexGuard final {
-        public:
-            explicit PthreadMutexGuard(pthread_mutex_t& mutex, const bool acquire = true) noexcept:
-                mutex_(mutex)
-            {
-                if (acquire)
-                {
-                    const int result = ::pthread_mutex_lock(&mutex_);
-                    locked_ = result == 0;
-                    assert(result == 0);
-                }
-            }
-
-            PthreadMutexGuard(const PthreadMutexGuard&) = delete;
-            PthreadMutexGuard& operator=(const PthreadMutexGuard&) = delete;
-
-            ~PthreadMutexGuard()
-            {
-                unlock();
-            }
-
-            [[nodiscard]] pthread_mutex_t* native_handle() noexcept
-            {
-                return &mutex_;
-            }
-
-            [[nodiscard]] bool owns_lock() const noexcept
-            {
-                return locked_;
-            }
-
-            void lock() noexcept
-            {
-                if (!locked_)
-                {
-                    const int result = ::pthread_mutex_lock(&mutex_);
-                    locked_ = result == 0;
-                    assert(result == 0);
-                }
-            }
-
-            void unlock() noexcept
-            {
-                if (locked_)
-                {
-                    (void)::pthread_mutex_unlock(&mutex_);
-                    locked_ = false;
-                }
-            }
-
-        private:
-            pthread_mutex_t& mutex_;
-            bool locked_ = false;
-        };
-
-        struct LogTagLevelFilter {
-            LogLevel level = kAllLevels;
-            std::array<char, kTagFilterCapacity + 1U> tag {};
-            bool used = false;
-        };
-
-#if LOG_ASYNC_OUTPUT_ENABLE
-        inline constexpr std::size_t kAsyncHeaderSize = sizeof(std::uint16_t);
-#endif
-
-        struct LogState {
-            pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
-            pthread_mutex_t output_mutex = PTHREAD_MUTEX_INITIALIZER;
-            pthread_cond_t output_idle = PTHREAD_COND_INITIALIZER;
-            bool initialized = false;
-            bool output_enabled = false;
-            std::atomic<LogLevel> fast_filter_level { kDisabledLevel };
-            std::size_t in_flight_outputs = 0U;
-            bool output_idle_waiter = false;
-            bool text_color_enabled = kColorCompiledIn;
-            bool output_lock_enabled = true;
-            LogLevel filter_level = kAllLevels;
-            std::array<char, kTagFilterCapacity + 1U> tag_filter {};
-            std::array<char, kKeywordFilterCapacity + 1U> keyword_filter {};
-            std::array<LogTagLevelFilter, kTagLevelFilterCount> tag_level_filters {};
-            std::array<LogFormatMask, LOG_LVL_TOTAL_NUM> format_masks {};
-            std::atomic<LogAssertHook> assert_hook { nullptr };
-#if LOG_BUF_OUTPUT_ENABLE
-            bool buffer_enabled = false;
-            std::array<char, LOG_BUF_OUTPUT_BUF_SIZE> output_buffer {};
-            std::size_t output_buffer_size = 0U;
-#endif
-#if LOG_ASYNC_OUTPUT_ENABLE
-            pthread_cond_t async_work_available = PTHREAD_COND_INITIALIZER;
-            pthread_cond_t async_drained = PTHREAD_COND_INITIALIZER;
-            pthread_t async_thread {};
-            bool async_thread_created = false;
-            bool async_thread_running = false;
-            bool async_enabled = false;
-            bool async_worker_busy = false;
-            std::array<std::uint8_t, LOG_ASYNC_OUTPUT_BUF_SIZE> async_buffer {};
-            std::size_t async_read_offset = 0U;
-            std::size_t async_write_offset = 0U;
-            std::size_t async_used_bytes = 0U;
-            std::size_t dropped_logs = 0U;
-#endif
-        };
-
-        inline LogState log_state;
-        inline thread_local bool log_manual_output_lock_held = false;
-
-        inline constexpr std::array<char, LOG_LVL_TOTAL_NUM> log_level_labels = { 'A', 'E', 'W',
-                                                                                  'I', 'D', 'V' };
-        inline constexpr std::array<std::string_view, LOG_LVL_TOTAL_NUM> log_level_colors = {
-            "\033[35m", "\033[31m", "\033[33m", "\033[32m", "\033[36m", "\033[37m"
-        };
-        inline constexpr std::string_view log_color_reset = "\033[0m";
-        inline constexpr std::string_view log_newline = LOG_NEWLINE_SIGN;
-
-        template<std::size_t Capacity>
-        inline void
-        log_copy_cstr(std::array<char, Capacity>& destination, const char* source) noexcept
-        {
-            destination.fill('\0');
-            if (source == nullptr)
-            {
-                return;
-            }
-            const std::size_t length = ::strnlen(source, Capacity - 1U);
-            std::memcpy(destination.data(), source, length);
-        }
-
-        template<std::size_t Capacity>
-        [[nodiscard]] inline std::string_view log_as_view(
-            const std::array<char, Capacity>& value
+        template<std::size_t N>
+        inline std::uint16_t copyBounded(
+            std::array<char, N>& dst,
+            std::string_view src,
+            bool* truncated = nullptr
         ) noexcept
         {
-            return std::string_view(value.data(), ::strnlen(value.data(), Capacity));
+            static_assert(N >= 1U, "destination buffer must fit at least NUL");
+            constexpr std::size_t max_len = N - 1U;
+            const bool clipped = src.size() > max_len;
+            const std::size_t len = clipped ? max_len : src.size();
+            if (len > 0U)
+                std::memcpy(dst.data(), src.data(), len);
+            dst[len] = '\0';
+            if (truncated != nullptr)
+                *truncated = clipped;
+            return static_cast<std::uint16_t>(len);
         }
 
-        [[nodiscard]] inline bool
-        log_passes_prefilters_locked(const LogLevel level, const std::string_view tag) noexcept
+        inline std::string_view clipTag(std::string_view tag) noexcept
         {
-            if (level > log_state.filter_level)
-            {
-                return false;
-            }
-
-            const std::size_t comparable_size =
-                tag.size() < kTagFilterCapacity ? tag.size() : kTagFilterCapacity;
-            const std::string_view comparable_tag = tag.substr(0U, comparable_size);
-            for (const auto& entry: log_state.tag_level_filters)
-            {
-                if (entry.used && comparable_tag == log_as_view(entry.tag) && level > entry.level)
-                {
-                    return false;
-                }
-            }
-
-            const std::string_view filter = log_as_view(log_state.tag_filter);
-            return filter.empty() || tag.find(filter) != std::string_view::npos;
+            return tag.size() > LogEvent::kTagCapacity ? tag.substr(0U, LogEvent::kTagCapacity)
+                                                       : tag;
         }
 
-        inline void log_publish_fast_filter_level() noexcept
+        inline std::int64_t clockUs(clockid_t clock_id) noexcept
         {
-            const LogLevel level = log_state.initialized && log_state.output_enabled
-                ? log_state.filter_level
-                : kDisabledLevel;
-            log_state.fast_filter_level.store(level, std::memory_order_release);
+            struct timespec ts {};
+            if (::clock_gettime(clock_id, &ts) != 0)
+                return 0;
+            return static_cast<std::int64_t>(ts.tv_sec) * 1000000LL
+                + static_cast<std::int64_t>(ts.tv_nsec / 1000L);
         }
 
-        [[nodiscard]] inline bool log_begin_raw_output() noexcept
+        inline std::uint32_t currentPid() noexcept
         {
-            PthreadMutexGuard state_lock(log_state.mutex);
-            const bool enabled = log_state.initialized && log_state.output_enabled;
-            if (enabled)
-            {
-                ++log_state.in_flight_outputs;
-            }
-            return enabled;
+            static const std::uint32_t cached_pid = static_cast<std::uint32_t>(::getpid());
+            return cached_pid;
         }
 
-        inline void log_finish_output_locked() noexcept
+        inline std::uint32_t currentTid() noexcept
         {
-            if (log_state.in_flight_outputs > 0U)
-            {
-                --log_state.in_flight_outputs;
-            }
-            if (log_state.in_flight_outputs == 0U && log_state.output_idle_waiter)
-            {
-                pthread_cond_broadcast(&log_state.output_idle);
-            }
-        }
-
-        inline void log_finish_output() noexcept
-        {
-            PthreadMutexGuard state_lock(log_state.mutex);
-            log_finish_output_locked();
-        }
-
-        class LogOutputScope {
-        public:
-            explicit LogOutputScope(const bool state_lock_held = false) noexcept:
-                state_lock_held_(state_lock_held)
-            {}
-
-            LogOutputScope(const LogOutputScope&) = delete;
-            LogOutputScope& operator=(const LogOutputScope&) = delete;
-
-            ~LogOutputScope()
-            {
-                if (state_lock_held_)
-                {
-                    log_finish_output_locked();
-                }
-                else
-                {
-                    log_finish_output();
-                }
-            }
-
-        private:
-            bool state_lock_held_ = false;
-        };
-
-        inline void log_write_all(const int fd, std::span<const char> data) noexcept
-        {
-            while (!data.empty())
-            {
-                const ssize_t written = ::write(fd, data.data(), data.size());
-                if (written > 0)
-                {
-                    data = data.subspan(static_cast<std::size_t>(written));
-                    continue;
-                }
-                if (written < 0 && errno == EINTR)
-                {
-                    continue;
-                }
-                break;
-            }
-        }
-
-        inline void log_terminal_write(const std::span<const char> data) noexcept
-        {
-            bool lock_enabled = false;
-            {
-                PthreadMutexGuard state_lock(log_state.mutex);
-                lock_enabled = log_state.output_lock_enabled;
-            }
-
-            if (lock_enabled && !log_manual_output_lock_held)
-            {
-                PthreadMutexGuard output_lock(log_state.output_mutex);
-                log_write_all(STDOUT_FILENO, data);
-                return;
-            }
-            log_write_all(STDOUT_FILENO, data);
-        }
-
-#if LOG_ASYNC_OUTPUT_ENABLE
-        inline void log_async_push(const std::span<const char> payload) noexcept
-        {
-            const std::size_t capacity = log_state.async_buffer.size();
-            log_state.async_buffer[log_state.async_write_offset] =
-                static_cast<std::uint8_t>(payload.size() & 0xFFU);
-            log_state.async_buffer[(log_state.async_write_offset + 1U) % capacity] =
-                static_cast<std::uint8_t>((payload.size() >> 8U) & 0xFFU);
-            const std::size_t payload_offset =
-                (log_state.async_write_offset + kAsyncHeaderSize) % capacity;
-            const std::size_t first_leg = capacity - payload_offset;
-            const std::size_t first_size = payload.size() < first_leg ? payload.size() : first_leg;
-            std::memcpy(log_state.async_buffer.data() + payload_offset, payload.data(), first_size);
-            if (first_size < payload.size())
-            {
-                std::memcpy(
-                    log_state.async_buffer.data(),
-                    payload.data() + first_size,
-                    payload.size() - first_size
-                );
-            }
-            log_state.async_write_offset =
-                (log_state.async_write_offset + kAsyncHeaderSize + payload.size()) % capacity;
-            log_state.async_used_bytes += kAsyncHeaderSize + payload.size();
-        }
-
-        [[nodiscard]] inline std::size_t log_async_pop(const std::span<char> line) noexcept
-        {
-            const std::size_t capacity = log_state.async_buffer.size();
-            const std::size_t header_offset = log_state.async_read_offset;
-            const std::size_t payload_size =
-                static_cast<std::size_t>(log_state.async_buffer[header_offset])
-                | (static_cast<std::size_t>(log_state.async_buffer[(header_offset + 1U) % capacity])
-                   << 8U);
-            const std::size_t payload_offset =
-                (log_state.async_read_offset + kAsyncHeaderSize) % capacity;
-            const std::size_t first_leg = capacity - payload_offset;
-            const std::size_t first_size = payload_size < first_leg ? payload_size : first_leg;
-            std::memcpy(line.data(), log_state.async_buffer.data() + payload_offset, first_size);
-            if (first_size < payload_size)
-            {
-                std::memcpy(
-                    line.data() + first_size,
-                    log_state.async_buffer.data(),
-                    payload_size - first_size
-                );
-            }
-            log_state.async_read_offset =
-                (log_state.async_read_offset + kAsyncHeaderSize + payload_size) % capacity;
-            log_state.async_used_bytes -= kAsyncHeaderSize + payload_size;
-            return payload_size;
-        }
-
-        inline void* log_async_worker(void*) noexcept
-        {
-            std::array<char, LOG_ASYNC_OUTPUT_BUF_SIZE> batch {};
-            for (;;)
-            {
-                std::size_t batch_size = 0U;
-                {
-                    PthreadMutexGuard state_lock(log_state.mutex);
-                    while (log_state.async_used_bytes == 0U && log_state.async_thread_running)
-                    {
-                        (void)pthread_cond_wait(
-                            &log_state.async_work_available,
-                            state_lock.native_handle()
-                        );
-                    }
-                    if (log_state.async_used_bytes == 0U && !log_state.async_thread_running)
-                    {
-                        log_state.async_worker_busy = false;
-                        pthread_cond_broadcast(&log_state.async_drained);
-                        return nullptr;
-                    }
-
-                    log_state.async_worker_busy = true;
-                    while (log_state.async_used_bytes > 0U)
-                    {
-                        batch_size += log_async_pop(
-                            std::span<char>(batch.data() + batch_size, batch.size() - batch_size)
-                        );
-                    }
-                }
-
-                log_terminal_write(std::span<const char>(batch.data(), batch_size));
-
-                PthreadMutexGuard state_lock(log_state.mutex);
-                log_state.async_worker_busy = false;
-                if (log_state.async_used_bytes == 0U)
-                {
-                    pthread_cond_broadcast(&log_state.async_drained);
-                }
-            }
-        }
-
-        [[nodiscard]] inline bool
-        log_async_output_locked(const LogLevel level, const std::span<const char> data) noexcept
-        {
-            (void)level;
-    #if LOG_ASYNC_OUTPUT_LVL > LOG_LVL_ASSERT
-            const bool level_uses_direct_output = level < LOG_ASYNC_OUTPUT_LVL;
-    #else
-            constexpr bool level_uses_direct_output = false;
-    #endif
-            const std::size_t record_size = kAsyncHeaderSize + data.size();
-            if (!log_state.async_enabled || !log_state.async_thread_created
-                || level_uses_direct_output || data.size() > kLineBufferCapacity
-                || record_size > log_state.async_buffer.size())
-            {
-                return true;
-            }
-            if (log_state.async_used_bytes + record_size > log_state.async_buffer.size())
-            {
-                ++log_state.dropped_logs;
-                return false;
-            }
-            const bool was_empty = log_state.async_used_bytes == 0U;
-            log_async_push(data);
-            if (was_empty)
-            {
-                pthread_cond_signal(&log_state.async_work_available);
-            }
-            return false;
-        }
-
-        inline void
-        log_async_output(const LogLevel level, const std::span<const char> data) noexcept
-        {
-            bool write_directly = false;
-            {
-                PthreadMutexGuard state_lock(log_state.mutex);
-                write_directly = log_async_output_locked(level, data);
-            }
-            if (write_directly)
-            {
-                log_terminal_write(data);
-            }
-        }
-#endif
-
-        inline void log_buffer_output(const std::span<const char> data) noexcept
-        {
-#if LOG_BUF_OUTPUT_ENABLE
-            PthreadMutexGuard output_lock(log_state.output_mutex, !log_manual_output_lock_held);
-            PthreadMutexGuard state_lock(log_state.mutex);
-            if (!log_state.buffer_enabled)
-            {
-                state_lock.unlock();
-                log_write_all(STDOUT_FILENO, data);
-                return;
-            }
-
-            if (data.size() > log_state.output_buffer.size())
-            {
-                log_write_all(
-                    STDOUT_FILENO,
-                    std::span<const char>(
-                        log_state.output_buffer.data(),
-                        log_state.output_buffer_size
-                    )
-                );
-                log_state.output_buffer_size = 0U;
-                log_write_all(STDOUT_FILENO, data);
-            }
-            else
-            {
-                if (log_state.output_buffer_size + data.size() > log_state.output_buffer.size())
-                {
-                    log_write_all(
-                        STDOUT_FILENO,
-                        std::span<const char>(
-                            log_state.output_buffer.data(),
-                            log_state.output_buffer_size
-                        )
-                    );
-                    log_state.output_buffer_size = 0U;
-                }
-                std::memcpy(
-                    log_state.output_buffer.data() + log_state.output_buffer_size,
-                    data.data(),
-                    data.size()
-                );
-                log_state.output_buffer_size += data.size();
-            }
+            thread_local const std::uint32_t cached_tid = []() noexcept -> std::uint32_t {
+#if defined(SYS_gettid)
+                return static_cast<std::uint32_t>(::syscall(SYS_gettid));
 #else
-            log_terminal_write(data);
+                return static_cast<std::uint32_t>(
+                    reinterpret_cast<std::uintptr_t>(::pthread_self())
+                );
 #endif
+            }();
+            return cached_tid;
         }
 
-        inline void
-        log_deliver_record(const LogLevel level, const std::span<const char> data) noexcept
-        {
-            (void)level;
-#if LOG_ASYNC_OUTPUT_ENABLE
-            log_async_output(level, data);
-#elif LOG_BUF_OUTPUT_ENABLE
-            log_buffer_output(data);
-#else
-            log_terminal_write(data);
-#endif
-        }
+        struct line_builder_t {
+            char* data { nullptr };
+            std::size_t capacity { 0 };
+            std::size_t size { 0 };
 
-        struct LogLineBuilder {
-            char* data = nullptr;
-            std::size_t capacity = 0U;
-            std::size_t size = 0U;
-
-            void append(const std::string_view text) noexcept
+            void appendChar(char ch) noexcept
             {
-                if (size >= capacity)
-                {
+                if (size < capacity)
+                    data[size++] = ch;
+            }
+
+            void appendView(std::string_view view) noexcept
+            {
+                if (size >= capacity || view.empty())
                     return;
-                }
-                const std::size_t available = capacity - size;
-                const std::size_t count = text.size() < available ? text.size() : available;
-                std::memcpy(data + size, text.data(), count);
+                const std::size_t avail = capacity - size;
+                const std::size_t count = view.size() < avail ? view.size() : avail;
+                std::memcpy(data + size, view.data(), count);
                 size += count;
             }
 
-            void append(const char character) noexcept
+            void appendUint(std::uint64_t value) noexcept
             {
-                if (size < capacity)
+                std::array<char, 24> digits {};
+                std::size_t pos = digits.size();
+                do
                 {
-                    data[size++] = character;
-                }
-            }
-
-            void append_vformat(const char* format, va_list arguments) noexcept
-            {
-                if (format == nullptr || size >= capacity)
-                {
-                    return;
-                }
-
-                const std::size_t available = capacity - size;
-                const int result = std::vsnprintf(data + size, available + 1U, format, arguments);
-                if (result <= 0)
-                {
-                    return;
-                }
-                const std::size_t requested = static_cast<std::size_t>(result);
-                size += requested < available ? requested : available;
-            }
-
-            [[nodiscard]] std::span<const char> view() const noexcept
-            {
-                return { data, size };
-            }
-
-            template<typename... Args>
-            void append_format(const char* format, Args... arguments) noexcept
-            {
-                std::array<char, 96U> formatted {};
-                const int result =
-                    std::snprintf(formatted.data(), formatted.size(), format, arguments...);
-                if (result <= 0)
-                {
-                    return;
-                }
-                const std::size_t requested = static_cast<std::size_t>(result);
-                const std::size_t count =
-                    requested < formatted.size() - 1U ? requested : formatted.size() - 1U;
-                append(std::string_view(formatted.data(), count));
+                    digits[--pos] = static_cast<char>('0' + (value % 10U));
+                    value /= 10U;
+                } while (value != 0U);
+                appendView(std::string_view(digits.data() + pos, digits.size() - pos));
             }
         };
 
-        inline void
-        log_append_runtime_metadata(LogLineBuilder& builder, const std::size_t mask) noexcept
+        inline bool writeAllFd(int fd, const char* data, std::size_t len) noexcept
         {
-            const bool with_time = (mask & LOG_FMT_TIME) != 0U;
-            const bool with_process = (mask & LOG_FMT_P_INFO) != 0U;
-            const bool with_thread = (mask & LOG_FMT_T_INFO) != 0U;
-            if (!with_time && !with_process && !with_thread)
+            std::size_t written = 0U;
+            while (written < len)
             {
-                return;
-            }
-
-            builder.append('[');
-            bool needs_separator = false;
-            if (with_time)
-            {
-                timespec timestamp {};
-                tm local_time {};
-                if (::clock_gettime(CLOCK_REALTIME, &timestamp) == 0
-                    && ::localtime_r(&timestamp.tv_sec, &local_time) != nullptr)
+                const ssize_t rc = ::write(fd, data + written, len - written);
+                if (rc < 0)
                 {
-                    builder.append_format(
-                        "%02d:%02d:%02d.%03ld",
-                        local_time.tm_hour,
-                        local_time.tm_min,
-                        local_time.tm_sec,
-                        timestamp.tv_nsec / 1'000'000L
-                    );
+                    if (errno == EINTR)
+                        continue;
+                    return false;
                 }
-                needs_separator = true;
+                if (rc == 0)
+                    return false;
+                written += static_cast<std::size_t>(rc);
             }
-            if (with_process)
-            {
-                if (needs_separator)
-                {
-                    builder.append(' ');
-                }
-                builder.append_format("%ld", static_cast<long>(::getpid()));
-                needs_separator = true;
-            }
-            if (with_thread)
-            {
-                if (needs_separator)
-                {
-                    builder.append(' ');
-                }
-                const pthread_t self = ::pthread_self();
-                const auto* bytes = reinterpret_cast<const unsigned char*>(&self);
-                std::uint64_t thread_id = 1469598103934665603ULL;
-                for (std::size_t index = 0U; index < sizeof(self); ++index)
-                {
-                    thread_id = (thread_id ^ bytes[index]) * 1099511628211ULL;
-                }
-                builder.append_format("%llx", static_cast<unsigned long long>(thread_id));
-            }
-            builder.append("] ");
+            return true;
         }
 
-        inline void log_append_source_metadata(
-            LogLineBuilder& builder,
-            const std::size_t mask,
-            const std::source_location& location
-        ) noexcept
+        [[noreturn]] inline void throwErrno(const char* what)
         {
-            if ((mask & (LOG_FMT_DIR | LOG_FMT_FUNC | LOG_FMT_LINE)) == 0U)
-            {
-                return;
-            }
-            const char* file = location.file_name();
-            const char* function = location.function_name();
-            const long line = static_cast<long>(location.line());
-            const bool with_file = (mask & LOG_FMT_DIR) != 0U && file != nullptr;
-            const bool with_line = (mask & LOG_FMT_LINE) != 0U && line > 0;
-            const bool with_function = (mask & LOG_FMT_FUNC) != 0U && function != nullptr;
-            if (!with_file && !with_line && !with_function)
-            {
-                return;
-            }
-
-            builder.append('(');
-            bool has_field = false;
-            if (with_file)
-            {
-                builder.append(file);
-                has_field = true;
-            }
-            if (with_line)
-            {
-                if (has_field)
-                {
-                    builder.append(':');
-                }
-                builder.append_format("%ld", line);
-                has_field = true;
-            }
-            if (with_function)
-            {
-                if (has_field)
-                {
-                    builder.append(' ');
-                }
-                builder.append(function);
-            }
-            builder.append(')');
+            throw std::system_error(errno, std::generic_category(), what);
         }
-
-        [[nodiscard]] inline std::string_view log_bounded_tag(const char* tag) noexcept
-        {
-            if (tag == nullptr)
-            {
-                return {};
-            }
-            return std::string_view(tag, ::strnlen(tag, kTagFilterCapacity));
-        }
-
-        [[nodiscard]] inline const char* log_skip_color_prefix(const char* cursor) noexcept
-        {
-            while (cursor[0] == '\033')
-            {
-                if (cursor[1] != '[')
-                {
-                    return nullptr;
-                }
-                const char* const color_end = std::strchr(cursor + 2, 'm');
-                if (color_end == nullptr)
-                {
-                    return nullptr;
-                }
-                cursor = color_end + 1;
-            }
-            return cursor;
-        }
-
     } // namespace details
 
-    inline LogErrCode Logger::init() noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        if (details::log_state.initialized)
-        {
-            return LOG_NO_ERR;
-        }
+    /* ============================== LogLevel ============================== */
 
-        details::log_state.output_enabled = false;
-        details::log_state.in_flight_outputs = 0U;
-        details::log_state.text_color_enabled = details::kColorCompiledIn;
-        details::log_state.output_lock_enabled = true;
-        details::log_state.filter_level = LOG_FILTER_LVL_ALL;
-        details::log_state.tag_filter.fill('\0');
-        details::log_state.keyword_filter.fill('\0');
-        for (auto& entry: details::log_state.tag_level_filters)
-        {
-            entry = {};
-        }
-        details::log_state.format_masks.fill(0U);
-#if LOG_BUF_OUTPUT_ENABLE
-        details::log_state.buffer_enabled = false;
-        details::log_state.output_buffer_size = 0U;
-#endif
-#if LOG_ASYNC_OUTPUT_ENABLE
-        details::log_state.async_thread_created = false;
-        details::log_state.async_thread_running = true;
-        details::log_state.async_enabled = false;
-        details::log_state.async_worker_busy = false;
-        details::log_state.async_read_offset = 0U;
-        details::log_state.async_write_offset = 0U;
-        details::log_state.async_used_bytes = 0U;
-        details::log_state.dropped_logs = 0U;
-        const int create_result = pthread_create(
-            &details::log_state.async_thread,
-            nullptr,
-            &details::log_async_worker,
-            nullptr
-        );
-        if (create_result != 0)
-        {
-            details::log_state.async_thread_running = false;
-            return LOG_ERR_PTHREAD;
-        }
-        details::log_state.async_thread_created = true;
-#endif
-        details::log_state.initialized = true;
-        details::log_publish_fast_filter_level();
-        return LOG_NO_ERR;
-    }
-
-    inline void Logger::start() noexcept
+    inline constexpr std::string_view LogLevel::toString(level lvl) noexcept
     {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        if (details::log_state.initialized)
+        switch (lvl)
         {
-            details::log_state.output_enabled = true;
-#if LOG_BUF_OUTPUT_ENABLE
-            details::log_state.buffer_enabled = true;
-#endif
-#if LOG_ASYNC_OUTPUT_ENABLE
-            details::log_state.async_enabled = details::log_state.async_thread_created;
-#endif
-            details::log_publish_fast_filter_level();
+            case level::VERBOSE:
+                return "VERBOSE";
+            case level::DEBUG:
+                return "DEBUG";
+            case level::INFO:
+                return "INFO";
+            case level::NOTICE:
+                return "NOTICE";
+            case level::WARN:
+                return "WARN";
+            case level::ERROR:
+                return "ERROR";
+            case level::FATAL:
+                return "FATAL";
+            case level::OFF:
+                return "OFF";
+            default:
+                return "UNKNOWN";
         }
     }
 
-    inline void Logger::flush() noexcept
+    inline constexpr char LogLevel::toShortChar(level lvl) noexcept
     {
-#if LOG_ASYNC_OUTPUT_ENABLE
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        while (
-            details::log_state.async_thread_created
-            && (details::log_state.async_used_bytes > 0U || details::log_state.async_worker_busy))
+        switch (lvl)
         {
-            (void)pthread_cond_wait(&details::log_state.async_drained, state_lock.native_handle());
+            case level::VERBOSE:
+                return 'V';
+            case level::DEBUG:
+                return 'D';
+            case level::INFO:
+                return 'I';
+            case level::NOTICE:
+                return 'N';
+            case level::WARN:
+                return 'W';
+            case level::ERROR:
+                return 'E';
+            case level::FATAL:
+                return 'F';
+            default:
+                return '?';
         }
-#elif LOG_BUF_OUTPUT_ENABLE
-        details::PthreadMutexGuard output_lock(
-            details::log_state.output_mutex,
-            !details::log_manual_output_lock_held
-        );
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        if (details::log_state.output_buffer_size > 0U)
+    }
+
+    inline constexpr LogLevel::level LogLevel::fromString(std::string_view text) noexcept
+    {
+        if (text == "VERBOSE")
+            return level::VERBOSE;
+        if (text == "DEBUG")
+            return level::DEBUG;
+        if (text == "INFO")
+            return level::INFO;
+        if (text == "NOTICE")
+            return level::NOTICE;
+        if (text == "WARN")
+            return level::WARN;
+        if (text == "ERROR")
+            return level::ERROR;
+        if (text == "FATAL")
+            return level::FATAL;
+        if (text == "OFF")
+            return level::OFF;
+        return level::UNKNOWN;
+    }
+
+    inline constexpr std::string_view LogLevel::toAnsiColor(level lvl) noexcept
+    {
+        switch (lvl)
         {
-            details::log_write_all(
-                STDOUT_FILENO,
-                std::span<const char>(
-                    details::log_state.output_buffer.data(),
-                    details::log_state.output_buffer_size
-                )
+            case level::VERBOSE:
+                return "\033[34;22m";
+            case level::DEBUG:
+                return "\033[32;22m";
+            case level::INFO:
+                return "\033[36;22m";
+            case level::NOTICE:
+                return "\033[37;1m";
+            case level::WARN:
+                return "\033[33;22m";
+            case level::ERROR:
+                return "\033[31;22m";
+            case level::FATAL:
+                return "\033[35;1m";
+            default:
+                return "";
+        }
+    }
+
+    /* ============================== LogEvent ============================== */
+
+    inline void LogEvent::captureRuntimeContext() noexcept
+    {
+        monotonic_us_ = static_cast<std::uint64_t>(details::clockUs(CLOCK_MONOTONIC));
+        realtime_us_ = details::clockUs(CLOCK_REALTIME);
+        pid_ = details::currentPid();
+        tid_ = details::currentTid();
+    }
+
+    inline void LogEvent::setLogLevel(LogLevel::level lvl) noexcept
+    {
+        level_ = lvl;
+    }
+
+    inline void LogEvent::setSeq(std::uint64_t seq) noexcept
+    {
+        seq_ = seq;
+    }
+
+    inline void LogEvent::setSourceLocation(const std::source_location& loc) noexcept
+    {
+        file_ = loc.file_name();
+        func_ = loc.function_name();
+        line_ = static_cast<std::uint32_t>(loc.line());
+    }
+
+    inline void LogEvent::setHostname(std::string_view hostname) noexcept
+    {
+        host_len_ = details::copyBounded(host_, hostname);
+    }
+
+    inline void LogEvent::setTag(std::string_view tag) noexcept
+    {
+        tag_len_ = details::copyBounded(tag_, tag);
+    }
+
+    inline void LogEvent::setMsg(std::string_view msg) noexcept
+    {
+        msg_len_ = details::copyBounded(msg_, msg, &truncated_);
+    }
+
+    inline void LogEvent::formatMsgV(const char* fmt, va_list args) noexcept
+    {
+        const int rc = fmt != nullptr ? std::vsnprintf(msg_.data(), msg_.size(), fmt, args) : -1;
+        if (rc < 0)
+        {
+            msg_[0] = '\0';
+            msg_len_ = 0U;
+            truncated_ = false;
+            return;
+        }
+
+        const auto needed = static_cast<std::size_t>(rc);
+        if (needed > kMsgCapacity)
+        {
+            msg_len_ = static_cast<std::uint16_t>(kMsgCapacity);
+            msg_[kMsgCapacity] = '\0';
+            truncated_ = true;
+        }
+        else
+        {
+            msg_len_ = static_cast<std::uint16_t>(needed);
+            truncated_ = false;
+        }
+    }
+
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+    template<typename... Args>
+    inline void LogEvent::formatMsg(std::format_string<Args...> fmt, Args&&... args)
+    {
+        const auto res = std::format_to_n(
+            msg_.data(),
+            static_cast<std::ptrdiff_t>(kMsgCapacity),
+            fmt,
+            std::forward<Args>(args)...
+        );
+        const auto written = static_cast<std::size_t>(res.out - msg_.data());
+        msg_[written] = '\0';
+        msg_len_ = static_cast<std::uint16_t>(written);
+        truncated_ = static_cast<std::size_t>(res.size) > kMsgCapacity;
+    }
+#endif
+
+    inline LogLevel::level LogEvent::getLogLevel() const noexcept
+    {
+        return level_;
+    }
+
+    inline std::string_view LogEvent::getLogLevelString() const noexcept
+    {
+        return LogLevel::toString(level_);
+    }
+
+    inline std::uint64_t LogEvent::getMonotonicUs() const noexcept
+    {
+        return monotonic_us_;
+    }
+
+    inline std::int64_t LogEvent::getRealtimeUs() const noexcept
+    {
+        return realtime_us_;
+    }
+
+    inline std::uint64_t LogEvent::getSeq() const noexcept
+    {
+        return seq_;
+    }
+
+    inline std::uint32_t LogEvent::getPid() const noexcept
+    {
+        return pid_;
+    }
+
+    inline std::uint32_t LogEvent::getTid() const noexcept
+    {
+        return tid_;
+    }
+
+    inline std::string_view LogEvent::getFile() const noexcept
+    {
+        return file_ != nullptr ? std::string_view(file_) : std::string_view {};
+    }
+
+    inline std::string_view LogEvent::getFunction() const noexcept
+    {
+        return func_ != nullptr ? std::string_view(func_) : std::string_view {};
+    }
+
+    inline std::uint32_t LogEvent::getLine() const noexcept
+    {
+        return line_;
+    }
+
+    inline std::string_view LogEvent::getHostname() const noexcept
+    {
+        return std::string_view(host_.data(), host_len_);
+    }
+
+    inline std::string_view LogEvent::getTag() const noexcept
+    {
+        return std::string_view(tag_.data(), tag_len_);
+    }
+
+    inline std::string_view LogEvent::getMsg() const noexcept
+    {
+        return std::string_view(msg_.data(), msg_len_);
+    }
+
+    inline bool LogEvent::isTruncated() const noexcept
+    {
+        return truncated_;
+    }
+
+    /* ============================ BaseAppender ============================ */
+
+    inline BaseAppender::BaseAppender(
+        LogLevel::level lvl,
+        std::uint32_t format_mask,
+        bool color_enabled
+    ) noexcept:
+        threshold_level_(lvl),
+        format_mask_(format_mask),
+        color_enabled_(color_enabled)
+    {}
+
+    inline void BaseAppender::setThresholdLevel(LogLevel::level lvl) noexcept
+    {
+        threshold_level_.store(lvl, std::memory_order_release);
+    }
+
+    inline LogLevel::level BaseAppender::getThresholdLevel() const noexcept
+    {
+        return threshold_level_.load(std::memory_order_acquire);
+    }
+
+    inline void BaseAppender::enableColor(bool enable) noexcept
+    {
+        color_enabled_.store(enable, std::memory_order_release);
+    }
+
+    inline bool BaseAppender::isColorEnabled() const noexcept
+    {
+        return color_enabled_.load(std::memory_order_acquire);
+    }
+
+    inline void BaseAppender::setFormatMask(std::uint32_t mask) noexcept
+    {
+        format_mask_.store(mask, std::memory_order_release);
+    }
+
+    inline std::uint32_t BaseAppender::getFormatMask() const noexcept
+    {
+        return format_mask_.load(std::memory_order_acquire);
+    }
+
+    inline std::size_t
+    BaseAppender::formatEvent(char* out, std::size_t capacity, const LogEvent& event) const noexcept
+    {
+        if (out == nullptr || capacity < 2U)
+            return 0U;
+
+        const std::uint32_t mask = format_mask_.load(std::memory_order_acquire);
+        const bool color = color_enabled_.load(std::memory_order_acquire);
+        const std::string_view color_prefix =
+            color ? LogLevel::toAnsiColor(event.getLogLevel()) : std::string_view {};
+        const bool apply_color = !color_prefix.empty();
+
+        /* reserve room for ANSI reset, newline, and trailing NUL */
+        const std::size_t suffix_len = (apply_color ? LogLevel::kColorReset.size() : 0U) + 1U;
+        if (capacity <= suffix_len + 1U)
+            return 0U;
+
+        details::line_builder_t builder { out, capacity - suffix_len - 1U, 0U };
+
+        if (apply_color)
+            builder.appendView(color_prefix);
+
+        if ((mask & LOG_FMT_LVL) != 0U)
+        {
+            builder.appendChar(LogLevel::toShortChar(event.getLogLevel()));
+            builder.appendChar('/');
+        }
+
+        if ((mask & LOG_FMT_TAG) != 0U)
+        {
+            const std::string_view tag = event.getTag();
+            builder.appendView(tag);
+            /* pad short tags to half capacity for columnar EasyLogger readability */
+            constexpr std::size_t pad_width = LogEvent::kTagCapacity / 2U;
+            if (tag.size() < pad_width)
+            {
+                for (std::size_t i = tag.size(); i < pad_width; ++i)
+                    builder.appendChar(' ');
+            }
+            builder.appendChar(' ');
+        }
+
+        const bool has_bracket_meta =
+            (mask & (LOG_FMT_TIME | LOG_FMT_HOST | LOG_FMT_P_INFO | LOG_FMT_T_INFO | LOG_FMT_SEQ))
+            != 0U;
+        if (has_bracket_meta)
+        {
+            builder.appendChar('[');
+            bool need_space = false;
+
+            if ((mask & LOG_FMT_TIME) != 0U)
+            {
+                const std::int64_t real_us = event.getRealtimeUs();
+                const std::time_t secs = static_cast<std::time_t>(real_us / 1000000LL);
+                const int millis = static_cast<int>((real_us % 1000000LL) / 1000LL);
+                struct tm local_tm {};
+                if (::localtime_r(&secs, &local_tm) != nullptr)
+                {
+                    std::array<char, 32> ts_buf {};
+                    const int n = std::snprintf(
+                        ts_buf.data(),
+                        ts_buf.size(),
+                        "%04d-%02d-%02d %02d:%02d:%02d.%03d",
+                        local_tm.tm_year + 1900,
+                        local_tm.tm_mon + 1,
+                        local_tm.tm_mday,
+                        local_tm.tm_hour,
+                        local_tm.tm_min,
+                        local_tm.tm_sec,
+                        millis < 0 ? 0 : millis
+                    );
+                    if (n > 0)
+                    {
+                        builder.appendView(
+                            std::string_view(ts_buf.data(), static_cast<std::size_t>(n))
+                        );
+                    }
+                }
+                need_space = true;
+            }
+
+            if ((mask & LOG_FMT_HOST) != 0U && !event.getHostname().empty())
+            {
+                if (need_space)
+                    builder.appendChar(' ');
+                builder.appendView(event.getHostname());
+                need_space = true;
+            }
+
+            if ((mask & LOG_FMT_P_INFO) != 0U)
+            {
+                if (need_space)
+                    builder.appendChar(' ');
+                builder.appendChar('P');
+                builder.appendUint(event.getPid());
+                need_space = true;
+            }
+
+            if ((mask & LOG_FMT_T_INFO) != 0U)
+            {
+                if (need_space)
+                    builder.appendChar(' ');
+                builder.appendChar('T');
+                builder.appendUint(event.getTid());
+                need_space = true;
+            }
+
+            if ((mask & LOG_FMT_SEQ) != 0U)
+            {
+                if (need_space)
+                    builder.appendChar(' ');
+                builder.appendChar('#');
+                builder.appendUint(event.getSeq());
+            }
+
+            builder.appendView("] ");
+        }
+
+        const bool has_file = (mask & LOG_FMT_DIR) != 0U && !event.getFile().empty();
+        const bool has_line = (mask & LOG_FMT_LINE) != 0U && event.getLine() != 0U;
+        const bool has_func = (mask & LOG_FMT_FUNC) != 0U && !event.getFunction().empty();
+        if (has_file || has_line || has_func)
+        {
+            builder.appendChar('(');
+            if (has_file)
+            {
+                builder.appendView(event.getFile());
+                if (has_line)
+                    builder.appendChar(':');
+                else if (has_func)
+                    builder.appendChar(' ');
+            }
+            if (has_line)
+            {
+                builder.appendUint(event.getLine());
+                if (has_func)
+                    builder.appendChar(' ');
+            }
+            if (has_func)
+                builder.appendView(event.getFunction());
+            builder.appendView(") ");
+        }
+
+        builder.appendView(event.getMsg());
+
+        /* expand capacity back to include reserved suffix bytes */
+        builder.capacity = capacity - 1U;
+        if (apply_color)
+            builder.appendView(LogLevel::kColorReset);
+        builder.appendChar('\n');
+        out[builder.size] = '\0';
+        return builder.size;
+    }
+
+    /* =========================== ConsoleAppender ========================== */
+
+    inline ConsoleAppender::ConsoleAppender(std::string_view stream_type):
+        BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, true),
+        fd_(resolveStreamFd(stream_type)),
+        close_on_destroy_(false)
+    {}
+
+    inline ConsoleAppender::ConsoleAppender(int fd, bool close_on_destroy):
+        BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, true),
+        fd_(fd),
+        close_on_destroy_(close_on_destroy)
+    {
+        if (fd < 0)
+            throw std::invalid_argument("ConsoleAppender requires a non-negative file descriptor");
+    }
+
+    inline ConsoleAppender::~ConsoleAppender()
+    {
+        if (close_on_destroy_ && fd_ >= 0)
+        {
+            (void)::close(fd_);
+            fd_ = -1;
+        }
+    }
+
+    inline void ConsoleAppender::append(const LogEvent& event) noexcept
+    {
+        if (event.getLogLevel() < getThresholdLevel())
+            return;
+
+        std::array<char, kLineBufferCapacity> line {};
+        const std::size_t len = formatEvent(line.data(), line.size(), event);
+        if (len == 0U)
+            return;
+
+        if (!details::writeAllFd(fd_, line.data(), len))
+            write_errors_.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    inline void ConsoleAppender::flush() noexcept
+    {}
+
+    inline std::uint64_t ConsoleAppender::getWriteErrors() const noexcept
+    {
+        return write_errors_.load(std::memory_order_relaxed);
+    }
+
+    inline int ConsoleAppender::resolveStreamFd(std::string_view stream_type)
+    {
+        if (stream_type == "stdout")
+            return STDOUT_FILENO;
+        if (stream_type == "stderr")
+            return STDERR_FILENO;
+        throw std::invalid_argument("ConsoleAppender stream_type must be 'stdout' or 'stderr'");
+    }
+
+    /* ============================ FileAppender ============================ */
+
+    inline FileAppender::FileAppender(
+        std::string_view file_path,
+        std::size_t max_file_size,
+        std::size_t max_backup_num,
+        bool is_trunc,
+        LogLevel::level sync_level
+    ):
+        BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, false),
+        max_file_size_(max_file_size),
+        max_backup_num_(max_backup_num),
+        sync_level_(sync_level)
+    {
+        if (file_path.empty() || file_path.size() > kPathCapacity)
+        {
+            throw std::invalid_argument(
+                "FileAppender file_path must be non-empty and <= kPathCapacity"
             );
-            details::log_state.output_buffer_size = 0U;
         }
-#endif
+
+        std::memcpy(file_path_.data(), file_path.data(), file_path.size());
+        file_path_[file_path.size()] = '\0';
+        file_path_len_ = file_path.size();
+
+        ensureParentDirectories();
+        openFileLocked(is_trunc);
     }
 
-    inline void Logger::set_async_enabled(const bool enabled) noexcept
+    inline FileAppender::~FileAppender()
     {
-#if LOG_ASYNC_OUTPUT_ENABLE
-        {
-            details::PthreadMutexGuard state_lock(details::log_state.mutex);
-            details::log_state.async_enabled = enabled && details::log_state.initialized
-                && details::log_state.async_thread_created;
-        }
-        if (!enabled)
-        {
-            flush();
-        }
-#else
-        (void)enabled;
-#endif
-    }
-
-    [[nodiscard]] inline std::size_t Logger::dropped_logs() noexcept
-    {
-#if LOG_ASYNC_OUTPUT_ENABLE
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        const std::size_t dropped = details::log_state.dropped_logs;
-        return dropped;
-#else
-        return 0U;
-#endif
-    }
-
-    inline void Logger::set_buf_enabled(const bool enabled) noexcept
-    {
-#if LOG_BUF_OUTPUT_ENABLE
-        if (!enabled)
-        {
-            flush();
-        }
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.buffer_enabled = enabled;
-#else
-        (void)enabled;
-#endif
-    }
-
-    inline void Logger::stop() noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.output_enabled = false;
-        details::log_publish_fast_filter_level();
-        details::log_state.output_idle_waiter = true;
-        while (details::log_state.in_flight_outputs > 0U)
-        {
-            (void)pthread_cond_wait(&details::log_state.output_idle, state_lock.native_handle());
-        }
-        details::log_state.output_idle_waiter = false;
-#if LOG_ASYNC_OUTPUT_ENABLE
-        details::log_state.async_enabled = false;
-#endif
-        state_lock.unlock();
         flush();
-#if LOG_BUF_OUTPUT_ENABLE
-        state_lock.lock();
-        details::log_state.buffer_enabled = false;
-#endif
-    }
-
-    inline void Logger::deinit() noexcept
-    {
-        stop();
-
-#if LOG_ASYNC_OUTPUT_ENABLE
-        pthread_t thread {};
-        bool join_thread = false;
+        std::lock_guard<std::mutex> lk(file_mtx_);
+        if (fd_ >= 0)
         {
-            details::PthreadMutexGuard state_lock(details::log_state.mutex);
-            if (details::log_state.async_thread_created)
-            {
-                details::log_state.async_thread_created = false;
-                details::log_state.async_thread_running = false;
-                pthread_cond_signal(&details::log_state.async_work_available);
-                thread = details::log_state.async_thread;
-                join_thread = true;
-            }
+            (void)::close(fd_);
+            fd_ = -1;
         }
-        if (join_thread)
-        {
-            const int join_result = pthread_join(thread, nullptr);
-            (void)join_result;
-            assert(join_result == 0);
-        }
-#endif
-
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-#if LOG_ASYNC_OUTPUT_ENABLE
-        details::log_state.async_thread_created = false;
-        details::log_state.async_thread_running = false;
-        details::log_state.async_enabled = false;
-#endif
-        details::log_state.initialized = false;
-        details::log_publish_fast_filter_level();
     }
 
-    inline void Logger::set_output_enabled(const bool enabled) noexcept
+    inline void FileAppender::append(const LogEvent& event) noexcept
     {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.output_enabled = details::log_state.initialized && enabled;
-        details::log_publish_fast_filter_level();
-    }
-
-    [[nodiscard]] inline bool Logger::get_output_enabled() noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        const bool enabled = details::log_state.initialized && details::log_state.output_enabled;
-        return enabled;
-    }
-
-    inline void Logger::set_color_enabled(const bool enabled) noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.text_color_enabled = details::kColorCompiledIn && enabled;
-    }
-
-    [[nodiscard]] inline bool Logger::get_color_enabled() noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        const bool enabled = details::log_state.text_color_enabled;
-        return enabled;
-    }
-
-    inline void Logger::set_format(
-        const details::LogLevel level,
-        const details::LogFormatMask format_mask
-    ) noexcept
-    {
-        if (level > details::kMaxLevel)
-        {
+        if (event.getLogLevel() < getThresholdLevel())
             return;
-        }
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.format_masks[level] = format_mask;
-    }
 
-    inline void Logger::set_level(const details::LogLevel level) noexcept
-    {
-        if (level > details::kMaxLevel)
-        {
+        std::array<char, kLineBufferCapacity> line {};
+        const std::size_t len = formatEvent(line.data(), line.size(), event);
+        if (len == 0U)
             return;
-        }
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.filter_level = level;
-        details::log_publish_fast_filter_level();
-    }
 
-    inline void Logger::set_filter_tag(const char* tag) noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_copy_cstr(details::log_state.tag_filter, tag);
-    }
-
-    inline void Logger::set_filter_keyword(const char* keyword) noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_copy_cstr(details::log_state.keyword_filter, keyword);
-    }
-
-    inline void
-    Logger::set_filter(const details::LogLevel level, const char* tag, const char* keyword) noexcept
-    {
-        if (level > details::kMaxLevel)
+        std::lock_guard<std::mutex> lk(file_mtx_);
+        if (fd_ < 0)
         {
-            return;
-        }
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.filter_level = level;
-        details::log_copy_cstr(details::log_state.tag_filter, tag);
-        details::log_copy_cstr(details::log_state.keyword_filter, keyword);
-        details::log_publish_fast_filter_level();
-    }
-
-    inline void
-    Logger::set_filter_tag_level(const char* tag, const details::LogLevel level) noexcept
-    {
-        if (tag == nullptr || tag[0] == '\0' || level > details::kMaxLevel)
-        {
+            write_errors_.fetch_add(1, std::memory_order_relaxed);
             return;
         }
 
-        const std::string_view requested_tag = details::log_bounded_tag(tag);
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::LogTagLevelFilter* unused_entry = nullptr;
-        details::LogTagLevelFilter* matching_entry = nullptr;
-        for (auto& entry: details::log_state.tag_level_filters)
+        const std::size_t limit = max_file_size_.load(std::memory_order_acquire);
+        if (buffer_used_ + len > buffer_.size()
+            || (limit > 0U && buffer_used_ > 0U
+                && file_size_.load(std::memory_order_relaxed) + buffer_used_ + len > limit))
         {
-            if (entry.used && details::log_as_view(entry.tag) == requested_tag)
-            {
-                matching_entry = &entry;
-                break;
-            }
-            if (!entry.used && unused_entry == nullptr)
-            {
-                unused_entry = &entry;
-            }
+            flushBufferLocked();
         }
 
-        if (level == details::kAllLevels)
+        if (len > buffer_.size())
         {
-            if (matching_entry != nullptr)
+            if (writeRawLocked(line.data(), len))
             {
-                *matching_entry = {};
+                if (limit > 0U && file_size_.load(std::memory_order_relaxed) >= limit)
+                    rotateFileLocked();
             }
         }
         else
         {
-            details::LogTagLevelFilter* entry =
-                matching_entry != nullptr ? matching_entry : unused_entry;
-            if (entry != nullptr)
+            std::memcpy(buffer_.data() + buffer_used_, line.data(), len);
+            buffer_used_ += len;
+            if (limit > 0U && file_size_.load(std::memory_order_relaxed) + buffer_used_ >= limit)
+                flushBufferLocked();
+        }
+
+        if (event.getLogLevel() >= sync_level_.load(std::memory_order_acquire))
+        {
+            flushBufferLocked();
+            fsyncIfEnabledLocked();
+        }
+    }
+
+    inline void FileAppender::flush() noexcept
+    {
+        std::lock_guard<std::mutex> lk(file_mtx_);
+        flushBufferLocked();
+        fsyncIfEnabledLocked();
+    }
+
+    inline void FileAppender::setMaxFileSize(std::size_t max_size) noexcept
+    {
+        max_file_size_.store(max_size, std::memory_order_release);
+    }
+
+    inline void FileAppender::setMaxBackupNum(std::size_t max_num) noexcept
+    {
+        max_backup_num_.store(max_num, std::memory_order_release);
+    }
+
+    inline void FileAppender::setSyncLevel(LogLevel::level lvl) noexcept
+    {
+        sync_level_.store(lvl, std::memory_order_release);
+    }
+
+    inline void FileAppender::setFsyncEnabled(bool enabled) noexcept
+    {
+        fsync_enabled_.store(enabled, std::memory_order_release);
+    }
+
+    inline std::size_t FileAppender::getFileSize() const noexcept
+    {
+        return file_size_.load(std::memory_order_relaxed);
+    }
+
+    inline std::uint64_t FileAppender::getWriteErrors() const noexcept
+    {
+        return write_errors_.load(std::memory_order_relaxed);
+    }
+
+    inline void FileAppender::reopen(bool is_trunc)
+    {
+        std::lock_guard<std::mutex> lk(file_mtx_);
+        flushBufferLocked();
+        openFileLocked(is_trunc);
+    }
+
+    inline void FileAppender::ensureParentDirectories() const
+    {
+        std::array<char, kPathCapacity + 1> dir_buf {};
+        std::memcpy(dir_buf.data(), file_path_.data(), file_path_len_ + 1U);
+
+        /* walk intermediate '/' separators and create missing parent directories */
+        for (std::size_t i = 1U; i < file_path_len_; ++i)
+        {
+            if (dir_buf[i] == '/')
             {
-                details::log_copy_cstr(entry->tag, tag);
-                entry->level = level;
-                entry->used = true;
+                dir_buf[i] = '\0';
+                if (::mkdir(dir_buf.data(), 0755) != 0 && errno != EEXIST)
+                    details::throwErrno("FileAppender failed to create parent directory");
+                dir_buf[i] = '/';
             }
         }
     }
 
-    [[nodiscard]] inline details::LogLevel Logger::get_filter_tag_level(const char* tag) noexcept
+    inline void FileAppender::openFileLocked(bool is_trunc)
     {
-        if (tag == nullptr || tag[0] == '\0')
+        if (fd_ >= 0)
         {
-            return details::kAllLevels;
+            (void)::close(fd_);
+            fd_ = -1;
         }
 
-        const std::string_view requested_tag = details::log_bounded_tag(tag);
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::LogLevel level = details::kAllLevels;
-        for (const auto& entry: details::log_state.tag_level_filters)
+        const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (is_trunc ? O_TRUNC : O_APPEND);
+        fd_ = ::open(file_path_.data(), flags, 0644);
+        if (fd_ < 0)
+            details::throwErrno("FileAppender failed to open log file");
+
+        if (is_trunc)
         {
-            if (entry.used && details::log_as_view(entry.tag) == requested_tag)
+            file_size_.store(0U, std::memory_order_relaxed);
+            return;
+        }
+
+        struct stat st {};
+        if (::fstat(fd_, &st) != 0)
+        {
+            const int saved_errno = errno;
+            (void)::close(fd_);
+            fd_ = -1;
+            errno = saved_errno;
+            details::throwErrno("FileAppender failed to stat log file");
+        }
+        file_size_.store(
+            st.st_size > 0 ? static_cast<std::size_t>(st.st_size) : 0U,
+            std::memory_order_relaxed
+        );
+    }
+
+    inline bool FileAppender::writeRawLocked(const char* data, std::size_t len) noexcept
+    {
+        if (fd_ < 0)
+        {
+            write_errors_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+
+        if (!details::writeAllFd(fd_, data, len))
+        {
+            write_errors_.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        }
+
+        file_size_.fetch_add(len, std::memory_order_relaxed);
+        return true;
+    }
+
+    inline void FileAppender::flushBufferLocked() noexcept
+    {
+        if (buffer_used_ == 0U)
+            return;
+
+        const bool ok = writeRawLocked(buffer_.data(), buffer_used_);
+        buffer_used_ = 0U;
+        if (!ok)
+            return;
+
+        const std::size_t limit = max_file_size_.load(std::memory_order_acquire);
+        if (limit > 0U && file_size_.load(std::memory_order_relaxed) >= limit)
+            rotateFileLocked();
+    }
+
+    inline void FileAppender::fsyncIfEnabledLocked() noexcept
+    {
+        if (fd_ >= 0 && fsync_enabled_.load(std::memory_order_acquire))
+        {
+            if (::fsync(fd_) != 0)
+                write_errors_.fetch_add(1, std::memory_order_relaxed);
+        }
+    }
+
+    inline void FileAppender::rotateFileLocked() noexcept
+    {
+        if (fd_ >= 0)
+        {
+            if (fsync_enabled_.load(std::memory_order_acquire))
+                (void)::fsync(fd_);
+            (void)::close(fd_);
+            fd_ = -1;
+        }
+
+        const std::size_t backups = max_backup_num_.load(std::memory_order_acquire);
+        if (backups > 0U)
+        {
+            std::array<char, kPathCapacity + 32U> old_path {};
+            std::array<char, kPathCapacity + 32U> new_path {};
+
+            /* EasyLogger rotation: <path>.(N-2) -> <path>.(N-1), ..., <path> -> <path>.0 */
+            for (std::size_t idx = backups; idx > 0U; --idx)
             {
-                level = entry.level;
-                break;
-            }
-        }
-        return level;
-    }
-
-    inline void Logger::set_output_lock_enabled(const bool enabled) noexcept
-    {
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        details::log_state.output_lock_enabled = enabled;
-    }
-
-    inline void Logger::lock_output() noexcept
-    {
-        if (details::log_manual_output_lock_held)
-        {
-            return;
-        }
-        bool enabled = false;
-        {
-            details::PthreadMutexGuard state_lock(details::log_state.mutex);
-            enabled = details::log_state.output_lock_enabled;
-        }
-        if (enabled && ::pthread_mutex_lock(&details::log_state.output_mutex) == 0)
-        {
-            details::log_manual_output_lock_held = true;
-        }
-    }
-
-    inline void Logger::unlock_output() noexcept
-    {
-        if (!details::log_manual_output_lock_held)
-        {
-            return;
-        }
-        details::log_manual_output_lock_held = false;
-        (void)::pthread_mutex_unlock(&details::log_state.output_mutex);
-    }
-
-    inline void log_output_v(
-        const details::LogLevel level,
-        const char* tag,
-        const std::source_location& location,
-        const char* format,
-        va_list arguments
-    ) noexcept
-    {
-        if (level > details::kMaxLevel || format == nullptr)
-        {
-            return;
-        }
-
-        const details::LogLevel fast_filter_level =
-            details::log_state.fast_filter_level.load(std::memory_order_acquire);
-        if (fast_filter_level == details::kDisabledLevel || level > fast_filter_level)
-        {
-            return;
-        }
-
-        const std::string_view safe_tag = tag == nullptr ? std::string_view {} : tag;
-
-        details::PthreadMutexGuard state_lock(details::log_state.mutex);
-        if (!details::log_state.initialized || !details::log_state.output_enabled
-            || !details::log_passes_prefilters_locked(level, safe_tag))
-        {
-            return;
-        }
-        ++details::log_state.in_flight_outputs;
-        details::LogOutputScope output_scope(true);
-
-        const bool text_color_enabled = details::log_state.text_color_enabled;
-        const details::LogFormatMask format_mask = details::log_state.format_masks[level];
-        const std::string_view keyword_filter =
-            details::log_as_view(details::log_state.keyword_filter);
-
-        const std::size_t reset_size = text_color_enabled ? details::log_color_reset.size() : 0U;
-        const std::size_t suffix_size = reset_size + details::log_newline.size();
-        if (suffix_size > details::kLineBufferCapacity)
-        {
-            return;
-        }
-
-        std::array<char, details::kLineBufferCapacity + 1U> output;
-        details::LogLineBuilder builder { output.data(),
-                                          details::kLineBufferCapacity - suffix_size,
-                                          0U };
-        if (text_color_enabled)
-        {
-            builder.append(details::log_level_colors[level]);
-        }
-        if ((format_mask & LOG_FMT_LVL) != 0U)
-        {
-            builder.append(details::log_level_labels[level]);
-            builder.append('/');
-        }
-        if ((format_mask & LOG_FMT_TAG) != 0U)
-        {
-            builder.append(safe_tag);
-            constexpr std::size_t padded_tag_width = details::kTagFilterCapacity / 2U;
-            if (safe_tag.size() <= padded_tag_width)
-            {
-                for (std::size_t index = safe_tag.size(); index < padded_tag_width; ++index)
+                const std::size_t dst_idx = idx - 1U;
+                if (dst_idx == 0U)
                 {
-                    builder.append(' ');
+                    std::memcpy(old_path.data(), file_path_.data(), file_path_len_ + 1U);
+                }
+                else
+                {
+                    (void)std::snprintf(
+                        old_path.data(),
+                        old_path.size(),
+                        "%s.%zu",
+                        file_path_.data(),
+                        dst_idx - 1U
+                    );
+                }
+                (void)std::snprintf(
+                    new_path.data(),
+                    new_path.size(),
+                    "%s.%zu",
+                    file_path_.data(),
+                    dst_idx
+                );
+
+                (void)::unlink(new_path.data());
+                if (::rename(old_path.data(), new_path.data()) != 0 && errno != ENOENT)
+                    write_errors_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
+
+        const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | O_TRUNC;
+        fd_ = ::open(file_path_.data(), flags, 0644);
+        if (fd_ < 0)
+        {
+            write_errors_.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+        file_size_.store(0U, std::memory_order_relaxed);
+    }
+
+    /* =============================== Logger =============================== */
+
+    inline Logger::Logger(std::string_view name, LogLevel::level lvl):
+        Logger(name, lvl, Options {})
+    {}
+
+    inline Logger::Logger(std::string_view name, LogLevel::level lvl, const Options& options):
+        options_(options),
+        normal_queue_(options.normal_capacity),
+        critical_queue_(options.critical_capacity),
+        threshold_level_(lvl)
+    {
+        static_assert(
+            std::is_default_constructible_v<LogEvent>,
+            "LogEvent must be default constructible for MpmcQueue storage"
+        );
+        static_assert(
+            std::is_nothrow_move_assignable_v<LogEvent>
+                && std::is_nothrow_copy_assignable_v<LogEvent>,
+            "LogEvent must be nothrow assignable for lock-free MpmcQueue push/pop"
+        );
+        static_assert(
+            std::atomic<std::uint64_t>::is_always_lock_free,
+            "Logger requires lock-free std::atomic<std::uint64_t>"
+        );
+
+        name_len_ = details::copyBounded(name_, name.empty() ? std::string_view("root") : name);
+        initHostname();
+    }
+
+    inline Logger::~Logger()
+    {
+        if (active_worker_logger_ == this)
+            std::terminate();
+
+        flush();
+        stop();
+    }
+
+    inline void Logger::initHostname() noexcept
+    {
+        std::array<char, LogEvent::kHostCapacity + 1> buf {};
+        std::string_view host = "unknown";
+        if (::gethostname(buf.data(), LogEvent::kHostCapacity) == 0)
+        {
+            buf[LogEvent::kHostCapacity] = '\0';
+            const std::size_t len = std::strlen(buf.data());
+            if (len > 0U)
+                host = std::string_view(buf.data(), len);
+        }
+
+        config_slots_[0].data.host_len = details::copyBounded(config_slots_[0].data.host, host);
+        config_slots_[1].data = config_slots_[0].data;
+    }
+
+    inline std::uint32_t Logger::acquireConfigSlot() const noexcept
+    {
+        while (true)
+        {
+            const std::uint32_t idx = active_config_slot_.load(std::memory_order_seq_cst);
+            /* seq_cst pairs with updateConfig store/load against ARM64 StoreLoad reordering */
+            config_slots_[idx].readers.fetch_add(1U, std::memory_order_seq_cst);
+            if (active_config_slot_.load(std::memory_order_seq_cst) == idx)
+                return idx;
+            config_slots_[idx].readers.fetch_sub(1U, std::memory_order_release);
+        }
+    }
+
+    inline void Logger::releaseConfigSlot(std::uint32_t idx) const noexcept
+    {
+        config_slots_[idx].readers.fetch_sub(1U, std::memory_order_release);
+    }
+
+    template<typename Mutator>
+    inline void Logger::updateConfig(Mutator&& mutator) noexcept
+    {
+        std::lock_guard<std::mutex> lk(config_mtx_);
+        const std::uint32_t curr = active_config_slot_.load(std::memory_order_relaxed);
+        const std::uint32_t next = curr ^ 1U;
+
+        /* wait for any readers still referencing the inactive slot from an earlier flip */
+        while (config_slots_[next].readers.load(std::memory_order_seq_cst) != 0U)
+            std::this_thread::yield();
+
+        config_slots_[next].data = config_slots_[curr].data;
+        mutator(config_slots_[next].data);
+
+        const bool any_filter = config_slots_[next].data.active_tag_lvl_count != 0U
+            || config_slots_[next].data.filter_tag_len != 0U
+            || config_slots_[next].data.filter_kw_len != 0U;
+
+        /* publish updated slot before updating fast-path filter flag */
+        active_config_slot_.store(next, std::memory_order_seq_cst);
+        filters_active_.store(any_filter, std::memory_order_release);
+    }
+
+    inline void Logger::start()
+    {
+        if (!options_.async)
+        {
+            submission_state_.fetch_and(~kStoppedMask, std::memory_order_release);
+            return;
+        }
+
+        std::lock_guard<std::mutex> lk(lifecycle_mtx_);
+        if (running_.load(std::memory_order_acquire))
+            return;
+
+        if (worker_.joinable())
+        {
+            if (active_worker_logger_ == this)
+            {
+                throw std::invalid_argument(
+                    "Logger::start cannot join worker from its own callback"
+                );
+            }
+            worker_.join();
+        }
+
+        submission_state_.fetch_and(~kStoppedMask, std::memory_order_release);
+        /* publish running state before launching background worker thread */
+        running_.store(true, std::memory_order_release);
+        try
+        {
+            worker_ = std::thread([this]() noexcept { workerLoop(); });
+        } catch (...)
+        {
+            running_.store(false, std::memory_order_release);
+            throw;
+        }
+    }
+
+    inline void Logger::stop()
+    {
+        if (active_worker_logger_ == this)
+            throw std::invalid_argument("Logger::stop cannot be called from an appender callback");
+
+        /* close producer admission before draining in-flight submissions */
+        submission_state_.fetch_or(kStoppedMask, std::memory_order_acq_rel);
+
+        auto state = submission_state_.load(std::memory_order_acquire);
+        while ((state & ~kStoppedMask) != 0U)
+        {
+            submission_state_.wait(state, std::memory_order_acquire);
+            state = submission_state_.load(std::memory_order_acquire);
+        }
+
+        {
+            std::lock_guard<std::mutex> lk(lifecycle_mtx_);
+            running_.store(false, std::memory_order_release);
+            /* wake worker so it drains remaining items and exits */
+            work_seq_.fetch_add(1U, std::memory_order_seq_cst);
+            work_seq_.notify_all();
+            if (worker_.joinable())
+                worker_.join();
+        }
+
+        /* drain any events queued when worker was never started */
+        while (drainBatch() > 0U)
+        {}
+
+        flushAllAppenders();
+    }
+
+    inline void Logger::flush() noexcept
+    {
+        if (active_worker_logger_ == this)
+            return;
+
+        if (options_.async)
+        {
+            if (running_.load(std::memory_order_acquire))
+            {
+                /* capture exact MpmcQueue write watermarks at flush entry */
+                const std::uint64_t normal_target = normal_queue_.getWritePosition();
+                const std::uint64_t critical_target = critical_queue_.getWritePosition();
+
+                while (running_.load(std::memory_order_acquire))
+                {
+                    const std::uint64_t fseq = flush_seq_.load(std::memory_order_seq_cst);
+                    const bool normal_done =
+                        normal_completed_.load(std::memory_order_acquire) >= normal_target;
+                    const bool critical_done =
+                        critical_completed_.load(std::memory_order_acquire) >= critical_target;
+                    if (normal_done && critical_done)
+                        break;
+
+                    /* nudge worker in case a producer just finished publishing */
+                    work_seq_.fetch_add(1U, std::memory_order_seq_cst);
+                    work_seq_.notify_one();
+                    flush_seq_.wait(fseq, std::memory_order_seq_cst);
                 }
             }
-            builder.append(' ');
-        }
-        details::log_append_runtime_metadata(builder, format_mask);
-        details::log_append_source_metadata(builder, format_mask, location);
-        builder.append_vformat(format, arguments);
-
-        const std::string_view completed_record(output.data(), builder.size);
-        const std::string_view keyword = keyword_filter;
-        if (!keyword.empty() && completed_record.find(keyword) == std::string_view::npos)
-        {
-            return;
+            else
+            {
+                while (drainBatch() > 0U)
+                {}
+            }
         }
 
-        builder.capacity = details::kLineBufferCapacity;
-        if (text_color_enabled)
-        {
-            builder.append(details::log_color_reset);
-        }
-        builder.append(details::log_newline);
-
-#if LOG_ASYNC_OUTPUT_ENABLE
-        if (details::log_async_output_locked(level, builder.view()))
-        {
-            state_lock.unlock();
-            details::log_terminal_write(builder.view());
-            state_lock.lock();
-        }
-#elif LOG_BUF_OUTPUT_ENABLE
-        state_lock.unlock();
-        details::log_buffer_output(builder.view());
-        state_lock.lock();
-#else
-        state_lock.unlock();
-        details::log_terminal_write(builder.view());
-        state_lock.lock();
-#endif
+        flushAllAppenders();
     }
 
-    inline void Logger::output(
-        const std::uint8_t level,
-        const char* tag,
-        const std::source_location& location,
-        const char* format,
+    inline void Logger::setOutputEnabled(bool enabled) noexcept
+    {
+        output_enabled_.store(enabled, std::memory_order_release);
+    }
+
+    inline bool Logger::isOutputEnabled() const noexcept
+    {
+        return output_enabled_.load(std::memory_order_acquire);
+    }
+
+    inline void Logger::setThresholdLevel(LogLevel::level lvl) noexcept
+    {
+        threshold_level_.store(lvl, std::memory_order_release);
+    }
+
+    inline LogLevel::level Logger::getThresholdLevel() const noexcept
+    {
+        return threshold_level_.load(std::memory_order_acquire);
+    }
+
+    inline const Logger::tag_level_entry_t*
+    Logger::findTagLevelEntry(const filter_config_t& cfg, std::string_view clipped_tag) noexcept
+    {
+        if (cfg.active_tag_lvl_count == 0U || clipped_tag.empty())
+            return nullptr;
+        for (const auto& entry: cfg.tag_levels)
+        {
+            if (entry.used && std::string_view(entry.tag.data(), entry.tag_len) == clipped_tag)
+                return &entry;
+        }
+        return nullptr;
+    }
+
+    inline LogEvent Logger::makeEvent(
+        LogLevel::level lvl,
+        std::string_view tag,
+        const std::source_location& loc
+    ) noexcept
+    {
+        LogEvent event;
+        event.captureRuntimeContext();
+        event.setLogLevel(lvl);
+        event.setSourceLocation(loc);
+        event.setTag(tag);
+        return event;
+    }
+
+    inline bool Logger::setTagLevel(std::string_view tag, LogLevel::level lvl) noexcept
+    {
+        if (tag.empty())
+            return false;
+
+        const std::string_view clipped = details::clipTag(tag);
+        bool ok = false;
+        updateConfig([&](filter_config_t& cfg) noexcept {
+            tag_level_entry_t* match = nullptr;
+            tag_level_entry_t* free_slot = nullptr;
+            for (auto& entry: cfg.tag_levels)
+            {
+                if (entry.used && std::string_view(entry.tag.data(), entry.tag_len) == clipped)
+                {
+                    match = &entry;
+                    break;
+                }
+                if (!entry.used && free_slot == nullptr)
+                    free_slot = &entry;
+            }
+
+            if (lvl == LogLevel::level::VERBOSE)
+            {
+                if (match != nullptr)
+                {
+                    *match = {};
+                    --cfg.active_tag_lvl_count;
+                }
+                ok = true;
+                return;
+            }
+
+            tag_level_entry_t* target = match != nullptr ? match : free_slot;
+            if (target == nullptr)
+            {
+                ok = false;
+                return;
+            }
+            if (!target->used)
+                ++cfg.active_tag_lvl_count;
+            target->used = true;
+            target->level = lvl;
+            target->tag_len = details::copyBounded(target->tag, clipped);
+            ok = true;
+        });
+        return ok;
+    }
+
+    inline LogLevel::level Logger::getTagLevel(std::string_view tag) const noexcept
+    {
+        if (tag.empty())
+            return LogLevel::level::VERBOSE;
+
+        const std::uint32_t idx = acquireConfigSlot();
+        const auto* entry = findTagLevelEntry(config_slots_[idx].data, details::clipTag(tag));
+        const LogLevel::level result =
+            entry != nullptr ? entry->level : LogLevel::level::VERBOSE;
+        releaseConfigSlot(idx);
+        return result;
+    }
+
+    inline void Logger::clearTagLevels() noexcept
+    {
+        updateConfig([](filter_config_t& cfg) noexcept {
+            cfg.tag_levels = {};
+            cfg.active_tag_lvl_count = 0U;
+        });
+    }
+
+    inline void Logger::setFilterTag(std::string_view tag) noexcept
+    {
+        updateConfig([&](filter_config_t& cfg) noexcept {
+            cfg.filter_tag_len = details::copyBounded(cfg.filter_tag, tag);
+        });
+    }
+
+    inline void Logger::setFilterKeyword(std::string_view keyword) noexcept
+    {
+        updateConfig([&](filter_config_t& cfg) noexcept {
+            cfg.filter_kw_len = details::copyBounded(cfg.filter_kw, keyword);
+        });
+    }
+
+    inline void Logger::setHostname(std::string_view hostname) noexcept
+    {
+        updateConfig([&](filter_config_t& cfg) noexcept {
+            cfg.host_len = details::copyBounded(cfg.host, hostname);
+        });
+    }
+
+    inline std::size_t Logger::copyHostname(char* out, std::size_t capacity) const noexcept
+    {
+        if (out == nullptr || capacity == 0U)
+            return 0U;
+
+        const std::uint32_t idx = acquireConfigSlot();
+        const auto& cfg = config_slots_[idx].data;
+        const std::size_t max_copy = capacity - 1U;
+        const std::size_t len = cfg.host_len < max_copy ? cfg.host_len : max_copy;
+        if (len > 0U)
+            std::memcpy(out, cfg.host.data(), len);
+        out[len] = '\0';
+        releaseConfigSlot(idx);
+        return len;
+    }
+
+    inline std::string_view Logger::getName() const noexcept
+    {
+        return std::string_view(name_.data(), name_len_);
+    }
+
+    inline void Logger::setAppender(BaseAppender* appender)
+    {
+        if (appender == nullptr)
+            throw std::invalid_argument("Logger::setAppender requires a non-null appender");
+
+        std::lock_guard<std::mutex> lk(appender_list_mtx_);
+        for (std::size_t i = 0U; i < appender_count_; ++i)
+        {
+            if (appenders_[i] == appender)
+                throw std::invalid_argument("Logger::setAppender duplicate appender");
+        }
+        if (appender_count_ >= kMaxAppenders)
+            throw std::invalid_argument("Logger::setAppender appender table is full");
+
+        appenders_[appender_count_++] = appender;
+    }
+
+    inline void Logger::removeAppender(BaseAppender* appender)
+    {
+        std::lock_guard<std::mutex> lk(appender_list_mtx_);
+        for (std::size_t i = 0U; i < appender_count_; ++i)
+        {
+            if (appenders_[i] == appender)
+            {
+                for (std::size_t j = i + 1U; j < appender_count_; ++j)
+                    appenders_[j - 1U] = appenders_[j];
+                appenders_[--appender_count_] = nullptr;
+                return;
+            }
+        }
+        throw std::invalid_argument("Logger::removeAppender appender not found");
+    }
+
+    inline void Logger::clearAppenders() noexcept
+    {
+        std::lock_guard<std::mutex> lk(appender_list_mtx_);
+        appenders_.fill(nullptr);
+        appender_count_ = 0U;
+    }
+
+    inline bool Logger::passesPreFilter(LogLevel::level lvl, std::string_view tag) const noexcept
+    {
+        if (!output_enabled_.load(std::memory_order_acquire))
+            return false;
+        if (lvl == LogLevel::level::UNKNOWN || lvl >= LogLevel::level::OFF)
+            return false;
+        if (lvl < threshold_level_.load(std::memory_order_acquire))
+            return false;
+
+        /* common fast path: no per-tag or substring filters configured */
+        if (!filters_active_.load(std::memory_order_acquire))
+            return true;
+
+        const std::uint32_t idx = acquireConfigSlot();
+        const auto& cfg = config_slots_[idx].data;
+        bool pass = true;
+
+        if (cfg.filter_tag_len != 0U)
+        {
+            const std::string_view req_tag(cfg.filter_tag.data(), cfg.filter_tag_len);
+            if (tag.find(req_tag) == std::string_view::npos)
+                pass = false;
+        }
+
+        if (pass)
+        {
+            const auto* entry = findTagLevelEntry(cfg, details::clipTag(tag));
+            if (entry != nullptr && lvl < entry->level)
+                pass = false;
+        }
+
+        releaseConfigSlot(idx);
+        return pass;
+    }
+
+    inline bool Logger::passesKeywordFilter(std::string_view msg) const noexcept
+    {
+        if (!filters_active_.load(std::memory_order_acquire))
+            return true;
+
+        const std::uint32_t idx = acquireConfigSlot();
+        const auto& cfg = config_slots_[idx].data;
+        bool pass = true;
+        if (cfg.filter_kw_len != 0U)
+        {
+            const std::string_view kw(cfg.filter_kw.data(), cfg.filter_kw_len);
+            if (msg.find(kw) == std::string_view::npos)
+                pass = false;
+        }
+        releaseConfigSlot(idx);
+        return pass;
+    }
+
+    inline bool Logger::submitValidated(LogEvent& event) noexcept
+    {
+        /* relaxed: seq_ is a monotonic event identifier synchronized by the queue release store */
+        event.setSeq(seq_counter_.fetch_add(1U, std::memory_order_relaxed) + 1U);
+
+        if (!options_.async)
+        {
+            std::array<BaseAppender*, kMaxAppenders> snapshot {};
+            const std::size_t count = snapshotAppenders(snapshot);
+            std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+            dispatchEvent(event, snapshot, count);
+            return true;
+        }
+
+        if (!beginSubmission())
+            return false;
+
+        const bool critical = event.getLogLevel() >= LogLevel::level::ERROR;
+        auto& queue = critical ? critical_queue_ : normal_queue_;
+        if (!queue.push(event))
+        {
+            auto& dropped = critical ? critical_dropped_ : normal_dropped_;
+            dropped.fetch_add(1U, std::memory_order_relaxed);
+            finishSubmission();
+            return false;
+        }
+
+        /* seq_cst pairs with workerLoop's work_seq_ load before wait() to prevent lost wakeups */
+        work_seq_.fetch_add(1U, std::memory_order_seq_cst);
+        work_seq_.notify_one();
+        finishSubmission();
+        return true;
+    }
+
+    inline bool Logger::submit(const LogEvent& event) noexcept
+    {
+        if (!passesPreFilter(event.getLogLevel(), event.getTag()))
+            return false;
+        if (!passesKeywordFilter(event.getMsg()))
+            return false;
+
+        LogEvent stamped = event;
+        if (stamped.getMonotonicUs() == 0U && stamped.getRealtimeUs() == 0)
+            stamped.captureRuntimeContext();
+        return submitValidated(stamped);
+    }
+
+    inline bool Logger::log(
+        LogLevel::level lvl,
+        std::string_view tag,
+        std::string_view msg,
+        const std::source_location& loc
+    ) noexcept
+    {
+        if (!passesPreFilter(lvl, tag) || !passesKeywordFilter(msg))
+            return false;
+
+        LogEvent event = makeEvent(lvl, tag, loc);
+        event.setMsg(msg);
+        return submitValidated(event);
+    }
+
+    inline bool Logger::logPrintf(
+        LogLevel::level lvl,
+        std::string_view tag,
+        const std::source_location& loc,
+        const char* fmt,
         ...
     ) noexcept
     {
-        va_list arguments;
-        va_start(arguments, format);
-        log_output_v(level, tag, location, format, arguments);
-        va_end(arguments);
+        if (fmt == nullptr || !passesPreFilter(lvl, tag))
+            return false;
+
+        LogEvent event = makeEvent(lvl, tag, loc);
+        va_list args;
+        va_start(args, fmt);
+        event.formatMsgV(fmt, args);
+        va_end(args);
+
+        if (!passesKeywordFilter(event.getMsg()))
+            return false;
+        return submitValidated(event);
     }
 
-    inline void Logger::raw_output(const char* format, ...) noexcept
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+    template<typename... Args>
+    inline bool Logger::logFormat(
+        LogLevel::level lvl,
+        std::string_view tag,
+        const std::source_location& loc,
+        std::format_string<Args...> fmt,
+        Args&&... args
+    )
     {
-        if (format == nullptr || !details::log_begin_raw_output())
-        {
-            return;
-        }
-        const details::LogOutputScope output_scope;
+        if (!passesPreFilter(lvl, tag))
+            return false;
 
-        std::array<char, details::kLineBufferCapacity + 1U> output;
-        va_list arguments;
-        va_start(arguments, format);
-        const int result = std::vsnprintf(output.data(), output.size(), format, arguments);
-        va_end(arguments);
-        if (result <= 0)
-        {
-            return;
-        }
+        LogEvent event = makeEvent(lvl, tag, loc);
+        event.formatMsg(fmt, std::forward<Args>(args)...);
 
-        const std::size_t requested = static_cast<std::size_t>(result);
-        const std::size_t size =
-            requested < details::kLineBufferCapacity ? requested : details::kLineBufferCapacity;
-        details::log_deliver_record(
-            details::kAssertLevel,
-            std::span<const char>(output.data(), size)
-        );
+        if (!passesKeywordFilter(event.getMsg()))
+            return false;
+        return submitValidated(event);
     }
+#endif
 
-    inline void Logger::set_assert_hook(const LogAssertHook hook) noexcept
-    {
-        details::log_state.assert_hook.store(hook, std::memory_order_release);
-    }
-
-    inline void Logger::assert_failed(
-        const std::string_view expression,
-        const std::source_location& location
+    inline void Logger::hexdump(
+        std::string_view tag,
+        std::string_view name,
+        std::uint8_t width,
+        const void* buf,
+        std::size_t size,
+        const std::source_location& loc
     ) noexcept
     {
-        const LogAssertHook hook = details::log_state.assert_hook.load(std::memory_order_acquire);
+        if (buf == nullptr || size == 0U || !passesPreFilter(LogLevel::level::DEBUG, tag))
+            return;
+
+        static constexpr char kHexDigits[] = "0123456789ABCDEF";
+        const std::size_t cols = width == 0U ? 16U : (width > 32U ? 32U : width);
+        const auto* bytes = static_cast<const std::uint8_t*>(buf);
+
+        for (std::size_t offset = 0U; offset < size; offset += cols)
+        {
+            std::array<char, LogEvent::kMsgCapacity + 1U> line {};
+            details::line_builder_t builder { line.data(), LogEvent::kMsgCapacity, 0U };
+
+            std::array<char, 64> header {};
+            const int hlen = std::snprintf(
+                header.data(),
+                header.size(),
+                "HEX %.*s: %04zX-%04zX: ",
+                static_cast<int>(name.size() < 24U ? name.size() : 24U),
+                name.data(),
+                offset,
+                offset + cols - 1U
+            );
+            if (hlen > 0)
+                builder.appendView(std::string_view(header.data(), static_cast<std::size_t>(hlen)));
+
+            for (std::size_t j = 0U; j < cols; ++j)
+            {
+                if (offset + j < size)
+                {
+                    const std::uint8_t b = bytes[offset + j];
+                    builder.appendChar(kHexDigits[b >> 4U]);
+                    builder.appendChar(kHexDigits[b & 0x0FU]);
+                    builder.appendChar(' ');
+                }
+                else
+                {
+                    builder.appendView("   ");
+                }
+                if ((j + 1U) % 8U == 0U)
+                    builder.appendChar(' ');
+            }
+
+            builder.appendChar(' ');
+            for (std::size_t j = 0U; j < cols && (offset + j) < size; ++j)
+            {
+                const std::uint8_t ch = bytes[offset + j];
+                builder.appendChar((ch >= 0x20U && ch <= 0x7EU) ? static_cast<char>(ch) : '.');
+            }
+
+            line[builder.size] = '\0';
+            (void)log(
+                LogLevel::level::DEBUG,
+                tag,
+                std::string_view(line.data(), builder.size),
+                loc
+            );
+        }
+    }
+
+    inline void Logger::setAssertHook(AssertHook hook) noexcept
+    {
+        assert_hook_.store(hook, std::memory_order_release);
+    }
+
+    inline void
+    Logger::assertFailed(std::string_view expression, const std::source_location& loc) noexcept
+    {
+        const AssertHook hook = assert_hook_.load(std::memory_order_acquire);
         if (hook != nullptr)
         {
-            hook(expression, location);
+            hook(expression, loc);
             return;
         }
-        std::array<char, details::kLineBufferCapacity + 1U> expression_buffer {};
-        const std::size_t expression_size = expression.size() < details::kLineBufferCapacity
-            ? expression.size()
-            : details::kLineBufferCapacity;
-        std::memcpy(expression_buffer.data(), expression.data(), expression_size);
-        output(
-            LOG_LVL_ASSERT,
-            "logger",
-            location,
-            "(%s) has assert failed.",
-            expression_buffer.data()
+
+        std::array<char, LogEvent::kMsgCapacity + 1U> msg {};
+        const int len = std::snprintf(
+            msg.data(),
+            msg.size(),
+            "(%.*s) assertion failed",
+            static_cast<int>(expression.size() < 192U ? expression.size() : 192U),
+            expression.data()
         );
+        if (len > 0)
+        {
+            (void)log(
+                LogLevel::level::FATAL,
+                "assert",
+                std::string_view(msg.data(), static_cast<std::size_t>(len)),
+                loc
+            );
+            flush();
+        }
     }
 
-    [[nodiscard]] inline std::int8_t Logger::find_level(const char* log) noexcept
+    inline std::uint64_t Logger::getDroppedCount() const noexcept
     {
-        if (log == nullptr)
-        {
-            return -1;
-        }
+        return normal_dropped_.load(std::memory_order_relaxed)
+            + critical_dropped_.load(std::memory_order_relaxed);
+    }
 
-        const char* cursor = details::log_skip_color_prefix(log);
-        if (cursor == nullptr || cursor[0] == '\0' || cursor[1] != '/')
+    inline std::uint64_t Logger::getNormalDroppedCount() const noexcept
+    {
+        return normal_dropped_.load(std::memory_order_relaxed);
+    }
+
+    inline std::uint64_t Logger::getCriticalDroppedCount() const noexcept
+    {
+        return critical_dropped_.load(std::memory_order_relaxed);
+    }
+
+    inline bool Logger::beginSubmission() noexcept
+    {
+        auto state = submission_state_.load(std::memory_order_acquire);
+        while ((state & kStoppedMask) == 0U)
         {
-            return -1;
-        }
-        for (details::LogLevel level = details::kAssertLevel; level <= details::kMaxLevel; ++level)
-        {
-            if (cursor[0] == details::log_level_labels[level])
+            if (submission_state_.compare_exchange_weak(
+                    state,
+                    state + 1U,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire
+                ))
             {
-                return static_cast<std::int8_t>(level);
+                return true;
             }
         }
-        return -1;
+        return false;
     }
 
-    [[nodiscard]] inline std::string_view
-    Logger::find_tag(const char* log, const std::uint8_t level) noexcept
+    inline void Logger::finishSubmission() noexcept
     {
-        if (log == nullptr || level > details::kMaxLevel)
-        {
-            return {};
-        }
-
-        const char* cursor = details::log_skip_color_prefix(log);
-        if (cursor == nullptr || cursor[0] != details::log_level_labels[level] || cursor[1] != '/')
-        {
-            return {};
-        }
-
-        const char* tag = cursor + 2;
-        const char* end = std::strchr(tag, ' ');
-        if (end == nullptr || static_cast<std::size_t>(end - tag) > details::kTagFilterCapacity)
-        {
-            return {};
-        }
-        return std::string_view(tag, static_cast<std::size_t>(end - tag));
+        const auto prev = submission_state_.fetch_sub(1U, std::memory_order_release);
+        /* only wake stop() when admission is closed and this was the last active producer */
+        if ((prev & kStoppedMask) != 0U && (prev & ~kStoppedMask) == 1U)
+            submission_state_.notify_all();
     }
 
-    [[nodiscard]] inline Logger& get_logger() noexcept
+    inline std::size_t
+    Logger::snapshotAppenders(std::array<BaseAppender*, kMaxAppenders>& out) const noexcept
     {
-        static Logger instance;
+        std::lock_guard<std::mutex> lk(appender_list_mtx_);
+        for (std::size_t i = 0U; i < appender_count_; ++i)
+            out[i] = appenders_[i];
+        return appender_count_;
+    }
+
+    inline void Logger::flushAllAppenders() noexcept
+    {
+        std::array<BaseAppender*, kMaxAppenders> snapshot {};
+        const std::size_t count = snapshotAppenders(snapshot);
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+        for (std::size_t i = 0U; i < count; ++i)
+            snapshot[i]->flush();
+    }
+
+    inline void Logger::dispatchEvent(
+        LogEvent& event,
+        const std::array<BaseAppender*, kMaxAppenders>& snapshot,
+        std::size_t count
+    ) noexcept
+    {
+        if (event.getHostname().empty())
+        {
+            const std::uint32_t idx = acquireConfigSlot();
+            const auto& cfg = config_slots_[idx].data;
+            event.setHostname(std::string_view(cfg.host.data(), cfg.host_len));
+            releaseConfigSlot(idx);
+        }
+
+        for (std::size_t i = 0U; i < count; ++i)
+            snapshot[i]->append(event);
+    }
+
+    inline std::size_t Logger::drainBatch() noexcept
+    {
+        std::array<BaseAppender*, kMaxAppenders> snapshot {};
+        const std::size_t app_count = snapshotAppenders(snapshot);
+
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+
+        /* prioritize critical events (8:1) while preserving normal progress */
+        std::size_t critical_budget = 8U;
+        std::size_t normal_budget = 1U;
+        std::size_t processed = 0U;
+        LogEvent event;
+
+        for (; processed < 64U; ++processed)
+        {
+            bool is_critical = false;
+            if (critical_budget != 0U && critical_queue_.pop(event))
+            {
+                --critical_budget;
+                is_critical = true;
+            }
+            else if (normal_budget != 0U && normal_queue_.pop(event))
+            {
+                critical_budget = 8U;
+                normal_budget = 1U;
+            }
+            else if (critical_queue_.pop(event))
+            {
+                critical_budget = 7U;
+                is_critical = true;
+            }
+            else if (normal_queue_.pop(event))
+            {
+                critical_budget = 8U;
+                normal_budget = 0U;
+            }
+            else
+            {
+                break;
+            }
+
+            dispatchEvent(event, snapshot, app_count);
+
+            auto& completed = is_critical ? critical_completed_ : normal_completed_;
+            completed.fetch_add(1U, std::memory_order_release);
+        }
+
+        if (processed > 0U)
+        {
+            flush_seq_.fetch_add(1U, std::memory_order_seq_cst);
+            flush_seq_.notify_all();
+        }
+        return processed;
+    }
+
+    inline void Logger::workerLoop() noexcept
+    {
+        active_worker_logger_ = this;
+
+        while (true)
+        {
+            const std::uint64_t seq = work_seq_.load(std::memory_order_seq_cst);
+            if (drainBatch() > 0U)
+                continue;
+
+            if (!running_.load(std::memory_order_acquire))
+            {
+                /* drain any remaining queued items after stop() waited for active submissions */
+                while (drainBatch() > 0U)
+                {}
+                flush_seq_.fetch_add(1U, std::memory_order_seq_cst);
+                flush_seq_.notify_all();
+                active_worker_logger_ = nullptr;
+                return;
+            }
+
+            work_seq_.wait(seq, std::memory_order_seq_cst);
+        }
+    }
+
+    /* =========================== LoggerManager ============================ */
+
+    inline LoggerManager& LoggerManager::getInstance()
+    {
+        static LoggerManager instance;
         return instance;
     }
 
-} // namespace logger
+    inline Logger& LoggerManager::getRootLogger() noexcept
+    {
+        return root_logger_;
+    }
+
+    inline LoggerManager::LoggerManager():
+        default_console_("stdout"),
+        root_logger_("root", LogLevel::level::VERBOSE)
+    {
+        root_logger_.setAppender(&default_console_);
+        root_logger_.start();
+    }
+
+    inline LoggerManager::~LoggerManager()
+    {
+        root_logger_.flush();
+        root_logger_.stop();
+        root_logger_.clearAppenders();
+    }
+
+    inline Logger& getLogger()
+    {
+        return LoggerManager::getInstance().getRootLogger();
+    }
+
+} // namespace utils
 } // namespace miniawarch
 
 #endif //! IMPL__UTILS__LOGGER_IMPL_HPP

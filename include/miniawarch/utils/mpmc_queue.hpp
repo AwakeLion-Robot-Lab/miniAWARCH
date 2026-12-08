@@ -18,7 +18,7 @@
 // C++ standard library
 #include <atomic>
 #include <cstddef>
-#include <cstdint>
+#include <memory>
 
 /***
  * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
@@ -30,111 +30,143 @@ namespace miniawarch {
  */
 namespace utils {
     /***
-     * @brief lock-free bounded MPMC queue living on caller-owned storage
-     * @tparam DataT the type of the data
-     * @details fundamental structure inspired by [Vyukov's MPMCQueue](https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue)
+     * @brief lock-free bounded MPMC ring buffer with customizable allocator
+     * @tparam DataT data type
+     * @tparam Allocator allocator type
+     * @details inspired by [Vyukov's MPMCQueue](https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue)
+     *          and Linux kfifo
      */
-    template<typename DataT>
+    template<typename DataT, typename Allocator = std::allocator<DataT>>
     class MpmcQueue {
     public:
         /***
-         * @brief the type of the data
+         * @brief element value type
          */
         using value_t = DataT;
 
         /***
-         * @brief constructor: build a view onto external storage
-         * @param state pointer to at least state_size(capacity) bytes of storage
-         * @param capacity capacity, rounded up to a power of 2, must be >= 2
-         * @param initialize true = owner: write the mask, zero the indexes and
-         *                   seed every cell sequence; false = joiner: attach to
-         *                   an already-initialized state, read the mask and
-         *                   write nothing
-         * @throw std::invalid_argument null state, capacity < 2, or capacity
-         *        overflow
-         * @note the owner's initialization is published through an outer barrier
-         *       (the MemPool magic + release fence); a joiner must only attach
-         *       after that barrier has been observed
+         * @brief constructor
+         * @param capacity capacity of ring buffer, rounded up to power of 2 (must be >= 2)
+         * @param alloc allocator instance rebound to internal cell storage
+         * @throw std::invalid_argument capacity < 2 or rounded capacity overflows
          */
-        MpmcQueue(void* state, std::size_t capacity, bool initialize);
+        explicit MpmcQueue(std::size_t capacity, const Allocator& alloc = Allocator());
 
+        /***
+         * @brief destructor
+         */
+        ~MpmcQueue();
+
+        /***
+         * @brief disable copying
+         */
         MpmcQueue(const MpmcQueue&) = delete;
+
+        /***
+         * @brief disable copy assignment
+         */
         MpmcQueue& operator=(const MpmcQueue&) = delete;
 
         /***
-         * @brief push data into the queue
-         * @tparam U forwarding reference type of `DataT`
+         * @brief push data into ring buffer without locking
+         * @tparam U forwarding reference type assignable to value_t without throwing
          * @param data data to be pushed
-         * @return true on success; false when the queue is full (data dropped)
-         * @note `DataT` must be noexcept-assignable: a throw between slot claim
-         *       and sequence publish would deadlock the queue
+         * @return true on success; false when the ring buffer is full
          */
-        template<typename U>
+        template<typename U = value_t>
         bool push(U&& data) noexcept;
 
         /***
-         * @brief pop data out of the queue, FIFO
+         * @brief pop data from ring buffer in FIFO order without locking
          * @param data pop-out data
-         * @return true on success; false only when the queue is truly empty.
-         *         A head cell whose producer has claimed it but not yet
-         *         published its sequence (mid-write) is retried rather than
-         *         reported as empty.
+         * @return true on success; false when the ring buffer is empty or head cell is mid-write
          */
-        bool pop(DataT& data) noexcept;
+        bool pop(value_t& data) noexcept;
 
         /***
-         * @brief get the used size of the queue
-         * @retval number of pending elements
+         * @brief get rounded power-of-2 capacity of ring buffer
+         * @retval capacity of ring buffer
          */
-        std::size_t size() const noexcept;
+        std::size_t getCapacity() const noexcept;
 
         /***
-         * @brief external storage size required for a given capacity
-         * @param capacity capacity
-         * @return number of bytes `state` must provide
+         * @brief get approximate number of used slots in ring buffer
+         * @retval clamped used slot count in [0, getCapacity()]
          */
-        static constexpr std::size_t state_size(std::size_t capacity) noexcept;
+        std::size_t getSize() const noexcept;
+
+        /***
+         * @brief get approximate number of free slots in ring buffer
+         * @retval clamped remaining slot count in [0, getCapacity()]
+         */
+        std::size_t getRestSize() const noexcept;
+
+        /***
+         * @brief get monotonic write position
+         * @retval current write ticket index
+         */
+        std::size_t getWritePosition() const noexcept;
 
     private:
         /***
-         * @brief cell structure: per-cell state sequence + payload
-         * @details sequence is a monotonic counter encoding the cell state:
-         *          (1) == index: ready for write
-         *          (2) == index + 1: written, ready for read
-         *          (3) == index + mask + 1: released by a pop, ready for the
-         *          next round
+         * @brief per-slot sequence counter and payload
+         * @details sequence_ encodes slot state relative to ticket index:
+         *          (1) sequence_ == wIdx: slot ready for write
+         *          (2) sequence_ == rIdx + 1: written, ready for read
+         *          (3) sequence_ == rIdx + mask_ + 1: released for next lap
          */
         struct cell_t {
-            std::atomic<std::uint64_t> sequence_;
-            DataT data_;
+            std::atomic<std::size_t> sequence_;
+            value_t data_;
         };
 
         /***
-         * @brief ring cells (into `state` + control size)
+         * @brief rebound allocator and traits for internal cell storage
          */
-        cell_t* cells_ = nullptr;
+        using allocator_type =
+            typename std::allocator_traits<Allocator>::template rebind_alloc<cell_t>;
+        using allocator_trait = std::allocator_traits<allocator_type>;
 
         /***
-         * @brief atomic write index (into `state`, first cache line)
+         * @brief capacity mask for power-of-2 modulo indexing (read-only after construction)
          */
-        std::atomic<std::uint64_t>* wIdx_ = nullptr;
+        const std::size_t mask_;
 
         /***
-         * @brief atomic read index (into `state`, a separate cache line)
+         * @brief allocator managing cell storage
          */
-        std::atomic<std::uint64_t>* rIdx_ = nullptr;
+        allocator_type alloc_;
 
         /***
-         * @brief capacity mask for fast modulo operation
+         * @brief array of ring buffer cells
          */
-        std::uint64_t mask_ = 0;
+        cell_t* buffer_;
+
+        /***
+         * @brief atomic monotonic write index
+         * @details isolated onto its own 64-byte cache line to avoid false sharing
+         */
+        alignas(64) std::atomic<std::size_t> wIdx_;
+
+        /***
+         * @brief atomic monotonic read index
+         * @details isolated onto its own 64-byte cache line to avoid false sharing
+         */
+        alignas(64) std::atomic<std::size_t> rIdx_;
 
         /***
          * @brief round up to power of 2
          * @param num input number
-         * @return rounded number; 0 when the rounding overflowed
+         * @return rounded power-of-2 value, or 0 on overflow / zero input
          */
-        static constexpr std::size_t round_up_pow2(std::size_t num) noexcept;
+        static constexpr std::size_t roundUpPow2(std::size_t num) noexcept;
+
+        /***
+         * @brief map monotonic ticket index to physical ring slot index
+         * @param idx monotonic index
+         * @return slot offset in [0, mask_]
+         */
+        std::size_t toPtr(std::size_t idx) const noexcept;
     };
 
 } // namespace utils

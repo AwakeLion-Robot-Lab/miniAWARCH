@@ -10,6 +10,7 @@ build/
 # AI generated files
 .agents/
 .codex/
+.tmp/
 
 # Prerequisites
 *.d

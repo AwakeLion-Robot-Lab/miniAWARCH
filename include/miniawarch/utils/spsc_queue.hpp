@@ -107,6 +107,4 @@ namespace utils {
 } // namespace utils
 } // namespace miniawarch
 
-#include "miniawarch/impl/utils/spsc_queue_impl.hpp"
-
 #endif //! UTILS__SPSC_QUEUE_HPP
