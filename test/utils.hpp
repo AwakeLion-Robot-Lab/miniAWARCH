@@ -21,16 +21,20 @@
 
 // C++ standard library
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
+#include <new>
 #include <numeric>
 #include <stdexcept>
 #include <string>
@@ -301,6 +305,84 @@ namespace test {
             (std::istreambuf_iterator<char>(ifs)),
             std::istreambuf_iterator<char>()
         );
+    }
+
+    /***
+     * @brief RAII 64-byte-aligned zero-initialized buffer for shared-memory layout tests
+     */
+    class AlignedBuffer final {
+    public:
+        /***
+         * @brief allocate at least `bytes` rounded up to a 64-byte boundary and zero-fill
+         * @param bytes minimum requested byte length
+         * @throw std::bad_alloc when aligned allocation fails
+         */
+        explicit AlignedBuffer(std::size_t bytes)
+        {
+            const std::size_t rounded = ((bytes + 63U) / 64U) * 64U;
+            ptr_ = static_cast<std::byte*>(std::aligned_alloc(64, rounded));
+            if (ptr_ == nullptr)
+            {
+                throw std::bad_alloc();
+            }
+            std::memset(ptr_, 0, rounded);
+            size_ = rounded;
+        }
+
+        /***
+         * @brief free aligned memory block
+         */
+        ~AlignedBuffer()
+        {
+            std::free(ptr_);
+        }
+
+        /***
+         * @brief disable copying
+         */
+        AlignedBuffer(const AlignedBuffer&) = delete;
+        AlignedBuffer& operator=(const AlignedBuffer&) = delete;
+
+        /***
+         * @brief get base pointer to aligned storage
+         * @return 64-byte-aligned pointer
+         */
+        [[nodiscard]] std::byte* data() noexcept
+        {
+            return ptr_;
+        }
+
+        /***
+         * @brief get allocated byte length
+         * @return rounded byte length
+         */
+        [[nodiscard]] std::size_t size() const noexcept
+        {
+            return size_;
+        }
+
+    private:
+        /***
+         * @brief aligned heap pointer
+         */
+        std::byte* ptr_ { nullptr };
+
+        /***
+         * @brief allocated size in bytes
+         */
+        std::size_t size_ { 0 };
+    };
+
+    /***
+     * @brief generate a process-unique test identifier using PID and an atomic counter
+     * @param prefix leading label
+     * @return unique string identifier
+     */
+    inline std::string uniqueTestName(std::string_view prefix)
+    {
+        static std::atomic<std::uint64_t> counter { 0 };
+        return std::string(prefix) + "_" + std::to_string(::getpid()) + "_"
+            + std::to_string(counter.fetch_add(1, std::memory_order_relaxed));
     }
 
 } // namespace test

@@ -21,113 +21,219 @@
 #include <string_view>
 
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-
 namespace miniawarch {
 /***
- * @brief operation system abstraction layer for portable interface
+ * @brief operating system abstraction layer for portable runtime primitives
  */
 namespace osal {
     /***
-     * @brief shared memory type
-     * @note `Normal`: normal shared memory
-     *       `Persistent`: persistent shared memory which can be used after system restart
-     *       `Anonymous`: anonymous shared memory ONLY between parent and child process
+     * @brief backing storage category for shared memory segments
+     * @details `Normal` maps POSIX shared memory under `/dev/shm/aw_<name>`,
+     *          `Persistent` maps a regular file retained across restarts, and
+     *          `Anonymous` creates a size-sealed `memfd_create()` mapping shared
+     *          between parent and child processes
      */
     enum class SHMType { Normal, Persistent, Anonymous };
 
     /***
-     * @brief shared memory class
-     * @tparam Type shared memory type
+     * @brief lifecycle policy for opening or creating a shared memory segment
+     */
+    enum class ShmOpenMode {
+        /***
+         * @brief fail with `EEXIST` if a segment with the same name already exists
+         */
+        CreateExclusive,
+
+        /***
+         * @brief create a new segment, or probe and recover a stale segment whose
+         *        previous owner exited abnormally
+         */
+        CreateOrRecover,
+
+        /***
+         * @brief attach to an existing segment without creating or taking ownership
+         */
+        OpenExisting,
+    };
+
+    /***
+     * @brief RAII POSIX and Linux shared memory mapping wrapper
+     * @tparam Type backing storage category
      */
     template<SHMType Type>
     class SHM {
     public:
         /***
-         * @brief constructor
-         * @param name name of shared memory
-         * @param size size in bytes of shared memory
+         * @brief open or create a shared memory segment using default mode selection
+         * @param name segment name (or absolute path for `SHMType::Persistent`)
+         * @param size byte size (`> 0` selects `CreateOrRecover`; `0` selects `OpenExisting`)
+         * @throw std::invalid_argument invalid name, zero size on creation, or size overflow
+         * @throw std::runtime_error existing segment is smaller than requested
+         * @throw std::system_error POSIX or Linux system call failure
          */
         explicit SHM(std::string_view name, std::size_t size);
 
         /***
-         * @brief destructor
+         * @brief open or create a shared memory segment with an explicit open mode
+         * @param name segment name (or absolute path for `SHMType::Persistent`)
+         * @param size requested byte size (must be `> 0` for creation modes; minimum
+         *             expected size when non-zero in `OpenExisting`)
+         * @param mode explicit open or recovery policy
+         * @throw std::invalid_argument invalid name, mode, or size
+         * @throw std::runtime_error existing segment is smaller than requested
+         * @throw std::system_error POSIX or Linux system call failure (including
+         *                          `EWOULDBLOCK` when an active owner holds the segment)
+         */
+        explicit SHM(std::string_view name, std::size_t size, ShmOpenMode mode);
+
+        /***
+         * @brief unmap memory and close descriptor; unlinks owned `SHMType::Normal` segments
          */
         ~SHM();
 
+        /***
+         * @brief disable copying
+         */
         SHM(const SHM&) = delete;
+
+        /***
+         * @brief disable copy assignment
+         */
         SHM& operator=(const SHM&) = delete;
-        SHM(SHM&&) noexcept;
-        SHM& operator=(SHM&&) noexcept;
 
         /***
-         * @brief get data from shared memory
-         * @return data from shared memory
+         * @brief move constructor transferring mapping and ownership
+         * @param other source shared memory object
          */
-        inline std::byte* data() noexcept;
+        SHM(SHM&& other) noexcept;
 
         /***
-         * @brief get const data from shared memory
-         * @return const data from shared memory
+         * @brief move assignment releasing current mapping before taking ownership
+         * @param other source shared memory object
+         * @return reference to this
          */
-        inline const std::byte* data() const noexcept;
+        SHM& operator=(SHM&& other) noexcept;
 
         /***
-         * @brief get size of shared memory
-         * @return size in bytes of shared memory
+         * @brief get mutable pointer to the mapped memory region
+         * @return pointer to mapped bytes, or `nullptr` if moved-from
          */
-        inline std::size_t size() const noexcept;
+        [[nodiscard]] std::byte* data() noexcept;
 
         /***
-         * @brief judge whether the current process is the owner of the shared memory
-         * @note e.g. publisher/subscriber model: publisher is the owner, subscriber is not
+         * @brief get read-only pointer to the mapped memory region
+         * @return const pointer to mapped bytes, or `nullptr` if moved-from
          */
-        inline bool is_owner() const noexcept;
+        [[nodiscard]] const std::byte* data() const noexcept;
+
+        /***
+         * @brief get mapped byte size of the shared memory region
+         * @return mapped size in bytes
+         */
+        [[nodiscard]] std::size_t size() const noexcept;
+
+        /***
+         * @brief check whether this instance holds owner lifecycle rights
+         * @return `true` for creator/owner instances, `false` for attached joiners
+         */
+        [[nodiscard]] bool isOwner() const noexcept;
+
+        /***
+         * @brief check whether this instance freshly initialized the backing segment
+         * @return `true` when newly created (or truncated from zero bytes), `false` when
+         *         attaching to or taking over pre-existing bytes
+         */
+        [[nodiscard]] bool isCreated() const noexcept;
+
+        /***
+         * @brief get resolved backing name or filesystem path of the segment
+         * @return resolved segment name
+         */
+        [[nodiscard]] std::string_view name() const noexcept;
+
+        /***
+         * @brief get underlying file descriptor for inspection or descriptor passing
+         * @return native file descriptor, or `-1` if moved-from
+         */
+        [[nodiscard]] int fd() const noexcept;
 
     private:
         /***
-         * @brief name of shared memory
+         * @brief resolved segment path or label
          */
         std::string name_;
 
         /***
-         * @brief size of shared memory in bytes
+         * @brief mapped byte size of the region
          */
-        std::size_t size_;
+        std::size_t size_ { 0 };
 
         /***
-         * @brief file descriptor of shared memory
-         * @note normal: tmpfs, persistent: custom file, anonymous: -1
+         * @brief underlying shared memory or memfd file descriptor
          */
-        int fd_;
+        int fd_ { -1 };
 
         /***
-         * @brief pointer to the shared memory
+         * @brief process-local virtual base address returned by `mmap()`
          */
-        void* ptr_;
+        void* ptr_ { nullptr };
 
         /***
-         * @brief flag of whether the current process is the owner of the shared memory
-         * @note joiner branch does not assign it, must default to false
+         * @brief whether this instance holds exclusive owner lifecycle responsibility
          */
-        bool owner_;
+        bool owner_ { false };
 
         /***
-         * @brief release the shared memory
+         * @brief whether this instance freshly created the backing storage
+         */
+        bool created_ { false };
+
+        /***
+         * @brief initialize a size-sealed `memfd_create()` anonymous mapping
+         */
+        void initAnonymous(std::string_view name, std::size_t size, ShmOpenMode mode);
+
+        /***
+         * @brief attach to an existing named segment without taking ownership
+         */
+        void openExisting(std::string shm_path, std::size_t min_size);
+
+        /***
+         * @brief create or recover an owned named segment under exclusive file lock
+         */
+        void createOrRecover(std::string shm_path, std::size_t size, ShmOpenMode mode);
+
+        /***
+         * @brief map an already-sized file descriptor and commit member state
+         */
+        void mapAndCommit(
+            std::string&& shm_path,
+            int shm_fd,
+            std::size_t mapped_size,
+            bool owner,
+            bool created
+        );
+
+        /***
+         * @brief unmap virtual memory, unlink if owned `Normal`, and close descriptor
          */
         void release() noexcept;
 
         /***
-         * @brief generate shared memory path via name
-         * @param name name of shared memory
-         * @return path of shared memory, e.g. `/dev/shm/aw_<name>`
+         * @brief validate name and construct resolved backing path for named segments
+         * @param name caller-supplied segment name or absolute path
+         * @return resolved POSIX shm name or persistent file path
+         * @throw std::invalid_argument malformed name or path traversal component
          */
-        inline std::string generateSHMPath(std::string_view name);
+        static std::string generateShmPath(std::string_view name);
     };
 
 } // namespace osal
 } // namespace miniawarch
+
+#include "miniawarch/impl/osal/shm_impl.hpp"
 
 #endif //! OSAL__SHM_HPP

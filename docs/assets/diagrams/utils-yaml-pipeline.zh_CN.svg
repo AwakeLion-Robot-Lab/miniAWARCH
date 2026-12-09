@@ -1,0 +1,185 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 740" width="1440" height="740" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 线程安全 YAML 配置与热更新流水线</title>
+  <desc id="desc">展示 YamlConfig 基于 rapidyaml 的强异常安全加载与热重载、读写锁点分路径并发访问、防断电损坏原子保存 save()、锁外重入安全 onChange() 回调与阶段二无锁参数快照桥接。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .zone-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11px; fill: #1E293B; }
+      .muted { font-size: 10.5px; fill: #475569; }
+      .code { font-size: 10.5px; fill: #0F172A; }
+      .legend-text { font-size: 10.5px; font-weight: 600; fill: #1E293B; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="740" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1440" height="740" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <text x="28" y="42" class="sans title">miniAWARCH 线程安全 YAML 配置与热更新流水线</text>
+  <text x="28" y="66" class="sans subtitle">基于 rapidyaml 0.16.0 · 强异常安全加载与重载 · 防断电损坏原子保存 · 锁外重入安全变更通知</text>
+
+  <!-- Legend -->
+  <g transform="translate(868, 20)">
+    <rect x="0" y="0" width="548" height="46" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <line x1="14" y1="23" x2="36" y2="23" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <text x="43" y="27" class="sans legend-text">加载与读写</text>
+    <line x1="118" y1="23" x2="140" y2="23" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <text x="147" y="27" class="sans legend-text">防断电原子保存</text>
+    <line x1="246" y1="23" x2="268" y2="23" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <text x="275" y="27" class="sans legend-text">锁外变更回调</text>
+    <rect x="366" y="16" width="20" height="14" rx="3" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.4" stroke-dasharray="4 2"/>
+    <text x="393" y="27" class="sans legend-text">虚线框: 阶段二实时快照</text>
+  </g>
+
+  <!-- ==================== COLUMN 1: LOAD & RELOAD ==================== -->
+  <g id="col-load">
+    <rect x="24" y="92" width="408" height="624" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="40" y="117" class="sans zone-title" fill="#005A9E">1. 强异常安全加载与热重载路径</text>
+
+    <rect x="40" y="132" width="376" height="120" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="52" y="152" class="mono code" font-weight="700" fill="#005A9E">fromFile() / fromString() / reload()</text>
+    <text x="52" y="174" class="sans body">• fromFile(path) 绑定磁盘路径供后续 reload() 与 save()</text>
+    <text x="52" y="195" class="sans body">• readFileBytes() 完整读取 UTF-8 配置文件内容</text>
+    <text x="52" y="216" class="sans body">• fromString(yaml_text) 直接解析内存 UTF-8 文本</text>
+    <text x="52" y="237" class="sans muted">• 文件读取失败或未绑定路径时立即抛出 std::runtime_error</text>
+
+    <rect x="40" y="272" width="376" height="202" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.5"/>
+    <text x="52" y="292" class="sans card-title" fill="#005A9E">隔离临时 ryml::Tree 解析与校验</text>
+    <text x="52" y="314" class="mono code">parseTree(yaml_text, source_name)</text>
+    <text x="52" y="336" class="sans body">① 在独立临时 ryml::Tree 中解析，保持当前生效树完整</text>
+    <text x="52" y="357" class="sans body">② 自定义 makeCallbacks() 遇到 YAML 语法错误直接抛出异常</text>
+    <text x="52" y="378" class="sans body">③ 展开全部 YAML 别名引用并校验根节点必须为映射</text>
+    <rect x="52" y="396" width="352" height="62" rx="6" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.2"/>
+    <text x="64" y="416" class="sans body" font-weight="700" fill="#991B1B">强异常安全保障：</text>
+    <text x="64" y="435" class="sans body" fill="#991B1B">配置损坏、语法错误或根节点非法时直接抛出异常，</text>
+    <text x="64" y="451" class="sans body" fill="#991B1B">当前运行中的有效配置树与订阅列表保持原样</text>
+
+    <rect x="40" y="494" width="376" height="204" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="52" y="514" class="sans card-title" fill="#005A9E">独占锁原子交换与差异键集计算</text>
+    <text x="52" y="537" class="sans body">① 临时树验证通过后获取 std::unique_lock&lt;shared_mutex&gt;</text>
+    <text x="52" y="559" class="sans body">② 对比新旧配置树，收集所有新增、修改与删除的键路径</text>
+    <text x="52" y="581" class="sans body">③ 原子交换生效 tree_ 与绑定路径 file_path_</text>
+    <text x="52" y="603" class="sans body">④ 按前缀匹配提取待触发回调快照，随后释放独占锁</text>
+    <text x="52" y="625" class="sans body">⑤ reload() 返回 bool 显式指示是否存在实际值变更</text>
+    <text x="52" y="654" class="sans muted">冷路径校验在出错位置立即抛出类型化异常</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: CONCURRENT CORE ==================== -->
+  <g id="col-core">
+    <rect x="468" y="92" width="492" height="624" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="484" y="117" class="sans zone-title" fill="#92400E">2. YamlConfig 并发核心与点分路径引擎</text>
+
+    <!-- Shared mutex core -->
+    <rect x="484" y="132" width="460" height="78" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+    <text x="496" y="153" class="mono code" font-weight="700" fill="#78350F">mutable std::shared_mutex + ryml::Tree + file_path_</text>
+    <text x="496" y="175" class="sans body">读写分离并发模型：允许任意数量线程并发只读，写入操作与重载独占串行</text>
+    <text x="496" y="195" class="sans muted">禁止拷贝，支持在双端独占锁保护下安全移动（moveStateFromLocked）</text>
+
+    <!-- Read path -->
+    <rect x="484" y="226" width="460" height="222" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="496" y="247" class="sans card-title" fill="#005A9E">并发读取路径 · std::shared_lock</text>
+    <text x="496" y="269" class="mono code">get&lt;T&gt;(path) | get&lt;T&gt;(path, default) | has() | isNull() | keys()</text>
+    <text x="496" y="292" class="sans body">• 点分路径导航嵌套映射与序列索引：</text>
+    <text x="496" y="311" class="mono code">  例如 "control.pid.kp" 或 "sensors.imu.0.rate_hz"</text>
+    <text x="496" y="334" class="sans body">• 严格强类型转换支持：bool、有符号/无符号整数、浮点数</text>
+    <text x="496" y="353" class="sans body">  （含 YAML .inf / -.inf / .nan）、std::string、vector、array</text>
+    <text x="496" y="376" class="sans body">• 整数解析拒绝尾随非法字符与数值越界，路径缺失抛出 out_of_range</text>
+    <text x="496" y="397" class="sans body">• 键存在但类型不兼容时立即抛出 std::runtime_error</text>
+    <text x="496" y="424" class="sans muted">toString() 在共享锁下将当前配置树序列化为 UTF-8 YAML 文本</text>
+
+    <!-- Write path -->
+    <rect x="484" y="464" width="460" height="234" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="496" y="485" class="sans card-title" fill="#92400E">独占修改路径 · std::unique_lock</text>
+    <text x="496" y="507" class="mono code">set&lt;T&gt;(path, value) | erase(path) | clear()</text>
+    <text x="496" y="530" class="sans body">• set&lt;T&gt;() 按点分路径写入标量或容器，自动补齐缺失的中间映射节点</text>
+    <text x="496" y="551" class="sans body">• 遇到已有序列节点时严格校验数字下标边界，拒绝非法中间容器类型</text>
+    <text x="496" y="572" class="sans body">• erase(path) 移除指定节点或整棵子树并返回是否发生删除</text>
+    <text x="496" y="593" class="sans body">• clear() 清空全部根键项并记录全部被移除路径</text>
+    <rect x="496" y="612" width="436" height="68" rx="6" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="508" y="633" class="sans body" font-weight="700" fill="#4C1D95">统一变更触发契约：</text>
+    <text x="508" y="652" class="sans body">set / erase / clear / reload 仅在实际值变更时在锁内提取匹配回调，</text>
+    <text x="508" y="670" class="sans body">退出独占锁后再依次派发通知</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: PERSISTENCE & RECONFIGURE ==================== -->
+  <g id="col-right">
+    <!-- Top: Atomic Persistence -->
+    <rect x="996" y="92" width="420" height="284" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
+    <text x="1012" y="117" class="sans zone-title" fill="#065F46">3. 原子持久化保存 save()</text>
+
+    <rect x="1012" y="132" width="388" height="48" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.3"/>
+    <text x="1024" y="151" class="sans body" font-weight="700">① 持有 shared_lock 序列化并写入同目录临时文件</text>
+    <text x="1024" y="169" class="sans muted">确保源与目标位于同一文件系统分区，支撑原子重命名</text>
+
+    <rect x="1012" y="192" width="388" height="48" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="1024" y="211" class="mono code" font-weight="700" fill="#065F46">② fsync(tmp_fd)</text>
+    <text x="1024" y="229" class="sans body">强制将临时文件完整数据刷入 SD 卡 / eMMC 物理介质</text>
+
+    <rect x="1012" y="252" width="388" height="48" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="1024" y="271" class="mono code" font-weight="700" fill="#065F46">③ POSIX rename(tmp_path, target_path)</text>
+    <text x="1024" y="289" class="sans body">单步原子替换目标路径，断电瞬间只存在旧版或完整新版</text>
+
+    <rect x="1012" y="312" width="388" height="48" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.3"/>
+    <text x="1024" y="331" class="mono code" font-weight="700" fill="#065F46">④ fsync(parent_dir_fd)</text>
+    <text x="1024" y="349" class="sans muted">持久化父目录索引项；任一步失败清理临时文件并抛出异常</text>
+
+    <!-- Bottom: Change Notification & Phase 2 Snapshot -->
+    <rect x="996" y="394" width="420" height="322" rx="12" fill="#F5F3FF" stroke="#6D28D9" stroke-width="2"/>
+    <text x="1012" y="419" class="sans zone-title" fill="#4C1D95">4. 锁外重入安全通知与实时参数桥接</text>
+
+    <rect x="1012" y="434" width="388" height="134" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.5"/>
+    <text x="1024" y="454" class="mono code" font-weight="700" fill="#4C1D95">onChange(key_prefix, callback) / offChange(id)</text>
+    <text x="1024" y="476" class="sans body">• 空前缀监听全部键；非空前缀按点分段精确匹配子树</text>
+    <text x="1024" y="497" class="sans body">• 锁内筛选匹配监听者并拷贝快照，先释放锁再逐一调用</text>
+    <text x="1024" y="518" class="sans body">• 回调内安全调用 get() / set() / offChange()，避免死锁</text>
+    <text x="1024" y="539" class="sans body">• CallbackId 单调递增，支持动态注销监听者</text>
+    <text x="1024" y="558" class="sans muted">• 配置解析与回调通知在冷路径线程中执行</text>
+
+    <!-- Phase 2 Double-Buffered Atomic Snapshot -->
+    <rect x="1012" y="582" width="388" height="118" rx="8" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="1024" y="602" class="sans card-title" fill="#4C1D95">阶段二扩展：双原子缓冲无锁参数快照</text>
+    <text x="1024" y="623" class="mono code">static_assert(std::is_trivially_copyable_v&lt;ParamT&gt;)</text>
+    <text x="1024" y="644" class="sans body">• onChange() 校验新参数后写入非活跃快照槽位并原子切换</text>
+    <text x="1024" y="665" class="sans body">• 实时控制循环无锁、零堆分配直接读取最新已校验参数</text>
+    <text x="1024" y="686" class="sans muted">• 严格隔离 YAML 解析锁与实时控制热路径</text>
+  </g>
+
+  <!-- Inter-column & intra-column arrows -->
+  <g fill="none">
+    <!-- Col 1 internal -->
+    <path d="M 228 252 L 228 270" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <path d="M 228 474 L 228 492" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <!-- Col 1 -> Col 2 -->
+    <path d="M 432 586 L 466 586" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <!-- Col 2 -> Col 3 Top (save) -->
+    <path d="M 960 232 L 994 232" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <!-- Col 2 -> Col 3 Bottom (onChange) -->
+    <path d="M 960 560 L 994 560" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <!-- Col 3 Top sequential steps -->
+    <path d="M 1206 180 L 1206 190" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1206 240 L 1206 250" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1206 300 L 1206 310" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <!-- Col 3 Bottom onChange -> Phase 2 snapshot -->
+    <path d="M 1206 568 L 1206 580" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-purple)"/>
+  </g>
+</svg>

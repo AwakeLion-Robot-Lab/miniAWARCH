@@ -73,7 +73,7 @@
    xmake f -m release
    xmake
 
-   # 精简调试模式编译（-g 与 -O0）
+   # 调试模式编译（-g 与 -O0）
    xmake f -m debug
    xmake
    ```
@@ -91,11 +91,11 @@
 
    需要静态链接可执行文件时附加 `--static_link=y`；留空 `--target_cpu` 时默认使用通用 `-march=armv8-a`。
 
-4. 编译并运行 `test/` 目录下的测试目标（`miniawarch-test-<name>`）：
+4. 编译并运行 `test/` 目录下的测试目标（`tests` 分组）：
 
    ```bash
-   xmake build miniawarch-test-<name>
-   xmake test
+   xmake build -g tests
+   xmake test -g tests -v
    ```
 
 5. 将头文件与库文件安装至指定前缀目录或目标 `sysroot`：
@@ -138,5 +138,7 @@ pre-commit run --all-files
 ## 下一步
 
 - [miniAWARCH 项目概览](README.zh_CN.md)
+- [产品需求文档](PRD.zh_CN.md)
+- [分层架构与设计方案](ARCHITECTURE.zh_CN.md)
 - [贡献指南](../CONTRIBUTING.md)
 - [Read the English setup guide](DEV_SETUP.md)

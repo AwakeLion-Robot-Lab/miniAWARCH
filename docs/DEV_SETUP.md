@@ -73,7 +73,7 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
    xmake f -m release
    xmake
 
-   # Minimal debug build (-g, -O0)
+   # Debug build (-g, -O0)
    xmake f -m debug
    xmake
    ```
@@ -91,11 +91,11 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
 
    Pass `--static_link=y` if you need statically linked executables. Leave `--target_cpu` empty to compile with generic `-march=armv8-a`.
 
-4. Build test targets under `test/` (`miniawarch-test-<name>`):
+4. Build and run test targets under `test/` (group `tests`):
 
    ```bash
-   xmake build miniawarch-test-<name>
-   xmake test
+   xmake build -g tests
+   xmake test -g tests -v
    ```
 
 5. Install headers and libraries to a custom prefix or target sysroot:
@@ -138,5 +138,7 @@ pre-commit run --all-files
 ## Next steps
 
 - [miniAWARCH overview](../README.md)
+- [Product requirements](PRD.md)
+- [Layered architecture and design](ARCHITECTURE.md)
 - [Contribute to miniAWARCH](../CONTRIBUTING.md)
 - [阅读中文开发环境配置指南](DEV_SETUP.zh_CN.md)

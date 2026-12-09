@@ -1,0 +1,227 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" width="1440" height="820" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 双队列异步日志流水线</title>
+  <desc id="desc">展示 utils/logger 模块的日志流水线：实时生产线程经编译期裁剪、双缓冲过滤配置与准入控制构造定长 LogEvent，按优先级写入 critical_queue_ 与 normal_queue_，由后台工作线程批量排空并分发至各类输出端。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .zone-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11px; fill: #1E293B; }
+      .muted { font-size: 10.5px; fill: #475569; }
+      .code { font-size: 10.5px; fill: #0F172A; }
+      .legend-text { font-size: 10.5px; font-weight: 600; fill: #1E293B; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="820" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1440" height="820" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <text x="28" y="42" class="sans title">miniAWARCH 双队列异步日志流水线</text>
+  <text x="28" y="66" class="sans subtitle">解耦实时线程与终端、闪存写入 · 双优先级队列隔离关键故障事件 · 缓冲写入保护闪存寿命</text>
+
+  <!-- Legend -->
+  <g transform="translate(836, 20)">
+    <rect x="0" y="0" width="580" height="46" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <line x1="14" y1="23" x2="36" y2="23" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <text x="43" y="27" class="sans legend-text">常规事件流</text>
+    <line x1="112" y1="23" x2="134" y2="23" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrow-red)"/>
+    <text x="141" y="27" class="sans legend-text">关键故障高优先级通道</text>
+    <line x1="262" y1="23" x2="284" y2="23" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <text x="291" y="27" class="sans legend-text">原子唤醒与刷新屏障</text>
+    <rect x="404" y="16" width="20" height="14" rx="3" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.4" stroke-dasharray="4 2"/>
+    <text x="431" y="27" class="sans legend-text">虚线框: 阶段一规划扩展</text>
+  </g>
+
+  <!-- ==================== STAGE 1: PRODUCER HOT PATH ==================== -->
+  <g id="stage-producer">
+    <rect x="24" y="92" width="348" height="540" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="40" y="116" class="sans zone-title" fill="#005A9E">1. 实时生产者热路径</text>
+
+    <rect x="38" y="130" width="320" height="96" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="48" y="149" class="sans card-title" fill="#005A9E">入口宏、编译期裁剪与快路径门控</text>
+    <text x="48" y="169" class="mono code">LOG_* / LOG_PRINTF_* / LOG_FMT_* / hexdump</text>
+    <text x="48" y="188" class="sans body">• 低于 MINIAWARCH_LOG_COMPILE_LEVEL 编译期消除</text>
+    <text x="48" y="207" class="sans body">• 格式化前先检查 output_enabled_ 与 threshold_level_</text>
+
+    <rect x="38" y="240" width="320" height="132" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="48" y="259" class="sans card-title" fill="#005A9E">无锁双缓冲运行时过滤配置</text>
+    <text x="48" y="279" class="mono code">acquireConfigSlot() → active_config_slot_</text>
+    <text x="48" y="298" class="sans body">• 读取线程原子 fetch_add 固定槽位，无锁读取配置：</text>
+    <text x="48" y="317" class="sans body">  hostname、分标签级别、标签子串与关键字过滤</text>
+    <text x="48" y="336" class="sans body">• 写入线程持有 config_mtx_ 等待非活跃槽位归零</text>
+    <text x="48" y="355" class="sans muted">  完成修改后原子翻转 active_config_slot_</text>
+
+    <rect x="38" y="386" width="320" height="114" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="48" y="405" class="sans card-title" fill="#005A9E">准入控制与就地构造 LogEvent</text>
+    <text x="48" y="425" class="mono code">submission_state_ = kStoppedMask | active_cnt</text>
+    <text x="48" y="444" class="sans body">• beginSubmission() 拦截关闭中提交并统计在途数</text>
+    <text x="48" y="463" class="sans body">• makeEvent() 单次就地构造定长内联事件，零堆分配</text>
+    <text x="48" y="482" class="sans muted">• 超长消息自动截断并置位 isTruncated()</text>
+
+    <rect x="38" y="514" width="320" height="104" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.4"/>
+    <text x="48" y="534" class="mono code" font-weight="700" fill="#005A9E">submitValidated(LogEvent&amp; event)</text>
+    <text x="48" y="555" class="sans body">• 赋予全局单调序号 seq_counter_ 并校验关键字过滤</text>
+    <text x="48" y="575" class="sans body">• ERROR / FATAL → 投递至高优先级 critical_queue_</text>
+    <text x="48" y="595" class="sans body">• VERBOSE .. WARN → 投递至常规 normal_queue_</text>
+  </g>
+
+  <!-- ==================== STAGE 2: DUAL PRIORITY QUEUES ==================== -->
+  <g id="stage-queues">
+    <rect x="404" y="92" width="352" height="540" rx="12" fill="#F5F3FF" stroke="#6D28D9" stroke-width="2"/>
+    <text x="420" y="116" class="sans zone-title" fill="#4C1D95">2. 双优先级无锁 MPMC 队列与原子屏障</text>
+
+    <!-- Critical Queue -->
+    <rect x="418" y="130" width="324" height="150" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.8"/>
+    <text x="428" y="150" class="mono code" font-weight="700" fill="#991B1B">critical_queue_ · 关键故障队列</text>
+    <text x="428" y="171" class="sans body">• 专属承载 ERROR 与 FATAL 关键故障事件</text>
+    <text x="428" y="191" class="sans body">• 常规日志突发拥塞时完全隔离，不丢失故障现场</text>
+    <text x="428" y="211" class="sans body">• 队列饱和时非阻塞返回并递增独立丢弃计数</text>
+    <rect x="428" y="226" width="304" height="42" rx="5" fill="#FFFFFF" stroke="#FCA5A5" stroke-width="1.2"/>
+    <text x="438" y="244" class="mono code" fill="#991B1B">alignas(64) critical_dropped_</text>
+    <text x="438" y="261" class="mono muted">alignas(64) critical_completed_</text>
+
+    <!-- Normal Queue -->
+    <rect x="418" y="296" width="324" height="150" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.5"/>
+    <text x="428" y="316" class="mono code" font-weight="700" fill="#4C1D95">normal_queue_ · 常规日志队列</text>
+    <text x="428" y="337" class="sans body">• 承载 VERBOSE / DEBUG / INFO / NOTICE / WARN</text>
+    <text x="428" y="357" class="sans body">• 有界无锁环形缓冲，事件值内联存放零堆分配</text>
+    <text x="428" y="377" class="sans body">• 队列满载时非阻塞丢弃，实时控制循环不卡顿</text>
+    <rect x="428" y="392" width="304" height="42" rx="5" fill="#F8FAFC" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="438" y="410" class="mono code" fill="#4C1D95">alignas(64) normal_dropped_</text>
+    <text x="438" y="427" class="mono muted">alignas(64) normal_completed_</text>
+
+    <!-- C++20 Atomic Wait / Flush Barrier -->
+    <rect x="418" y="462" width="324" height="156" rx="8" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.5"/>
+    <text x="428" y="482" class="sans card-title" fill="#4C1D95">C++20 原子唤醒与精确刷新屏障</text>
+    <text x="428" y="504" class="mono code" font-weight="700">alignas(64) work_seq_</text>
+    <text x="428" y="523" class="sans body">• 成功入队或 stop() 递增并 notify_one() 唤醒后台</text>
+    <text x="428" y="546" class="mono code" font-weight="700">alignas(64) flush_seq_</text>
+    <text x="428" y="565" class="sans body">• flush() 读取两队列 getWritePosition() 位点</text>
+    <text x="428" y="584" class="sans body">• 在 flush_seq_ 上 atomic::wait() 等待全部处理完毕</text>
+    <text x="428" y="604" class="sans muted">• 支持精确等待刷新，保障崩溃前日志写入磁盘</text>
+  </g>
+
+  <!-- ==================== STAGE 3: BACKGROUND WORKER ==================== -->
+  <g id="stage-worker">
+    <rect x="788" y="92" width="280" height="540" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="804" y="116" class="sans zone-title" fill="#92400E">3. 后台工作线程与启停控制</text>
+
+    <rect x="802" y="130" width="252" height="162" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="812" y="150" class="mono code" font-weight="700" fill="#92400E">workerLoop() / drainBatch()</text>
+    <text x="812" y="172" class="sans body">• 队列空闲时在 work_seq_.wait() 休眠</text>
+    <text x="812" y="193" class="sans body" font-weight="700" fill="#991B1B">• 每批次优先排空 critical_queue_</text>
+    <text x="812" y="214" class="sans body">• 随后批量排空 normal_queue_</text>
+    <text x="812" y="235" class="sans body">• 更新 completed 计数后递增 flush_seq_</text>
+    <text x="812" y="256" class="sans body">  并调用 notify_all() 解除 flush() 等待</text>
+    <text x="812" y="278" class="sans muted">• 同步模式 async==false 直接原地分发</text>
+
+    <rect x="802" y="308" width="252" height="142" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.4"/>
+    <text x="812" y="328" class="mono code" font-weight="700" fill="#92400E">snapshotAppenders() &amp; 分发</text>
+    <text x="812" y="350" class="sans body">• 持有 appender_list_mtx_ 复制有效指针</text>
+    <text x="812" y="370" class="sans body">  （上限 kMaxAppenders = 8）</text>
+    <text x="812" y="391" class="sans body">• 释放列表锁后在 appender_call_mtx_</text>
+    <text x="812" y="411" class="sans body">  下按各输出端阈值逐一调用 append()</text>
+    <text x="812" y="432" class="sans muted">• 防止输出端回调触发注册表死锁</text>
+
+    <rect x="802" y="466" width="252" height="152" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="812" y="486" class="sans card-title" fill="#78350F">确定性关闭与防重入护栏</text>
+    <text x="812" y="508" class="sans body">① stop() 置位 kStoppedMask 关闭准入</text>
+    <text x="812" y="528" class="sans body">② 等待低 63 位在途生产者计数归零</text>
+    <text x="812" y="548" class="sans body">③ 排空剩余事件、join() 并刷新输出端</text>
+    <text x="812" y="570" class="mono code">thread_local active_worker_logger_</text>
+    <text x="812" y="590" class="sans body">• 拦截输出端回调内重入 stop() 死锁</text>
+    <text x="812" y="608" class="sans muted">• 析构与 LoggerManager 退出自动收尾</text>
+  </g>
+
+  <!-- ==================== STAGE 4: APPENDERS ==================== -->
+  <g id="stage-appenders">
+    <rect x="1100" y="92" width="316" height="540" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
+    <text x="1116" y="116" class="sans zone-title" fill="#065F46">4. 输出端体系 · BaseAppender</text>
+
+    <!-- ConsoleAppender -->
+    <rect x="1114" y="130" width="288" height="142" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.5"/>
+    <text x="1124" y="150" class="mono code" font-weight="700" fill="#065F46">ConsoleAppender · 终端与串口</text>
+    <text x="1124" y="172" class="sans body">• 按 LogFormat 位掩码格式化至定长缓冲</text>
+    <text x="1124" y="193" class="sans body">• 支持按日志级别启用 ANSI 终端着色</text>
+    <text x="1124" y="214" class="sans body">• 直接写入 STDOUT_FILENO / STDERR_FILENO</text>
+    <text x="1124" y="235" class="sans body">  或指定串口 tty 文件描述符</text>
+    <text x="1124" y="256" class="sans muted">• 适配无显示屏现场串口调试</text>
+
+    <!-- FileAppender -->
+    <rect x="1114" y="288" width="288" height="182" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+    <text x="1124" y="308" class="mono code" font-weight="700" fill="#065F46">FileAppender · 闪存内录与轮转</text>
+    <text x="1124" y="330" class="sans body">• 内置 8 KB 定长成员缓冲区聚合写入</text>
+    <text x="1124" y="350" class="sans body">  降低 SD 卡与 eMMC 写放大</text>
+    <text x="1124" y="371" class="sans body">• 按文件体积自动轮转：</text>
+    <text x="1124" y="390" class="mono code">  &lt;path&gt; → &lt;path&gt;.0 .. &lt;path&gt;.N-1</text>
+    <text x="1124" y="412" class="sans body" font-weight="700" fill="#991B1B">• 遇到 ERROR 以上或 flush() 执行 fsync()</text>
+    <text x="1124" y="432" class="sans body">  保障设备断电或崩溃前关键日志写入磁盘</text>
+    <text x="1124" y="454" class="sans muted">• 缓冲区容量由 MINIAWARCH_LOG_FILE_BUF_SIZE 控制</text>
+
+    <!-- IpcLogAppender (Planned) -->
+    <rect x="1114" y="486" width="288" height="132" rx="8" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="1124" y="506" class="mono code" font-weight="700" fill="#115E59">IpcLogAppender · 阶段一规划</text>
+    <text x="1124" y="528" class="sans body">• 继承 BaseAppender，复用统一分发路径</text>
+    <text x="1124" y="549" class="sans body">• 携带 &lt;namespace&gt; / hostname 前缀</text>
+    <text x="1124" y="570" class="sans body">• 经 log.proto 与 zenoh-pico 转发至</text>
+    <text x="1124" y="590" class="sans body">  PlotJuggler / Foxglove / awakelion-viewer</text>
+  </g>
+
+  <!-- Connecting arrows between stages -->
+  <g fill="none">
+    <!-- Stage 1 -> Critical Queue -->
+    <path d="M 358 566 L 386 566 L 386 204 L 416 204" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrow-red)"/>
+    <!-- Stage 1 -> Normal Queue -->
+    <path d="M 358 588 L 392 588 L 392 372 L 416 372" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <!-- Critical Queue -> Worker -->
+    <path d="M 742 204 L 800 204" stroke="#DC2626" stroke-width="2.4" marker-end="url(#arrow-red)"/>
+    <!-- Normal Queue -> Worker -->
+    <path d="M 742 372 L 772 372 L 772 224 L 800 224" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <!-- Atomic Wake/Flush <-> Worker -->
+    <path d="M 742 540 L 774 540 L 774 260 L 800 260" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <!-- Worker -> Appenders -->
+    <path d="M 1054 360 L 1082 360 L 1082 200 L 1112 200" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1054 378 L 1112 378" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1054 396 L 1082 396 L 1082 552 L 1112 552" stroke="#0D9488" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-emerald)"/>
+  </g>
+
+  <!-- ==================== BOTTOM BAND: LOGEVENT & MEMORY CONTRACT ==================== -->
+  <g id="zone-contract">
+    <rect x="24" y="654" width="1392" height="142" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.8"/>
+    <text x="42" y="679" class="sans zone-title">定长内联 LogEvent 布局与实时内存约束</text>
+
+    <rect x="42" y="692" width="760" height="88" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="54" y="712" class="mono code" font-weight="700" fill="#005A9E">LogEvent 定长字段 · 直接存放于 MpmcQueue 槽位，全程零堆分配</text>
+    <text x="54" y="734" class="mono code">monotonic_us | realtime_us | cached_pid | cached_tid | seq | source_location</text>
+    <text x="54" y="754" class="mono code">host_[64+1] | tag_[32+1] | msg_[256+1] | level | truncated_flag</text>
+    <text x="54" y="772" class="sans muted">通过编译期 static_assert 约束长度下限，满足默认构造与 nothrow 赋值要求</text>
+
+    <rect x="820" y="692" width="578" height="88" rx="8" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.3"/>
+    <text x="832" y="712" class="sans card-title" fill="#005A9E">实时内存上限与阶段一完善项</text>
+    <text x="832" y="733" class="sans body">• LoggerManager 单例默认托管 root_logger_ 与 stdout 输出端</text>
+    <text x="832" y="753" class="sans body">• 阶段一补充工作线程内存上限配置（兼容 mlockall），并在 async==false 时跳过队列分配</text>
+    <text x="832" y="772" class="sans body">• 将 normal_dropped_ 与 critical_dropped_ 接入通信层诊断统计</text>
+  </g>
+</svg>

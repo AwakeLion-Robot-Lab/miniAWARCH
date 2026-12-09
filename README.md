@@ -1,3 +1,7 @@
+<p align="right">
+  English | <a href="docs/README.zh_CN.md">简体中文</a>
+</p>
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/logo-dark.svg" />
@@ -18,8 +22,8 @@
 The framework separates real-time hot paths from startup and auxiliary paths:
 
 - **Real-time hot paths**: Publishing, subscribing, and periodic control loops stay lock-free, heap-allocation-free, and `noexcept`, with 64-byte cache-line isolation and latest-wins broadcast semantics.
-- **Dual-channel shared-memory IPC**: Small messages (up to 64 bytes by default) travel over an inline seqlock ring, while larger payloads travel through a reference-counted shared-memory pool (`PacketBuffer` and `MemPool`) with zero-copy reader borrows.
-- **Explicit failure and drop visibility**: Configuration checks, system calls, and type compatibility checks fail fast during initialization. Pool-full frame drops are reported through explicit return values and atomic counters (`dropped()`).
+- **Dual-channel shared-memory IPC**: Messages up to 64 bytes (one CPU cache line) travel over an inline `/dev/shm` seqlock ring, while larger payloads travel through a reference-counted shared-memory pool (`PacketBuffer` and `MemPool`) with RAII zero-copy handles (`WriteHandle` and `ReadHandle`) and hierarchical topic names shared with `zenoh-pico`.
+- **Explicit failure and drop visibility**: Configuration checks, system calls, and protocol validation fail immediately during initialization. Pool-full frame drops and overrun events are reported through explicit return values and monotonic atomic counters.
 - **Supporting modules**: Node lifecycle and execution scheduling, OS and peripheral abstraction, asynchronous logging, YAML configuration parsing, and SIMD-capable math utilities.
 
 ## Architecture and module boundaries
@@ -47,8 +51,8 @@ flowchart TB
 | Build target           | Kind                     | Header directory                                      | Scope                                                                                                                                        |
 | ---------------------- | ------------------------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | Header-only              | `include/miniawarch/osal/`, `include/miniawarch/hal/` | POSIX shared memory, threads and real-time threads, clocks, events, and generic Linux GPIO, PWM, SPI, and UART interfaces.                   |
-| `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, logger, YAML parser, and math utilities.                                           |
-| `miniawarch-comm`      | Static library           | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, `PacketBuffer`, CRC utilities, and `zenoh-pico` C++ remote channel wrappers.                        |
+| `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, `PacketBuffer`, CRC utilities, logger, YAML parser, and math utilities. |
+| `miniawarch-comm`      | Static library           | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, wire layout, and `zenoh-pico` C++ remote channel wrappers.                               |
 | `miniawarch-comm-msgs` | Static library (planned) | `include/miniawarch/comm/msg/`                        | Standard fixed-width `.proto` messages generated via `nanopb`, compiled by default and installed with generated `*.pb.h` and `.proto` files. |
 | `miniawarch-core`      | Header-only              | `include/miniawarch/core/`                            | Node lifecycle management, regular and real-time node abstractions, and executors.                                                           |
 
@@ -121,7 +125,7 @@ For complete toolchain installation on Linux, WSL2, or cross-compilation hosts, 
 
 ### Minimal publish and subscribe snippet
 
-The snippet below shows the current `Publisher` and `Subscriber` interface in [publisher.hpp](include/miniawarch/comm/ipc/publisher.hpp) and [subscriber.hpp](include/miniawarch/comm/ipc/subscriber.hpp):
+The snippet below shows the `Publisher` and `Subscriber` interface in [publisher.hpp](include/miniawarch/comm/ipc/publisher.hpp) and [subscriber.hpp](include/miniawarch/comm/ipc/subscriber.hpp):
 
 ```cpp
 #include <cstdint>
@@ -140,20 +144,20 @@ struct ImuSample {
 };
 
 // Process A: publish latest IMU frames over shared memory
-miniawarch::comm::ipc::Publisher<ImuSample> pub("imu");
+miniawarch::comm::ipc::Publisher<ImuSample> pub("sensors/imu");
 ImuSample tx { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
 pub.publish(tx);
 
 // Process B: read the latest IMU frame
-miniawarch::comm::ipc::Subscriber<ImuSample> sub("imu");
+miniawarch::comm::ipc::Subscriber<ImuSample> sub("sensors/imu");
 ImuSample rx {};
-if (sub.try_recv(rx))
+if (sub.subscribe(rx))
 {
     // Process rx.seq and sensor fields
 }
 ```
 
-For payloads larger than 64 bytes, `Publisher` switches automatically to a pool topic, and `Subscriber::try_recv_frame()` returns an RAII `PacketBuffer::Borrow` handle pointing directly into shared memory.
+For payloads larger than 64 bytes, `Publisher` switches at compile time to a zero-copy pool topic: `Publisher::tryLoan()` reserves a writable `MemPool::WriteHandle`, `Publisher::publish(std::move(handle))` commits it, and `Subscriber::tryBorrow()` returns a read-only `MemPool::ReadHandle` pointing directly into shared memory.
 
 ## Development and integration
 
@@ -179,8 +183,8 @@ For payloads larger than 64 bytes, `Publisher` switches automatically to a pool 
 | `--sysroot`     | `""`    | Passes `--sysroot=<path>` to compiler, assembler, and linker flags.       |
 | `--static_link` | `false` | Passes `-static` when linking executables.                                |
 
-- Debug mode (`xmake f -m debug`) stays minimal with `-g` and `-O0`.
-- Standard messages, examples, and tests (`xmake test`) are controlled through `xmake` targets.
+- Debug mode (`xmake f -m debug`) compiles with `-g` and `-O0`.
+- Standard messages, examples, and tests (`xmake build -g tests` and `xmake test -g tests -v`) are controlled through `xmake` targets.
 - Code formatting and comment style follow [.clang-format](.clang-format) and the reference implementations in [mpmc_queue.hpp](include/miniawarch/utils/mpmc_queue.hpp) and [mpmc_queue_impl.hpp](include/miniawarch/impl/utils/mpmc_queue_impl.hpp).
 
 ### Downstream integration
@@ -195,22 +199,24 @@ Downstream projects can consume `miniAWARCH` through three paths:
 
 ### Module status (`0.0.1-alpha`)
 
-| Module                        | Files                                                                                                    | Status                                                 |
-| ----------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `osal/shm`                    | `shm.hpp`, `shm_impl.hpp`                                                                                | Implemented                                            |
-| `osal/time`                   | `time.hpp`, `time_impl.hpp`                                                                              | Implemented                                            |
-| `utils` lock-free primitives  | `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`, `mempool.hpp`                                         | Implemented                                            |
-| `utils/logger`                | `logger.hpp`, `logger_impl.hpp`                                                                          | Implemented                                            |
-| `utils/yaml_parser`           | `yaml_parser.hpp`, `yaml_parser_impl.hpp`                                                                | Implemented                                            |
-| `comm` local IPC and messages | `packet.hpp`, `publisher.hpp`, `subscriber.hpp`, `imu.proto`, `servo.proto`                              | Implemented (`nanopb` build target pending in Phase 1) |
-| `osal` runtime primitives     | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                                |
-| `comm` remote and sync        | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`, `crc.hpp`, `seam_synchronizer.hpp` | Planned                                                |
-| `core` runtime                | `node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`                                               | Planned                                                |
-| `hal` and `utils` extras      | `gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`, `eigen.hpp`, `tf.hpp`                                      | Planned                                                |
+| Module                      | Files                                                                                                    | Status                                      |
+| --------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
+| `osal/shm`                  | `shm.hpp`, `shm_impl.hpp`                                                                                | Implemented                                 |
+| `osal/time`                 | `time.hpp`, `time_impl.hpp`                                                                              | Implemented                                 |
+| `utils` lock-free queues    | `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`                                                        | Implemented                                 |
+| `utils/logger`              | `logger.hpp`, `logger_impl.hpp`                                                                          | Implemented                                 |
+| `utils/yaml_parser`         | `yaml_parser.hpp`, `yaml_parser_impl.hpp`                                                                | Implemented                                 |
+| `utils/mempool` and `packet_buffer` | `mempool.hpp`, `packet_buffer.hpp` | Implemented |
+| `comm` local IPC and sync | `layout.hpp`, `publisher_base.hpp`, `subscriber_base.hpp`, `publisher.hpp`, `subscriber.hpp`, `seam_synchronizer.hpp` | Implemented |
+| `comm/msg` standard schemas | `imu.proto`, `servo.proto`                                                                               | Schema defined (`nanopb` target in Phase 1) |
+| `osal` runtime primitives   | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                     |
+| `comm` remote and real-time | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`                                     | Planned                                     |
+| `core` runtime              | `node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`                                               | Planned                                     |
+| `hal` and `utils` extras    | `gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`, `crc.hpp`, `eigen.hpp`, `tf.hpp`                           | Planned                                     |
 
 ### Roadmap
 
-1. **Phase 1: Communication and infrastructure**: Implement remaining `osal` primitives (regular threads, `rt_thread`, and `event`), wire `comm/msg` `nanopb` generation and header installation, integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging, and expand `test/` and `examples/` suites.
+1. **Phase 1: Communication and infrastructure**: Complete remaining `osal` primitives (regular threads, `rt_thread`, and `event`) and `utils/crc`; wire `comm/msg` `nanopb` generation and header installation; integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
 2. **Phase 2: Core runtime, peripherals, and math**: Implement `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), a lock-free double-buffered atomic parameter reconfigure channel for real-time loops, generic Linux `hal` drivers (GPIO, PWM, SPI, UART), and `utils/eigen` and `utils/tf` utilities.
 3. **Phase 3: Target board validation**: Complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
 4. **Phase 4: Architecture expansion**: Extend platform support to 32-bit ARM and RISC-V Linux targets.
@@ -228,9 +234,11 @@ Downstream projects can consume `miniAWARCH` through three paths:
 | [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `LogLevel`, `LogEvent`, `BaseAppender`, `ConsoleAppender`, `FileAppender`, `Logger`, and `LoggerManager` class hierarchy in `utils/logger`, plus `TicToc` and `Latency` test utilities in `test/utils.hpp`.   |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | Compile-time log level stripping, per-tag/substring/keyword filtering, bitmask metadata formatting, ANSI level coloring, `hexdump`, and size-based rotating file naming in `utils/logger`.                    |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing primitives and upper-layer scheduling policies in `osal/time`.              |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 optimal bounded-disparity multi-channel message synchronization algorithm ported to zero-allocation variadic C++20 in `comm/ipc/seam_synchronizer.hpp`.                                     |
 
 ## Next steps
 
+- [Product requirements](docs/PRD.md)
 - [Layered architecture and design](docs/ARCHITECTURE.md)
 - [Set up the development environment](docs/DEV_SETUP.md)
 - [Contribute to miniAWARCH](CONTRIBUTING.md)

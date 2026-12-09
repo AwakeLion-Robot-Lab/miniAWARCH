@@ -39,8 +39,11 @@ jobs:
       - name: Configure
         run: xmake f -m ${{ matrix.mode }} -y
 
-      - name: Build and run tests
-        run: xmake test -v
+      - name: Build tests
+        run: xmake build -g tests
+
+      - name: Run tests
+        run: xmake test -g tests -v
 
   sanitizers:
     name: ${{ matrix.os }} (ASan + UBSan)
@@ -69,8 +72,11 @@ jobs:
       - name: Configure with ASan and UBSan
         run: xmake f -m debug --policies=build.sanitizer.address,build.sanitizer.undefined -y
 
-      - name: Build and run tests
+      - name: Build tests
+        run: xmake build -g tests
+
+      - name: Run tests
         env:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
-        run: xmake test -v
+        run: xmake test -g tests -v

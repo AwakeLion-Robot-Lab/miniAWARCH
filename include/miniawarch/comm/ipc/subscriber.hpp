@@ -20,110 +20,168 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <type_traits>
 
 // miniAWARCH library
-#include "miniawarch/comm/packet.hpp"
+#include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/subscriber_base.hpp"
 #include "miniawarch/osal/shm.hpp"
+#include "miniawarch/utils/packet_buffer.hpp"
 
 /***
- * @brief a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief for inter-process and web communication
+ * @brief inter-process and remote communication layer
  */
 namespace comm {
     /***
-     * @brief inter-process communication
+     * @brief local POSIX shared-memory inter-process communication
      */
     namespace ipc {
-
         /***
-         * @brief subscriber class
-         * @tparam MsgT message type
+         * @brief shared-memory IPC subscriber with compile-time dual-channel dispatch
+         * @tparam MsgT trivially copyable message type (`alignof(MsgT) <= 64`)
+         * @details attaches to an existing `Publisher<MsgT>` shared-memory topic, validates full
+         *          `TopicHeader` metadata, positions its cursor in O(1) at the latest committed
+         *          frame, and exposes zero-copy read-only `ReadHandle` views via `tryBorrow()`
+         *          when `sizeof(MsgT) > 64`. Each `Subscriber` instance is intended for single-
+         *          reader-thread use; all borrowed `ReadHandle` objects must be destroyed before
+         *          the `Subscriber` is destroyed.
          */
         template<typename MsgT>
-        class Subscriber {
+        class Subscriber: public SubscriberBase<Subscriber<MsgT>, MsgT> {
         public:
+            static_assert(
+                std::is_trivially_copyable_v<MsgT>,
+                "comm::ipc::Subscriber<MsgT> requires a trivially copyable message type"
+            );
+            static_assert(
+                alignof(MsgT) <= layout::kCacheLineSize,
+                "comm::ipc::Subscriber<MsgT> requires alignof(MsgT) <= 64"
+            );
+
             /***
-             * @brief constructor
-             * @param topic topic name
+             * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
+             */
+            static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
+
+            /***
+             * @brief process-local read-only slot handle alias for pool-mode zero-copy reading
+             */
+            using ReadHandle = utils::MemPool::ReadHandle;
+
+            /***
+             * @brief attach to an existing shared-memory topic and validate its wire contract
+             * @param topic hierarchical topic name matching the publisher
+             * @throw std::invalid_argument invalid topic name
+             * @throw std::runtime_error uninitialized segment or `TopicHeader` contract mismatch
+             * @throw std::system_error POSIX failure or missing topic segment
              */
             explicit Subscriber(std::string_view topic);
 
             /***
-             * @brief receive the newest message published since the last call
-             * @param out output message
-             * @return true if a message was received, false if none available
-             * @note pool topics copy the latest packet out of the pool; use
-             *       try_recv_frame for the zero-copy view
+             * @brief unmap the attached shared-memory segment
              */
-            bool try_recv(MsgT& out) noexcept;
+            ~Subscriber() = default;
 
             /***
-             * @brief acquire the latest pool packet without copying (zero-copy)
-             * @return a Borrow pinning the latest payload, or nullopt when
-             *         nothing is published yet or the topic is inline
-             * @note inline topics have no pool — returns nullopt; use try_recv
+             * @brief disable copying and moving
              */
-            std::optional<PacketBuffer::Borrow> try_recv_frame() noexcept;
+            Subscriber(const Subscriber&) = delete;
+            Subscriber& operator=(const Subscriber&) = delete;
+            Subscriber(Subscriber&&) = delete;
+            Subscriber& operator=(Subscriber&&) = delete;
+
+            /***
+             * @brief get topic ring or pool depth reported in `TopicHeader`
+             * @return slot count
+             */
+            [[nodiscard]] std::size_t depth() const noexcept;
+
+            /***
+             * @brief query whether this message type uses pool mode
+             * @return `true` when `sizeof(MsgT) > 64`
+             */
+            [[nodiscard]] static constexpr bool isPoolMode() noexcept;
 
         private:
-            /***
-             * @brief whether the topic is a pool topic (descriptor ring + pool)
-             */
-            bool pool_mode_ = false;
+            friend class SubscriberBase<Subscriber<MsgT>, MsgT>;
 
             /***
-             * @brief shared memory region, joined (not owned) by the subscriber
+             * @brief CRTP value receive implementation
+             */
+            bool subscribeImpl(MsgT& out) noexcept;
+
+            /***
+             * @brief CRTP zero-copy borrow implementation (enabled only in pool mode)
+             */
+            [[nodiscard]] std::optional<ReadHandle> tryBorrowImpl() noexcept
+                requires(kPoolMode);
+
+            /***
+             * @brief CRTP topic name getter
+             */
+            [[nodiscard]] std::string_view topicImpl() const noexcept;
+
+            /***
+             * @brief original logical topic path
+             */
+            std::string topic_;
+
+            /***
+             * @brief attached POSIX shared-memory segment
              */
             osal::SHM<osal::SHMType::Normal> region_;
 
             /***
-             * @brief pool plane (PacketBuffer: control + MemPool), attached
-             *        when pool_mode_
-             * @note attached with initialize == false — a subscriber must
-             *       never write the pool area; a missing pool throws
+             * @brief mapped pointer to `TopicHeader`
              */
-            std::optional<PacketBuffer> pkt_;
+            layout::TopicHeader* header_ { nullptr };
 
             /***
-             * @brief producer head, line2 of the wire layout (seqlock wIdx)
+             * @brief attached packet buffer plane in pool mode
              */
-            std::atomic<std::uint64_t>* head_ = nullptr;
+            std::optional<utils::PacketBuffer> pkt_;
 
             /***
-             * @brief local consumer position (next ring sequence to read)
-             * @note deliberately NOT the shared tail of the wire layout — each
-             *       subscriber instance tracks its own position so N readers
-             *       can consume the same ring independently (the region tail
-             *       stays pinned in the layout for ABI stability, unused)
+             * @brief local consumer sequence cursor for inline mode
              */
             std::atomic<std::uint64_t> tail_ { 0 };
 
             /***
-             * @brief PacketBuffer position of the last packet returned by
-             *        try_recv, so a pool topic answers "anything newer?" the
-             *        same way the inline ring does
+             * @brief last consumed `PacketBuffer` publish position in pool mode
              */
-            std::uint64_t last_pos_ = 0;
+            std::uint64_t last_pos_ { 0 };
 
             /***
-             * @brief per-slot sequence markers, SEQ_ARRAY of the wire layout
+             * @brief inline per-slot seqlock sequence array
              */
-            std::atomic<std::uint64_t>* seq_array_ = nullptr;
+            std::atomic<std::uint64_t>* seq_array_ { nullptr };
 
             /***
-             * @brief data region of the wire layout
+             * @brief inline aligned payload storage base
              */
-            std::byte* data_ = nullptr;
+            std::byte* data_ { nullptr };
 
             /***
-             * @brief ring capacity, mask, slot stride in bytes
+             * @brief ring or pool slot count from `TopicHeader`
              */
-            std::uint64_t capacity_ = 0, mask_ = 0, stride_ = 0;
+            std::size_t depth_ { 0 };
+
+            /***
+             * @brief inline ring index bitmask (`depth_ - 1`)
+             */
+            std::uint64_t mask_ { 0 };
+
+            /***
+             * @brief inline slot stride in bytes
+             */
+            std::size_t stride_ { 0 };
         };
 
     } // namespace ipc

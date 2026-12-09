@@ -1,3 +1,7 @@
+<p align="right">
+  <a href="../README.md">English</a> | 简体中文
+</p>
+
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg" />
@@ -18,8 +22,8 @@
 框架将实时热路径与初始化及辅助路径分层管理：
 
 - **热路径实时保障**：发布、订阅与周期控制热路径遵循无锁、无堆内存分配、`noexcept`、64 字节缓存行隔离与最新帧广播语义。
-- **双通道共享内存通信**：小载荷消息（默认不超过 64 字节）经由内联顺序锁环形缓冲传输；大载荷消息经由带引用计数的共享内存池（`PacketBuffer` 与 `MemPool`）以零拷贝借用视图方式读取。
-- **显式错误与丢帧可观测性**：初始化阶段的配置解析、系统调用与消息类型校验立即失败；内存池满载导致的丢帧通过返回值与原子计数器（`dropped()`）显式上报。
+- **双通道共享内存通信**：64 字节（单条 CPU 缓存行）以内的消息经由 `/dev/shm` 内联顺序锁环形缓冲传输；超过 64 字节的大载荷消息经由带引用计数的共享内存池（`PacketBuffer` 与 `MemPool`）传输，支持 RAII 零拷贝句柄（`WriteHandle` 与 `ReadHandle`）以及与 `zenoh-pico` 共用的层级主题命名。
+- **显式错误与丢帧可观测性**：初始化阶段的配置解析、系统调用与协议校验在出错位置立即失败；内存池满载导致的丢帧与周期超时均通过显式返回值和单调原子计数器上报。
 - **配套基础能力**：提供节点生命周期调度、操作系统与外设抽象、日志、配置解析与 SIMD 数学工具。
 
 ## 架构分层与模块边界
@@ -47,8 +51,8 @@ flowchart TB
 | 构建目标               | 类型             | 头文件目录                                            | 职责范围                                                                                                       |
 | ---------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | 纯头文件         | `include/miniawarch/osal/`、`include/miniawarch/hal/` | POSIX 共享内存、普通线程与实时线程、时钟、事件以及通用 Linux GPIO、PWM、SPI、UART 抽象。                       |
-| `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、日志、YAML 配置解析与数学工具。                           |
-| `miniawarch-comm`      | 静态库           | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、`PacketBuffer`、CRC 校验以及 `zenoh-pico` C++ 远程通道封装。           |
+| `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、`PacketBuffer`、CRC 校验、日志、YAML 配置解析与数学工具。 |
+| `miniawarch-comm`      | 静态库           | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、线格式契约以及 `zenoh-pico` C++ 远程通道封装。                             |
 | `miniawarch-comm-msgs` | 静态库（规划中） | `include/miniawarch/comm/msg/`                        | 基于 `.proto` 与 `nanopb` 生成的内置标准固定宽度消息集合，默认开启编译并随安装导出 `*.pb.h` 与 `.proto` 文件。 |
 | `miniawarch-core`      | 纯头文件         | `include/miniawarch/core/`                            | 节点生命周期、普通节点与实时节点抽象以及执行器调度。                                                           |
 
@@ -121,7 +125,7 @@ flowchart TB
 
 ### 最小发布与订阅示例片段
 
-以下代码演示当前 [publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp) 与 [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) 提供的共享内存发布与订阅接口：
+以下代码演示 [publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp) 与 [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) 提供的共享内存发布与订阅接口：
 
 ```cpp
 #include <cstdint>
@@ -140,20 +144,20 @@ struct ImuSample {
 };
 
 // 进程 A：通过共享内存发布最新 IMU 数据帧
-miniawarch::comm::ipc::Publisher<ImuSample> pub("imu");
+miniawarch::comm::ipc::Publisher<ImuSample> pub("sensors/imu");
 ImuSample tx { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
 pub.publish(tx);
 
 // 进程 B：读取最新 IMU 数据帧
-miniawarch::comm::ipc::Subscriber<ImuSample> sub("imu");
+miniawarch::comm::ipc::Subscriber<ImuSample> sub("sensors/imu");
 ImuSample rx {};
-if (sub.try_recv(rx))
+if (sub.subscribe(rx))
 {
     // 处理 rx.seq 与传感器数据字段
 }
 ```
 
-当消息大小超过 64 字节时，`Publisher` 自动切换为内存池模式，订阅端可调用 `Subscriber::try_recv_frame()` 获取指向共享内存的 RAII `PacketBuffer::Borrow` 零拷贝句柄。
+当消息大小超过 64 字节时，`Publisher` 在编译期切换至零拷贝内存池模式：`Publisher::tryLoan()` 申请可写 `MemPool::WriteHandle`，`Publisher::publish(std::move(handle))` 提交发布，订阅端通过 `Subscriber::tryBorrow()` 获取指向共享内存的只读 `MemPool::ReadHandle` 零拷贝视图句柄。
 
 ## 开发与集成规范
 
@@ -171,7 +175,7 @@ if (sub.try_recv(rx))
 
 ### 构建选项与代码风格
 
-[xmake.lua](../xmake.lua) 仅暴露以下三个命令行构建选项：
+[xmake.lua](../xmake.lua) 提供以下三个命令行构建选项：
 
 | 选项            | 默认值  | 作用                                                                         |
 | --------------- | ------- | ---------------------------------------------------------------------------- |
@@ -179,8 +183,8 @@ if (sub.try_recv(rx))
 | `--sysroot`     | `""`    | 为编译器、汇编器与链接器传入 `--sysroot=<path>`。                            |
 | `--static_link` | `false` | 链接可执行文件时附加 `-static`。                                             |
 
-- 调试模式（`xmake f -m debug`）保持精简，仅启用 `-g` 与 `-O0`。
-- 内置标准消息、示例与单元测试（`xmake test`）均通过 `xmake` 目标控制编译。
+- 调试模式（`xmake f -m debug`）使用 `-g` 与 `-O0` 编译。
+- 内置标准消息、示例与单元测试（`xmake build -g tests` 与 `xmake test -g tests -v`）均通过 `xmake` 目标控制编译。
 - 代码排版与注释风格以 [.clang-format](../.clang-format)、[mpmc_queue.hpp](../include/miniawarch/utils/mpmc_queue.hpp) 及 [mpmc_queue_impl.hpp](../include/miniawarch/impl/utils/mpmc_queue_impl.hpp) 为基准。
 
 ### 下游项目集成方式
@@ -195,22 +199,24 @@ if (sub.try_recv(rx))
 
 ### 模块进度（`0.0.1-alpha`）
 
-| 模块                   | 文件                                                                                                     | 当前状态                                |
-| ---------------------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------- |
-| `osal/shm`             | `shm.hpp`、`shm_impl.hpp`                                                                                | 已实现                                  |
-| `osal/time`            | `time.hpp`、`time_impl.hpp`                                                                              | 已实现                                  |
-| `utils` 无锁原语       | `seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`、`mempool.hpp`                                         | 已实现                                  |
-| `utils/logger`         | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                  |
-| `utils/yaml_parser`    | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                  |
-| `comm` 本地 IPC 与消息 | `packet.hpp`、`publisher.hpp`、`subscriber.hpp`、`imu.proto`、`servo.proto`                              | 已实现（`nanopb` 构建目标于阶段一接入） |
-| `osal` 运行时原语      | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                  |
-| `comm` 远程与同步      | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`、`crc.hpp`、`seam_synchronizer.hpp` | 规划中                                  |
-| `core` 运行时          | `node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`                                               | 规划中                                  |
-| `hal` 与其余工具       | `gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`、`eigen.hpp`、`tf.hpp`                                      | 规划中                                  |
+| 模块                     | 文件                                                                                                     | 当前状态                               |
+| ------------------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------- |
+| `osal/shm`               | `shm.hpp`、`shm_impl.hpp`                                                                                | 已实现                                 |
+| `osal/time`              | `time.hpp`、`time_impl.hpp`                                                                              | 已实现                                 |
+| `utils` 无锁队列与顺序锁 | `seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`                                                        | 已实现                                 |
+| `utils/logger`           | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                 |
+| `utils/yaml_parser`      | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                 |
+| `utils/mempool` 与 `packet_buffer` | `mempool.hpp`、`packet_buffer.hpp` | 已实现 |
+| `comm` 本地 IPC 与同步 | `layout.hpp`、`publisher_base.hpp`、`subscriber_base.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp` | 已实现 |
+| `comm/msg` 标准消息定义  | `imu.proto`、`servo.proto`                                                                               | 已定义模式（阶段一接入 `nanopb` 构建） |
+| `osal` 运行时原语        | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                 |
+| `comm` 远程与实时扩展    | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`                                     | 规划中                                 |
+| `core` 运行时            | `node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`                                               | 规划中                                 |
+| `hal` 与其余工具         | `gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`、`crc.hpp`、`eigen.hpp`、`tf.hpp`                           | 规划中                                 |
 
 ### 路线图
 
-1. **阶段一（通信与基础设施完善）**：补齐剩余 `osal` 原语（普通线程与 `rt_thread`、`event`），接入 `comm/msg` 的 `nanopb` 代码生成与头文件安装，完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接，扩充 `test/` 单元测试与 `examples/` 最小示例。
+1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 原语（普通线程、`rt_thread` 与 `event`）与 `utils/crc`；接入 `comm/msg` 的 `nanopb` 代码生成与头文件安装；完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接；补齐 `rt_publisher`/`rt_subscriber` 与 `examples/` 最小示例目标。
 2. **阶段二（核心运行时、外设与算法模块）**：实现 `miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）、基于双原子缓冲的实时参数热更新通道、通用 Linux `hal`（GPIO、PWM、SPI、UART）及 `utils/eigen` 与 `utils/tf` 工具。
 3. **阶段三（目标开发板验证）**：在 ARM64 Cortex-A 目标开发板上完成整机运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
 4. **阶段四（多架构扩展）**：扩展 32 位 ARM 与 RISC-V Linux 平台支持。
@@ -228,9 +234,11 @@ if (sub.try_recv(rx))
 | [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。 |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                     |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对时间相位网格等待、O(1) 跳过错过周期的计数方式，以及操作系统计时原语与上层实时调度策略的职责划分。                                      |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变参 C++20 实现。                                                                 |
 
 ## 下一步
 
+- [产品需求文档](PRD.zh_CN.md)
 - [分层架构与设计方案](ARCHITECTURE.zh_CN.md)
 - [配置 miniAWARCH 开发环境](DEV_SETUP.zh_CN.md)
 - [贡献指南](../CONTRIBUTING.md)

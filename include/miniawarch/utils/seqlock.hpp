@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 #include <utility>
 
@@ -39,6 +40,73 @@ namespace utils {
          * @brief the maximum attempts to read from seqlock
          */
         inline constexpr std::size_t seqlock_max_attempts = 16;
+
+        /***
+         * @brief store trivially copyable payload bytes into shared seqlock slot using
+         *        relaxed atomic operations for C++20 data-race freedom
+         * @param dst shared-memory destination slot
+         * @param src local source bytes
+         * @param n byte count
+         */
+        inline void seqlockAtomicStoreBytes(void* dst, const void* src, std::size_t n) noexcept
+        {
+            auto* out = static_cast<unsigned char*>(dst);
+            const auto* in = static_cast<const unsigned char*>(src);
+            std::size_t offset = 0;
+
+            if ((reinterpret_cast<std::uintptr_t>(out) % alignof(std::uint64_t)) == 0)
+            {
+                for (; offset + sizeof(std::uint64_t) <= n; offset += sizeof(std::uint64_t))
+                {
+                    std::uint64_t word = 0;
+                    std::memcpy(&word, in + offset, sizeof(word));
+                    auto* dst_word = reinterpret_cast<std::uint64_t*>(out + offset);
+                    std::atomic_ref<std::uint64_t>(*dst_word).store(
+                        word,
+                        std::memory_order_relaxed
+                    );
+                }
+            }
+
+            for (; offset < n; ++offset)
+            {
+                std::atomic_ref<unsigned char>(out[offset]).store(
+                    in[offset],
+                    std::memory_order_relaxed
+                );
+            }
+        }
+
+        /***
+         * @brief load trivially copyable payload bytes from shared seqlock slot using
+         *        relaxed atomic operations for C++20 data-race freedom
+         * @param dst local destination buffer
+         * @param src shared-memory source slot
+         * @param n byte count
+         */
+        inline void seqlockAtomicLoadBytes(void* dst, void* src, std::size_t n) noexcept
+        {
+            auto* out = static_cast<unsigned char*>(dst);
+            auto* in = static_cast<unsigned char*>(src);
+            std::size_t offset = 0;
+
+            if ((reinterpret_cast<std::uintptr_t>(in) % alignof(std::uint64_t)) == 0)
+            {
+                for (; offset + sizeof(std::uint64_t) <= n; offset += sizeof(std::uint64_t))
+                {
+                    auto* src_word = reinterpret_cast<std::uint64_t*>(in + offset);
+                    const std::uint64_t word =
+                        std::atomic_ref<std::uint64_t>(*src_word).load(std::memory_order_relaxed);
+                    std::memcpy(out + offset, &word, sizeof(word));
+                }
+            }
+
+            for (; offset < n; ++offset)
+            {
+                out[offset] =
+                    std::atomic_ref<unsigned char>(in[offset]).load(std::memory_order_relaxed);
+            }
+        }
     } // namespace details
 
     /***
@@ -174,20 +242,14 @@ namespace utils {
     )
     {
         /* get the target sequence (current read index) number to read */
-        std::uint64_t target_seq = rIdx->load(std::memory_order_acquire);
-        std::optional<DataT> latest;
-        for (std::size_t attempt = 0; attempt < details::seqlock_max_attempts;)
+        const std::uint64_t initial_seq = rIdx->load(std::memory_order_acquire);
+        for (std::size_t attempt = 0; attempt < details::seqlock_max_attempts; ++attempt)
         {
-            /* calculate available slots size */
+            /* jump directly to the newest published slot for O(1) bounded latest-wins progress */
             const std::uint64_t curr_wIdx = wIdx->load(std::memory_order_acquire);
-            const std::uint64_t avail = curr_wIdx - target_seq;
-            if (avail == 0)
-                break;
-            /* mask + 1 = capacity */
-            const std::uint64_t capacity = mask + 1;
-            /* if available slots exceed capacity, adjust target sequence to the latest written slot */
-            if (avail > capacity)
-                target_seq = curr_wIdx - 1;
+            if (curr_wIdx == initial_seq)
+                return std::nullopt;
+            const std::uint64_t target_seq = curr_wIdx - 1;
 
             /* get current slot index */
             const std::size_t idx = static_cast<std::size_t>(target_seq & mask);
@@ -195,36 +257,24 @@ namespace utils {
 
             /* get current slot pointer */
             auto* ptr = seq + idx;
-            /* first check whether the slot is on writting or written, if so, retry */
+            /* first check whether the slot is being written or already overwritten */
             if (ptr->load(std::memory_order_acquire) != expected)
-            {
-                ++attempt;
                 continue;
-            }
 
             DataT val = read_slot(idx);
-            /* set acquire fence to ensure this read operation can synchronize with latest write operation within the marker */
+            /* acquire fence pairs with writer's release fence before verifying sequence match */
             std::atomic_thread_fence(std::memory_order_acquire);
-            /***
-             * second check whether the slot has written during reading from the slot just now
-             * if so, discard it to prevent mixed old-and-new data
-             */
             const bool consistent = (ptr->load(std::memory_order_relaxed) == expected);
             if (!consistent)
             {
                 discard(std::forward<DataT>(val));
-                ++attempt;
                 continue;
             }
 
-            ++target_seq;
-            latest = std::move(val);
+            rIdx->store(target_seq + 1, std::memory_order_release);
+            return val;
         }
-
-        /* flush the shared read index exactly once per call */
-        if (latest)
-            rIdx->store(target_seq, std::memory_order_release);
-        return latest;
+        return std::nullopt;
     }
 
 } // namespace utils

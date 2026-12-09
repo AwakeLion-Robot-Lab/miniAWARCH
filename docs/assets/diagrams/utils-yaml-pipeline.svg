@@ -1,0 +1,170 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 740" width="1440" height="740" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH Thread-Safe YAML Configuration Pipeline</title>
+  <desc id="desc">Architecture of YamlConfig over rapidyaml 0.16.0: strong-exception-safe file load and reload, shared_mutex dot-path concurrent access, power-loss-safe atomic save(), lock-free re-entrant onChange() dispatch, and Phase 2 lock-free real-time snapshot bridge.</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12px; fill: #475569; }
+      .zone-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 11.5px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 10.5px; fill: #1E293B; }
+      .muted { font-size: 10px; fill: #475569; }
+      .code { font-size: 10px; fill: #0F172A; }
+      .legend-text { font-size: 10px; font-weight: 600; fill: #1E293B; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="740" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1440" height="740" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <text x="28" y="42" class="sans title">miniAWARCH Thread-Safe YAML Configuration Pipeline</text>
+  <text x="28" y="66" class="sans subtitle">Built on rapidyaml 0.16.0 · Strong-exception-safe reload · Power-loss-safe atomic save() · Lock-free re-entrant onChange()</text>
+
+  <!-- Legend -->
+  <g transform="translate(868, 20)">
+    <rect x="0" y="0" width="548" height="46" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <line x1="14" y1="23" x2="36" y2="23" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <text x="43" y="27" class="sans legend-text">Load / Access</text>
+    <line x1="118" y1="23" x2="140" y2="23" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <text x="147" y="27" class="sans legend-text">Atomic save()</text>
+    <line x1="234" y1="23" x2="256" y2="23" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <text x="263" y="27" class="sans legend-text">Unlocked notify</text>
+    <rect x="366" y="16" width="20" height="14" rx="3" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.4" stroke-dasharray="4 2"/>
+    <text x="393" y="27" class="sans legend-text">Dashed: Phase 2 snapshot</text>
+  </g>
+
+  <!-- ==================== COLUMN 1: LOAD & RELOAD ==================== -->
+  <g id="col-load">
+    <rect x="24" y="92" width="408" height="624" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="40" y="117" class="sans zone-title" fill="#005A9E">1. Strong-Exception-Safe Load &amp; Reload</text>
+
+    <rect x="40" y="132" width="376" height="120" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="52" y="152" class="mono code" font-weight="700" fill="#005A9E">fromFile() / fromString() / reload()</text>
+    <text x="52" y="174" class="sans body">• fromFile(path) binds path for reload() and save()</text>
+    <text x="52" y="195" class="sans body">• readFileBytes() loads full UTF-8 YAML into memory</text>
+    <text x="52" y="216" class="sans body">• fromString(yaml_text) parses in-memory UTF-8 text</text>
+    <text x="52" y="237" class="sans muted">• Throws std::runtime_error on I/O or unbound path</text>
+
+    <rect x="40" y="272" width="376" height="202" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.5"/>
+    <text x="52" y="292" class="sans card-title" fill="#005A9E">Isolated Temporary ryml::Tree Parsing</text>
+    <text x="52" y="314" class="mono code">parseTree(yaml_text, source_name)</text>
+    <text x="52" y="336" class="sans body">① Parses into a standalone temporary ryml::Tree</text>
+    <text x="52" y="357" class="sans body">② Custom makeCallbacks() throws on syntax errors</text>
+    <text x="52" y="378" class="sans body">③ Resolves aliases and validates mapping root node</text>
+    <rect x="52" y="396" width="352" height="62" rx="6" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1.2"/>
+    <text x="64" y="416" class="sans body" font-weight="700" fill="#991B1B">Strong exception guarantee:</text>
+    <text x="64" y="435" class="sans body" fill="#991B1B">Malformed YAML or non-mapping root throws immediately;</text>
+    <text x="64" y="451" class="sans body" fill="#991B1B">the live tree and listener registry remain untouched</text>
+
+    <rect x="40" y="494" width="376" height="204" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="52" y="514" class="sans card-title" fill="#005A9E">Exclusive Swap &amp; Diff Collection</text>
+    <text x="52" y="537" class="sans body">① Acquires std::unique_lock&lt;std::shared_mutex&gt;</text>
+    <text x="52" y="559" class="sans body">② Diffs previous and updated trees for key changes</text>
+    <text x="52" y="581" class="sans body">③ Swaps validated tree_ and bound file_path_ atomically</text>
+    <text x="52" y="603" class="sans body">④ Snapshots matching listeners and releases lock first</text>
+    <text x="52" y="625" class="sans body">⑤ reload() returns bool indicating whether values changed</text>
+    <text x="52" y="654" class="sans muted">All cold-path checks fail fast with typed C++ exceptions</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: CONCURRENT CORE ==================== -->
+  <g id="col-core">
+    <rect x="468" y="92" width="492" height="624" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="484" y="117" class="sans zone-title" fill="#92400E">2. YamlConfig Concurrent Core &amp; Dot-Path Engine</text>
+
+    <rect x="484" y="132" width="460" height="78" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+    <text x="496" y="153" class="mono code" font-weight="700" fill="#78350F">mutable std::shared_mutex + ryml::Tree + file_path_</text>
+    <text x="496" y="175" class="sans body">Concurrent readers run under shared_lock; mutations serialize cleanly</text>
+    <text x="496" y="195" class="sans muted">Non-copyable; move operations transfer state under exclusive locks</text>
+
+    <rect x="484" y="226" width="460" height="222" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="496" y="247" class="sans card-title" fill="#005A9E">Concurrent Read Path · std::shared_lock</text>
+    <text x="496" y="269" class="mono code">get&lt;T&gt;(path) | get&lt;T&gt;(path, default) | has() | isNull() | keys()</text>
+    <text x="496" y="292" class="sans body">• Dot-path traversal across nested mappings &amp; sequences:</text>
+    <text x="496" y="311" class="mono code">  e.g., "control.pid.kp" or "sensors.imu.0.rate_hz"</text>
+    <text x="496" y="334" class="sans body">• Strict types: bool, signed/unsigned integers, floats</text>
+    <text x="496" y="353" class="sans body">  (.inf / -.inf / .nan), std::string, std::vector, std::array</text>
+    <text x="496" y="376" class="sans body">• Rejects trailing junk &amp; overflow; throws out_of_range if absent</text>
+    <text x="496" y="397" class="sans body">• Incompatible types throw std::runtime_error immediately</text>
+    <text x="496" y="424" class="sans muted">toString() serializes the live tree to UTF-8 YAML under shared_lock</text>
+
+    <rect x="484" y="464" width="460" height="234" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="496" y="485" class="sans card-title" fill="#92400E">Exclusive Mutation Path · std::unique_lock</text>
+    <text x="496" y="507" class="mono code">set&lt;T&gt;(path, value) | erase(path) | clear()</text>
+    <text x="496" y="530" class="sans body">• set&lt;T&gt;() auto-creates missing intermediate mapping nodes</text>
+    <text x="496" y="551" class="sans body">• Validates numeric bounds on existing sequence containers</text>
+    <text x="496" y="572" class="sans body">• erase(path) deletes leaf or subtree and reports removal</text>
+    <text x="496" y="593" class="sans body">• clear() removes all root entries and collects removed paths</text>
+    <rect x="496" y="612" width="436" height="68" rx="6" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="508" y="633" class="sans body" font-weight="700" fill="#4C1D95">Unified notification contract:</text>
+    <text x="508" y="652" class="sans body">set / erase / clear / reload snapshot matching listeners inside the</text>
+    <text x="508" y="670" class="sans body">lock and invoke callbacks only after releasing the mutex</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: PERSISTENCE & RECONFIGURE ==================== -->
+  <g id="col-right">
+    <rect x="996" y="92" width="420" height="284" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
+    <text x="1012" y="117" class="sans zone-title" fill="#065F46">3. Atomic File Persistence save()</text>
+
+    <rect x="1012" y="132" width="388" height="48" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.3"/>
+    <text x="1024" y="151" class="sans body" font-weight="700">① Serialize under shared_lock into sibling temp file</text>
+    <text x="1024" y="169" class="sans muted">Same filesystem directory guarantees atomic POSIX rename()</text>
+
+    <rect x="1012" y="192" width="388" height="48" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="1024" y="211" class="mono code" font-weight="700" fill="#065F46">② fsync(tmp_fd)</text>
+    <text x="1024" y="229" class="sans body">Flushes complete file bytes onto SD card / eMMC storage</text>
+
+    <rect x="1012" y="252" width="388" height="48" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="1024" y="271" class="mono code" font-weight="700" fill="#065F46">③ POSIX rename(tmp_path, target_path)</text>
+    <text x="1024" y="289" class="sans body">Atomically swaps target; crash leaves old or full new file</text>
+
+    <rect x="1012" y="312" width="388" height="48" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.3"/>
+    <text x="1024" y="331" class="mono code" font-weight="700" fill="#065F46">④ fsync(parent_dir_fd)</text>
+    <text x="1024" y="349" class="sans muted">Persists directory entry; cleans temp file &amp; throws on error</text>
+
+    <rect x="996" y="394" width="420" height="322" rx="12" fill="#F5F3FF" stroke="#6D28D9" stroke-width="2"/>
+    <text x="1012" y="419" class="sans zone-title" fill="#4C1D95">4. Unlocked Notify &amp; Real-Time Bridge</text>
+
+    <rect x="1012" y="434" width="388" height="134" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.5"/>
+    <text x="1024" y="454" class="mono code" font-weight="700" fill="#4C1D95">onChange(key_prefix, callback) / offChange(id)</text>
+    <text x="1024" y="476" class="sans body">• Empty prefix matches all keys; segment-aware prefix match</text>
+    <text x="1024" y="497" class="sans body">• Captures listener snapshot under lock, invokes unlocked</text>
+    <text x="1024" y="518" class="sans body">• Callbacks may safely call get(), set(), or offChange()</text>
+    <text x="1024" y="539" class="sans body">• Monotonic CallbackId handles support dynamic removal</text>
+    <text x="1024" y="558" class="sans muted">• Runs YAML parsing and callbacks on cold-path threads</text>
+
+    <rect x="1012" y="582" width="388" height="118" rx="8" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="1024" y="602" class="sans card-title" fill="#4C1D95">Phase 2: Double-Buffered Atomic Snapshot</text>
+    <text x="1024" y="623" class="mono code">static_assert(std::is_trivially_copyable_v&lt;ParamT&gt;)</text>
+    <text x="1024" y="644" class="sans body">• onChange() validates values, writes inactive slot &amp; flips</text>
+    <text x="1024" y="665" class="sans body">• Real-time loops read latest struct lock-free &amp; zero-heap</text>
+    <text x="1024" y="686" class="sans muted">• Isolates real-time control deadlines from config I/O</text>
+  </g>
+
+  <!-- Arrows -->
+  <g fill="none">
+    <path d="M 228 252 L 228 270" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <path d="M 228 474 L 228 492" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <path d="M 432 586 L 466 586" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <path d="M 960 232 L 994 232" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <path d="M 960 560 L 994 560" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <path d="M 1206 180 L 1206 190" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1206 240 L 1206 250" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1206 300 L 1206 310" stroke="#0F766E" stroke-width="1.8" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1206 568 L 1206 580" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-purple)"/>
+  </g>
+</svg>

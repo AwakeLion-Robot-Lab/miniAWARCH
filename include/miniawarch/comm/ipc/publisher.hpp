@@ -20,128 +20,184 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <type_traits>
 
 // miniAWARCH library
-#include "miniawarch/comm/packet.hpp"
+#include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/publisher_base.hpp"
 #include "miniawarch/osal/shm.hpp"
+#include "miniawarch/utils/packet_buffer.hpp"
 
 /***
- * @brief a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief for inter-process and web communication
+ * @brief inter-process and remote communication layer
  */
 namespace comm {
     /***
-     * @brief inter-process communication
+     * @brief local POSIX shared-memory inter-process communication
      */
     namespace ipc {
-
         /***
-         * @brief publisher class
-         * @tparam MsgT message type
+         * @brief single-writer shared-memory IPC publisher with compile-time dual-channel dispatch
+         * @tparam MsgT trivially copyable message type (`alignof(MsgT) <= 64`)
+         * @details payloads with `sizeof(MsgT) <= 64` use an inline `/dev/shm` seqlock ring;
+         *          payloads with `sizeof(MsgT) > 64` use `PacketBuffer` plus `MemPool` and enable
+         *          zero-copy `tryLoan()` and handle-based `publish()`. Each `Publisher` instance
+         *          is intended for single-writer use; all loaned `WriteHandle` objects must be
+         *          destroyed or published before the `Publisher` is destroyed.
          */
         template<typename MsgT>
-        class Publisher {
+        class Publisher: public PublisherBase<Publisher<MsgT>, MsgT> {
         public:
-            /***
-             * @brief constructor: create the topic region and initialize the wire layout
-             * @param topic topic name
-             * @param capacity ring capacity
-             * @param pool_slots pool slot count, must be a power of 2 and >= 2
-             * @note capacity must be pow of 2. The topic becomes a pool topic
-             *       when sizeof(MsgT) exceeds the inline threshold and
-             *       pool_slots >= 2 — the region then carries a PacketBuffer
-             *       (control + MemPool) right after the header and messages
-             *       are zero-copy. Otherwise it is a pure inline ring (one
-             *       memcpy each way). Pass pool_slots = 0 to force an inline
-             *       topic even for large messages.
-             */
-            explicit Publisher(
-                std::string_view topic,
-                std::size_t capacity = 64,
-                std::uint32_t pool_slots = 8
+            static_assert(
+                std::is_trivially_copyable_v<MsgT>,
+                "comm::ipc::Publisher<MsgT> requires a trivially copyable message type"
+            );
+            static_assert(
+                alignof(MsgT) <= layout::kCacheLineSize,
+                "comm::ipc::Publisher<MsgT> requires alignof(MsgT) <= 64"
             );
 
             /***
-             * @brief publish a message (latest-wins broadcast)
-             * @param msg message to publish
-             * @return true if the message was published; false when the pool
-             *         is full (every slot held by readers) and the frame was
-             *         dropped — the dropped-frame counter is incremented so
-             *         the drop is observable, not silent
-             * @note inline topics always return true
+             * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
              */
-            bool publish(const MsgT& msg) noexcept;
+            static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
 
             /***
-             * @brief number of frames dropped because the pool was full
-             * @return pool-full drop counter (pool topics); 0 for inline topics
+             * @brief default ring depth (`64` for inline mode, `8` for pool mode)
              */
-            std::uint64_t dropped() const noexcept;
+            static constexpr std::size_t kDefaultDepth =
+                kPoolMode ? layout::kDefaultPoolDepth : layout::kDefaultInlineDepth;
+
+            /***
+             * @brief process-local writable slot handle alias for pool-mode zero-copy publishing
+             */
+            using WriteHandle = utils::MemPool::WriteHandle;
+
+            /***
+             * @brief create or recover the shared-memory topic segment and publish `TopicHeader`
+             * @param topic hierarchical topic name (for example `"imu"` or `"robot/sensors/imu"`)
+             * @param depth ring slot count (power of 2 and `>= 2`; defaults to `kDefaultDepth`)
+             * @throw std::invalid_argument invalid topic name or invalid `depth`
+             * @throw std::system_error POSIX failure or active owner holding the topic
+             */
+            explicit Publisher(std::string_view topic, std::size_t depth = kDefaultDepth);
+
+            /***
+             * @brief unmap and unlink the owned topic segment
+             */
+            ~Publisher() = default;
+
+            /***
+             * @brief disable copying and moving
+             */
+            Publisher(const Publisher&) = delete;
+            Publisher& operator=(const Publisher&) = delete;
+            Publisher(Publisher&&) = delete;
+            Publisher& operator=(Publisher&&) = delete;
+
+            /***
+             * @brief get configured ring or pool depth
+             * @return slot count
+             */
+            [[nodiscard]] std::size_t depth() const noexcept;
+
+            /***
+             * @brief query whether this message type uses pool mode
+             * @return `true` when `sizeof(MsgT) > 64`
+             */
+            [[nodiscard]] static constexpr bool isPoolMode() noexcept;
 
         private:
-            /***
-             * @brief whether the topic becomes a pool topic: sizeof(MsgT)
-             *        exceeds the inline threshold and a pool was configured
-             * @param pool_slots pool slot count from the constructor
-             * @return true if the region carries a PacketBuffer
-             */
-            static constexpr bool pool_mode_of(std::uint32_t pool_slots) noexcept;
+            friend class PublisherBase<Publisher<MsgT>, MsgT>;
 
             /***
-             * @brief total region size (header + PacketBuffer when pool topic,
-             *        header + inline ring otherwise)
-             * @param capacity ring capacity
-             * @param pool_slots pool slot count from the constructor
-             * @return size in bytes
+             * @brief CRTP value publish implementation
              */
-            static constexpr std::size_t
-            region_size_of(std::size_t capacity, std::uint32_t pool_slots) noexcept;
+            bool publishImpl(const MsgT& msg) noexcept;
 
             /***
-             * @brief whether the topic is a pool topic (descriptor ring + pool)
+             * @brief CRTP zero-copy slot loan implementation (enabled only in pool mode)
              */
-            bool pool_mode_ = false;
+            [[nodiscard]] std::optional<WriteHandle> tryLoanImpl() noexcept
+                requires(kPoolMode);
 
             /***
-             * @brief shared memory region, owned by the publisher
+             * @brief CRTP zero-copy handle publish implementation (enabled only in pool mode)
+             */
+            bool publishHandleImpl(WriteHandle&& handle) noexcept
+                requires(kPoolMode);
+
+            /***
+             * @brief CRTP topic name getter
+             */
+            [[nodiscard]] std::string_view topicImpl() const noexcept;
+
+            /***
+             * @brief CRTP dropped-frame counter getter
+             */
+            [[nodiscard]] std::uint64_t droppedCountImpl() const noexcept;
+
+            /***
+             * @brief validate `depth` and compute total shared-memory segment size
+             */
+            static std::size_t computeRegionSize(std::size_t depth);
+
+            /***
+             * @brief original logical topic path
+             */
+            std::string topic_;
+
+            /***
+             * @brief configured ring or pool slot count
+             */
+            std::size_t depth_ { 0 };
+
+            /***
+             * @brief owned POSIX shared-memory segment
              */
             osal::SHM<osal::SHMType::Normal> region_;
 
             /***
-             * @brief pool plane (PacketBuffer: control + MemPool), attached
-             *        when pool_mode_
+             * @brief mapped pointer to `TopicHeader`
              */
-            std::optional<PacketBuffer> pkt_;
+            layout::TopicHeader* header_ { nullptr };
 
             /***
-             * @brief producer head, line2 of the wire layout (seqlock wIdx)
+             * @brief packet buffer plane emplaced in pool mode
              */
-            std::atomic<std::uint64_t>* head_ = nullptr;
+            std::optional<utils::PacketBuffer> pkt_;
 
             /***
-             * @brief per-slot sequence markers, SEQ_ARRAY of the wire layout
+             * @brief inline per-slot seqlock sequence array (inline mode)
              */
-            std::atomic<std::uint64_t>* seq_array_ = nullptr;
+            std::atomic<std::uint64_t>* seq_array_ { nullptr };
 
             /***
-             * @brief data region of the wire layout
+             * @brief inline aligned payload storage base (inline mode)
              */
-            std::byte* data_ = nullptr;
+            std::byte* data_ { nullptr };
 
             /***
-             * @brief ring capacity, mask, slot stride in bytes
+             * @brief inline ring index bitmask (`depth_ - 1`)
              */
-            std::uint64_t capacity_ = 0, mask_ = 0, stride_ = 0;
+            std::uint64_t mask_ { 0 };
 
             /***
-             * @brief local monotonic position, next slot sequence to write
+             * @brief inline slot stride in bytes
              */
-            std::uint64_t pos_ = 0;
+            std::size_t stride_ { 0 };
+
+            /***
+             * @brief local monotonic seqlock write position (inline mode)
+             */
+            std::uint64_t pos_ { 0 };
         };
 
     } // namespace ipc

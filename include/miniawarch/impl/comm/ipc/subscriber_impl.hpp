@@ -16,185 +16,244 @@
 #define IMPL__COMM__IPC__SUBSCRIBER_IMPL_HPP
 
 // C++ standard library
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <new>
 #include <stdexcept>
-#include <type_traits>
+#include <string>
+#include <string_view>
+
+// POSIX headers
+#include <sched.h>
+#include <time.h>
 
 // miniAWARCH library
 #include "miniawarch/comm/ipc/subscriber.hpp"
-#include "miniawarch/impl/osal/shm_impl.hpp"
-#include "miniawarch/osal/shm.hpp"
+#include "miniawarch/comm/layout.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-/***
- * @brief a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
-
 namespace miniawarch {
-/***
- * @brief for inter-process and web communication
- */
 namespace comm {
-    /***
-     * @brief inter-process communication
-     */
     namespace ipc {
+        namespace details {
+            inline constexpr std::int64_t kMagicWaitDeadlineNs = 50'000'000LL;
 
-        /***
-         * @brief constructor: join an existing topic region and validate the wire contract
-         * @param topic topic name (no '/'), e.g. "imu"
-         * @throw std::invalid_argument wire contract mismatch (magic/version/type)
-         * @throw std::runtime_error pool topic with an uninitialized pool
-         * @throw std::system_error POSIX failure or topic region missing
-         *       (construct the Publisher first)
-         */
-        template<typename MsgT>
-        Subscriber<MsgT>::Subscriber(std::string_view topic): region_(topic, 0)
-        {
-            static_assert(
-                std::is_trivially_copyable_v<MsgT>,
-                "Subscriber<MsgT> requires a trivially copyable MsgT (nanopb fixed-size POD)"
-            );
-
-            auto* base = region_.data();
-
-            /* validate the wire contract — a mismatch means a different binary
-             * published this topic; the magic acquire pairs with the owner's release */
-            const std::uint64_t magic =
-                reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::magic_off)
-                    ->load(std::memory_order_acquire);
-            if (magic != layout::magic)
-                throw std::runtime_error("Subscriber: region is not an AWIPC topic");
-
-            std::uint32_t version = 0;
-            std::memcpy(&version, base + layout::version_off, sizeof(version));
-            if (version != layout::version)
-                throw std::runtime_error("Subscriber: wire layout version mismatch");
-
-            std::uint8_t is_pod = 0;
-            std::memcpy(&is_pod, base + layout::is_pod_off, sizeof(is_pod));
-            if (!is_pod)
-                throw std::runtime_error("Subscriber: topic is not POD");
-
-            std::uint8_t pool_mode = 0;
-            std::memcpy(&pool_mode, base + layout::pool_mode_off, sizeof(pool_mode));
-            pool_mode_ = pool_mode != 0;
-
-            std::uint32_t type_size = 0;
-            std::memcpy(&type_size, base + layout::type_size_off, sizeof(type_size));
-            if (type_size != sizeof(MsgT))
-                throw std::runtime_error("Subscriber: message type size mismatch");
-
-            std::uint32_t capacity = 0, cap_mask = 0, stride = 0;
-            std::memcpy(&capacity, base + layout::capacity_off, sizeof(capacity));
-            std::memcpy(&cap_mask, base + layout::mask_off, sizeof(cap_mask));
-            std::memcpy(&stride, base + layout::stride_off, sizeof(stride));
-            if (cap_mask != capacity - 1 || !layout::is_pow2(capacity))
-                throw std::runtime_error("Subscriber: invalid ring capacity");
-
-            capacity_ = capacity;
-            mask_ = cap_mask;
-            stride_ = stride;
-
-            head_ = reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::head_off);
-            /* tail stays local: N readers consume the ring independently,
-             * the shared tail of the wire layout is unused (ABI-pinned) */
-            seq_array_ = reinterpret_cast<std::atomic<std::uint64_t>*>(
-                base + layout::seq_array_offset(capacity_)
-            );
-            data_ = base + layout::data_region_offset(capacity_);
-
-            if (pool_mode_)
+            inline std::int64_t subscriberNowNs() noexcept
             {
-                /* pool topic: the payload pool sits right after the header as
-                 * a PacketBuffer (control + MemPool) */
-                std::uint32_t slot_count = 0, slot_size = 0;
-                std::memcpy(&slot_count, base + layout::pool_slot_count_off, sizeof(slot_count));
-                std::memcpy(&slot_size, base + layout::pool_slot_size_off, sizeof(slot_size));
-                if (slot_count < 2 || !layout::is_pow2(slot_count))
-                    throw std::runtime_error("Subscriber: invalid pool slot count");
-                if (slot_size == 0 || sizeof(MsgT) > slot_size)
-                    throw std::runtime_error("Subscriber: message does not fit the pool slot");
+                struct timespec ts {};
+                (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
+                return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL
+                    + static_cast<std::int64_t>(ts.tv_nsec);
+            }
+        } // namespace details
 
-                /* initialize == false: the owner initialized the pool area, so
-                 * a mismatch here means a corrupt region — fail loudly */
+        template<typename MsgT>
+        inline Subscriber<MsgT>::Subscriber(std::string_view topic):
+            topic_(topic),
+            region_(layout::encodeTopicShmName(topic), 0, osal::ShmOpenMode::OpenExisting)
+        {
+            if (region_.size() < layout::kHeaderSize)
+            {
+                throw std::runtime_error("Subscriber: shared-memory segment smaller than header");
+            }
+
+            std::byte* base = region_.data();
+            header_ = std::launder(reinterpret_cast<layout::TopicHeader*>(base));
+
+            /* wait up to 50 ms for publisher's release store on magic after ftruncate */
+            bool ready = false;
+            const std::int64_t deadline =
+                details::subscriberNowNs() + details::kMagicWaitDeadlineNs;
+            int yields = 0;
+            for (;;)
+            {
+                if (header_->magic.load(std::memory_order_acquire) == layout::kMagic)
+                {
+                    ready = true;
+                    break;
+                }
+                if (details::subscriberNowNs() >= deadline)
+                {
+                    break;
+                }
+                if (++yields <= 64)
+                {
+                    ::sched_yield();
+                }
+                else
+                {
+                    struct timespec req { 0, 50'000 };
+                    (void)::nanosleep(&req, nullptr);
+                }
+            }
+            if (!ready)
+            {
+                throw std::runtime_error("Subscriber: topic header magic not initialized");
+            }
+
+            if (header_->version != layout::kVersion)
+            {
+                throw std::runtime_error("Subscriber: wire layout version mismatch");
+            }
+            if (header_->type_size != sizeof(MsgT))
+            {
+                throw std::runtime_error("Subscriber: message size mismatch");
+            }
+            if (header_->type_align != alignof(MsgT))
+            {
+                throw std::runtime_error("Subscriber: message alignment mismatch");
+            }
+            if (header_->type_id != layout::typeId<MsgT>())
+            {
+                throw std::runtime_error("Subscriber: message type identity mismatch");
+            }
+            if (header_->pool_mode != static_cast<std::uint8_t>(kPoolMode ? 1U : 0U))
+            {
+                throw std::runtime_error("Subscriber: topic channel mode mismatch");
+            }
+            if (!layout::isPow2(header_->depth))
+            {
+                throw std::runtime_error("Subscriber: invalid topic depth in header");
+            }
+
+            depth_ = static_cast<std::size_t>(header_->depth);
+
+            if constexpr (kPoolMode)
+            {
+                if (header_->inline_stride != 0)
+                {
+                    throw std::runtime_error("Subscriber: non-zero inline_stride in pool mode");
+                }
+                const std::size_t expected_total = layout::poolTopicRegionSize(
+                    utils::PacketBuffer::regionSize(
+                        header_->depth,
+                        static_cast<std::uint32_t>(sizeof(MsgT))
+                    )
+                );
+                if (expected_total == 0
+                    || header_->total_bytes != static_cast<std::uint64_t>(expected_total)
+                    || region_.size() < expected_total)
+                {
+                    throw std::runtime_error("Subscriber: pool region size mismatch");
+                }
+
                 pkt_.emplace(
-                    base + layout::pool_header_offset(),
-                    slot_count,
-                    slot_size,
+                    base + layout::poolOffset(),
+                    region_.size() - layout::poolOffset(),
+                    header_->depth,
+                    static_cast<std::uint32_t>(sizeof(MsgT)),
                     false
                 );
+
+                /* O(1) late-joining: position cursor one step behind latest committed frame */
+                const std::uint64_t cur_pos = pkt_->position();
+                last_pos_ = cur_pos > 0ULL ? (cur_pos - 1ULL) : 0ULL;
             }
-            else if (stride != sizeof(MsgT))
+            else
             {
-                throw std::runtime_error("Subscriber: slot stride mismatch");
+                const std::size_t expected_stride =
+                    layout::inlineStride(sizeof(MsgT), alignof(MsgT));
+                const std::size_t expected_total =
+                    layout::inlineRegionSize(depth_, sizeof(MsgT), alignof(MsgT));
+                if (header_->inline_stride != expected_stride || expected_total == 0
+                    || header_->total_bytes != static_cast<std::uint64_t>(expected_total)
+                    || region_.size() < expected_total)
+                {
+                    throw std::runtime_error("Subscriber: inline layout metadata mismatch");
+                }
+
+                stride_ = expected_stride;
+                mask_ = static_cast<std::uint64_t>(depth_) - 1ULL;
+                seq_array_ = std::launder(
+                    reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::inlineSeqOffset())
+                );
+                data_ = base + layout::inlineDataOffset(depth_, alignof(MsgT));
+
+                /* O(1) late-joining: align cursor directly to the latest published slot */
+                const std::uint64_t cur_head = header_->head.load(std::memory_order_acquire);
+                tail_.store(cur_head > 0ULL ? (cur_head - 1ULL) : 0ULL, std::memory_order_relaxed);
             }
         }
 
-        /***
-         * @brief receive the newest message published since the last call
-         * @param out output message
-         * @return true if a message was received, false if none available
-         * @note inline path: batch read drains everything published since the
-         *       last call and returns the latest one; the local position
-         *       advances once per call — each subscriber consumes the ring
-         *       independently. Pool path: copy the latest packet out.
-         */
         template<typename MsgT>
-        bool Subscriber<MsgT>::try_recv(MsgT& out) noexcept
+        inline std::size_t Subscriber<MsgT>::depth() const noexcept
         {
-            if (pool_mode_)
+            return depth_;
+        }
+
+        template<typename MsgT>
+        inline constexpr bool Subscriber<MsgT>::isPoolMode() noexcept
+        {
+            return kPoolMode;
+        }
+
+        template<typename MsgT>
+        inline bool Subscriber<MsgT>::subscribeImpl(MsgT& out) noexcept
+        {
+            if constexpr (kPoolMode)
             {
-                /* gate on the published position so a pool topic answers
-                 * "anything newer?" like the inline ring does */
-                const std::uint64_t pos = pkt_->position();
-                if (pos == last_pos_)
+                auto handle = tryBorrowImpl();
+                if (!handle)
+                {
                     return false;
-                std::uint64_t consumed = 0;
-                auto pkt = pkt_->acquire(&consumed);
-                if (!pkt)
-                    return false; /* position moved but the frame is gone; retry */
-                /* advance on the position acquire() consumed (producer head at
-                 * its read); re-reading and advancing on that skips mid-flight commits */
-                last_pos_ = consumed;
-                const std::size_t n = pkt->size() < sizeof(MsgT)
-                    ? static_cast<std::size_t>(pkt->size())
-                    : sizeof(MsgT);
-                std::memcpy(&out, pkt->data(), n);
+                }
+                std::memcpy(&out, handle->data(), sizeof(MsgT));
                 return true;
             }
-
-            auto msg = utils::seqlock_batch_read<MsgT>(
-                seq_array_,
-                mask_,
-                head_,
-                &tail_,
-                /* payload load is intentionally racy-under-seqlock */
-                [&](std::size_t idx) __attribute__((no_sanitize("thread"))) {
-                    MsgT tmp;
-                    std::memcpy(&tmp, data_ + idx * stride_, stride_);
-                    return tmp;
-                },
-                [](MsgT&&) { /* POD has no destructor — a torn read is just dropped */ }
-            );
-            if (!msg)
-                return false;
-            out = *msg;
-            return true;
+            else
+            {
+                using RawBuf = std::array<std::byte, sizeof(MsgT)>;
+                auto raw = utils::seqlock_batch_read<RawBuf>(
+                    seq_array_,
+                    mask_,
+                    &header_->head,
+                    &tail_,
+                    [this](std::size_t idx) noexcept {
+                        RawBuf tmp;
+                        utils::details::seqlockAtomicLoadBytes(
+                            tmp.data(),
+                            data_ + idx * stride_,
+                            sizeof(MsgT)
+                        );
+                        return tmp;
+                    },
+                    [](RawBuf&&) noexcept {}
+                );
+                if (!raw)
+                {
+                    return false;
+                }
+                std::memcpy(&out, raw->data(), sizeof(MsgT));
+                return true;
+            }
         }
 
-        /***
-         * @brief acquire the latest pool packet without copying (zero-copy)
-         * @return a Borrow pinning the latest payload, or nullopt when nothing
-         *         is published yet or the topic is inline
-         */
         template<typename MsgT>
-        std::optional<PacketBuffer::Borrow> Subscriber<MsgT>::try_recv_frame() noexcept
+        inline std::optional<typename Subscriber<MsgT>::ReadHandle>
+        Subscriber<MsgT>::tryBorrowImpl() noexcept
+            requires(kPoolMode)
         {
-            if (!pool_mode_)
+            if (pkt_->position() == last_pos_)
+            {
                 return std::nullopt;
-            return pkt_->acquire();
+            }
+            std::uint64_t consumed = 0;
+            auto handle = pkt_->tryAcquire(&consumed);
+            if (!handle || handle->size() < sizeof(MsgT))
+            {
+                return std::nullopt;
+            }
+            last_pos_ = consumed;
+            return handle;
+        }
+
+        template<typename MsgT>
+        inline std::string_view Subscriber<MsgT>::topicImpl() const noexcept
+        {
+            return topic_;
         }
 
     } // namespace ipc

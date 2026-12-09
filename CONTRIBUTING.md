@@ -41,12 +41,12 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 
 - Keep publish, subscribe, and periodic control hot paths lock-free, free of heap allocation, `noexcept`, and isolated on 64-byte cache lines where atomic counters are shared.
 - Fail fast on invalid configuration, system call errors, or protocol mismatches during initialization.
-- Keep [xmake.lua](xmake.lua) CLI options limited to `--target_cpu`, `--sysroot`, and `--static_link`, expose standard messages, examples, and tests through `xmake` targets, and keep debug mode (`-g`, `-O0`) minimal.
+- Keep [xmake.lua](xmake.lua) command-line options scoped to `--target_cpu`, `--sysroot`, and `--static_link`, select standard messages, examples, and tests through `xmake` targets, and compile debug mode with `-g` and `-O0`.
 - Write documentation in clear, direct prose following Microsoft Learn / Azure Markdown conventions, and accurately distinguish implemented capabilities from planned roadmap items.
 
 ## Testing requirements
 
-- Add GoogleTest suites under `test/*.cpp` for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, and executes all suites via `xmake test`).
+- Add GoogleTest suites under `test/*.cpp` for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, builds them via `xmake build -g tests`, and executes all suites via `xmake test -g tests -v`).
 - Reuse shared timing, redirection, and temporary directory helpers in [test/utils.hpp](test/utils.hpp).
 - Cover both single-threaded edge cases and multi-threaded or multi-process concurrency for lock-free primitives and IPC components.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.
@@ -54,6 +54,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 ## Next steps
 
 - [miniAWARCH overview](README.md)
+- [Product requirements](docs/PRD.md)
 - [Layered architecture and design](docs/ARCHITECTURE.md)
 - [Set up the development environment](docs/DEV_SETUP.md)
 - [View changelog](CHANGELOG.md)

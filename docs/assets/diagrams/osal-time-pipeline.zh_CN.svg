@@ -1,0 +1,242 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 实时时钟与周期定时器流水线</title>
+  <desc id="desc">展示 osal/time 模块的 8 字节饱和时长 Duration、编译期隔离的单调与墙上时钟点、相位锁定周期定时器 PeriodicTimer，以及绝对休眠与用户态自旋等待原语。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11.5px; fill: #1E293B; }
+      .muted { font-size: 11px; fill: #475569; }
+      .code { font-size: 11px; fill: #0F172A; }
+      .legend-text { font-size: 11px; font-weight: 600; fill: #1E293B; }
+      .arrow-label { font-size: 11px; font-weight: 600; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#DC2626"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="760" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1440" height="760" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <text x="28" y="42" class="sans title">miniAWARCH 实时时钟与周期定时器流水线</text>
+  <text x="28" y="66" class="sans subtitle">8 字节饱和纳秒运算 · 编译期时钟域隔离 · 绝对截止时刻休眠 · O(1) 超时跳过</text>
+
+  <!-- Legend -->
+  <g transform="translate(860, 22)">
+    <rect x="0" y="0" width="556" height="44" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <line x1="14" y1="22" x2="36" y2="22" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <text x="43" y="26" class="sans legend-text">实线: 正常执行与时钟流</text>
+    <line x1="176" y1="22" x2="198" y2="22" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-red)"/>
+    <text x="205" y="26" class="sans legend-text">红色虚线: 超时 O(1) 跳过</text>
+    <rect x="356" y="15" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#64748B" stroke-width="1.4" stroke-dasharray="4 2"/>
+    <text x="383" y="26" class="sans legend-text">虚线框: 编译期时钟域隔离</text>
+  </g>
+
+  <!-- ==================== COLUMN 1: VALUE & CLOCK DOMAINS ==================== -->
+  <g id="col-types">
+    <rect x="24" y="92" width="436" height="426" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="40" y="117" class="sans zone-title" fill="#005A9E">强类型值对象与编译期时钟域隔离</text>
+
+    <!-- Duration -->
+    <rect x="40" y="130" width="404" height="122" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="52" y="150" class="mono code" font-weight="700" fill="#005A9E">Duration · 8 字节饱和纳秒时长</text>
+    <text x="52" y="171" class="sans body">• 加减、整数倍率与取反在 [INT64_MIN, INT64_MAX] 饱和截断</text>
+    <text x="52" y="191" class="sans body">• fromSecondsDouble() / fromFrequency() 严格校验有限值与范围</text>
+    <text x="52" y="211" class="sans body">• toTimespec() 将负时间戳 tv_nsec 归一化至 [0, 999'999'999]</text>
+    <text x="52" y="231" class="sans body">• fromTimespec() 对负 tv_sec 向零偏移 1 秒，消除 INT64_MIN 溢出</text>
+
+    <!-- CRTP TimePointBase -->
+    <rect x="40" y="266" width="404" height="236" rx="8" fill="#F8FAFC" stroke="#64748B" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="52" y="286" class="mono code" font-weight="700" fill="#0F172A">TimePointBase&lt;Derived&gt; · 编译期模板基类 · 8 字节</text>
+
+    <!-- Monotonic -->
+    <rect x="52" y="298" width="184" height="134" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+    <text x="62" y="318" class="mono code" font-weight="700" fill="#065F46">MonotonicTimePoint</text>
+    <text x="62" y="338" class="mono code">CLOCK_MONOTONIC</text>
+    <text x="62" y="359" class="sans body">• 严格单调递增</text>
+    <text x="62" y="379" class="sans body">• 不受 NTP 校时跳变影响</text>
+    <text x="62" y="399" class="sans body">• 驱动周期定时与超时判定</text>
+    <text x="62" y="419" class="sans muted">::now() / ::max()</text>
+
+    <!-- Realtime -->
+    <rect x="248" y="298" width="184" height="134" rx="7" fill="#FEF3C7" stroke="#D97706" stroke-width="1.6"/>
+    <text x="258" y="318" class="mono code" font-weight="700" fill="#92400E">RealtimeTimePoint</text>
+    <text x="258" y="338" class="mono code">CLOCK_REALTIME</text>
+    <text x="258" y="359" class="sans body">• Unix 纪元墙上时钟</text>
+    <text x="258" y="379" class="sans body">• 可随 NTP 或手动校时调整</text>
+    <text x="258" y="399" class="sans body">• 用于日志记录与外部遥测</text>
+    <text x="258" y="419" class="sans muted">::now() / ::epoch()</text>
+
+    <!-- Compile-time guard -->
+    <rect x="52" y="444" width="380" height="44" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
+    <text x="242" y="463" text-anchor="middle" class="sans body" font-weight="700" fill="#991B1B">编译期隔离约束：跨时钟域相减或比较直接触发编译失败</text>
+    <text x="242" y="480" text-anchor="middle" class="mono muted">operator-(TimePointBase&lt;D&gt;, TimePointBase&lt;D&gt;)</text>
+  </g>
+
+  <!-- ==================== COLUMN 2: PERIODIC TIMER & STOPWATCH ==================== -->
+  <g id="col-timer">
+    <rect x="496" y="92" width="520" height="426" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
+    <text x="512" y="117" class="sans zone-title" fill="#0F766E">相位锁定周期定时器 PeriodicTimer::wait() 与 Stopwatch</text>
+
+    <!-- Step 1 -->
+    <rect x="512" y="130" width="488" height="44" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
+    <text x="524" y="149" class="sans body" font-weight="700">① 采样 now = MonotonicTimePoint::now()，与网格点 next_wakeup_ 比较</text>
+    <text x="524" y="166" class="mono muted">初始构造锚定：last_wakeup_ = now；next_wakeup_ = now + period_</text>
+
+    <!-- Branch A: On-time -->
+    <rect x="512" y="198" width="232" height="134" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+    <text x="524" y="218" class="sans card-title" fill="#065F46">准点分支：now &lt; next_wakeup_</text>
+    <text x="524" y="240" class="sans body">② 调用 sleepUntil(next_wakeup_)</text>
+    <text x="524" y="260" class="sans body">• 唤醒后采样 actual_wakeup</text>
+    <text x="524" y="280" class="mono code">missed_ticks = 0</text>
+    <text x="524" y="300" class="mono code">next_wakeup_ += period_</text>
+    <text x="524" y="320" class="sans muted">严格锁定在固定相位网格上</text>
+
+    <!-- Branch B: Overrun -->
+    <rect x="760" y="198" width="240" height="134" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <text x="772" y="218" class="sans card-title" fill="#991B1B">超时分支：now &gt;= next_wakeup_</text>
+    <text x="772" y="240" class="mono code">late = now - next_wakeup_</text>
+    <text x="772" y="260" class="mono code">skipped = (late / period) + 1</text>
+    <text x="772" y="280" class="sans body">• O(1) 步进跳过已过期网格点</text>
+    <text x="772" y="300" class="mono code">next_wakeup_ += skipped * period</text>
+    <text x="772" y="320" class="sans muted">累加 missed_tick_count_，立即返回</text>
+
+    <!-- Step 3: TickInfo -->
+    <rect x="512" y="352" width="488" height="82" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
+    <text x="524" y="372" class="sans card-title" fill="#4C1D95">③ 返回结构化 TickInfo · 热路径无锁零堆分配</text>
+    <text x="524" y="393" class="mono code">{ expected_wakeup, actual_wakeup, dt, missed_ticks } · tick_count_++</text>
+    <text x="524" y="413" class="sans body">• jitter() = actual_wakeup - expected_wakeup；overrun() = (missed_ticks &gt; 0)</text>
+    <text x="524" y="429" class="sans muted">• 将告警、降频或降级决策交由上层实时节点处理</text>
+
+    <!-- Stopwatch -->
+    <rect x="512" y="446" width="488" height="56" rx="8" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>
+    <text x="524" y="467" class="mono code" font-weight="700" fill="#0F172A">Stopwatch · 单调耗时测量器</text>
+    <text x="524" y="488" class="sans body">elapsed() 计算单调时长；lap() 基于同一次时钟读数返回耗时并重置起点，零分段误差</text>
+  </g>
+
+  <!-- ==================== COLUMN 3: WAIT PRIMITIVES ==================== -->
+  <g id="col-wait">
+    <rect x="1052" y="92" width="364" height="426" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="1068" y="117" class="sans zone-title" fill="#92400E">POSIX 阻塞与用户态自旋等待原语</text>
+
+    <!-- sleepUntil -->
+    <rect x="1068" y="130" width="332" height="126" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="1080" y="150" class="mono code" font-weight="700" fill="#92400E">sleepUntil(MonotonicTimePoint target)</text>
+    <text x="1080" y="172" class="sans body">• target &lt;= epoch 时直接返回</text>
+    <text x="1080" y="192" class="mono code">clock_nanosleep(CLOCK_MONOTONIC,</text>
+    <text x="1080" y="209" class="mono code">    TIMER_ABSTIME, &amp;ts, nullptr)</text>
+    <text x="1080" y="231" class="sans body">• 返回 EINTR 时自动循环重试，保障绝对截止时刻</text>
+    <text x="1080" y="248" class="sans muted">• 推荐在 PREEMPT_RT 内核下配合实时线程使用</text>
+
+    <!-- sleepFor -->
+    <rect x="1068" y="270" width="332" height="86" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.4"/>
+    <text x="1080" y="290" class="mono code" font-weight="700" fill="#92400E">sleepFor(Duration duration)</text>
+    <text x="1080" y="312" class="sans body">• duration &lt;= 0 时立即返回</text>
+    <text x="1080" y="332" class="sans body">• 计算 target = MonotonicTimePoint::now() + duration</text>
+    <text x="1080" y="349" class="sans muted">• 统一复用 sleepUntil(target) 完成抗中断休眠</text>
+
+    <!-- spinUntil -->
+    <rect x="1068" y="370" width="332" height="132" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="1080" y="390" class="mono code" font-weight="700" fill="#78350F">spinUntil(MonotonicTimePoint target)</text>
+    <text x="1080" y="412" class="sans body">• 用于微秒级超短等待，规避内核上下文切换抖动</text>
+    <text x="1080" y="432" class="sans body">• 循环比较 MonotonicTimePoint::now() &lt; target</text>
+    <text x="1080" y="454" class="mono code">ARM / AArch64 : asm volatile("yield")</text>
+    <text x="1080" y="473" class="mono code">x86 / x86_64  : __builtin_ia32_pause()</text>
+    <text x="1080" y="493" class="sans muted">• 降低忙等待功耗并减轻超线程或内存总线争用</text>
+  </g>
+
+  <!-- Connecting arrows between columns -->
+  <g fill="none">
+    <!-- Col 1 -> Col 2 (MonotonicTimePoint & Duration feed PeriodicTimer) -->
+    <path d="M 460 220 L 494 220" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <path d="M 460 365 L 494 365" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+    <!-- Inside Col 2: Step 1 -> Branches -> Step 3 -->
+    <path d="M 628 174 L 628 196" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <path d="M 880 174 L 880 196" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-red)"/>
+    <path d="M 628 332 L 628 350" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <path d="M 880 332 L 880 350" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-red)"/>
+
+    <!-- Col 2 -> Col 3 (On-time branch calls sleepUntil) -->
+    <path d="M 1016 210 L 1050 210" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <!-- sleepFor -> sleepUntil inside Col 3 -->
+    <path d="M 1368 270 L 1368 258" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+  </g>
+
+  <!-- ==================== BOTTOM BAND: PHASE-LOCKED TIMELINE ==================== -->
+  <g id="zone-timeline">
+    <rect x="24" y="538" width="1392" height="198" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="1.8"/>
+    <text x="44" y="564" class="sans zone-title">相位锁定网格与 O(1) 超时跳过时间轴</text>
+
+    <!-- Main timeline axis -->
+    <line x1="68" y1="654" x2="1376" y2="654" stroke="#334155" stroke-width="2" marker-end="url(#arrow-blue)"/>
+
+    <!-- Grid ticks -->
+    <line x1="120" y1="636" x2="120" y2="672" stroke="#0078D4" stroke-width="2"/>
+    <text x="120" y="692" text-anchor="middle" class="mono code" font-weight="700">t0</text>
+    <text x="120" y="710" text-anchor="middle" class="sans muted">起始锚点</text>
+
+    <line x1="360" y1="636" x2="360" y2="672" stroke="#0078D4" stroke-width="2"/>
+    <text x="360" y="692" text-anchor="middle" class="mono code" font-weight="700">t0 + P</text>
+    <text x="360" y="710" text-anchor="middle" class="sans muted">准点唤醒</text>
+
+    <line x1="600" y1="636" x2="600" y2="672" stroke="#DC2626" stroke-width="2"/>
+    <text x="600" y="692" text-anchor="middle" class="mono code" font-weight="700" fill="#DC2626">t0 + 2P</text>
+    <text x="600" y="710" text-anchor="middle" class="sans muted" fill="#DC2626">已超时错过</text>
+
+    <line x1="840" y1="636" x2="840" y2="672" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+    <text x="840" y="692" text-anchor="middle" class="mono code" font-weight="700" fill="#DC2626">t0 + 3P</text>
+    <text x="840" y="710" text-anchor="middle" class="sans muted" fill="#DC2626">已超时错过</text>
+
+    <line x1="1080" y1="636" x2="1080" y2="672" stroke="#0F766E" stroke-width="2.4"/>
+    <text x="1080" y="692" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">t0 + 4P</text>
+    <text x="1080" y="710" text-anchor="middle" class="sans muted" fill="#065F46">锁回原始相位</text>
+
+    <line x1="1320" y1="636" x2="1320" y2="672" stroke="#0F766E" stroke-width="2"/>
+    <text x="1320" y="692" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">t0 + 5P</text>
+    <text x="1320" y="710" text-anchor="middle" class="sans muted">后续节拍无漂移</text>
+
+    <!-- Work blocks -->
+    <!-- Normal cycle 1 -->
+    <rect x="120" y="616" width="142" height="30" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.4"/>
+    <text x="191" y="635" text-anchor="middle" class="sans body" fill="#005A9E">控制计算（准点）</text>
+    <path d="M 262 631 L 356 631" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <text x="309" y="623" text-anchor="middle" class="mono" font-size="10" fill="#0F766E">sleepUntil</text>
+
+    <!-- Overrun cycle 2 -->
+    <rect x="360" y="616" width="536" height="30" rx="5" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="628" y="635" text-anchor="middle" class="sans body" font-weight="700" fill="#991B1B">单次任务超时（越过 t0+2P 与 t0+3P，wait() 立即返回 overrun()=true）</text>
+
+    <!-- O(1) skip jump -->
+    <path d="M 896 616 Q 988 574 1076 616" fill="none" stroke="#DC2626" stroke-width="2.2" stroke-dasharray="5 3" marker-end="url(#arrow-red)"/>
+    <rect x="894" y="576" width="188" height="22" rx="4" fill="#FEF2F2" stroke="#FCA5A5" stroke-width="1"/>
+    <text x="988" y="591" text-anchor="middle" class="sans arrow-label" fill="#991B1B">O(1) 推进 next_wakeup_ → t0+4P</text>
+
+    <!-- Recovered cycle -->
+    <rect x="1080" y="616" width="136" height="30" rx="5" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="1148" y="635" text-anchor="middle" class="sans body" fill="#065F46">恢复正常节拍</text>
+    <path d="M 1216 631 L 1316 631" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <text x="1266" y="623" text-anchor="middle" class="mono" font-size="10" fill="#0F766E">sleepUntil</text>
+  </g>
+</svg>

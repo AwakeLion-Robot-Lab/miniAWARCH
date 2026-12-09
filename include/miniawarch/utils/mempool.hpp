@@ -19,315 +19,554 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-
-// miniAWARCH library
-#include "miniawarch/utils/mpmc_queue.hpp"
+#include <optional>
 
 /***
- * @brief a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***
-     * @brief fixed-size cross-process reference-counted memory pool
-     * @details inspired by [Intel DPDK mempool](https://dpdk-docs.readthedocs.io/en/latest/prog_guide/mempool_lib.html#mempool-library)
+     * @brief fixed-layout cross-process reference-counted shared-memory pool view
+     * @details lays out four contiguous 64-byte-aligned sections inside caller-provided
+     *          memory: `PoolHeader`, embedded lock-free `FreeSlotRing`, cache-line-isolated
+     *          `SlotMetaTable` (packing 48-bit generation and 16-bit refcount into one 64-bit
+     *          atomic word), and 64-byte-strided `SlotData`. All `WriteHandle` and `ReadHandle`
+     *          objects must be destroyed before the `MemPool` view and its backing mapping.
      */
     class MemPool {
     public:
         /***
-         * @brief sentinel for an invalid/empty slot handle
+         * @brief cache-line alignment unit in bytes
          */
-        static constexpr std::uint64_t invalid_slot = ~0ULL;
+        static constexpr std::size_t kCacheLineSize = 64;
 
         /***
-         * @brief pool-area magic "POOL", published LAST by the owner with a
-         *        release store; a joiner that observes it is guaranteed to see
-         *        a fully initialized pool
+         * @brief sentinel for an unassigned slot index
          */
-        static constexpr std::uint64_t magic = 0x504F4F4CULL;
+        static constexpr std::uint64_t kInvalidSlot = ~0ULL;
 
         /***
-         * @brief pool-area version
+         * @brief pool ready magic `"POOL"`, stored last with release semantics by owner
          */
-        static constexpr std::uint32_t version = 1;
+        static constexpr std::uint64_t kMagic = 0x504F4F4CULL;
 
         /***
-         * @brief writer-side pin handle: which slot, at which generation
-         * @details the writer holds at most one Handle at a time (its pin on
-         *          the latest frame); it releases the previous one when the
-         *          next frame supersedes it
+         * @brief binary wire layout version for `MemPool`
          */
-        struct Handle {
-            std::uint64_t slot;
-            std::uint64_t generation;
-        };
+        static constexpr std::uint32_t kVersion = 2;
 
         /***
-         * @brief reader-side RAII borrow token
-         * @details obtained from `borrow()`; pins the slot via refcount so the
-         *          payload can be read zero-copy while the token is alive, and
-         *          releases the slot on destruction. NOT copyable (two copies
-         *          would double-release), movable so it can be returned from
-         *          functions (e.g. inside `std::optional`).
+         * @brief maximum concurrent reference count representable per slot
          */
-        class Borrow {
+        static constexpr std::uint32_t kMaxRefCount = 0xFFFFU;
+
+        /***
+         * @brief process-local RAII writable view of an allocated pool slot
+         * @details move-only handle; automatically returns an uncommitted slot on destruction.
+         *          Must not outlive its originating `MemPool` view.
+         */
+        class WriteHandle {
         public:
             /***
-             * @brief empty borrow (default-constructed or a failed take)
+             * @brief construct an empty handle
              */
-            Borrow() noexcept = default;
+            WriteHandle() noexcept = default;
 
             /***
-             * @brief destructor: releases the borrowed slot (no-op if empty)
+             * @brief release the slot if still owned
              */
-            ~Borrow()
-            {
-                release();
-            }
+            ~WriteHandle();
 
             /***
-             * @brief move constructor: transfers the pin, source becomes empty
-             * @param other source borrow
+             * @brief disable copying
              */
-            Borrow(Borrow&& other) noexcept:
-                pool_(other.pool_),
-                slot_(other.slot_),
-                generation_(other.generation_),
-                size_(other.size_)
-            {
-                other.pool_ = nullptr;
-                other.slot_ = invalid_slot;
-                other.generation_ = 0;
-                other.size_ = 0;
-            }
+            WriteHandle(const WriteHandle&) = delete;
 
             /***
-             * @brief move assignment
-             * @param other source borrow
+             * @brief disable copy assignment
+             */
+            WriteHandle& operator=(const WriteHandle&) = delete;
+
+            /***
+             * @brief move constructor transferring slot ownership
+             * @param other source handle
+             */
+            WriteHandle(WriteHandle&& other) noexcept;
+
+            /***
+             * @brief move assignment releasing current slot before taking ownership
+             * @param other source handle
              * @return reference to this
              */
-            Borrow& operator=(Borrow&& other) noexcept;
-
-            Borrow(const Borrow&) = delete;
-            Borrow& operator=(const Borrow&) = delete;
+            WriteHandle& operator=(WriteHandle&& other) noexcept;
 
             /***
-             * @brief whether this is a valid borrow
+             * @brief check whether this handle owns an allocated slot
+             * @return `true` when valid
              */
-            explicit operator bool() const noexcept
-            {
-                return slot_ != invalid_slot;
-            }
+            [[nodiscard]] explicit operator bool() const noexcept;
 
             /***
-             * @brief slot payload (valid while the borrow is alive, zero-copy)
-             * @return pointer to the slot payload in SHM, or nullptr if empty
+             * @brief release ownership early and return the slot if refcount reaches zero
              */
-            std::byte* data() noexcept
-            {
-                return *this ? pool_->data(Handle { slot_, generation_ }) : nullptr;
-            }
+            void reset() noexcept;
 
             /***
-             * @brief payload size carried by the descriptor
-             * @return size in bytes
+             * @brief get mutable pointer to slot payload in the calling process address space
+             * @return pointer to payload bytes, or `nullptr` if empty
              */
-            std::uint64_t size() const noexcept
-            {
-                return size_;
-            }
+            [[nodiscard]] std::byte* data() noexcept;
+
+            /***
+             * @brief get read-only pointer to slot payload in the calling process address space
+             * @return const pointer to payload bytes, or `nullptr` if empty
+             */
+            [[nodiscard]] const std::byte* data() const noexcept;
+
+            /***
+             * @brief reinterpret writable slot payload as an implicit-lifetime object
+             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
+             * @return typed pointer, or `nullptr` if empty or `sizeof(T) > capacity()`
+             */
+            template<typename T>
+            [[nodiscard]] T* as() noexcept;
+
+            /***
+             * @brief reinterpret slot payload as a read-only implicit-lifetime object
+             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
+             * @return const typed pointer, or `nullptr` if empty or `sizeof(T) > capacity()`
+             */
+            template<typename T>
+            [[nodiscard]] const T* as() const noexcept;
+
+            /***
+             * @brief get maximum writable payload capacity in bytes
+             * @return slot payload size in bytes, or `0` if empty
+             */
+            [[nodiscard]] std::size_t capacity() const noexcept;
+
+            /***
+             * @brief get slot index within the pool
+             * @return slot index, or `kInvalidSlot` if empty
+             */
+            [[nodiscard]] std::uint64_t slot() const noexcept;
+
+            /***
+             * @brief get slot generation captured at allocation
+             * @return non-zero generation, or `0` if empty
+             */
+            [[nodiscard]] std::uint64_t generation() const noexcept;
+
+            /***
+             * @brief check whether this handle belongs to the given pool view
+             * @param pool candidate `MemPool` pointer
+             * @return `true` when non-empty and bound to `pool`
+             */
+            [[nodiscard]] bool belongsTo(const MemPool* pool) const noexcept;
 
         private:
             /***
-             * @brief construct a borrow pinning a live slot (MemPool only)
-             * @param pool the pool the slot belongs to
-             * @param slot slot index
-             * @param generation generation captured at borrow time
-             * @param size payload size carried by the descriptor
+             * @brief construct a live write handle (called by `MemPool::tryAlloc`)
              */
-            Borrow(
-                MemPool* pool,
-                std::uint64_t slot,
-                std::uint64_t generation,
-                std::uint64_t size
-            ) noexcept:
-                pool_(pool),
-                slot_(slot),
-                generation_(generation),
-                size_(size)
-            {}
+            WriteHandle(MemPool* pool, std::uint64_t slot, std::uint64_t generation) noexcept;
 
             /***
-             * @brief release the slot if this borrow is valid
+             * @brief local `MemPool` view in the calling process
              */
-            void release() noexcept
-            {
-                if (slot_ != invalid_slot)
-                    pool_->release(Handle { slot_, generation_ });
-            }
+            MemPool* pool_ { nullptr };
 
-            MemPool* pool_ = nullptr;
-            std::uint64_t slot_ = invalid_slot;
-            std::uint64_t generation_ = 0;
-            std::uint64_t size_ = 0;
+            /***
+             * @brief allocated slot index
+             */
+            std::uint64_t slot_ { kInvalidSlot };
+
+            /***
+             * @brief generation pinned by this handle
+             */
+            std::uint64_t generation_ { 0 };
 
             friend class MemPool;
         };
 
         /***
-         * @brief constructor: build a view onto a pool region
-         * @param base pointer to a zero-initialized, 64-aligned region of at
-         *             least total_size(slot_count, slot_size) bytes
-         * @param slot_count slot count, must be a power of 2 and >= 2
-         * @param slot_size fixed payload size in bytes, must be > 0
-         * @param initialize true = owner: seed the free ring, push every slot
-         *                   index, write the header and publish the magic;
-         *                   false = joiner: validate the magic and attach
-         *                   read-only
-         * @throw std::invalid_argument bad base/slot_count/slot_size
-         * @throw std::runtime_error joiner attaches to an uninitialized pool
+         * @brief process-local RAII read-only view of a pinned pool slot
+         * @details move-only handle; decrements refcount on destruction and returns the slot
+         *          to `FreeSlotRing` when transitioning from `1` to `0`. Must not outlive its
+         *          originating `MemPool` view.
+         */
+        class ReadHandle {
+        public:
+            /***
+             * @brief construct an empty handle
+             */
+            ReadHandle() noexcept = default;
+
+            /***
+             * @brief decrement slot refcount if valid
+             */
+            ~ReadHandle();
+
+            /***
+             * @brief disable copying
+             */
+            ReadHandle(const ReadHandle&) = delete;
+
+            /***
+             * @brief disable copy assignment
+             */
+            ReadHandle& operator=(const ReadHandle&) = delete;
+
+            /***
+             * @brief move constructor transferring read pin
+             * @param other source handle
+             */
+            ReadHandle(ReadHandle&& other) noexcept;
+
+            /***
+             * @brief move assignment releasing current pin before taking ownership
+             * @param other source handle
+             * @return reference to this
+             */
+            ReadHandle& operator=(ReadHandle&& other) noexcept;
+
+            /***
+             * @brief check whether this handle pins a valid slot
+             * @return `true` when valid
+             */
+            [[nodiscard]] explicit operator bool() const noexcept;
+
+            /***
+             * @brief release the read pin early
+             */
+            void reset() noexcept;
+
+            /***
+             * @brief get read-only pointer to slot payload in the calling process address space
+             * @return const pointer to payload bytes, or `nullptr` if empty
+             */
+            [[nodiscard]] const std::byte* data() const noexcept;
+
+            /***
+             * @brief reinterpret pinned payload as a read-only implicit-lifetime object
+             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
+             * @return const typed pointer, or `nullptr` if empty or `sizeof(T) > size()`
+             */
+            template<typename T>
+            [[nodiscard]] const T* as() const noexcept;
+
+            /***
+             * @brief get committed payload byte length carried by the descriptor
+             * @return payload size in bytes, or `0` if empty
+             */
+            [[nodiscard]] std::size_t size() const noexcept;
+
+            /***
+             * @brief get pinned slot index within the pool
+             * @return slot index, or `kInvalidSlot` if empty
+             */
+            [[nodiscard]] std::uint64_t slot() const noexcept;
+
+            /***
+             * @brief get generation pinned by this handle
+             * @return non-zero generation, or `0` if empty
+             */
+            [[nodiscard]] std::uint64_t generation() const noexcept;
+
+        private:
+            /***
+             * @brief construct a live read handle (called by `MemPool::tryAcquire`)
+             */
+            ReadHandle(
+                MemPool* pool,
+                std::uint64_t slot,
+                std::uint64_t generation,
+                std::size_t size
+            ) noexcept;
+
+            /***
+             * @brief local `MemPool` view in the calling process
+             */
+            MemPool* pool_ { nullptr };
+
+            /***
+             * @brief pinned slot index
+             */
+            std::uint64_t slot_ { kInvalidSlot };
+
+            /***
+             * @brief matched generation
+             */
+            std::uint64_t generation_ { 0 };
+
+            /***
+             * @brief valid payload byte count
+             */
+            std::size_t size_ { 0 };
+
+            friend class MemPool;
+        };
+
+        /***
+         * @brief construct a local `MemPool` view over caller-provided 64-byte-aligned memory
+         * @param base pointer to a 64-byte-aligned memory region
+         * @param region_size available byte length of the region
+         * @param slot_count number of slots (power of 2 and `>= 2`)
+         * @param slot_size maximum payload bytes per slot (`> 0`)
+         * @param initialize `true` initializes header, free ring, and slot table and publishes
+         *                   `kMagic`; `false` validates `kMagic` and layout fields
+         * @throw std::invalid_argument null or misaligned base, invalid counts, or insufficient
+         *                              region size
+         * @throw std::runtime_error uninitialized or layout-mismatched region when attaching
          */
         MemPool(
             void* base,
+            std::size_t region_size,
             std::uint32_t slot_count,
             std::uint32_t slot_size,
             bool initialize = true
         );
 
         /***
-         * @brief destructor: does NOT free memory (the region is caller-owned)
+         * @brief destructor (backing memory lifecycle is managed by the caller)
          */
         ~MemPool() = default;
 
+        /***
+         * @brief disable copying
+         */
         MemPool(const MemPool&) = delete;
+
+        /***
+         * @brief disable copy assignment
+         */
         MemPool& operator=(const MemPool&) = delete;
 
         /***
-         * @brief allocate a free slot (O(1), single consumer: the writer)
-         * @return Handle with a fresh generation; slot == invalid_slot when the
-         *         pool is full (every slot held by readers) — the caller counts
-         *         the drop, not silently
+         * @brief allocate one free slot and return its writable RAII handle
+         * @return `WriteHandle` pinning the slot with refcount `1`, or `std::nullopt` when full
          */
-        Handle alloc() noexcept;
+        [[nodiscard]] std::optional<WriteHandle> tryAlloc() noexcept;
 
         /***
-         * @brief release a handle (writer pin or reader borrow)
-         * @param h handle to release
-         * @note idempotent no-op on `invalid_slot` or on a stale generation
-         *       (slot reused since the handle was taken — double-free guard);
-         *       the holder that drops the refcount to 0 returns the slot to
-         *       the free ring
+         * @brief pin an active slot by descriptor for zero-copy reading
+         * @param slot slot index from descriptor
+         * @param generation expected generation from descriptor
+         * @param size committed payload byte count
+         * @return `ReadHandle` on generation match and active refcount, or `std::nullopt`
          */
-        void release(Handle h) noexcept;
+        [[nodiscard]] std::optional<ReadHandle>
+        tryAcquire(std::uint64_t slot, std::uint64_t generation, std::size_t size) noexcept;
 
         /***
-         * @brief payload pointer of a handle
-         * @param h handle
-         * @return pointer to the slot payload, or nullptr for an invalid handle
+         * @brief get configured slot count
+         * @return slot count
          */
-        std::byte* data(Handle h) noexcept;
+        [[nodiscard]] std::uint32_t slotCount() const noexcept;
 
         /***
-         * @brief borrow a slot by its descriptor (zero-copy reader entry)
-         * @param slot slot index from the descriptor
-         * @param generation generation from the descriptor
-         * @param size payload size from the descriptor
-         * @return a valid Borrow pinning the slot, or an empty one when the
-         *         descriptor is stale (slot reused, ABA) or already reclaimed
-         * @note the caller MUST NOT call this with a slot outside [0, slot_count)
+         * @brief get configured maximum payload size per slot in bytes
+         * @return payload size in bytes
          */
-        Borrow borrow(std::uint64_t slot, std::uint64_t generation, std::uint64_t size) noexcept;
+        [[nodiscard]] std::uint32_t slotSize() const noexcept;
 
         /***
-         * @brief total bytes the pool region occupies
-         * @param slot_count slot count (power of 2, >= 2)
-         * @param slot_size fixed payload size
-         * @return region size for region layout computations
+         * @brief get 64-byte-aligned payload stride per slot in bytes
+         * @return aligned stride in bytes
          */
-        static constexpr std::size_t
-        total_size(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
+        [[nodiscard]] std::uint32_t slotStride() const noexcept;
+
+        /***
+         * @brief compute total byte size required for a `MemPool` region
+         * @param slot_count number of slots (power of 2 and `>= 2`)
+         * @param slot_size maximum payload bytes per slot (`> 0`)
+         * @return total bytes required, or `0` on invalid input or arithmetic overflow
+         */
+        [[nodiscard]] static constexpr std::size_t
+        totalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
+
+        /***
+         * @brief compute 64-byte-aligned stride for a slot payload size
+         * @param slot_size payload size in bytes
+         * @return aligned stride, or `0` on zero input or overflow
+         */
+        [[nodiscard]] static constexpr std::uint32_t
+        alignedSlotStride(std::uint32_t slot_size) noexcept;
 
     private:
         /***
-         * @brief per-slot reference count and generation (16 bytes, wire)
+         * @brief bit width and masks for packed `[48-bit generation | 16-bit refcount]` state
          */
-        struct slot_t {
-            std::atomic<std::uint64_t> refcount;
-            std::atomic<std::uint64_t> generation;
-        };
+        static constexpr unsigned int kRefCountBits = 16;
+        static constexpr std::uint64_t kRefCountMask = (1ULL << kRefCountBits) - 1ULL;
+        static constexpr std::uint64_t kGenerationMask = (1ULL << 48) - 1ULL;
 
         /***
-         * @brief pool-area header (16 bytes, padded to 64 by the state block)
+         * @brief 64-byte pool metadata header located at region offset 0
          */
-        struct pool_header_t {
+        struct alignas(kCacheLineSize) pool_header_t {
             std::atomic<std::uint64_t> magic;
             std::uint32_t version;
-            std::uint32_t pad;
+            std::uint32_t slot_count;
+            std::uint32_t slot_size;
+            std::uint32_t slot_stride;
+            std::uint64_t total_bytes;
+            std::uint8_t reserved[32];
         };
 
         /***
-         * @brief whether n is a power of 2 and >= 2
+         * @brief embedded lock-free `FreeSlotRing` cache-line-isolated cursors
          */
-        static constexpr bool is_pow2(std::uint32_t n) noexcept
-        {
-            return n >= 2 && (n & (n - 1)) == 0;
-        }
+        struct alignas(kCacheLineSize) free_ring_header_t {
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> enqueue_pos;
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> dequeue_pos;
+        };
 
         /***
-         * @brief pool-area layout (bytes, relative to the 64-aligned `base`):
-         *        header@0, ring state@64 (wIdx@64 rIdx@128 mask@192 cells@208),
-         *        slots@slots_offset, data@data_offset
+         * @brief single Vyukov sequence-tagged cell inside `FreeSlotRing`
          */
-        static constexpr std::size_t pool_header_size = 64; // magic|ver|pad + pad to 64
-        static constexpr std::size_t ring_state_size = 144; // MpmcQueue control block
+        struct free_ring_cell_t {
+            std::atomic<std::uint64_t> sequence;
+            std::uint64_t slot;
+        };
 
         /***
-         * @brief FREE_RING cells start here (== pool_header + ring state)
+         * @brief cache-line-isolated per-slot metadata inside `SlotMetaTable`
          */
-        static constexpr std::size_t cells_offset() noexcept
-        {
-            return pool_header_size + ring_state_size;
-        }
+        struct alignas(kCacheLineSize) slot_meta_t {
+            std::atomic<std::uint64_t> state;
+        };
 
         /***
-         * @brief slots array start; derived from MpmcQueue::state_size so the
-         *        ring cell stride is never hardcoded in two places
+         * @brief check whether `n` is a power of 2 and at least 2
          */
-        static constexpr std::size_t slots_offset(std::uint32_t n) noexcept
-        {
-            return pool_header_size + MpmcQueue<std::uint64_t>::state_size(n);
-        }
+        static constexpr bool isPow2(std::uint32_t n) noexcept;
 
         /***
-         * @brief payload area start
+         * @brief round `value` up to a multiple of `align` (power of 2)
          */
-        static constexpr std::size_t data_offset(std::uint32_t n) noexcept
-        {
-            return slots_offset(n) + static_cast<std::size_t>(n) * sizeof(slot_t);
-        }
+        static constexpr std::size_t alignUp(std::size_t value, std::size_t align) noexcept;
 
         /***
-         * @brief validate inputs and return the FREE_RING state pointer
-         * @param base pool base
-         * @param slot_count slot count
-         * @param initialize owner/joiner mode
-         * @return base + pool_header_size
-         * @throw std::invalid_argument bad base/slot_count
-         * @throw std::runtime_error joiner attaches to an uninitialized pool
+         * @brief pack 48-bit generation and 16-bit refcount into one 64-bit word
          */
-        static std::byte* ring_attach(void* base, std::uint32_t slot_count, bool initialize);
+        static constexpr std::uint64_t
+        packState(std::uint64_t generation, std::uint16_t refcount) noexcept;
 
-        std::byte* base_ = nullptr;
-        pool_header_t* header_ = nullptr;
-        MpmcQueue<std::uint64_t> ring_; // FREE_RING view
-        slot_t* slots_ = nullptr;
-        std::byte* data_ = nullptr;
-        std::uint32_t slot_count_ = 0;
-        std::uint32_t slot_size_ = 0;
+        /***
+         * @brief extract 48-bit generation from packed slot state
+         */
+        static constexpr std::uint64_t unpackGeneration(std::uint64_t state) noexcept;
+
+        /***
+         * @brief extract 16-bit refcount from packed slot state
+         */
+        static constexpr std::uint32_t unpackRefCount(std::uint64_t state) noexcept;
+
+        /***
+         * @brief advance 48-bit generation while skipping sentinel value `0`
+         */
+        static constexpr std::uint64_t nextGeneration(std::uint64_t generation) noexcept;
+
+        /***
+         * @brief byte offset of `FreeSlotRing` header
+         */
+        static constexpr std::size_t kFreeRingHeaderOffset = sizeof(pool_header_t);
+
+        /***
+         * @brief byte offset of `FreeSlotRing` cells
+         */
+        static constexpr std::size_t kFreeRingCellsOffset =
+            kFreeRingHeaderOffset + sizeof(free_ring_header_t);
+
+        /***
+         * @brief byte offset of 64-byte-aligned `SlotMetaTable`
+         */
+        static constexpr std::size_t slotMetaOffset(std::uint32_t slot_count) noexcept;
+
+        /***
+         * @brief byte offset of 64-byte-aligned `SlotData`
+         */
+        static constexpr std::size_t slotDataOffset(std::uint32_t slot_count) noexcept;
+
+        /***
+         * @brief push a reclaimed slot index back into `FreeSlotRing`
+         */
+        void enqueueFreeSlot(std::uint64_t slot) noexcept;
+
+        /***
+         * @brief pop a free slot index from `FreeSlotRing`
+         */
+        bool dequeueFreeSlot(std::uint64_t& slot) noexcept;
+
+        /***
+         * @brief decrement refcount for `(slot, generation)` and recycle on `1 -> 0`
+         */
+        void releaseSlot(std::uint64_t slot, std::uint64_t generation) noexcept;
+
+        /***
+         * @brief resolve local process virtual pointer for `slot` inside `SlotData`
+         */
+        std::byte* slotDataPtr(std::uint64_t slot) noexcept;
+
+        /***
+         * @brief resolve const local process virtual pointer for `slot` inside `SlotData`
+         */
+        const std::byte* slotDataPtr(std::uint64_t slot) const noexcept;
+
+        /***
+         * @brief mapped base byte pointer of this `MemPool` region
+         */
+        std::byte* base_ { nullptr };
+
+        /***
+         * @brief pointer to `PoolHeader`
+         */
+        pool_header_t* header_ { nullptr };
+
+        /***
+         * @brief pointer to `FreeSlotRing` producer/consumer cursors
+         */
+        free_ring_header_t* ring_header_ { nullptr };
+
+        /***
+         * @brief pointer to `FreeSlotRing` cell array
+         */
+        free_ring_cell_t* ring_cells_ { nullptr };
+
+        /***
+         * @brief pointer to `SlotMetaTable` array
+         */
+        slot_meta_t* slot_meta_ { nullptr };
+
+        /***
+         * @brief pointer to `SlotData` storage base
+         */
+        std::byte* slot_data_ { nullptr };
+
+        /***
+         * @brief power-of-2 slot count
+         */
+        std::uint32_t slot_count_ { 0 };
+
+        /***
+         * @brief power-of-2 index bitmask (`slot_count_ - 1`)
+         */
+        std::uint64_t ring_mask_ { 0 };
+
+        /***
+         * @brief configured maximum payload byte size per slot
+         */
+        std::uint32_t slot_size_ { 0 };
+
+        /***
+         * @brief 64-byte-aligned byte stride between adjacent `SlotData` entries
+         */
+        std::uint32_t slot_stride_ { 0 };
     };
 
 } // namespace utils

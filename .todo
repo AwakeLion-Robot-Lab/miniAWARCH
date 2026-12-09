@@ -7,3 +7,11 @@ Logger & AL / Comm Integration Notes:
 
 YAML Parser & Real-Time Reconfigure Notes:
   ☐ implement a lock-free double-buffered atomic snapshot primitive (`std::is_trivially_copyable_v<T>`) for publishing validated parameter structs from `YamlConfig::onChange` into hard real-time control loops in a later roadmap phase. @utils @core @medium
+
+MemPool, PacketBuffer & IPC Pub/Sub (Phase 1):
+  ✔ implement `utils::MemPool` with fixed-layout `FreeSlotRing`, `PoolHeader` validation, 64-byte alignment, `SlotMetaTable` packed generation/refcount atomics, `SlotData` storage, and RAII `WriteHandle`/`ReadHandle` handles. @utils @high
+  ✔ add `comm/layout.hpp` wire contracts (`TopicHeader`, `TypeId<MsgT>`, `encodeTopicShmName`) and implement `utils::PacketBuffer` with a 3-cache-line `ControlBlock` using `MemPool::WriteHandle`/`ReadHandle`. @utils @comm @high
+  ✔ implement CRTP `comm::PublisherBase` and `comm::SubscriberBase` (`publisher_base.hpp`, `subscriber_base.hpp`), and refactor `comm::ipc::Publisher` and `comm::ipc::Subscriber` with compile-time 64-byte dual-channel dispatch, `tryLoan()`/`publish()`/`tryBorrow()`/`subscribe()`, layout validation, and O(1) late joining. @comm @al @high
+  ✔ harden `osal/shm` with self-contained header inclusion, `ShmOpenMode`, `memfd_create` with size sealing for `SHMType::Anonymous`, publisher file-lock stale recovery, and `isOwner()`/`isCreated()`. @al @medium
+  ✔ implement `comm::ipc::SeamSynchronizer` (`seam_synchronizer.hpp`, `seam_synchronizer_impl.hpp`) porting the IEEE RTSS 2023 optimal bounded-disparity SEAM algorithm to zero-allocation variadic C++20. @comm @high
+  ✔ add GoogleTest unit and multi-process (`fork`) test suites (`test_shm.cpp`, `test_mempool.cpp`, `test_packet_buffer.cpp`, `test_ipc_pubsub.cpp`, `test_seam_synchronizer.cpp`) verified under Release, Debug, Strict C++20, ASan+UBSan, and TSan. @comm @utils @high

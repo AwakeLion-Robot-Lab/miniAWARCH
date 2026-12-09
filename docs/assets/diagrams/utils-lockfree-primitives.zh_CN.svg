@@ -1,0 +1,194 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 无锁并发原语内存布局与同步流程</title>
+  <desc id="desc">展示 miniawarch-utils 层三种无锁并发原语的内存布局与同步机制：有界多生产者多消费者队列 MpmcQueue、单生产者单消费者队列 SpscQueue 与单写入端多读取端顺序锁 Seqlock。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; fill: #475569; }
+      .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11.5px; fill: #1E293B; }
+      .muted { font-size: 11px; fill: #475569; }
+      .code { font-size: 11px; fill: #0F172A; }
+      .legend-text { font-size: 11px; font-weight: 600; fill: #1E293B; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-red" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#DC2626"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <rect x="0" y="0" width="1440" height="760" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1440" height="760" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <text x="28" y="42" class="sans title">miniAWARCH 无锁并发原语内存布局与同步流程</text>
+  <text x="28" y="66" class="sans subtitle">2 的幂位掩码寻址 · 64 字节缓存行隔离读写索引 · 热路径无锁零堆分配</text>
+
+  <!-- Legend -->
+  <g transform="translate(940, 22)">
+    <rect x="0" y="0" width="476" height="44" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <line x1="16" y1="22" x2="38" y2="22" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <text x="46" y="26" class="sans legend-text">实线: 原子读写与正常迁移</text>
+    <line x1="214" y1="22" x2="236" y2="22" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-red)"/>
+    <text x="244" y="26" class="sans legend-text">红色虚线: 冲突重试或覆盖快进</text>
+  </g>
+
+  <!-- ==================== BAND 1: MpmcQueue ==================== -->
+  <g id="band-mpmc">
+    <rect x="24" y="90" width="1392" height="224" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="42" y="114" class="sans zone-title" fill="#005A9E">1. MpmcQueue&lt;DataT, Allocator&gt; · 多生产者多消费者有界无锁环形队列</text>
+
+    <!-- Left: Cache-line isolated indices -->
+    <rect x="42" y="128" width="348" height="170" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="54" y="149" class="sans card-title" fill="#005A9E">64 字节缓存行隔离控制块</text>
+    <rect x="54" y="159" width="324" height="36" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.2"/>
+    <text x="64" y="181" class="mono code">Cache Line 0: alignas(64) wIdx_ (atomic)</text>
+    <rect x="54" y="203" width="324" height="36" rx="5" fill="#DCFCE7" stroke="#10B981" stroke-width="1.2"/>
+    <text x="64" y="225" class="mono code">Cache Line 1: alignas(64) rIdx_ (atomic)</text>
+    <text x="54" y="261" class="mono code">mask_ = cap - 1  |  getWritePosition() → wIdx_</text>
+    <text x="54" y="282" class="sans muted">static_assert: is_always_lock_free &amp;&amp; nothrow_assign</text>
+
+    <!-- Middle: cell_t ring -->
+    <rect x="418" y="128" width="530" height="170" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="430" y="149" class="sans card-title" fill="#005A9E">cell_t[0..N-1] 环形数组 · 每个槽位携带原子序号</text>
+
+    <rect x="430" y="162" width="118" height="84" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.3"/>
+    <text x="489" y="181" text-anchor="middle" class="mono code" font-weight="700">Cell[0]</text>
+    <text x="489" y="200" text-anchor="middle" class="mono code">seq = pos+N</text>
+    <text x="489" y="219" text-anchor="middle" class="sans muted">已消费待下一轮</text>
+    <text x="489" y="236" text-anchor="middle" class="sans muted">（空闲）</text>
+
+    <rect x="560" y="162" width="118" height="84" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+    <text x="619" y="181" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Cell[1] ← rIdx</text>
+    <text x="619" y="200" text-anchor="middle" class="mono code">seq = pos+1</text>
+    <text x="619" y="219" text-anchor="middle" class="sans body" fill="#065F46">写入完成</text>
+    <text x="619" y="236" text-anchor="middle" class="sans body" fill="#065F46">就绪可 pop</text>
+
+    <rect x="690" y="162" width="118" height="84" rx="6" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.8"/>
+    <text x="749" y="181" text-anchor="middle" class="mono code" font-weight="700" fill="#005A9E">Cell[2] ← wIdx</text>
+    <text x="749" y="200" text-anchor="middle" class="mono code">seq = pos</text>
+    <text x="749" y="219" text-anchor="middle" class="sans body" fill="#005A9E">空闲可写入</text>
+    <text x="749" y="236" text-anchor="middle" class="sans body" fill="#005A9E">就绪可 push</text>
+
+    <rect x="820" y="162" width="116" height="84" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.3"/>
+    <text x="878" y="181" text-anchor="middle" class="mono code" font-weight="700">Cell[3..N-1]</text>
+    <text x="878" y="200" text-anchor="middle" class="mono code">seq = idx</text>
+    <text x="878" y="219" text-anchor="middle" class="sans muted">初始待写入</text>
+    <text x="878" y="236" text-anchor="middle" class="sans muted">位掩码回绕</text>
+
+    <text x="430" y="274" class="sans body">三态：seq==pos（可写入）→ seq==pos+1（可读取）→ seq==pos+mask_+1（归还下一轮）</text>
+
+    <!-- Right: Push / Pop flow -->
+    <rect x="976" y="128" width="422" height="170" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
+    <text x="988" y="149" class="sans card-title" fill="#005A9E">push() 与 pop() 原子比较交换协议</text>
+    <text x="988" y="172" class="sans body" font-weight="700" fill="#005A9E">多生产者 push(data)：</text>
+    <text x="988" y="191" class="sans body">① 载入 wIdx 与 cell.seq；diff == 0 时 CAS 抢占 wIdx+1</text>
+    <text x="988" y="210" class="sans body">② 写入 data_ 后发布 cell.seq.store(pos + 1, release)</text>
+    <text x="988" y="235" class="sans body" font-weight="700" fill="#0F766E">多消费者 pop(out)：</text>
+    <text x="988" y="254" class="sans body">① 载入 rIdx 与 cell.seq；diff == 0 时 CAS 抢占 rIdx+1</text>
+    <text x="988" y="273" class="sans body">② 读出 data_ 后发布 cell.seq.store(pos + mask_ + 1, release)</text>
+    <text x="988" y="291" class="sans muted">队列满或空（diff &lt; 0）立即返回 false，全程零阻塞</text>
+
+    <line x1="390" y1="213" x2="416" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <line x1="948" y1="213" x2="974" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  </g>
+
+  <!-- ==================== BAND 2: SpscQueue ==================== -->
+  <g id="band-spsc">
+    <rect x="24" y="334" width="1392" height="176" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
+    <text x="42" y="358" class="sans zone-title" fill="#0F766E">2. SpscQueue&lt;DataT&gt; · 单生产者单消费者无锁环形队列</text>
+
+    <!-- Left -->
+    <rect x="42" y="372" width="348" height="122" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
+    <text x="54" y="393" class="sans card-title" fill="#065F46">独占缓存行单向索引</text>
+    <text x="54" y="415" class="mono code">Cache Line 0: alignas(64) wIdx_（仅生产者写入）</text>
+    <text x="54" y="436" class="mono code">Cache Line 1: alignas(64) rIdx_（仅消费者写入）</text>
+    <text x="54" y="458" class="mono code">mask_ = cap - 1（2 的幂取模寻址）</text>
+    <text x="54" y="479" class="sans muted">通过 wIdx_ - rIdx_ 直接计算队列占用槽位数</text>
+
+    <!-- Middle -->
+    <rect x="418" y="372" width="530" height="122" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
+    <text x="430" y="393" class="sans card-title" fill="#065F46">对齐原始存储区 buffer_[0..N-1] · 原地构造与析构</text>
+    <rect x="430" y="407" width="94" height="48" rx="5" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+    <text x="477" y="435" text-anchor="middle" class="sans muted">空闲槽位</text>
+    <rect x="534" y="407" width="124" height="48" rx="5" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+    <text x="596" y="427" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">rIdx 处 DataT</text>
+    <text x="596" y="445" text-anchor="middle" class="sans muted">待消费</text>
+    <rect x="668" y="407" width="108" height="48" rx="5" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="722" y="435" text-anchor="middle" class="mono code">已构造 DataT</text>
+    <rect x="786" y="407" width="150" height="48" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.6"/>
+    <text x="861" y="427" text-anchor="middle" class="mono code" font-weight="700" fill="#005A9E">wIdx 处槽位</text>
+    <text x="861" y="445" text-anchor="middle" class="sans muted">placement new</text>
+    <text x="430" y="479" class="sans muted">支持非平凡构造类型：push() 原地构造，pop() 取出后显式调用 ~DataT()</text>
+
+    <!-- Right -->
+    <rect x="976" y="372" width="422" height="122" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
+    <text x="988" y="393" class="sans card-title" fill="#065F46">无锁发布与消费路径</text>
+    <text x="988" y="416" class="sans body">• 生产者 push()：检查 wIdx - rIdx(acquire) &lt; cap</text>
+    <text x="988" y="436" class="sans body">  原地构造后执行 wIdx_.store(w + 1, release)</text>
+    <text x="988" y="459" class="sans body">• 消费者 pop()：检查 rIdx &lt; wIdx(acquire)</text>
+    <text x="988" y="479" class="sans body">  移出对象并析构后执行 rIdx_.store(r + 1, release)</text>
+
+    <line x1="390" y1="433" x2="416" y2="433" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <line x1="948" y1="433" x2="974" y2="433" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  </g>
+
+  <!-- ==================== BAND 3: Seqlock ==================== -->
+  <g id="band-seqlock">
+    <rect x="24" y="530" width="1392" height="206" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
+    <text x="42" y="554" class="sans zone-title" fill="#92400E">3. Seqlock · 单写入端多读取端无阻塞顺序锁</text>
+
+    <!-- Left: Writer -->
+    <rect x="42" y="568" width="420" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="54" y="589" class="mono code" font-weight="700" fill="#92400E">seqlock_write() · 写入流程</text>
+    <text x="54" y="613" class="sans body">① 计算槽位 idx = curr_seq &amp; mask</text>
+    <text x="54" y="634" class="mono code">② seq[idx].store((curr_seq &lt;&lt; 1) | 1)  // 奇数: 写入中</text>
+    <text x="54" y="655" class="sans body">③ 施加 atomic_thread_fence(release) 后执行 write_slot(idx)</text>
+    <text x="54" y="676" class="mono code">④ seq[idx].store(curr_seq &lt;&lt; 1, release) // 偶数: 完成</text>
+    <text x="54" y="698" class="mono code">⑤ wIdx.store(curr_seq + 1, release)</text>
+
+    <!-- Middle: Odd/Even State & Multi-Reader Cursor -->
+    <rect x="490" y="568" width="458" height="150" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+    <text x="502" y="589" class="sans card-title" fill="#78350F">奇偶状态语义与独立读取端快进机制</text>
+
+    <rect x="502" y="601" width="210" height="44" rx="6" fill="#FEE2E2" stroke="#DC2626" stroke-width="1.2"/>
+    <text x="607" y="619" text-anchor="middle" class="mono code" font-weight="700" fill="#991B1B">奇数 (pos&lt;&lt;1) | 1</text>
+    <text x="607" y="637" text-anchor="middle" class="sans muted" fill="#991B1B">正在写入，读取端跳过重试</text>
+
+    <rect x="724" y="601" width="212" height="44" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="830" y="619" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">偶数 pos &lt;&lt; 1</text>
+    <text x="830" y="637" text-anchor="middle" class="sans muted" fill="#065F46">写入完成，槽位一致可读</text>
+
+    <text x="502" y="667" class="sans body">• 各读取端维护独立 rIdx；当 avail &gt; capacity 时自动快进至 wIdx - 1</text>
+    <text x="502" y="688" class="sans body">• 同一原语按 mask 取值覆盖两类场景：内联环（mask = N-1）与</text>
+    <text x="502" y="707" class="sans body">  PacketBuffer 单个槽位描述符（mask = 0）</text>
+
+    <!-- Right: Reader -->
+    <rect x="976" y="568" width="422" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
+    <text x="988" y="589" class="mono code" font-weight="700" fill="#0F766E">seqlock_read() / seqlock_batch_read()</text>
+    <text x="988" y="613" class="sans body">① 载入 wIdx 计算 avail；无新数据立即返回 std::nullopt</text>
+    <text x="988" y="634" class="sans body">② 读取前核对 seq[idx].load(acquire) == (target &lt;&lt; 1)</text>
+    <text x="988" y="655" class="sans body">③ 拷贝槽位载荷并施加 atomic_thread_fence(acquire)</text>
+    <text x="988" y="676" class="sans body">④ 读取后复核 seq[idx] 未变化则推进 rIdx 并返回有效值</text>
+    <text x="988" y="698" class="sans muted" fill="#991B1B">若复核不一致：调用 discard() 丢弃撕裂副本并重试（上限 16 次）</text>
+
+    <line x1="462" y1="643" x2="488" y2="643" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <line x1="948" y1="643" x2="974" y2="643" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <!-- Retry dashed loop indicator on right card bottom -->
+    <path d="M 1378 694 C 1396 694 1396 630 1378 630" fill="none" stroke="#DC2626" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-red)"/>
+  </g>
+</svg>

@@ -15,192 +15,459 @@
 #ifndef IMPL__OSAL__SHM_IMPL_HPP
 #define IMPL__OSAL__SHM_IMPL_HPP
 
-// POSIX library
+// C++ standard library
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <limits>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <utility>
+
+// POSIX headers
 #include <fcntl.h>
+#include <linux/memfd.h>
 #include <sched.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <time.h>
 #include <unistd.h>
-
-// C++ standard library
-#include <cerrno>
-#include <stdexcept>
-#include <string>
-#include <system_error>
-#include <utility>
 
 // miniAWARCH library
 #include "miniawarch/osal/shm.hpp"
 
-/***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
-
 namespace miniawarch {
-/***
- * @brief operation system abstraction layer for portable interface
- */
 namespace osal {
-    /***
-     * @brief osal implementation details
-     */
     namespace details {
-        /***
-         * @brief throw system error with errno and path
-         * @param what what operation failed
-         * @param path path of shared memory
-         */
-        [[noreturn]] inline void throwSysError(const char* what, const std::string& path)
+#ifdef F_ADD_SEALS
+        inline constexpr int kFAddSeals = F_ADD_SEALS;
+#else
+        inline constexpr int kFAddSeals = 1033;
+#endif
+#ifdef F_SEAL_SEAL
+        inline constexpr int kFSealSeal = F_SEAL_SEAL;
+#else
+        inline constexpr int kFSealSeal = 0x0001;
+#endif
+#ifdef F_SEAL_SHRINK
+        inline constexpr int kFSealShrink = F_SEAL_SHRINK;
+#else
+        inline constexpr int kFSealShrink = 0x0002;
+#endif
+#ifdef F_SEAL_GROW
+        inline constexpr int kFSealGrow = F_SEAL_GROW;
+#else
+        inline constexpr int kFSealGrow = 0x0004;
+#endif
+
+        inline constexpr int kMaxRecoverAttempts = 16;
+        inline constexpr std::size_t kMaxShmNameLength = 255;
+        inline constexpr std::size_t kMaxMemfdNameLength = 249;
+        inline constexpr std::int64_t kStatWaitDeadlineNs = 50'000'000LL;
+
+        struct ScopedFd {
+            int fd { -1 };
+
+            explicit ScopedFd(int f = -1) noexcept: fd(f) {}
+
+            ~ScopedFd()
+            {
+                if (fd != -1)
+                {
+                    (void)::close(fd);
+                }
+            }
+
+            ScopedFd(const ScopedFd&) = delete;
+            ScopedFd& operator=(const ScopedFd&) = delete;
+
+            int release() noexcept
+            {
+                return std::exchange(fd, -1);
+            }
+        };
+
+        [[noreturn]] inline void
+        throwSysErrorCode(int err, const char* what, const std::string& path)
         {
             throw std::system_error(
-                errno,
+                err,
                 std::generic_category(),
                 std::string(what) + ": " + path
             );
         }
-    } // namespace details
 
-    template<SHMType Type>
-    SHM<Type>::SHM(std::string_view name, std::size_t size): fd_(-1), ptr_(nullptr), owner_(false)
-    {
-        /* check SHM type */
-        /* anonymous SHM has no name */
-        if constexpr (Type == SHMType::Anonymous)
+        [[noreturn]] inline void throwSysError(const char* what, const std::string& path)
         {
-            (void)name;
-            ptr_ = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-            if (ptr_ == MAP_FAILED)
-                details::throwSysError("mmap(MAP_ANONYMOUS)", "(anonymous)");
-            size_ = size;
-            owner_ = true;
+            throwSysErrorCode(errno, what, path);
         }
-        else /* named SHM */
-        {
-            const std::string shm_path = generateSHMPath(name);
-            /* open shared memory file: Normal uses shm_open(tmpfs), Persistent uses open(custom file) */
-            const auto open_shm = [&shm_path](int flags, mode_t mode) -> int {
-                if constexpr (Type == SHMType::Normal)
-                    return shm_open(shm_path.c_str(), flags, mode);
-                else /* Persistent */
-                    return open(shm_path.c_str(), flags, mode);
-            };
 
-            int shm_fd;
-            if (size > 0)
+        inline std::int64_t monotonicNowNs() noexcept
+        {
+            struct timespec ts {};
+            (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
+            return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL
+                + static_cast<std::int64_t>(ts.tv_nsec);
+        }
+
+        inline bool isValidBareName(std::string_view name) noexcept
+        {
+            return name.find('/') == std::string_view::npos && name != "." && name != "..";
+        }
+
+        template<SHMType Type>
+        inline int openNamedShm(const std::string& path, int flags, mode_t perm) noexcept
+        {
+            if constexpr (Type == SHMType::Normal)
             {
-                /* owner path: O_EXCL makes exactly one constructor win the
-                 * create; a racing loser (a second owner) joins the region
-                 * the winner just built */
-                shm_fd = open_shm(O_CREAT | O_EXCL | O_RDWR, 0600);
-                if (shm_fd == -1)
-                {
-                    /* SHM already exists */
-                    if (errno != EEXIST)
-                        details::throwSysError("open(O_CREAT|O_EXCL)", shm_path);
-                    shm_fd = open_shm(O_RDWR, 0);
-                    if (shm_fd == -1)
-                        details::throwSysError("open", shm_path);
-                }
-                else /* create SHM */
-                {
-                    owner_ = true;
-                    /* allocate shared memory size */
-                    if (ftruncate(shm_fd, static_cast<off_t>(size)) == -1)
-                    {
-                        close(shm_fd);
-                        details::throwSysError("ftruncate", shm_path);
-                    }
-                }
+                return ::shm_open(path.c_str(), flags, perm);
             }
             else
             {
-                /* joiner path: never O_CREAT. A size-0 caller (a subscriber)
-                 * must not race the owner for the create — if it won, the
-                 * owner's EEXIST->open would fstat an empty file and mmap
-                 * would fail EINVAL, breaking a perfectly valid construction.
-                 * Open without O_CREAT: a missing region fails cleanly with
-                 * ENOENT (construct the Publisher first). */
-                shm_fd = open_shm(O_RDWR, 0);
-                if (shm_fd == -1)
-                    details::throwSysError("open", shm_path);
+                return ::open(path.c_str(), flags | O_CLOEXEC, perm);
             }
+        }
 
-            /* the owner creates the file and ftruncates it in two steps, so a
-             * joiner opening in between may see a transient empty file; the
-             * region stamp + magic release land within microseconds, so a
-             * bounded wait suffices — a file that stays empty is a stale
-             * leftover and mmap(NULL, 0, ...) would fail EINVAL, so fail
-             * loudly instead */
-            struct stat st;
-            int attempts = 0;
-            for (;;)
+        template<SHMType Type>
+        inline void unlinkNamedShm(const std::string& path) noexcept
+        {
+            if constexpr (Type == SHMType::Normal)
             {
-                if (fstat(shm_fd, &st) == -1)
-                {
-                    close(shm_fd);
-                    details::throwSysError("fstat", shm_path);
-                }
-                if (st.st_size != 0)
-                    break;
-                if (++attempts > 1000)
-                {
-                    close(shm_fd);
-                    errno = EINVAL;
-                    details::throwSysError("fstat", shm_path);
-                }
-                sched_yield();
+                (void)::shm_unlink(path.c_str());
             }
-            size = static_cast<std::size_t>(st.st_size);
-
-            if (flock(shm_fd, LOCK_SH) == -1)
+            else
             {
-                close(shm_fd);
-                details::throwSysError("flock", shm_path);
+                (void)::unlink(path.c_str());
             }
+        }
+    } // namespace details
 
-            /* get virtual address mapping pointer to physics shared memory address */
-            void* shm_ptr = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_SHARED, shm_fd, 0);
-            if (shm_ptr == MAP_FAILED)
+    template<SHMType Type>
+    inline SHM<Type>::SHM(std::string_view name, std::size_t size):
+        SHM(name, size, size > 0 ? ShmOpenMode::CreateOrRecover : ShmOpenMode::OpenExisting)
+    {}
+
+    template<SHMType Type>
+    inline SHM<Type>::SHM(std::string_view name, std::size_t size, ShmOpenMode mode)
+    {
+        if (size > static_cast<std::size_t>(std::numeric_limits<off_t>::max()))
+        {
+            throw std::invalid_argument("SHM: requested size exceeds off_t range");
+        }
+
+        if constexpr (Type == SHMType::Anonymous)
+        {
+            initAnonymous(name, size, mode);
+        }
+        else
+        {
+            std::string shm_path = generateShmPath(name);
+            if (mode == ShmOpenMode::OpenExisting)
             {
-                close(shm_fd);
-                details::throwSysError("mmap", shm_path);
+                openExisting(std::move(shm_path), size);
             }
-
-            fd_ = shm_fd;
-            name_ = shm_path;
-            size_ = size;
-            ptr_ = shm_ptr;
+            else
+            {
+                createOrRecover(std::move(shm_path), size, mode);
+            }
         }
     }
 
     template<SHMType Type>
-    SHM<Type>::~SHM()
+    inline void SHM<Type>::initAnonymous(std::string_view name, std::size_t size, ShmOpenMode mode)
+    {
+        if (mode == ShmOpenMode::OpenExisting)
+        {
+            throw std::invalid_argument(
+                "SHM<Anonymous>: OpenExisting is unsupported for anonymous mappings"
+            );
+        }
+        if (size == 0)
+        {
+            throw std::invalid_argument("SHM<Anonymous>: size must be greater than 0");
+        }
+        if (name.find('\0') != std::string_view::npos)
+        {
+            throw std::invalid_argument("SHM<Anonymous>: name must not contain NUL");
+        }
+
+        std::string label = name.empty() ? "aw_anon" : ("aw_" + std::string(name));
+        if (label.size() > details::kMaxMemfdNameLength)
+        {
+            throw std::invalid_argument("SHM<Anonymous>: memfd name exceeds 249 bytes");
+        }
+
+        details::ScopedFd guard(static_cast<int>(::syscall(
+            SYS_memfd_create,
+            label.c_str(),
+            static_cast<unsigned int>(MFD_CLOEXEC | MFD_ALLOW_SEALING)
+        )));
+        if (guard.fd == -1)
+        {
+            details::throwSysError("memfd_create", label);
+        }
+
+        if (::ftruncate(guard.fd, static_cast<off_t>(size)) == -1)
+        {
+            details::throwSysError("ftruncate", label);
+        }
+
+        /* seal size permanently so neither parent nor child can trigger SIGBUS via shrink */
+        const int seals = details::kFSealShrink | details::kFSealGrow | details::kFSealSeal;
+        if (::fcntl(guard.fd, details::kFAddSeals, seals) == -1)
+        {
+            details::throwSysError("fcntl(F_ADD_SEALS)", label);
+        }
+
+        mapAndCommit(std::move(label), guard.release(), size, true, true);
+    }
+
+    template<SHMType Type>
+    inline void SHM<Type>::openExisting(std::string shm_path, std::size_t min_size)
+    {
+        /* subscribers never hold flock so crashed-owner recovery succeeds immediately */
+        details::ScopedFd guard(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
+        if (guard.fd == -1)
+        {
+            details::throwSysError("open", shm_path);
+        }
+
+        /* wait up to 50 ms if owner created the inode and is finishing ftruncate */
+        struct stat st {};
+        const std::int64_t deadline = details::monotonicNowNs() + details::kStatWaitDeadlineNs;
+        int yields = 0;
+        for (;;)
+        {
+            if (::fstat(guard.fd, &st) == -1)
+            {
+                details::throwSysError("fstat", shm_path);
+            }
+            if (st.st_size > 0)
+            {
+                break;
+            }
+            if (st.st_nlink == 0)
+            {
+                details::throwSysErrorCode(ENOENT, "fstat(unlinked)", shm_path);
+            }
+            if (details::monotonicNowNs() >= deadline)
+            {
+                details::throwSysErrorCode(EINVAL, "fstat(empty)", shm_path);
+            }
+            if (++yields <= 64)
+            {
+                ::sched_yield();
+            }
+            else
+            {
+                struct timespec req { 0, 50'000 };
+                (void)::nanosleep(&req, nullptr);
+            }
+        }
+
+        const auto mapped_size = static_cast<std::size_t>(st.st_size);
+        if (min_size > 0 && mapped_size < min_size)
+        {
+            throw std::runtime_error(
+                "SHM: existing segment smaller than requested size: " + shm_path
+            );
+        }
+
+        mapAndCommit(std::move(shm_path), guard.release(), mapped_size, false, false);
+    }
+
+    template<SHMType Type>
+    inline void
+    SHM<Type>::createOrRecover(std::string shm_path, std::size_t size, ShmOpenMode mode)
+    {
+        if (size == 0)
+        {
+            throw std::invalid_argument("SHM: creation size must be greater than 0");
+        }
+
+        details::ScopedFd chosen;
+        std::size_t mapped_size = 0;
+        bool created = false;
+
+        for (int attempt = 0; attempt < details::kMaxRecoverAttempts; ++attempt)
+        {
+            details::ScopedFd fresh(
+                details::openNamedShm<Type>(shm_path, O_CREAT | O_EXCL | O_RDWR, 0600)
+            );
+            if (fresh.fd != -1)
+            {
+                /* acquire exclusive lock before ftruncate; never unlink on flock failure */
+                if (::flock(fresh.fd, LOCK_EX | LOCK_NB) == -1)
+                {
+                    details::throwSysError("flock(LOCK_EX)", shm_path);
+                }
+
+                /* verify a racing recoverer did not unlink this inode before LOCK_EX landed */
+                struct stat st {};
+                if (::fstat(fresh.fd, &st) == -1)
+                {
+                    details::throwSysError("fstat(create)", shm_path);
+                }
+                if (st.st_nlink == 0)
+                {
+                    continue;
+                }
+
+                if (::ftruncate(fresh.fd, static_cast<off_t>(size)) == -1)
+                {
+                    const int err = errno;
+                    details::unlinkNamedShm<Type>(shm_path);
+                    details::throwSysErrorCode(err, "ftruncate", shm_path);
+                }
+
+                chosen.fd = fresh.release();
+                created = true;
+                mapped_size = size;
+                break;
+            }
+
+            const int create_err = errno;
+            if (create_err != EEXIST || mode == ShmOpenMode::CreateExclusive)
+            {
+                details::throwSysErrorCode(create_err, "open(O_CREAT|O_EXCL)", shm_path);
+            }
+
+            details::ScopedFd probe(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
+            if (probe.fd == -1)
+            {
+                if (errno == ENOENT)
+                {
+                    continue;
+                }
+                details::throwSysError("open(recover)", shm_path);
+            }
+
+            /* EWOULDBLOCK indicates a live owner holds this segment */
+            if (::flock(probe.fd, LOCK_EX | LOCK_NB) == -1)
+            {
+                details::throwSysError("flock(probe)", shm_path);
+            }
+
+            struct stat st {};
+            if (::fstat(probe.fd, &st) == -1)
+            {
+                details::throwSysError("fstat(recover)", shm_path);
+            }
+            if (st.st_nlink == 0)
+            {
+                continue;
+            }
+
+            if constexpr (Type == SHMType::Normal)
+            {
+                /* unlink stale inode under LOCK_EX; existing subscriber mmaps stay valid */
+                details::unlinkNamedShm<Type>(shm_path);
+                continue;
+            }
+            else
+            {
+                if (st.st_size <= 0)
+                {
+                    if (::ftruncate(probe.fd, static_cast<off_t>(size)) == -1)
+                    {
+                        details::throwSysError("ftruncate(recover)", shm_path);
+                    }
+                    created = true;
+                    mapped_size = size;
+                }
+                else if (static_cast<std::size_t>(st.st_size) < size)
+                {
+                    throw std::runtime_error(
+                        "SHM: persistent segment smaller than requested size: " + shm_path
+                    );
+                }
+                else
+                {
+                    created = false;
+                    mapped_size = static_cast<std::size_t>(st.st_size);
+                }
+                chosen.fd = probe.release();
+                break;
+            }
+        }
+
+        if (chosen.fd == -1)
+        {
+            details::throwSysErrorCode(EEXIST, "open(recover_exhausted)", shm_path);
+        }
+
+        mapAndCommit(std::move(shm_path), chosen.release(), mapped_size, true, created);
+    }
+
+    template<SHMType Type>
+    inline void SHM<Type>::mapAndCommit(
+        std::string&& shm_path,
+        int shm_fd,
+        std::size_t mapped_size,
+        bool owner,
+        bool created
+    )
+    {
+        details::ScopedFd guard(shm_fd);
+        void* shm_ptr =
+            ::mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, guard.fd, 0);
+        if (shm_ptr == MAP_FAILED)
+        {
+            const int err = errno;
+            if constexpr (Type == SHMType::Normal)
+            {
+                if (created)
+                {
+                    details::unlinkNamedShm<Type>(shm_path);
+                }
+            }
+            details::throwSysErrorCode(err, "mmap", shm_path);
+        }
+
+        /* commit via noexcept move so no exception can leak shm_ptr or fd */
+        name_ = std::move(shm_path);
+        size_ = mapped_size;
+        fd_ = guard.release();
+        ptr_ = shm_ptr;
+        owner_ = owner;
+        created_ = created;
+    }
+
+    template<SHMType Type>
+    inline SHM<Type>::~SHM()
     {
         release();
     }
 
     template<SHMType Type>
-    SHM<Type>::SHM(SHM&& other) noexcept:
-        fd_(std::exchange(other.fd_, -1)),
+    inline SHM<Type>::SHM(SHM&& other) noexcept:
         name_(std::move(other.name_)),
-        size_(other.size_),
+        size_(std::exchange(other.size_, 0)),
+        fd_(std::exchange(other.fd_, -1)),
         ptr_(std::exchange(other.ptr_, nullptr)),
-        owner_(other.owner_)
-    {}
+        owner_(std::exchange(other.owner_, false)),
+        created_(std::exchange(other.created_, false))
+    {
+        other.name_.clear();
+    }
 
     template<SHMType Type>
-    SHM<Type>& SHM<Type>::operator=(SHM&& other) noexcept
+    inline SHM<Type>& SHM<Type>::operator=(SHM&& other) noexcept
     {
         if (this != &other)
         {
             release();
-            fd_ = std::exchange(other.fd_, -1);
             name_ = std::move(other.name_);
-            size_ = other.size_;
+            size_ = std::exchange(other.size_, 0);
+            fd_ = std::exchange(other.fd_, -1);
             ptr_ = std::exchange(other.ptr_, nullptr);
-            owner_ = other.owner_;
+            owner_ = std::exchange(other.owner_, false);
+            created_ = std::exchange(other.created_, false);
+            other.name_.clear();
         }
         return *this;
     }
@@ -214,7 +481,7 @@ namespace osal {
     template<SHMType Type>
     inline const std::byte* SHM<Type>::data() const noexcept
     {
-        return static_cast<std::byte*>(ptr_);
+        return static_cast<const std::byte*>(ptr_);
     }
 
     template<SHMType Type>
@@ -224,50 +491,112 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline bool SHM<Type>::is_owner() const noexcept
+    inline bool SHM<Type>::isOwner() const noexcept
     {
         return owner_;
     }
 
     template<SHMType Type>
-    void SHM<Type>::release() noexcept
+    inline bool SHM<Type>::isCreated() const noexcept
     {
-        /* release mapping of current process */
+        return created_;
+    }
+
+    template<SHMType Type>
+    inline std::string_view SHM<Type>::name() const noexcept
+    {
+        return name_;
+    }
+
+    template<SHMType Type>
+    inline int SHM<Type>::fd() const noexcept
+    {
+        return fd_;
+    }
+
+    template<SHMType Type>
+    inline void SHM<Type>::release() noexcept
+    {
         if (ptr_ != nullptr)
         {
-            munmap(ptr_, size_);
+            (void)::munmap(ptr_, size_);
             ptr_ = nullptr;
         }
 
-        /* destroy shared memory segment */
         if (fd_ != -1)
         {
-            /* unlink normal SHM */
-            if (owner_ && Type == SHMType::Normal)
-                shm_unlink(name_.c_str());
-            /* persistent SHM never unlink, keep data for next process restart */
-            close(fd_);
+            if constexpr (Type == SHMType::Normal)
+            {
+                /* unlink while LOCK_EX is held to avoid unlinking a successor's inode */
+                if (owner_)
+                {
+                    struct stat st {};
+                    if (::fstat(fd_, &st) == 0 && st.st_nlink > 0)
+                    {
+                        (void)::shm_unlink(name_.c_str());
+                    }
+                }
+            }
+            (void)::close(fd_);
             fd_ = -1;
         }
+
+        size_ = 0;
         owner_ = false;
+        created_ = false;
+        name_.clear();
     }
 
-    /***
-     * @brief generate shared memory path via name
-     * @param name name of shared memory
-     * @return path of shared memory, e.g. `/dev/shm/aw_<name>`
-     */
     template<SHMType Type>
-    inline std::string SHM<Type>::generateSHMPath(std::string_view name)
+    inline std::string SHM<Type>::generateShmPath(std::string_view name)
     {
         if (name.empty())
+        {
             throw std::invalid_argument("SHM: name must not be empty");
-        if (name.find('/') != std::string_view::npos)
-            throw std::invalid_argument("SHM: name must not contain '/'");
+        }
+        if (name.find('\0') != std::string_view::npos)
+        {
+            throw std::invalid_argument("SHM: name must not contain NUL");
+        }
+
         if constexpr (Type == SHMType::Normal)
-            return "/aw_" + std::string(name);
-        else /* Persistent */
-            return "/dev/shm/aw_" + std::string(name);
+        {
+            if (!details::isValidBareName(name))
+            {
+                throw std::invalid_argument("SHM<Normal>: invalid segment name");
+            }
+            std::string path = "/aw_";
+            path.append(name);
+            if (path.size() > details::kMaxShmNameLength)
+            {
+                throw std::invalid_argument("SHM<Normal>: segment name exceeds 255 bytes");
+            }
+            return path;
+        }
+        else
+        {
+            if (name.front() == '/')
+            {
+                if (name.size() == 1 || name.back() == '/')
+                {
+                    throw std::invalid_argument("SHM<Persistent>: invalid absolute file path");
+                }
+                if (name == "/.." || name.find("/../") != std::string_view::npos
+                    || (name.size() >= 3 && name.substr(name.size() - 3) == "/.."))
+                {
+                    throw std::invalid_argument("SHM<Persistent>: path must not traverse '..'");
+                }
+                return std::string(name);
+            }
+
+            if (!details::isValidBareName(name))
+            {
+                throw std::invalid_argument("SHM<Persistent>: invalid bare segment name");
+            }
+            std::string path = "/var/tmp/aw_";
+            path.append(name);
+            return path;
+        }
     }
 
 } // namespace osal

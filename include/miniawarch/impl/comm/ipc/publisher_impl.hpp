@@ -16,204 +16,203 @@
 #define IMPL__COMM__IPC__PUBLISHER_IMPL_HPP
 
 // C++ standard library
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
+#include <limits>
+#include <new>
 #include <stdexcept>
-#include <type_traits>
+#include <string>
+#include <string_view>
+#include <utility>
 
 // miniAWARCH library
 #include "miniawarch/comm/ipc/publisher.hpp"
-#include "miniawarch/impl/osal/shm_impl.hpp"
-#include "miniawarch/osal/shm.hpp"
+#include "miniawarch/comm/layout.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-/***
- * @brief a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
-
 namespace miniawarch {
-/***
- * @brief for inter-process and web communication
- */
 namespace comm {
-    /***
-     * @brief inter-process communication
-     */
     namespace ipc {
-
-        /***
-         * @brief whether the topic becomes a pool topic: sizeof(MsgT)
-         *        exceeds the inline threshold and a pool was configured
-         * @param pool_slots pool slot count from the constructor
-         * @return true if the ring carries pool descriptors
-         */
         template<typename MsgT>
-        inline constexpr bool Publisher<MsgT>::pool_mode_of(std::uint32_t pool_slots) noexcept
+        inline std::size_t Publisher<MsgT>::computeRegionSize(std::size_t depth)
         {
-            return pool_slots >= 2 && sizeof(MsgT) > layout::pool_threshold_default;
-        }
-
-        /***
-         * @brief total region size (header + PacketBuffer when pool topic,
-         *        header + inline ring otherwise)
-         * @param capacity ring capacity
-         * @param pool_slots pool slot count from the constructor
-         * @return size in bytes
-         */
-        template<typename MsgT>
-        inline constexpr std::size_t
-        Publisher<MsgT>::region_size_of(std::size_t capacity, std::uint32_t pool_slots) noexcept
-        {
-            if (pool_mode_of(pool_slots))
-                return layout::header_size
-                    + PacketBuffer::region_size(
-                        pool_slots,
-                        static_cast<std::uint32_t>(sizeof(MsgT))
-                    );
-            return layout::total_size(capacity, sizeof(MsgT));
-        }
-
-        /***
-         * @brief constructor: create the topic region and initialize the wire layout
-         * @param topic topic name (no '/'), e.g. "imu"
-         * @param capacity ring capacity, must be a power of 2 and >= 2
-         * @param pool_slots pool slot count (0 disables the pool)
-         * @throw std::invalid_argument invalid capacity/pool_slots
-         * @throw std::runtime_error topic already owned by another process
-         * @throw std::system_error POSIX failure
-         */
-        template<typename MsgT>
-        Publisher<MsgT>::Publisher(
-            std::string_view topic,
-            std::size_t capacity,
-            std::uint32_t pool_slots
-        ):
-            pool_mode_(false),
-            region_(topic, region_size_of(capacity, pool_slots))
-        {
-            static_assert(
-                std::is_trivially_copyable_v<MsgT>,
-                "Publisher<MsgT> requires a trivially copyable MsgT (nanopb fixed-size POD)"
-            );
-
-            if (capacity < 2 || !layout::is_pow2(capacity))
-                throw std::invalid_argument("Publisher: capacity must be a power of 2 and >= 2");
-            if (pool_slots != 0 && (pool_slots < 2 || !layout::is_pow2(pool_slots)))
-                throw std::invalid_argument("Publisher: pool_slots must be a power of 2 and >= 2");
-            if (!region_.is_owner())
-                throw std::runtime_error("Publisher: topic already owned by another process");
-
-            pool_mode_ = pool_mode_of(pool_slots);
-            capacity_ = capacity;
-            mask_ = capacity - 1;
-            stride_ = sizeof(MsgT);
-
-            auto* base = region_.data();
-            head_ = reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::head_off);
-            seq_array_ = reinterpret_cast<std::atomic<std::uint64_t>*>(
-                base + layout::seq_array_offset(capacity_)
-            );
-            data_ = base + layout::data_region_offset(capacity_);
-
-            /* init the wire layout: zero everything, write the metadata, store
-             * magic LAST — a joiner that sees magic sees a fully initialized region */
-            std::memset(base, 0, region_.size());
-
-            const std::uint32_t version = layout::version;
-            const std::uint32_t type_size = static_cast<std::uint32_t>(sizeof(MsgT));
-            const std::uint8_t is_pod = 1;
-            const std::uint8_t pool_mode = static_cast<std::uint8_t>(pool_mode_);
-            const std::uint32_t capacity32 = static_cast<std::uint32_t>(capacity_);
-            const std::uint32_t mask32 = static_cast<std::uint32_t>(mask_);
-            const std::uint32_t stride32 = static_cast<std::uint32_t>(stride_);
-            const std::uint32_t pool_threshold = layout::pool_threshold_default;
-            const std::uint32_t pool_slot_count32 = pool_mode_ ? pool_slots : 0;
-            const std::uint32_t pool_slot_size32 =
-                pool_mode_ ? static_cast<std::uint32_t>(sizeof(MsgT)) : 0;
-            const std::uint64_t magic = layout::magic;
-
-            std::memcpy(base + layout::version_off, &version, sizeof(version));
-            std::memcpy(base + layout::type_size_off, &type_size, sizeof(type_size));
-            std::memcpy(base + layout::is_pod_off, &is_pod, sizeof(is_pod));
-            std::memcpy(base + layout::pool_mode_off, &pool_mode, sizeof(pool_mode));
-            std::memcpy(base + layout::capacity_off, &capacity32, sizeof(capacity32));
-            std::memcpy(base + layout::mask_off, &mask32, sizeof(mask32));
-            std::memcpy(base + layout::stride_off, &stride32, sizeof(stride32));
-            std::memcpy(base + layout::pool_threshold_off, &pool_threshold, sizeof(pool_threshold));
-            std::memcpy(
-                base + layout::pool_slot_count_off,
-                &pool_slot_count32,
-                sizeof(pool_slot_count32)
-            );
-            std::memcpy(
-                base + layout::pool_slot_size_off,
-                &pool_slot_size32,
-                sizeof(pool_slot_size32)
-            );
-
-            /* init the pool plane (owner path): zeroed by the memset above,
-             * so the pool magic check finds an unset pool and stamps its own */
-            if (pool_mode_)
+            if (!layout::isPow2(depth)
+                || depth > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
             {
-                pkt_.emplace(
-                    base + layout::pool_header_offset(),
-                    pool_slots,
-                    static_cast<std::uint32_t>(sizeof(MsgT))
+                throw std::invalid_argument(
+                    "Publisher: depth must be a power of 2 in [2, UINT32_MAX]"
                 );
             }
 
-            /* magic last — the region-ready publish point: a joiner's acquire
-             * load on it is ordered after every write above (header + pool) */
-            reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::magic_off)
-                ->store(magic, std::memory_order_release);
+            if constexpr (kPoolMode)
+            {
+                if (sizeof(MsgT)
+                    > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
+                {
+                    throw std::invalid_argument("Publisher: sizeof(MsgT) exceeds uint32_t");
+                }
+                const std::size_t bytes = layout::poolTopicRegionSize(
+                    utils::PacketBuffer::regionSize(
+                        static_cast<std::uint32_t>(depth),
+                        static_cast<std::uint32_t>(sizeof(MsgT))
+                    )
+                );
+                if (bytes == 0)
+                {
+                    throw std::invalid_argument("Publisher: pool region size overflow");
+                }
+                return bytes;
+            }
+            else
+            {
+                const std::size_t bytes =
+                    layout::inlineRegionSize(depth, sizeof(MsgT), alignof(MsgT));
+                if (bytes == 0)
+                {
+                    throw std::invalid_argument("Publisher: inline region size overflow");
+                }
+                return bytes;
+            }
         }
 
-        /***
-         * @brief publish a message (latest-wins broadcast)
-         * @param msg message to publish
-         * @return true when published; false when the pool is full (every
-         *         slot held by readers) — the dropped-frame counter is
-         *         incremented so the drop is observable
-         * @note inline topics always return true. Pool path: begin() allocs a
-         *       pool slot (a full pool is counted as a drop and returns
-         *       nullptr), the message is copied in place, then commit()
-         *       publishes the descriptor — the copy lands before the release
-         *       fence, so a reader that acquires the descriptor sees the
-         *       complete slot data.
-         */
         template<typename MsgT>
-        bool Publisher<MsgT>::publish(const MsgT& msg) noexcept
+        inline Publisher<MsgT>::Publisher(std::string_view topic, std::size_t depth):
+            topic_(topic),
+            depth_(depth),
+            region_(
+                layout::encodeTopicShmName(topic),
+                computeRegionSize(depth),
+                osal::ShmOpenMode::CreateOrRecover
+            )
         {
-            if (!pool_mode_)
+            if (!region_.isOwner())
+            {
+                throw std::runtime_error("Publisher: failed to acquire exclusive topic ownership");
+            }
+
+            std::byte* base = region_.data();
+            const std::size_t total_bytes = region_.size();
+
+            std::memset(base, 0, layout::kHeaderSize);
+            header_ = ::new (base) layout::TopicHeader {};
+            header_->version = layout::kVersion;
+            header_->type_size = static_cast<std::uint32_t>(sizeof(MsgT));
+            header_->type_align = static_cast<std::uint32_t>(alignof(MsgT));
+            header_->depth = static_cast<std::uint32_t>(depth_);
+            header_->type_id = layout::typeId<MsgT>();
+            header_->total_bytes = static_cast<std::uint64_t>(total_bytes);
+            header_->pool_mode = static_cast<std::uint8_t>(kPoolMode ? 1U : 0U);
+            header_->head.store(0, std::memory_order_relaxed);
+
+            if constexpr (kPoolMode)
+            {
+                header_->inline_stride = 0;
+                pkt_.emplace(
+                    base + layout::poolOffset(),
+                    total_bytes - layout::poolOffset(),
+                    static_cast<std::uint32_t>(depth_),
+                    static_cast<std::uint32_t>(sizeof(MsgT)),
+                    true
+                );
+            }
+            else
+            {
+                stride_ = layout::inlineStride(sizeof(MsgT), alignof(MsgT));
+                mask_ = static_cast<std::uint64_t>(depth_) - 1ULL;
+                header_->inline_stride = static_cast<std::uint32_t>(stride_);
+
+                std::byte* seq_base = base + layout::inlineSeqOffset();
+                seq_array_ = reinterpret_cast<std::atomic<std::uint64_t>*>(seq_base);
+                data_ = base + layout::inlineDataOffset(depth_, alignof(MsgT));
+
+                for (std::size_t i = 0; i < depth_; ++i)
+                {
+                    auto* seq = ::new (seq_base + i * sizeof(std::atomic<std::uint64_t>))
+                        std::atomic<std::uint64_t> { 0 };
+                    seq->store(0, std::memory_order_relaxed);
+                }
+            }
+
+            /* publish magic last with release so joining subscribers observe the full header */
+            header_->magic.store(layout::kMagic, std::memory_order_release);
+        }
+
+        template<typename MsgT>
+        inline std::size_t Publisher<MsgT>::depth() const noexcept
+        {
+            return depth_;
+        }
+
+        template<typename MsgT>
+        inline constexpr bool Publisher<MsgT>::isPoolMode() noexcept
+        {
+            return kPoolMode;
+        }
+
+        template<typename MsgT>
+        inline bool Publisher<MsgT>::publishImpl(const MsgT& msg) noexcept
+        {
+            if constexpr (!kPoolMode)
             {
                 utils::seqlock_write(
-                    seq_array_, pos_, mask_, head_,
-                    /* payload store is intentionally racy-under-seqlock */
-                    [&](std::size_t idx) __attribute__((no_sanitize("thread"))) {
-                        std::memcpy(data_ + idx * stride_, &msg, sizeof(MsgT));
+                    seq_array_,
+                    pos_,
+                    mask_,
+                    &header_->head,
+                    [this, &msg](std::size_t idx) noexcept {
+                        utils::details::seqlockAtomicStoreBytes(
+                            data_ + idx * stride_,
+                            &msg,
+                            sizeof(MsgT)
+                        );
                     }
                 );
                 ++pos_;
                 return true;
             }
-
-            /* pool path: write in place, then publish the descriptor */
-            std::byte* slot = pkt_->begin(sizeof(MsgT));
-            if (slot == nullptr)
-                return false; /* begin() counted the drop itself */
-            std::memcpy(slot, &msg, sizeof(MsgT));
-            pkt_->commit(sizeof(MsgT));
-            return true;
+            else
+            {
+                auto handle = pkt_->tryReserve();
+                if (!handle)
+                {
+                    return false;
+                }
+                std::memcpy(handle->data(), &msg, sizeof(MsgT));
+                return pkt_->commit(std::move(*handle), sizeof(MsgT));
+            }
         }
 
-        /***
-         * @brief number of frames dropped because the pool was full
-         * @return dropped-frame counter of the region header
-         */
         template<typename MsgT>
-        std::uint64_t Publisher<MsgT>::dropped() const noexcept
+        inline std::optional<typename Publisher<MsgT>::WriteHandle>
+        Publisher<MsgT>::tryLoanImpl() noexcept
+            requires(kPoolMode)
         {
-            return pool_mode_ ? pkt_->dropped() : 0;
+            return pkt_->tryReserve();
+        }
+
+        template<typename MsgT>
+        inline bool Publisher<MsgT>::publishHandleImpl(WriteHandle&& handle) noexcept
+            requires(kPoolMode)
+        {
+            return pkt_->commit(std::move(handle), sizeof(MsgT));
+        }
+
+        template<typename MsgT>
+        inline std::string_view Publisher<MsgT>::topicImpl() const noexcept
+        {
+            return topic_;
+        }
+
+        template<typename MsgT>
+        inline std::uint64_t Publisher<MsgT>::droppedCountImpl() const noexcept
+        {
+            if constexpr (kPoolMode)
+            {
+                return pkt_->droppedCount();
+            }
+            return 0;
         }
 
     } // namespace ipc
