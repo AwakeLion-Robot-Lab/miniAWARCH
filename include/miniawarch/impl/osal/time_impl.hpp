@@ -31,7 +31,7 @@
 
 namespace miniawarch {
 namespace osal {
-    namespace detail {
+    namespace details {
         inline constexpr std::int64_t kNsPerUs = 1'000LL;
         inline constexpr std::int64_t kNsPerMs = 1'000'000LL;
         inline constexpr std::int64_t kNsPerSec = 1'000'000'000LL;
@@ -137,7 +137,7 @@ namespace osal {
             __builtin_ia32_pause();
 #endif
         }
-    } // namespace detail
+    } // namespace details
 
     // ---- Duration ----
 
@@ -155,12 +155,12 @@ namespace osal {
 
     inline constexpr Duration Duration::min() noexcept
     {
-        return Duration(detail::kInt64Min);
+        return Duration(details::kInt64Min);
     }
 
     inline constexpr Duration Duration::max() noexcept
     {
-        return Duration(detail::kInt64Max);
+        return Duration(details::kInt64Max);
     }
 
     inline constexpr Duration Duration::fromNanoseconds(std::int64_t ns) noexcept
@@ -170,17 +170,17 @@ namespace osal {
 
     inline constexpr Duration Duration::fromMicroseconds(std::int64_t us) noexcept
     {
-        return Duration(detail::saturatingMul(us, detail::kNsPerUs));
+        return Duration(details::saturatingMul(us, details::kNsPerUs));
     }
 
     inline constexpr Duration Duration::fromMilliseconds(std::int64_t ms) noexcept
     {
-        return Duration(detail::saturatingMul(ms, detail::kNsPerMs));
+        return Duration(details::saturatingMul(ms, details::kNsPerMs));
     }
 
     inline constexpr Duration Duration::fromSeconds(std::int64_t s) noexcept
     {
-        return Duration(detail::saturatingMul(s, detail::kNsPerSec));
+        return Duration(details::saturatingMul(s, details::kNsPerSec));
     }
 
     inline Duration Duration::fromSecondsDouble(double seconds)
@@ -193,7 +193,7 @@ namespace osal {
         /* 2^63 - 1024 is the largest int64_t exactly representable in IEEE-754 double */
         constexpr double kMaxExactNs = 9223372036854774784.0;
         constexpr double kMinExactNs = -9223372036854775808.0;
-        const double ns = seconds * static_cast<double>(detail::kNsPerSec);
+        const double ns = seconds * static_cast<double>(details::kNsPerSec);
         if (ns > kMaxExactNs || ns < kMinExactNs)
         {
             throw std::invalid_argument(
@@ -220,7 +220,7 @@ namespace osal {
 
     inline constexpr Duration Duration::fromTimespec(const struct timespec& ts) noexcept
     {
-        return Duration(detail::timespecToNs(ts));
+        return Duration(details::timespecToNs(ts));
     }
 
     inline constexpr std::int64_t Duration::nanoseconds() const noexcept
@@ -230,17 +230,17 @@ namespace osal {
 
     inline constexpr double Duration::microseconds() const noexcept
     {
-        return static_cast<double>(ns_) / static_cast<double>(detail::kNsPerUs);
+        return static_cast<double>(ns_) / static_cast<double>(details::kNsPerUs);
     }
 
     inline constexpr double Duration::milliseconds() const noexcept
     {
-        return static_cast<double>(ns_) / static_cast<double>(detail::kNsPerMs);
+        return static_cast<double>(ns_) / static_cast<double>(details::kNsPerMs);
     }
 
     inline constexpr double Duration::seconds() const noexcept
     {
-        return static_cast<double>(ns_) / static_cast<double>(detail::kNsPerSec);
+        return static_cast<double>(ns_) / static_cast<double>(details::kNsPerSec);
     }
 
     inline constexpr std::chrono::nanoseconds Duration::toChrono() const noexcept
@@ -250,12 +250,12 @@ namespace osal {
 
     inline constexpr struct timespec Duration::toTimespec() const noexcept
     {
-        return detail::nsToTimespec(ns_);
+        return details::nsToTimespec(ns_);
     }
 
     inline constexpr Duration Duration::operator-() const noexcept
     {
-        if (ns_ == detail::kInt64Min)
+        if (ns_ == details::kInt64Min)
         {
             return Duration::max();
         }
@@ -264,19 +264,19 @@ namespace osal {
 
     inline constexpr Duration& Duration::operator+=(Duration rhs) noexcept
     {
-        ns_ = detail::saturatingAdd(ns_, rhs.ns_);
+        ns_ = details::saturatingAdd(ns_, rhs.ns_);
         return *this;
     }
 
     inline constexpr Duration& Duration::operator-=(Duration rhs) noexcept
     {
-        ns_ = detail::saturatingSub(ns_, rhs.ns_);
+        ns_ = details::saturatingSub(ns_, rhs.ns_);
         return *this;
     }
 
     inline constexpr Duration& Duration::operator*=(std::int64_t scale) noexcept
     {
-        ns_ = detail::saturatingMul(ns_, scale);
+        ns_ = details::saturatingMul(ns_, scale);
         return *this;
     }
 
@@ -320,13 +320,13 @@ namespace osal {
     template<typename Derived>
     inline constexpr Derived TimePointBase<Derived>::min() noexcept
     {
-        return Derived(detail::kInt64Min);
+        return Derived(details::kInt64Min);
     }
 
     template<typename Derived>
     inline constexpr Derived TimePointBase<Derived>::max() noexcept
     {
-        return Derived(detail::kInt64Max);
+        return Derived(details::kInt64Max);
     }
 
     template<typename Derived>
@@ -340,7 +340,7 @@ namespace osal {
         const struct timespec& ts
     ) noexcept
     {
-        return Derived(detail::timespecToNs(ts));
+        return Derived(details::timespecToNs(ts));
     }
 
     template<typename Derived>
@@ -382,14 +382,14 @@ namespace osal {
     template<typename Derived>
     inline constexpr Derived& TimePointBase<Derived>::operator+=(Duration rhs) noexcept
     {
-        ns_ = detail::saturatingAdd(ns_, rhs.nanoseconds());
+        ns_ = details::saturatingAdd(ns_, rhs.nanoseconds());
         return static_cast<Derived&>(*this);
     }
 
     template<typename Derived>
     inline constexpr Derived& TimePointBase<Derived>::operator-=(Duration rhs) noexcept
     {
-        ns_ = detail::saturatingSub(ns_, rhs.nanoseconds());
+        ns_ = details::saturatingSub(ns_, rhs.nanoseconds());
         return static_cast<Derived&>(*this);
     }
 
@@ -397,25 +397,25 @@ namespace osal {
     inline constexpr Duration
     operator-(const TimePointBase<Derived>& lhs, const TimePointBase<Derived>& rhs) noexcept
     {
-        return Duration(detail::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Duration(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
     inline constexpr Derived operator+(const TimePointBase<Derived>& lhs, Duration rhs) noexcept
     {
-        return Derived(detail::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
     inline constexpr Derived operator+(Duration lhs, const TimePointBase<Derived>& rhs) noexcept
     {
-        return Derived(detail::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
     inline constexpr Derived operator-(const TimePointBase<Derived>& lhs, Duration rhs) noexcept
     {
-        return Derived(detail::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
@@ -440,7 +440,7 @@ namespace osal {
 
     inline MonotonicTimePoint MonotonicTimePoint::now() noexcept
     {
-        return MonotonicTimePoint(detail::clockNowNs(CLOCK_MONOTONIC));
+        return MonotonicTimePoint(details::clockNowNs(CLOCK_MONOTONIC));
     }
 
     inline constexpr RealtimeTimePoint::RealtimeTimePoint(std::int64_t nanoseconds) noexcept:
@@ -449,7 +449,7 @@ namespace osal {
 
     inline RealtimeTimePoint RealtimeTimePoint::now() noexcept
     {
-        return RealtimeTimePoint(detail::clockNowNs(CLOCK_REALTIME));
+        return RealtimeTimePoint(details::clockNowNs(CLOCK_REALTIME));
     }
 
     static_assert(sizeof(Duration) == sizeof(std::int64_t), "Duration must be 8 bytes");
@@ -479,7 +479,7 @@ namespace osal {
         {
             return;
         }
-        detail::sleepUntilAbsolute(target);
+        details::sleepUntilAbsolute(target);
     }
 
     inline void sleepFor(Duration duration) noexcept
@@ -495,7 +495,7 @@ namespace osal {
     {
         while (MonotonicTimePoint::now() < target)
         {
-            detail::cpuRelax();
+            details::cpuRelax();
         }
     }
 
@@ -537,7 +537,7 @@ namespace osal {
 
         if (now < expected)
         {
-            detail::sleepUntilAbsolute(expected);
+            details::sleepUntilAbsolute(expected);
             actual = MonotonicTimePoint::now();
             next_wakeup_ = expected + period_;
         }
@@ -551,7 +551,7 @@ namespace osal {
             const std::int64_t period_ns = period_.nanoseconds();
             const std::int64_t advance = (late_ns / period_ns) + 1;
             missed = static_cast<std::uint64_t>(advance);
-            next_wakeup_ = expected + Duration(detail::saturatingMul(advance, period_ns));
+            next_wakeup_ = expected + Duration(details::saturatingMul(advance, period_ns));
         }
 
         const Duration dt = actual - last_wakeup_;

@@ -29,12 +29,12 @@
 #include <ryml.hpp>
 
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***

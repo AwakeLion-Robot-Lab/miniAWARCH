@@ -31,6 +31,7 @@
 #endif
 
 // miniAWARCH library
+#include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/mpmc_queue.hpp"
 
 #define MINIAWARCH_LOG_LVL_VERBOSE 1
@@ -99,12 +100,12 @@ static_assert(MINIAWARCH_LOG_PATH_MAX_LEN >= 32, "MINIAWARCH_LOG_PATH_MAX_LEN mu
 #endif
 
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***
@@ -1159,7 +1160,7 @@ namespace utils {
          *          zero readers on the inactive slot, mutate it, and atomically flip index
          */
         struct config_slot_t {
-            alignas(64) std::atomic<std::uint32_t> readers { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint32_t> readers { 0 };
             filter_config_t data {};
         };
 
@@ -1231,42 +1232,42 @@ namespace utils {
         /***
          * @brief monotonic sequence generator stamped on accepted events
          */
-        alignas(64) std::atomic<std::uint64_t> seq_counter_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> seq_counter_ { 0 };
 
         /***
          * @brief dropped event counter for `normal_queue_`
          */
-        alignas(64) std::atomic<std::uint64_t> normal_dropped_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_dropped_ { 0 };
 
         /***
          * @brief dropped event counter for `critical_queue_`
          */
-        alignas(64) std::atomic<std::uint64_t> critical_dropped_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_dropped_ { 0 };
 
         /***
          * @brief futex wake counter incremented when events are enqueued or worker stops
          */
-        alignas(64) std::atomic<std::uint64_t> work_seq_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> work_seq_ { 0 };
 
         /***
          * @brief count of normal events dispatched by the worker
          */
-        alignas(64) std::atomic<std::uint64_t> normal_completed_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_completed_ { 0 };
 
         /***
          * @brief count of critical events dispatched by the worker
          */
-        alignas(64) std::atomic<std::uint64_t> critical_completed_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_completed_ { 0 };
 
         /***
          * @brief futex notification counter incremented after worker drain batches
          */
-        alignas(64) std::atomic<std::uint64_t> flush_seq_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> flush_seq_ { 0 };
 
         /***
          * @brief admission state bitmask (`kStoppedMask` plus active producer count)
          */
-        alignas(64) std::atomic<std::uint64_t> submission_state_ { 0 };
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> submission_state_ { 0 };
 
         /***
          * @brief flag indicating whether the background worker thread is active
@@ -1478,6 +1479,9 @@ namespace utils {
      */
     Logger& getLogger();
 
+    /***
+     * @brief internal implementation details
+     */
     namespace details {
         /***
          * @brief normalize a `Logger` reference to pointer form for logging macros

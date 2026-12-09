@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef COMM__SUBSCRIBER_BASE_HPP
-#define COMM__SUBSCRIBER_BASE_HPP
+#ifndef COMM__BASE_SUBSCRIBER_HPP
+#define COMM__BASE_SUBSCRIBER_HPP
 
 // C++ standard library
 #include <concepts>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -31,12 +32,23 @@ namespace miniawarch {
  * @brief inter-process and remote communication layer
  */
 namespace comm {
+    /***
+     * @brief internal implementation details
+     */
     namespace details {
+        /***
+         * @brief fallback message type extractor yielding `void` when `T::message_type` is absent
+         * @tparam T candidate subscriber type
+         */
         template<typename T>
         struct SubscriberMessageType {
             using type = void;
         };
 
+        /***
+         * @brief extract `T::message_type` from subscriber types declaring it
+         * @tparam T candidate subscriber type
+         */
         template<typename T>
             requires requires { typename std::remove_cvref_t<T>::message_type; }
         struct SubscriberMessageType<T> {
@@ -49,11 +61,11 @@ namespace comm {
      * @tparam Derived concrete subscriber transport implementation
      * @tparam MsgT subscribed message type
      * @details compile-time static dispatch shared across local IPC, real-time, and
-     *          remote subscribers; exposes `tryBorrow()` only when `Derived` provides
-     *          `tryBorrowImpl()`
+     *          remote subscribers; owns the common logical topic string and exposes
+     *          `tryBorrow()` only when `Derived` provides `tryBorrowImpl()`
      */
     template<typename Derived, typename MsgT>
-    class SubscriberBase {
+    class BaseSubscriber {
     public:
         /***
          * @brief subscribed message value type
@@ -71,7 +83,7 @@ namespace comm {
             noexcept(std::declval<Self&>().subscribeImpl(out))
         )
         {
-            return derived().subscribeImpl(out);
+            return static_cast<Derived*>(this)->subscribeImpl(out);
         }
 
         /***
@@ -80,17 +92,17 @@ namespace comm {
          * @return received message, or `std::nullopt` when no newer message is available
          */
         template<typename Self = Derived>
-            requires std::default_initializable<MsgT>
+            requires(std::default_initializable<MsgT> && std::move_constructible<MsgT>)
         [[nodiscard]] std::optional<MsgT> subscribe() noexcept(
             std::is_nothrow_default_constructible_v<MsgT>
             && std::is_nothrow_move_constructible_v<MsgT>
             && noexcept(std::declval<Self&>().subscribeImpl(std::declval<MsgT&>()))
         )
         {
-            MsgT out {};
-            if (!derived().subscribeImpl(out))
+            std::optional<MsgT> out(std::in_place);
+            if (!static_cast<Derived*>(this)->subscribeImpl(*out))
             {
-                return std::nullopt;
+                out.reset();
             }
             return out;
         }
@@ -106,7 +118,7 @@ namespace comm {
             noexcept(std::declval<Self&>().tryBorrowImpl())
         )
         {
-            return derived().tryBorrowImpl();
+            return static_cast<Derived*>(this)->tryBorrowImpl();
         }
 
         /***
@@ -115,56 +127,45 @@ namespace comm {
          */
         [[nodiscard]] std::string_view topic() const noexcept
         {
-            return derived().topicImpl();
+            return this->topic_;
         }
 
     protected:
         /***
-         * @brief default constructor restricted to derived classes
+         * @brief construct base storing the logical topic name
+         * @param topic hierarchical topic name
          */
-        constexpr SubscriberBase() noexcept = default;
+        explicit BaseSubscriber(std::string_view topic): topic_(topic) {}
 
         /***
          * @brief destructor restricted to derived classes
          */
-        ~SubscriberBase() = default;
+        ~BaseSubscriber() = default;
 
         /***
          * @brief move constructor restricted to derived classes
          */
-        constexpr SubscriberBase(SubscriberBase&&) noexcept = default;
+        BaseSubscriber(BaseSubscriber&&) noexcept = default;
 
         /***
          * @brief move assignment restricted to derived classes
          */
-        constexpr SubscriberBase& operator=(SubscriberBase&&) noexcept = default;
+        BaseSubscriber& operator=(BaseSubscriber&&) noexcept = default;
 
         /***
          * @brief disable copying
          */
-        SubscriberBase(const SubscriberBase&) = delete;
+        BaseSubscriber(const BaseSubscriber&) = delete;
 
         /***
          * @brief disable copy assignment
          */
-        SubscriberBase& operator=(const SubscriberBase&) = delete;
-
-    private:
-        /***
-         * @brief downcast `this` to mutable derived reference
-         */
-        constexpr Derived& derived() noexcept
-        {
-            return static_cast<Derived&>(*this);
-        }
+        BaseSubscriber& operator=(const BaseSubscriber&) = delete;
 
         /***
-         * @brief downcast `this` to const derived reference
+         * @brief logical topic path shared by all subscriber transports
          */
-        constexpr const Derived& derived() const noexcept
-        {
-            return static_cast<const Derived&>(*this);
-        }
+        std::string topic_;
     };
 
     /***
@@ -195,4 +196,4 @@ namespace comm {
 } // namespace comm
 } // namespace miniawarch
 
-#endif //! COMM__SUBSCRIBER_BASE_HPP
+#endif //! COMM__BASE_SUBSCRIBER_HPP

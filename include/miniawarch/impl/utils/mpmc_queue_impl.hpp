@@ -25,14 +25,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/mpmc_queue.hpp"
 
-/***
- * @brief a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
 namespace miniawarch {
-/***
- * @brief miniawarch utilities
- */
 namespace utils {
     /***
      * @brief constructor
@@ -57,6 +50,7 @@ namespace utils {
             "MpmcQueue pre-constructs all ring cells at initialization"
         );
 
+        /* roundUpPow2() returns 0 on overflow, underflowing mask_ to SIZE_MAX */
         if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())
             throw std::invalid_argument(
                 "MpmcQueue capacity must be >= 2 and fit in a power-of-2 size_t"
@@ -262,33 +256,6 @@ namespace utils {
     {
         /* relaxed: exposes monotonic ticket counter without payload synchronization */
         return wIdx_.load(std::memory_order_relaxed);
-    }
-
-    /***
-     * @brief round up to power of 2
-     * @param num input number
-     * @return rounded power-of-2 value, or 0 on overflow / zero input
-     */
-    template<typename DataT, typename Allocator>
-    inline constexpr std::size_t MpmcQueue<DataT, Allocator>::roundUpPow2(std::size_t num) noexcept
-    {
-        static_assert(
-            sizeof(std::size_t) == 4 || sizeof(std::size_t) == 8,
-            "roundUpPow2 supports 32-bit and 64-bit std::size_t"
-        );
-
-        if (num == 0)
-            return 0;
-
-        --num;
-        num |= num >> 1;
-        num |= num >> 2;
-        num |= num >> 4;
-        num |= num >> 8;
-        num |= num >> 16;
-        if constexpr (sizeof(std::size_t) > 4)
-            num |= num >> 32;
-        return num + 1;
     }
 
     /***

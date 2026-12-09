@@ -12,12 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef COMM__PUBLISHER_BASE_HPP
-#define COMM__PUBLISHER_BASE_HPP
+#ifndef COMM__BASE_PUBLISHER_HPP
+#define COMM__BASE_PUBLISHER_HPP
 
 // C++ standard library
 #include <concepts>
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
@@ -31,12 +32,23 @@ namespace miniawarch {
  * @brief inter-process and remote communication layer
  */
 namespace comm {
+    /***
+     * @brief internal implementation details
+     */
     namespace details {
+        /***
+         * @brief fallback message type extractor yielding `void` when `T::message_type` is absent
+         * @tparam T candidate publisher type
+         */
         template<typename T>
         struct PublisherMessageType {
             using type = void;
         };
 
+        /***
+         * @brief extract `T::message_type` from publisher types declaring it
+         * @tparam T candidate publisher type
+         */
         template<typename T>
             requires requires { typename std::remove_cvref_t<T>::message_type; }
         struct PublisherMessageType<T> {
@@ -49,11 +61,12 @@ namespace comm {
      * @tparam Derived concrete publisher transport implementation
      * @tparam MsgT published message type
      * @details compile-time static dispatch shared across local IPC, real-time, and
-     *          remote publishers; exposes `tryLoan()` and handle-based `publish()` only
-     *          when `Derived` provides `tryLoanImpl()` and `publishHandleImpl()`
+     *          remote publishers; owns the common logical topic string and exposes
+     *          `tryLoan()` and handle-based `publish()` only when `Derived` provides
+     *          `tryLoanImpl()` and `publishHandleImpl()`
      */
     template<typename Derived, typename MsgT>
-    class PublisherBase {
+    class BasePublisher {
     public:
         /***
          * @brief published message value type
@@ -71,7 +84,7 @@ namespace comm {
             noexcept(std::declval<Self&>().publishImpl(msg))
         )
         {
-            return derived().publishImpl(msg);
+            return static_cast<Derived*>(this)->publishImpl(msg);
         }
 
         /***
@@ -91,7 +104,7 @@ namespace comm {
             noexcept(std::declval<Self&>().publishHandleImpl(std::forward<HandleT>(handle)))
         )
         {
-            return derived().publishHandleImpl(std::forward<HandleT>(handle));
+            return static_cast<Derived*>(this)->publishHandleImpl(std::forward<HandleT>(handle));
         }
 
         /***
@@ -105,7 +118,7 @@ namespace comm {
             noexcept(std::declval<Self&>().tryLoanImpl())
         )
         {
-            return derived().tryLoanImpl();
+            return static_cast<Derived*>(this)->tryLoanImpl();
         }
 
         /***
@@ -114,65 +127,58 @@ namespace comm {
          */
         [[nodiscard]] std::string_view topic() const noexcept
         {
-            return derived().topicImpl();
+            return this->topic_;
         }
 
         /***
          * @brief get total number of dropped frames observed by this publisher
+         * @tparam Self deduced concrete derived type for deferred instantiation
          * @return monotonic dropped-frame counter
          */
-        [[nodiscard]] std::uint64_t droppedCount() const noexcept
+        template<typename Self = Derived>
+        [[nodiscard]] std::uint64_t droppedCount() const noexcept(
+            noexcept(std::declval<const Self&>().droppedCountImpl())
+        )
         {
-            return derived().droppedCountImpl();
+            return static_cast<const Derived*>(this)->droppedCountImpl();
         }
 
     protected:
         /***
-         * @brief default constructor restricted to derived classes
+         * @brief construct base storing the logical topic name
+         * @param topic hierarchical topic name
          */
-        constexpr PublisherBase() noexcept = default;
+        explicit BasePublisher(std::string_view topic): topic_(topic) {}
 
         /***
          * @brief destructor restricted to derived classes
          */
-        ~PublisherBase() = default;
+        ~BasePublisher() = default;
 
         /***
          * @brief move constructor restricted to derived classes
          */
-        constexpr PublisherBase(PublisherBase&&) noexcept = default;
+        BasePublisher(BasePublisher&&) noexcept = default;
 
         /***
          * @brief move assignment restricted to derived classes
          */
-        constexpr PublisherBase& operator=(PublisherBase&&) noexcept = default;
+        BasePublisher& operator=(BasePublisher&&) noexcept = default;
 
         /***
          * @brief disable copying
          */
-        PublisherBase(const PublisherBase&) = delete;
+        BasePublisher(const BasePublisher&) = delete;
 
         /***
          * @brief disable copy assignment
          */
-        PublisherBase& operator=(const PublisherBase&) = delete;
-
-    private:
-        /***
-         * @brief downcast `this` to mutable derived reference
-         */
-        constexpr Derived& derived() noexcept
-        {
-            return static_cast<Derived&>(*this);
-        }
+        BasePublisher& operator=(const BasePublisher&) = delete;
 
         /***
-         * @brief downcast `this` to const derived reference
+         * @brief logical topic path shared by all publisher transports
          */
-        constexpr const Derived& derived() const noexcept
-        {
-            return static_cast<const Derived&>(*this);
-        }
+        std::string topic_;
     };
 
     /***
@@ -205,4 +211,4 @@ namespace comm {
 } // namespace comm
 } // namespace miniawarch
 
-#endif //! COMM__PUBLISHER_BASE_HPP
+#endif //! COMM__BASE_PUBLISHER_HPP

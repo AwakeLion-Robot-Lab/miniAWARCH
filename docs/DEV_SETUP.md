@@ -1,7 +1,3 @@
-<p align="right">
-  English | <a href="DEV_SETUP.zh_CN.md">简体中文</a>
-</p>
-
 # Set up the miniAWARCH development environment
 
 This guide explains how to prepare a build environment for `miniAWARCH` on `amd64` (`x86_64`) Linux, native `arm64` (`aarch64`) Linux, and `aarch64` cross-compilation hosts.

@@ -26,7 +26,7 @@
 #include <utility>
 
 // miniAWARCH library
-#include "miniawarch/comm/subscriber_base.hpp"
+#include "miniawarch/comm/base_subscriber.hpp"
 #include "miniawarch/osal/time.hpp"
 
 /***

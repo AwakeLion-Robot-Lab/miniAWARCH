@@ -38,7 +38,7 @@
 namespace {
 
 using miniawarch::osal::SHM;
-using miniawarch::osal::ShmOpenMode;
+using miniawarch::osal::SHMOpenMode;
 using miniawarch::osal::SHMType;
 using miniawarch::test::ScopedTempDir;
 using miniawarch::test::uniqueTestName;
@@ -46,7 +46,7 @@ using miniawarch::test::uniqueTestName;
 TEST(ShmNormalTest, CreateAttachAndReadWrite)
 {
     const std::string seg = uniqueTestName("normal_rw");
-    SHM<SHMType::Normal> owner(seg, 4096, ShmOpenMode::CreateExclusive);
+    SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
 
     EXPECT_TRUE(owner.isOwner());
     EXPECT_TRUE(owner.isCreated());
@@ -68,7 +68,7 @@ TEST(ShmNormalTest, CreateAttachAndReadWrite)
     EXPECT_EQ(observed, payload);
 
     EXPECT_THROW(
-        (SHM<SHMType::Normal>(seg, 8192, ShmOpenMode::OpenExisting)),
+        (SHM<SHMType::Normal>(seg, 8192, SHMOpenMode::OpenExisting)),
         std::runtime_error
     );
 }
@@ -83,7 +83,7 @@ TEST(ShmNormalTest, OpenMissingFailsAndActiveOwnerBlocksSecondOwner)
 
     try
     {
-        SHM<SHMType::Normal> dup_excl(active, 4096, ShmOpenMode::CreateExclusive);
+        SHM<SHMType::Normal> dup_excl(active, 4096, SHMOpenMode::CreateExclusive);
         FAIL() << "expected EEXIST for CreateExclusive";
     } catch (const std::system_error& ex)
     {
@@ -92,7 +92,7 @@ TEST(ShmNormalTest, OpenMissingFailsAndActiveOwnerBlocksSecondOwner)
 
     try
     {
-        SHM<SHMType::Normal> dup_recover(active, 4096, ShmOpenMode::CreateOrRecover);
+        SHM<SHMType::Normal> dup_recover(active, 4096, SHMOpenMode::CreateOrRecover);
         FAIL() << "expected EWOULDBLOCK when live owner holds LOCK_EX";
     } catch (const std::system_error& ex)
     {
@@ -150,7 +150,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
         try
         {
             (void)::close(ready_pipe[0]);
-            SHM<SHMType::Normal> owner(seg, 4096, ShmOpenMode::CreateExclusive);
+            SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
             std::memcpy(owner.data(), &kOldStamp, sizeof(kOldStamp));
             const char ok = 'R';
             (void)::write(ready_pipe[1], &ok, 1);
@@ -171,7 +171,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
     (void)::close(ready_pipe[0]);
     ASSERT_EQ(sig, 'R');
 
-    SHM<SHMType::Normal> surviving_sub(seg, 0, ShmOpenMode::OpenExisting);
+    SHM<SHMType::Normal> surviving_sub(seg, 0, SHMOpenMode::OpenExisting);
     std::uint64_t sub_val = 0;
     std::memcpy(&sub_val, surviving_sub.data(), sizeof(sub_val));
     EXPECT_EQ(sub_val, kOldStamp);
@@ -182,7 +182,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
     ASSERT_EQ(::waitpid(child, &status, 0), child);
     ASSERT_TRUE(WIFSIGNALED(status));
 
-    SHM<SHMType::Normal> recovered(seg, 4096, ShmOpenMode::CreateOrRecover);
+    SHM<SHMType::Normal> recovered(seg, 4096, SHMOpenMode::CreateOrRecover);
     EXPECT_TRUE(recovered.isOwner());
     EXPECT_TRUE(recovered.isCreated());
     std::memcpy(recovered.data(), &kNewStamp, sizeof(kNewStamp));
@@ -190,7 +190,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
     std::memcpy(&sub_val, surviving_sub.data(), sizeof(sub_val));
     EXPECT_EQ(sub_val, kOldStamp);
 
-    SHM<SHMType::Normal> fresh_sub(seg, 0, ShmOpenMode::OpenExisting);
+    SHM<SHMType::Normal> fresh_sub(seg, 0, SHMOpenMode::OpenExisting);
     std::uint64_t fresh_val = 0;
     std::memcpy(&fresh_val, fresh_sub.data(), sizeof(fresh_val));
     EXPECT_EQ(fresh_val, kNewStamp);
@@ -203,7 +203,7 @@ TEST(ShmPersistentTest, SurvivesRestartAndTakeoverPreservesBytes)
     constexpr std::uint64_t kMagic = 0xCAFEBABE01234567ULL;
 
     {
-        SHM<SHMType::Persistent> first(path, 4096, ShmOpenMode::CreateExclusive);
+        SHM<SHMType::Persistent> first(path, 4096, SHMOpenMode::CreateExclusive);
         EXPECT_TRUE(first.isOwner());
         EXPECT_TRUE(first.isCreated());
         std::memcpy(first.data(), &kMagic, sizeof(kMagic));
@@ -211,20 +211,20 @@ TEST(ShmPersistentTest, SurvivesRestartAndTakeoverPreservesBytes)
 
     EXPECT_TRUE(std::filesystem::exists(path));
     EXPECT_THROW(
-        (SHM<SHMType::Persistent>(path, 4096, ShmOpenMode::CreateExclusive)),
+        (SHM<SHMType::Persistent>(path, 4096, SHMOpenMode::CreateExclusive)),
         std::system_error
     );
     EXPECT_THROW(
-        (SHM<SHMType::Persistent>(path, 8192, ShmOpenMode::CreateOrRecover)),
+        (SHM<SHMType::Persistent>(path, 8192, SHMOpenMode::CreateOrRecover)),
         std::runtime_error
     );
 
-    SHM<SHMType::Persistent> reopened(path, 4096, ShmOpenMode::CreateOrRecover);
+    SHM<SHMType::Persistent> reopened(path, 4096, SHMOpenMode::CreateOrRecover);
     EXPECT_TRUE(reopened.isOwner());
     EXPECT_FALSE(reopened.isCreated());
     EXPECT_EQ(reopened.size(), 4096U);
 
-    SHM<SHMType::Persistent> reader(path, 0, ShmOpenMode::OpenExisting);
+    SHM<SHMType::Persistent> reader(path, 0, SHMOpenMode::OpenExisting);
     EXPECT_FALSE(reader.isOwner());
     EXPECT_FALSE(reader.isCreated());
 
@@ -276,7 +276,7 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
     EXPECT_THROW((SHM<SHMType::Normal>("..", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Normal>(std::string(260, 'x'), 4096)), std::invalid_argument);
     EXPECT_THROW(
-        (SHM<SHMType::Normal>("zero_create", 0, ShmOpenMode::CreateExclusive)),
+        (SHM<SHMType::Normal>("zero_create", 0, SHMOpenMode::CreateExclusive)),
         std::invalid_argument
     );
     EXPECT_THROW((SHM<SHMType::Persistent>("/var/../escape", 4096)), std::invalid_argument);
@@ -284,7 +284,7 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
     EXPECT_THROW((SHM<SHMType::Anonymous>("zero", 0)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Anonymous>(std::string(260, 'a'), 4096)), std::invalid_argument);
     EXPECT_THROW(
-        (SHM<SHMType::Anonymous>("existing", 4096, ShmOpenMode::OpenExisting)),
+        (SHM<SHMType::Anonymous>("existing", 4096, SHMOpenMode::OpenExisting)),
         std::invalid_argument
     );
 }

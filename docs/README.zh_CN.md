@@ -1,7 +1,3 @@
-<p align="right">
-  <a href="../README.md">English</a> | 简体中文
-</p>
-
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg" />
@@ -51,7 +47,7 @@ flowchart TB
 | 构建目标               | 类型             | 头文件目录                                            | 职责范围                                                                                                       |
 | ---------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | 纯头文件         | `include/miniawarch/osal/`、`include/miniawarch/hal/` | POSIX 共享内存、普通线程与实时线程、时钟、事件以及通用 Linux GPIO、PWM、SPI、UART 抽象。                       |
-| `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、`PacketBuffer`、CRC 校验、日志、YAML 配置解析与数学工具。 |
+| `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 内存对齐与 2 的幂工具、无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、`PacketBuffer`、CRC 校验、日志、YAML 配置解析与数学工具。 |
 | `miniawarch-comm`      | 静态库           | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、线格式契约以及 `zenoh-pico` C++ 远程通道封装。                             |
 | `miniawarch-comm-msgs` | 静态库（规划中） | `include/miniawarch/comm/msg/`                        | 基于 `.proto` 与 `nanopb` 生成的内置标准固定宽度消息集合，默认开启编译并随安装导出 `*.pb.h` 与 `.proto` 文件。 |
 | `miniawarch-core`      | 纯头文件         | `include/miniawarch/core/`                            | 节点生命周期、普通节点与实时节点抽象以及执行器调度。                                                           |
@@ -203,11 +199,11 @@ if (sub.subscribe(rx))
 | ------------------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | `osal/shm`               | `shm.hpp`、`shm_impl.hpp`                                                                                | 已实现                                 |
 | `osal/time`              | `time.hpp`、`time_impl.hpp`                                                                              | 已实现                                 |
-| `utils` 无锁队列与顺序锁 | `seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`                                                        | 已实现                                 |
+| `utils` 对齐与无锁队列 | `align.hpp`、`seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`                                         | 已实现                                 |
 | `utils/logger`           | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                 |
 | `utils/yaml_parser`      | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                 |
 | `utils/mempool` 与 `packet_buffer` | `mempool.hpp`、`packet_buffer.hpp` | 已实现 |
-| `comm` 本地 IPC 与同步 | `layout.hpp`、`publisher_base.hpp`、`subscriber_base.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp` | 已实现 |
+| `comm` 本地 IPC 与同步 | `layout.hpp`、`base_publisher.hpp`、`base_subscriber.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp` | 已实现 |
 | `comm/msg` 标准消息定义  | `imu.proto`、`servo.proto`                                                                               | 已定义模式（阶段一接入 `nanopb` 构建） |
 | `osal` 运行时原语        | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                 |
 | `comm` 远程与实时扩展    | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`                                     | 规划中                                 |
@@ -217,8 +213,8 @@ if (sub.subscribe(rx))
 ### 路线图
 
 1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 原语（普通线程、`rt_thread` 与 `event`）与 `utils/crc`；接入 `comm/msg` 的 `nanopb` 代码生成与头文件安装；完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接；补齐 `rt_publisher`/`rt_subscriber` 与 `examples/` 最小示例目标。
-2. **阶段二（核心运行时、外设与算法模块）**：实现 `miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）、基于双原子缓冲的实时参数热更新通道、通用 Linux `hal`（GPIO、PWM、SPI、UART）及 `utils/eigen` 与 `utils/tf` 工具。
-3. **阶段三（目标开发板验证）**：在 ARM64 Cortex-A 目标开发板上完成整机运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
+2. **阶段二（上位机核心框架、数学工具与 ReadTheDocs 文档）**：先完成无外设依赖的上位机框架，实现 `utils/eigen` 与 `utils/tf`（支撑感知与 VIO 通信场景）、`miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）以及基于双原子缓冲的实时参数热更新通道；以 ReadTheDocs 文档站收尾，包含完整 API 参考与简明 Cookbook，重点提供浅显易懂的 `comm` 流水线示例帮助读者掌握核心原理。
+3. **阶段三（通用 Linux HAL 与目标开发板验证）**：实现通用 Linux `hal` 外设驱动（GPIO、PWM、SPI、UART），并在 ARM64 Cortex-A 目标开发板上完成整机运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
 4. **阶段四（多架构扩展）**：扩展 32 位 ARM 与 RISC-V Linux 平台支持。
 
 ### 开源许可与参与贡献

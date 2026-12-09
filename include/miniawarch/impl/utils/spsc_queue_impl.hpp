@@ -16,22 +16,15 @@
 #define IMPL__UTILS__SPSC_QUEUE_IMPL_HPP
 
 // C++ standard library
-#include <cstdint>
 #include <limits>
+#include <new>
 #include <stdexcept>
 #include <utility>
 
 // miniAWARCH library
 #include "miniawarch/utils/spsc_queue.hpp"
 
-/***
- * @brief a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
 namespace miniawarch {
-/***
- * @brief miniawarch utilities
- */
 namespace utils {
     /***
      * @brief constructor
@@ -43,11 +36,13 @@ namespace utils {
         buffer_(nullptr),
         wIdx_(0),
         rIdx_(0),
-        mask_(round_up_pow2(capacity) - 1)
+        mask_(roundUpPow2(capacity) - 1)
     {
-        /* judge size */
-        if (capacity < 2)
-            throw std::invalid_argument("capacity must be greater than 1!");
+        /* roundUpPow2() returns 0 on overflow, underflowing mask_ to SIZE_MAX */
+        if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())
+            throw std::invalid_argument(
+                "SpscQueue capacity must be >= 2 and fit in a power-of-2 size_t"
+            );
 
         const std::size_t r_capacity = mask_ + 1;
         const std::size_t e_size = sizeof(DataT);
@@ -70,14 +65,14 @@ namespace utils {
         if (curr_wIdx >= curr_rIdx)
         {
             for (std::size_t i = curr_rIdx; i < curr_wIdx; ++i)
-                reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
+                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
         }
         else
         {
             for (std::size_t i = curr_rIdx; i <= mask_; ++i)
-                reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
+                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
             for (std::size_t i = 0; i < curr_wIdx; ++i)
-                reinterpret_cast<DataT*>(buffer_ + i)->~DataT();
+                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
         }
         /* deallocate buffer */
         delete[] buffer_;
@@ -133,32 +128,12 @@ namespace utils {
             return false;
 
         /* get read data and destroy it */
-        val = *reinterpret_cast<DataT*>(buffer_ + curr_rIdx);
-        reinterpret_cast<DataT*>(buffer_ + curr_rIdx)->~DataT();
+        auto* elem = std::launder(reinterpret_cast<DataT*>(buffer_ + curr_rIdx));
+        val = *elem;
+        elem->~DataT();
         /* update read index */
         rIdx_.store((curr_rIdx + 1) & mask_, std::memory_order_release);
         return true;
-    }
-
-    /***
-     * @brief round up to power of 2
-     * @param num input number
-     * @return rounded number
-     */
-    template<typename DataT>
-    inline std::size_t SpscQueue<DataT>::round_up_pow2(std::size_t num) const noexcept
-    {
-        num--;
-        num |= num >> 1;
-        num |= num >> 2;
-        num |= num >> 4;
-        num |= num >> 8;
-        num |= num >> 16;
-#if SIZE_MAX > UINT32_MAX
-        num |= num >> 32;
-#endif
-        num++;
-        return num;
     }
 
 } // namespace utils

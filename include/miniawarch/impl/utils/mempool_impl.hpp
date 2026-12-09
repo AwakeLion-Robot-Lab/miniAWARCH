@@ -272,11 +272,11 @@ namespace utils {
         {
             throw std::invalid_argument("MemPool: base must not be null");
         }
-        if ((reinterpret_cast<std::uintptr_t>(base) % kCacheLineSize) != 0)
+        if (!isAligned(base, kCacheLineSize))
         {
             throw std::invalid_argument("MemPool: base must be 64-byte aligned");
         }
-        if (!isPow2(slot_count))
+        if (!isPow2Capacity(slot_count))
         {
             throw std::invalid_argument("MemPool: slot_count must be a power of 2 and >= 2");
         }
@@ -454,7 +454,7 @@ namespace utils {
     inline constexpr std::size_t
     MemPool::totalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
     {
-        if (!isPow2(slot_count) || slot_size == 0)
+        if (!isPow2Capacity(slot_count) || slot_size == 0)
         {
             return 0;
         }
@@ -472,20 +472,6 @@ namespace utils {
             return 0;
         }
         return data_off + count * stride_sz;
-    }
-
-    inline constexpr bool MemPool::isPow2(std::uint32_t n) noexcept
-    {
-        return n >= 2 && (n & (n - 1U)) == 0U;
-    }
-
-    inline constexpr std::size_t MemPool::alignUp(std::size_t value, std::size_t align) noexcept
-    {
-        if (value > std::numeric_limits<std::size_t>::max() - (align - 1U))
-        {
-            return 0;
-        }
-        return (value + (align - 1U)) & ~(align - 1U);
     }
 
     inline constexpr std::uint64_t

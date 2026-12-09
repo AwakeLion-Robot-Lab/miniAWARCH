@@ -18,7 +18,6 @@
 // C++ standard library
 #include <cerrno>
 #include <cstddef>
-#include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -34,11 +33,11 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
-#include <time.h>
 #include <unistd.h>
 
 // miniAWARCH library
 #include "miniawarch/osal/shm.hpp"
+#include "miniawarch/osal/time.hpp"
 
 namespace miniawarch {
 namespace osal {
@@ -67,7 +66,8 @@ namespace osal {
         inline constexpr int kMaxRecoverAttempts = 16;
         inline constexpr std::size_t kMaxShmNameLength = 255;
         inline constexpr std::size_t kMaxMemfdNameLength = 249;
-        inline constexpr std::int64_t kStatWaitDeadlineNs = 50'000'000LL;
+        inline constexpr Duration kStatWaitDeadline = Duration::fromMilliseconds(50);
+        inline constexpr Duration kStatBackoffSleep = Duration::fromMicroseconds(50);
 
         struct ScopedFd {
             int fd { -1 };
@@ -106,14 +106,6 @@ namespace osal {
             throwSysErrorCode(errno, what, path);
         }
 
-        inline std::int64_t monotonicNowNs() noexcept
-        {
-            struct timespec ts {};
-            (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
-            return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL
-                + static_cast<std::int64_t>(ts.tv_nsec);
-        }
-
         inline bool isValidBareName(std::string_view name) noexcept
         {
             return name.find('/') == std::string_view::npos && name != "." && name != "..";
@@ -148,11 +140,11 @@ namespace osal {
 
     template<SHMType Type>
     inline SHM<Type>::SHM(std::string_view name, std::size_t size):
-        SHM(name, size, size > 0 ? ShmOpenMode::CreateOrRecover : ShmOpenMode::OpenExisting)
+        SHM(name, size, size > 0 ? SHMOpenMode::CreateOrRecover : SHMOpenMode::OpenExisting)
     {}
 
     template<SHMType Type>
-    inline SHM<Type>::SHM(std::string_view name, std::size_t size, ShmOpenMode mode)
+    inline SHM<Type>::SHM(std::string_view name, std::size_t size, SHMOpenMode mode)
     {
         if (size > static_cast<std::size_t>(std::numeric_limits<off_t>::max()))
         {
@@ -166,7 +158,7 @@ namespace osal {
         else
         {
             std::string shm_path = generateShmPath(name);
-            if (mode == ShmOpenMode::OpenExisting)
+            if (mode == SHMOpenMode::OpenExisting)
             {
                 openExisting(std::move(shm_path), size);
             }
@@ -178,9 +170,9 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline void SHM<Type>::initAnonymous(std::string_view name, std::size_t size, ShmOpenMode mode)
+    inline void SHM<Type>::initAnonymous(std::string_view name, std::size_t size, SHMOpenMode mode)
     {
-        if (mode == ShmOpenMode::OpenExisting)
+        if (mode == SHMOpenMode::OpenExisting)
         {
             throw std::invalid_argument(
                 "SHM<Anonymous>: OpenExisting is unsupported for anonymous mappings"
@@ -238,7 +230,7 @@ namespace osal {
 
         /* wait up to 50 ms if owner created the inode and is finishing ftruncate */
         struct stat st {};
-        const std::int64_t deadline = details::monotonicNowNs() + details::kStatWaitDeadlineNs;
+        const MonotonicTimePoint deadline = MonotonicTimePoint::now() + details::kStatWaitDeadline;
         int yields = 0;
         for (;;)
         {
@@ -254,7 +246,7 @@ namespace osal {
             {
                 details::throwSysErrorCode(ENOENT, "fstat(unlinked)", shm_path);
             }
-            if (details::monotonicNowNs() >= deadline)
+            if (MonotonicTimePoint::now() >= deadline)
             {
                 details::throwSysErrorCode(EINVAL, "fstat(empty)", shm_path);
             }
@@ -264,8 +256,7 @@ namespace osal {
             }
             else
             {
-                struct timespec req { 0, 50'000 };
-                (void)::nanosleep(&req, nullptr);
+                sleepFor(details::kStatBackoffSleep);
             }
         }
 
@@ -282,7 +273,7 @@ namespace osal {
 
     template<SHMType Type>
     inline void
-    SHM<Type>::createOrRecover(std::string shm_path, std::size_t size, ShmOpenMode mode)
+    SHM<Type>::createOrRecover(std::string shm_path, std::size_t size, SHMOpenMode mode)
     {
         if (size == 0)
         {
@@ -331,7 +322,7 @@ namespace osal {
             }
 
             const int create_err = errno;
-            if (create_err != EEXIST || mode == ShmOpenMode::CreateExclusive)
+            if (create_err != EEXIST || mode == SHMOpenMode::CreateExclusive)
             {
                 details::throwSysErrorCode(create_err, "open(O_CREAT|O_EXCL)", shm_path);
             }

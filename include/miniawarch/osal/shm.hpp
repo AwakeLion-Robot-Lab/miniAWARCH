@@ -31,17 +31,28 @@ namespace miniawarch {
 namespace osal {
     /***
      * @brief backing storage category for shared memory segments
-     * @details `Normal` maps POSIX shared memory under `/dev/shm/aw_<name>`,
-     *          `Persistent` maps a regular file retained across restarts, and
-     *          `Anonymous` creates a size-sealed `memfd_create()` mapping shared
-     *          between parent and child processes
      */
-    enum class SHMType { Normal, Persistent, Anonymous };
+    enum class SHMType {
+        /***
+         * @brief POSIX shared memory mapped under `/dev/shm/aw_<name>`
+         */
+        Normal,
+
+        /***
+         * @brief regular file mapping retained across restarts
+         */
+        Persistent,
+
+        /***
+         * @brief size-sealed `memfd_create()` mapping shared between parent and child processes
+         */
+        Anonymous,
+    };
 
     /***
      * @brief lifecycle policy for opening or creating a shared memory segment
      */
-    enum class ShmOpenMode {
+    enum class SHMOpenMode {
         /***
          * @brief fail with `EEXIST` if a segment with the same name already exists
          */
@@ -87,7 +98,7 @@ namespace osal {
          * @throw std::system_error POSIX or Linux system call failure (including
          *                          `EWOULDBLOCK` when an active owner holds the segment)
          */
-        explicit SHM(std::string_view name, std::size_t size, ShmOpenMode mode);
+        explicit SHM(std::string_view name, std::size_t size, SHMOpenMode mode);
 
         /***
          * @brief unmap memory and close descriptor; unlinks owned `SHMType::Normal` segments
@@ -194,7 +205,7 @@ namespace osal {
         /***
          * @brief initialize a size-sealed `memfd_create()` anonymous mapping
          */
-        void initAnonymous(std::string_view name, std::size_t size, ShmOpenMode mode);
+        void initAnonymous(std::string_view name, std::size_t size, SHMOpenMode mode);
 
         /***
          * @brief attach to an existing named segment without taking ownership
@@ -204,7 +215,7 @@ namespace osal {
         /***
          * @brief create or recover an owned named segment under exclusive file lock
          */
-        void createOrRecover(std::string shm_path, std::size_t size, ShmOpenMode mode);
+        void createOrRecover(std::string shm_path, std::size_t size, SHMOpenMode mode);
 
         /***
          * @brief map an already-sized file descriptor and commit member state

@@ -21,6 +21,9 @@
 #include <cstdint>
 #include <optional>
 
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
@@ -43,7 +46,7 @@ namespace utils {
         /***
          * @brief cache-line alignment unit in bytes
          */
-        static constexpr std::size_t kCacheLineSize = 64;
+        static constexpr std::size_t kCacheLineSize = utils::kCacheLineSize;
 
         /***
          * @brief sentinel for an unassigned slot index
@@ -440,16 +443,6 @@ namespace utils {
         struct alignas(kCacheLineSize) slot_meta_t {
             std::atomic<std::uint64_t> state;
         };
-
-        /***
-         * @brief check whether `n` is a power of 2 and at least 2
-         */
-        static constexpr bool isPow2(std::uint32_t n) noexcept;
-
-        /***
-         * @brief round `value` up to a multiple of `align` (power of 2)
-         */
-        static constexpr std::size_t alignUp(std::size_t value, std::size_t align) noexcept;
 
         /***
          * @brief pack 48-bit generation and 16-bit refcount into one 64-bit word

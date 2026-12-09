@@ -20,13 +20,16 @@
 #include <cstddef>
 #include <type_traits>
 
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***
@@ -83,28 +86,23 @@ namespace utils {
          * @brief atomic write index
          * @details wIdx and rIdx in different cache line to avoid false sharing
          */
-        alignas(64) std::atomic<std::size_t> wIdx_;
+        alignas(kCacheLineSize) std::atomic<std::size_t> wIdx_;
 
         /***
          * @brief atomic read index
          * @details wIdx and rIdx in different cache line to avoid false sharing
          */
-        alignas(64) std::atomic<std::size_t> rIdx_;
+        alignas(kCacheLineSize) std::atomic<std::size_t> rIdx_;
 
         /***
          * @brief capacity mask for fast modulo operation
          */
         const std::size_t mask_;
-
-        /***
-         * @brief round up to power of 2
-         * @param num input number
-         * @return rounded number
-         */
-        std::size_t round_up_pow2(std::size_t num) const noexcept;
     };
 
 } // namespace utils
 } // namespace miniawarch
+
+#include "miniawarch/impl/utils/spsc_queue_impl.hpp"
 
 #endif //! UTILS__SPSC_QUEUE_HPP

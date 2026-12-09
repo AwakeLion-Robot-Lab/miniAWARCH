@@ -1,7 +1,3 @@
-<p align="right">
-  English | <a href="docs/README.zh_CN.md">简体中文</a>
-</p>
-
 <div align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/logo-dark.svg" />
@@ -51,7 +47,7 @@ flowchart TB
 | Build target           | Kind                     | Header directory                                      | Scope                                                                                                                                        |
 | ---------------------- | ------------------------ | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | Header-only              | `include/miniawarch/osal/`, `include/miniawarch/hal/` | POSIX shared memory, threads and real-time threads, clocks, events, and generic Linux GPIO, PWM, SPI, and UART interfaces.                   |
-| `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, `PacketBuffer`, CRC utilities, logger, YAML parser, and math utilities. |
+| `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Alignment helpers, lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, `PacketBuffer`, CRC utilities, logger, YAML parser, and math utilities. |
 | `miniawarch-comm`      | Static library           | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, wire layout, and `zenoh-pico` C++ remote channel wrappers.                               |
 | `miniawarch-comm-msgs` | Static library (planned) | `include/miniawarch/comm/msg/`                        | Standard fixed-width `.proto` messages generated via `nanopb`, compiled by default and installed with generated `*.pb.h` and `.proto` files. |
 | `miniawarch-core`      | Header-only              | `include/miniawarch/core/`                            | Node lifecycle management, regular and real-time node abstractions, and executors.                                                           |
@@ -203,11 +199,11 @@ Downstream projects can consume `miniAWARCH` through three paths:
 | --------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | `osal/shm`                  | `shm.hpp`, `shm_impl.hpp`                                                                                | Implemented                                 |
 | `osal/time`                 | `time.hpp`, `time_impl.hpp`                                                                              | Implemented                                 |
-| `utils` lock-free queues    | `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`                                                        | Implemented                                 |
+| `utils` alignment and lock-free queues | `align.hpp`, `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`                                     | Implemented                                 |
 | `utils/logger`              | `logger.hpp`, `logger_impl.hpp`                                                                          | Implemented                                 |
 | `utils/yaml_parser`         | `yaml_parser.hpp`, `yaml_parser_impl.hpp`                                                                | Implemented                                 |
 | `utils/mempool` and `packet_buffer` | `mempool.hpp`, `packet_buffer.hpp` | Implemented |
-| `comm` local IPC and sync | `layout.hpp`, `publisher_base.hpp`, `subscriber_base.hpp`, `publisher.hpp`, `subscriber.hpp`, `seam_synchronizer.hpp` | Implemented |
+| `comm` local IPC and sync | `layout.hpp`, `base_publisher.hpp`, `base_subscriber.hpp`, `publisher.hpp`, `subscriber.hpp`, `seam_synchronizer.hpp` | Implemented |
 | `comm/msg` standard schemas | `imu.proto`, `servo.proto`                                                                               | Schema defined (`nanopb` target in Phase 1) |
 | `osal` runtime primitives   | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                     |
 | `comm` remote and real-time | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`                                     | Planned                                     |
@@ -217,8 +213,8 @@ Downstream projects can consume `miniAWARCH` through three paths:
 ### Roadmap
 
 1. **Phase 1: Communication and infrastructure**: Complete remaining `osal` primitives (regular threads, `rt_thread`, and `event`) and `utils/crc`; wire `comm/msg` `nanopb` generation and header installation; integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
-2. **Phase 2: Core runtime, peripherals, and math**: Implement `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), a lock-free double-buffered atomic parameter reconfigure channel for real-time loops, generic Linux `hal` drivers (GPIO, PWM, SPI, UART), and `utils/eigen` and `utils/tf` utilities.
-3. **Phase 3: Target board validation**: Complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
+2. **Phase 2: Host framework, math, and ReadTheDocs**: Implement `utils/eigen` and `utils/tf` to support perception and VIO communication workloads, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), and a lock-free double-buffered atomic parameter reconfigure channel for real-time loops; close the phase with ReadTheDocs documentation covering both the API reference and a practical cookbook built around runnable examples (starting with an accessible `comm` pipeline walkthrough).
+3. **Phase 3: Generic Linux HAL and target board validation**: Implement generic Linux `hal` drivers (GPIO, PWM, SPI, UART) and complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
 4. **Phase 4: Architecture expansion**: Extend platform support to 32-bit ARM and RISC-V Linux targets.
 
 ### License and contributing

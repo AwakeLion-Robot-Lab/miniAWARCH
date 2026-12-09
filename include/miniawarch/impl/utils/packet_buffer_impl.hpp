@@ -26,6 +26,7 @@
 #include <utility>
 
 // miniAWARCH library
+#include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
@@ -60,7 +61,7 @@ namespace utils {
         {
             throw std::invalid_argument("PacketBuffer: base must not be null");
         }
-        if ((reinterpret_cast<std::uintptr_t>(base) % kCacheLineSize) != 0)
+        if (!isAligned(base, kCacheLineSize))
         {
             throw std::invalid_argument("PacketBuffer: base must be 64-byte aligned");
         }

@@ -15,10 +15,6 @@
 #ifndef TEST__UTILS_HPP
 #define TEST__UTILS_HPP
 
-// POSIX library
-#include <fcntl.h>
-#include <unistd.h>
-
 // C++ standard library
 #include <algorithm>
 #include <atomic>
@@ -42,8 +38,15 @@
 #include <system_error>
 #include <vector>
 
+// POSIX headers
+#include <fcntl.h>
+#include <unistd.h>
+
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
@@ -319,8 +322,14 @@ namespace test {
          */
         explicit AlignedBuffer(std::size_t bytes)
         {
-            const std::size_t rounded = ((bytes + 63U) / 64U) * 64U;
-            ptr_ = static_cast<std::byte*>(std::aligned_alloc(64, rounded));
+            const std::size_t rounded = bytes == 0
+                ? utils::kCacheLineSize
+                : utils::alignUp(bytes, utils::kCacheLineSize);
+            if (rounded == 0)
+            {
+                throw std::bad_alloc();
+            }
+            ptr_ = static_cast<std::byte*>(std::aligned_alloc(utils::kCacheLineSize, rounded));
             if (ptr_ == nullptr)
             {
                 throw std::bad_alloc();

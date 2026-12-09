@@ -20,13 +20,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <type_traits>
 
 // miniAWARCH library
+#include "miniawarch/comm/base_publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
-#include "miniawarch/comm/publisher_base.hpp"
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 
@@ -53,7 +52,7 @@ namespace comm {
          *          destroyed or published before the `Publisher` is destroyed.
          */
         template<typename MsgT>
-        class Publisher: public PublisherBase<Publisher<MsgT>, MsgT> {
+        class Publisher final: public BasePublisher<Publisher<MsgT>, MsgT> {
         public:
             static_assert(
                 std::is_trivially_copyable_v<MsgT>,
@@ -65,6 +64,16 @@ namespace comm {
             );
 
             /***
+             * @brief CRTP base class alias
+             */
+            using Base = BasePublisher<Publisher<MsgT>, MsgT>;
+
+            /***
+             * @brief process-local writable slot handle alias for pool-mode zero-copy publishing
+             */
+            using WriteHandle = utils::MemPool::WriteHandle;
+
+            /***
              * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
              */
             static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
@@ -74,11 +83,6 @@ namespace comm {
              */
             static constexpr std::size_t kDefaultDepth =
                 kPoolMode ? layout::kDefaultPoolDepth : layout::kDefaultInlineDepth;
-
-            /***
-             * @brief process-local writable slot handle alias for pool-mode zero-copy publishing
-             */
-            using WriteHandle = utils::MemPool::WriteHandle;
 
             /***
              * @brief create or recover the shared-memory topic segment and publish `TopicHeader`
@@ -115,7 +119,7 @@ namespace comm {
             [[nodiscard]] static constexpr bool isPoolMode() noexcept;
 
         private:
-            friend class PublisherBase<Publisher<MsgT>, MsgT>;
+            friend class BasePublisher<Publisher<MsgT>, MsgT>;
 
             /***
              * @brief CRTP value publish implementation
@@ -135,11 +139,6 @@ namespace comm {
                 requires(kPoolMode);
 
             /***
-             * @brief CRTP topic name getter
-             */
-            [[nodiscard]] std::string_view topicImpl() const noexcept;
-
-            /***
              * @brief CRTP dropped-frame counter getter
              */
             [[nodiscard]] std::uint64_t droppedCountImpl() const noexcept;
@@ -148,11 +147,6 @@ namespace comm {
              * @brief validate `depth` and compute total shared-memory segment size
              */
             static std::size_t computeRegionSize(std::size_t depth);
-
-            /***
-             * @brief original logical topic path
-             */
-            std::string topic_;
 
             /***
              * @brief configured ring or pool slot count

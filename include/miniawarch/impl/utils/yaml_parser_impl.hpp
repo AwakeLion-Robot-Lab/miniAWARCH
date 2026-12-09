@@ -39,17 +39,10 @@
 // Third-party libraries
 #include <c4/yml/std/string.hpp>
 
-// miniAWARCH headers
+// miniAWARCH library
 #include "miniawarch/utils/yaml_parser.hpp"
 
-/***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
 namespace miniawarch {
-/***
- * @brief miniawarch utilities
- */
 namespace utils {
     namespace details {
         template<typename T>

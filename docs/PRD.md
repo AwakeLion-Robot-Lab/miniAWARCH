@@ -1,7 +1,3 @@
-<p align="right">
-  English | <a href="PRD.zh_CN.md">简体中文</a>
-</p>
-
 # miniAWARCH product requirements document
 
 `miniAWARCH` is a lightweight C++20 real-time robotics framework for resource-constrained embedded Linux boards, providing zero-copy inter-process communication, deterministic real-time runtime primitives, and generic peripheral hardware abstractions. This document defines product positioning, target platforms and dependencies, system-wide engineering contracts, layered functional requirements and acceptance criteria, and release milestones. For internal module pipelines and memory layouts, see [Layered architecture and design](ARCHITECTURE.md).
@@ -74,17 +70,17 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
-| `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` covering POSIX `/dev/shm`, file-backed persistent, and `memfd_create()` size-sealed anonymous mappings with `ShmOpenMode` modes, ownership and creation queries, automatic stale segment recovery for crashed publishers, and unit plus multi-process tests. |
+| `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` covering POSIX `/dev/shm`, file-backed persistent, and `memfd_create()` size-sealed anonymous mappings with `SHMOpenMode` modes, ownership and creation queries, automatic stale segment recovery for crashed publishers, and unit plus multi-process tests. |
 | `osal/time` | Implemented | Provide 8-byte saturating `Duration`, compile-time isolated monotonic and wall-clock time points, lossless POSIX `timespec` round-trips across 64-bit bounds, signal-safe waiting primitives, phase-locked `PeriodicTimer` returning `TickInfo` with O(1) missed-tick advancement, and `Stopwatch`. |
 | `osal/rt_thread` and thread primitives | Planned (Phase 1) | Provide regular and real-time thread abstractions supporting `SCHED_FIFO` priority, CPU affinity pinning, memory locking, and configurable thread memory reservation reusable by logging and runtime layers. |
 | `osal/event` | Planned (Phase 1) | Provide event notification and timed waiting accepting `MonotonicTimePoint` absolute deadlines and `Duration` timeout overloads. |
-| `hal` | Planned (Phase 2) | Provide generic Linux peripheral abstractions (`gpio`, `pwm`, `spi`, `uart`) over standard kernel interfaces. |
+| `hal` | Planned (Phase 3) | Provide generic Linux peripheral abstractions (`gpio`, `pwm`, `spi`, `uart`) over standard kernel interfaces. |
 
 ### Utilities layer `miniawarch-utils`
 
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
-| `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide power-of-2 lock-free `MpmcQueue`, `SpscQueue`, and single-writer multi-reader `Seqlock` helpers with 64-byte cache-line isolation. |
+| `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide unified 64-byte cache-line and overflow-checked power-of-2 alignment helpers (`utils/align.hpp`), lock-free `MpmcQueue` and `SpscQueue`, and single-writer multi-reader `Seqlock` synchronization mechanisms. |
 | `utils/mempool` | Implemented | Provide a fixed-size cross-process reference-counted shared-memory pool over 64-byte-aligned memory with `PoolHeader`, `FreeSlotRing`, `SlotMetaTable`, `SlotData`, RAII `WriteHandle` and `ReadHandle` handles, and unit plus multi-process tests. |
 | `utils/logger` | Implemented (Phase 1 follow-ups) | Provide zero-heap dual-queue asynchronous logging with fixed-capacity inline `LogEvent`, lock-free double-buffered runtime filters, compile-time level stripping, `ConsoleAppender`, buffered rotating `FileAppender` with `fsync()`, `hexdump()`, and `AssertHook`. Phase 1 adds worker memory bounds, skipped ring allocation in synchronous mode, and diagnostic drop-counter exposure. |
 | `utils/yaml_parser` | Implemented (Phase 2 extension) | Provide thread-safe `YamlConfig` over `rapidyaml 0.16.0` supporting concurrent reads, exclusive writes, dot-path traversal, strict typed conversions, strong-exception-safe hot reload, power-loss-safe atomic saving, and unlocked re-entrant `onChange()` callbacks. Phase 2 adds a lock-free double-buffered atomic snapshot primitive for real-time loops. |
@@ -96,7 +92,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
 | `comm/layout` and `utils/packet_buffer` | Implemented | Define the 256-byte `TopicHeader`, type identity, and `<namespace>/<topic>` encoding in `comm/layout.hpp`. Implement `PacketBuffer` with a three-cache-line control block for latest-frame descriptors and drop counts, using `MemPool::WriteHandle` and `MemPool::ReadHandle` with unit and concurrency tests. |
-| `comm/ipc` | Implemented | Built on CRTP bases `PublisherBase` and `SubscriberBase`, provide compile-time dual-channel POSIX shared-memory pub/sub split at 64 bytes: inline `/dev/shm` seqlock ring for small messages and `PacketBuffer` plus `MemPool` for larger payloads. Expose `publish()`, `subscribe()`, `tryLoan()`, and `tryBorrow()`, with protocol validation, stale recovery, O(1) late joining, and multi-process tests. |
+| `comm/ipc` | Implemented | Built on CRTP bases `BasePublisher` and `BaseSubscriber`, provide compile-time dual-channel POSIX shared-memory pub/sub split at 64 bytes: inline `/dev/shm` seqlock ring for small messages and `PacketBuffer` plus `MemPool` for larger payloads. Expose `publish()`, `subscribe()`, `tryLoan()`, and `tryBorrow()`, with protocol validation, stale recovery, O(1) late joining, and multi-process tests. |
 | `comm/ipc/seam_synchronizer` | Implemented | Provide zero-allocation variadic multi-channel message synchronization implementing the IEEE RTSS 2023 optimal bounded-disparity SEAM algorithm with `osal::Duration` bounds, `TimestampTraits`, and `SubscriberLike` `poll()`/`pollAndSync()` integration. |
 | `comm/msg` | Schema defined (Phase 1 build integration) | Maintain `.proto` schemas under `include/miniawarch/comm/msg/` covering common `Header`, `Imu`, `Servo`, and structured `Log`. Build generated `nanopb` sources into `miniawarch-comm-msgs` by default and export generated `*.pb.h` and `.proto` files during `xmake install`. |
 | `comm/web` | Planned (Phase 1) | Wrap `zenoh-pico` C++ clients and bridges reusing local shared-memory topic names and payload paths for external visualization tools, and provide `IpcLogAppender` forwarding structured `LogEvent` records with namespace or hostname prefixes. |
@@ -124,7 +120,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 - **Header self-containment**: Every public and implementation header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 - **Automated GoogleTest suites**: Test sources under `test/*.cpp` share [test/utils.hpp](../test/utils.hpp), register automatically as `miniawarch-test-*` targets in group `tests`, build with `xmake build -g tests`, and execute with `xmake test -g tests -v`.
 - **Sanitizer and concurrency matrix**: GitHub Actions ([ci.yml](../.github/workflows/ci.yml)) builds and runs all test targets on `ubuntu-22.04` and `ubuntu-24.04` in `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer modes on every push and pull request to `main`. Concurrency-sensitive modules are also verified under ThreadSanitizer and multi-process test scenarios.
-- **Runnable examples**: Provide two-process `Imu` shared-memory publish and subscribe binaries under `examples/` in Phase 1, followed by periodic `Node` execution and `zenoh-pico` telemetry bridge examples as those layers complete.
+- **Runnable examples and ReadTheDocs**: Provide two-process `Imu` shared-memory publish and subscribe binaries under `examples/` in Phase 1, followed by periodic `Node` execution and `zenoh-pico` telemetry bridge examples. Close Phase 2 with ReadTheDocs hosting both the generated API reference and a practical cookbook featuring an accessible `comm` pipeline walkthrough.
 
 ## Release roadmap and milestones
 
@@ -132,11 +128,12 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
    - Implement remaining `osal` primitives (regular threads, `rt_thread`, and `event`), `utils/crc`, and `utils/logger` Phase 1 memory-footprint follow-ups.
    - Integrate `miniawarch-comm-msgs` `nanopb` code generation (including `log.proto`) and header installation.
    - Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/` targets.
-2. **Phase 2 · Core runtime, peripherals, and math**
-   - Implement `miniawarch-core` node lifecycle management and executor scheduling.
-   - Add the lock-free double-buffered atomic parameter reconfigure channel bridging `YamlConfig::onChange` to real-time loops.
-   - Implement generic Linux `hal` interfaces alongside `utils/eigen` and `utils/tf`.
-3. **Phase 3 · Target board validation**
+2. **Phase 2 · Host framework, math, and ReadTheDocs**
+   - Implement `utils/eigen` and `utils/tf` to support perception and VIO communication pipelines on Linux hosts.
+   - Implement `miniawarch-core` node lifecycle management and executor scheduling, plus the lock-free double-buffered atomic parameter reconfigure channel bridging `YamlConfig::onChange` to real-time loops.
+   - Publish complete ReadTheDocs documentation combining the API reference with a concise cookbook of runnable examples, centered on an accessible `comm` pipeline walkthrough.
+3. **Phase 3 · Generic Linux HAL and target board validation**
+   - Implement generic Linux `hal` peripheral interfaces (`gpio`, `pwm`, `spi`, `uart`).
    - Complete end-to-end deployment and timing verification on ARM64 Cortex-A hardware targets, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
 4. **Phase 4 · Architecture expansion**
    - Extend build, toolchain, and runtime verification to 32-bit ARM and RISC-V Linux targets.

@@ -1,7 +1,3 @@
-<p align="right">
-  <a href="DEV_SETUP.md">English</a> | 简体中文
-</p>
-
 # 配置 miniAWARCH 开发环境
 
 本文档说明如何在 `amd64`（`x86_64`）Linux、原生 `arm64`（`aarch64`）Linux 以及 `aarch64` 交叉编译主机上配置 `miniAWARCH` 的开发与构建环境。

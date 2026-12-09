@@ -11,7 +11,15 @@ YAML Parser & Real-Time Reconfigure Notes:
 MemPool, PacketBuffer & IPC Pub/Sub (Phase 1):
   ✔ implement `utils::MemPool` with fixed-layout `FreeSlotRing`, `PoolHeader` validation, 64-byte alignment, `SlotMetaTable` packed generation/refcount atomics, `SlotData` storage, and RAII `WriteHandle`/`ReadHandle` handles. @utils @high
   ✔ add `comm/layout.hpp` wire contracts (`TopicHeader`, `TypeId<MsgT>`, `encodeTopicShmName`) and implement `utils::PacketBuffer` with a 3-cache-line `ControlBlock` using `MemPool::WriteHandle`/`ReadHandle`. @utils @comm @high
-  ✔ implement CRTP `comm::PublisherBase` and `comm::SubscriberBase` (`publisher_base.hpp`, `subscriber_base.hpp`), and refactor `comm::ipc::Publisher` and `comm::ipc::Subscriber` with compile-time 64-byte dual-channel dispatch, `tryLoan()`/`publish()`/`tryBorrow()`/`subscribe()`, layout validation, and O(1) late joining. @comm @al @high
-  ✔ harden `osal/shm` with self-contained header inclusion, `ShmOpenMode`, `memfd_create` with size sealing for `SHMType::Anonymous`, publisher file-lock stale recovery, and `isOwner()`/`isCreated()`. @al @medium
+  ✔ implement CRTP `comm::BasePublisher` and `comm::BaseSubscriber` (`base_publisher.hpp`, `base_subscriber.hpp`), and refactor `comm::ipc::Publisher` and `comm::ipc::Subscriber` with compile-time 64-byte dual-channel dispatch, `tryLoan()`/`publish()`/`tryBorrow()`/`subscribe()`, layout validation, and O(1) late joining. @comm @al @high
+  ✔ harden `osal/shm` with self-contained header inclusion, `SHMOpenMode`, `memfd_create` with size sealing for `SHMType::Anonymous`, publisher file-lock stale recovery, and `isOwner()`/`isCreated()`. @al @medium
   ✔ implement `comm::ipc::SeamSynchronizer` (`seam_synchronizer.hpp`, `seam_synchronizer_impl.hpp`) porting the IEEE RTSS 2023 optimal bounded-disparity SEAM algorithm to zero-allocation variadic C++20. @comm @high
-  ✔ add GoogleTest unit and multi-process (`fork`) test suites (`test_shm.cpp`, `test_mempool.cpp`, `test_packet_buffer.cpp`, `test_ipc_pubsub.cpp`, `test_seam_synchronizer.cpp`) verified under Release, Debug, Strict C++20, ASan+UBSan, and TSan. @comm @utils @high
+  ✔ add unified alignment and power-of-2 utilities (`utils/align.hpp`) and GoogleTest unit and multi-process (`fork`) test suites (`test_align.cpp`, `test_shm.cpp`, `test_mempool.cpp`, `test_packet_buffer.cpp`, `test_ipc_pubsub.cpp`, `test_seam_synchronizer.cpp`) verified under Release, Debug, Strict C++20, ASan+UBSan, and TSan. @comm @utils @high
+
+Phase 2 Host Framework, Math & ReadTheDocs:
+  ☐ implement `utils/eigen` (`eigen.hpp`) and `utils/tf` (`tf.hpp`) so the HAL-free host framework can immediately serve VIO and perception communication applications. @utils @high
+  ☐ implement `miniawarch-core` (`node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`) composing `osal`, `utils`, and `comm`. @core @high
+  ☐ build complete ReadTheDocs documentation (API reference + concise Cookbook with runnable examples, centered on an accessible `comm` pipeline walkthrough covering inline vs zero-copy `PacketBuffer`/`MemPool` handles and `SeamSynchronizer`) as the Phase 2 closing milestone. @docs @examples @medium
+
+Phase 3 Linux HAL & Target Board Validation:
+  ☐ implement generic Linux `hal` drivers (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`) alongside ARM64 Cortex-A target board bring-up. @al @medium

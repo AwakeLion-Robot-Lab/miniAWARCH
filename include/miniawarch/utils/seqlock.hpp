@@ -23,17 +23,20 @@
 #include <optional>
 #include <utility>
 
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
- * @brief a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***
-     * @brief utilities implementation details
+     * @brief internal implementation details
      */
     namespace details {
         /***
@@ -54,7 +57,7 @@ namespace utils {
             const auto* in = static_cast<const unsigned char*>(src);
             std::size_t offset = 0;
 
-            if ((reinterpret_cast<std::uintptr_t>(out) % alignof(std::uint64_t)) == 0)
+            if (isAligned(out, alignof(std::uint64_t)))
             {
                 for (; offset + sizeof(std::uint64_t) <= n; offset += sizeof(std::uint64_t))
                 {
@@ -90,7 +93,7 @@ namespace utils {
             auto* in = static_cast<unsigned char*>(src);
             std::size_t offset = 0;
 
-            if ((reinterpret_cast<std::uintptr_t>(in) % alignof(std::uint64_t)) == 0)
+            if (isAligned(in, alignof(std::uint64_t)))
             {
                 for (; offset + sizeof(std::uint64_t) <= n; offset += sizeof(std::uint64_t))
                 {
@@ -136,7 +139,7 @@ namespace utils {
         auto* ptr = seq + idx;
         /* mark the slot as being written to (on-going operation, odd sequence number) */
         ptr->store((curr_seq << 1) | 1, std::memory_order_relaxed);
-        /* set release fence to ensure the sequence about all written data before this one is fixed, so next read will see this marker */
+        /* release fence orders odd sequence marker ahead of payload writes */
         std::atomic_thread_fence(std::memory_order_release);
         write_slot(idx); /* payload is intentionally racy-under-seqlock */
 
@@ -181,7 +184,7 @@ namespace utils {
                 return std::nullopt;
             /* mask + 1 = capacity */
             const std::uint64_t capacity = mask + 1;
-            /* if available slots exceed capacity, adjust target sequence to the latest written slot */
+            /* skip ahead to the latest written slot when writer wrapped past capacity */
             if (avail > capacity)
                 target_seq = curr_wIdx - 1;
 
@@ -198,7 +201,7 @@ namespace utils {
             /* the payload read is intentionally racy-under-seqlock; the second
              * marker check below catches a torn read and retries */
             DataT val = read_slot(idx);
-            /* set acquire fence to ensure this read operation can synchronize with latest write operation within the marker */
+            /* acquire fence pairs with writer's release fence before verifying sequence match */
             std::atomic_thread_fence(std::memory_order_acquire);
             /***
              * second check whether the slot has written during reading from the slot just now

@@ -23,37 +23,32 @@
 #include <cstring>
 #include <new>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 
 // POSIX headers
 #include <sched.h>
-#include <time.h>
 
 // miniAWARCH library
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/osal/time.hpp"
+#include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
 namespace miniawarch {
 namespace comm {
     namespace ipc {
         namespace details {
-            inline constexpr std::int64_t kMagicWaitDeadlineNs = 50'000'000LL;
-
-            inline std::int64_t subscriberNowNs() noexcept
-            {
-                struct timespec ts {};
-                (void)::clock_gettime(CLOCK_MONOTONIC, &ts);
-                return static_cast<std::int64_t>(ts.tv_sec) * 1'000'000'000LL
-                    + static_cast<std::int64_t>(ts.tv_nsec);
-            }
+            inline constexpr osal::Duration kMagicWaitDeadline =
+                osal::Duration::fromMilliseconds(50);
+            inline constexpr osal::Duration kMagicBackoffSleep =
+                osal::Duration::fromMicroseconds(50);
         } // namespace details
 
         template<typename MsgT>
         inline Subscriber<MsgT>::Subscriber(std::string_view topic):
-            topic_(topic),
-            region_(layout::encodeTopicShmName(topic), 0, osal::ShmOpenMode::OpenExisting)
+            Base(topic),
+            region_(layout::encodeTopicShmName(topic), 0, osal::SHMOpenMode::OpenExisting)
         {
             if (region_.size() < layout::kHeaderSize)
             {
@@ -65,8 +60,8 @@ namespace comm {
 
             /* wait up to 50 ms for publisher's release store on magic after ftruncate */
             bool ready = false;
-            const std::int64_t deadline =
-                details::subscriberNowNs() + details::kMagicWaitDeadlineNs;
+            const osal::MonotonicTimePoint deadline =
+                osal::MonotonicTimePoint::now() + details::kMagicWaitDeadline;
             int yields = 0;
             for (;;)
             {
@@ -75,7 +70,7 @@ namespace comm {
                     ready = true;
                     break;
                 }
-                if (details::subscriberNowNs() >= deadline)
+                if (osal::MonotonicTimePoint::now() >= deadline)
                 {
                     break;
                 }
@@ -85,8 +80,7 @@ namespace comm {
                 }
                 else
                 {
-                    struct timespec req { 0, 50'000 };
-                    (void)::nanosleep(&req, nullptr);
+                    osal::sleepFor(details::kMagicBackoffSleep);
                 }
             }
             if (!ready)
@@ -114,7 +108,7 @@ namespace comm {
             {
                 throw std::runtime_error("Subscriber: topic channel mode mismatch");
             }
-            if (!layout::isPow2(header_->depth))
+            if (!utils::isPow2Capacity(header_->depth))
             {
                 throw std::runtime_error("Subscriber: invalid topic depth in header");
             }
@@ -248,12 +242,6 @@ namespace comm {
             }
             last_pos_ = consumed;
             return handle;
-        }
-
-        template<typename MsgT>
-        inline std::string_view Subscriber<MsgT>::topicImpl() const noexcept
-        {
-            return topic_;
         }
 
     } // namespace ipc

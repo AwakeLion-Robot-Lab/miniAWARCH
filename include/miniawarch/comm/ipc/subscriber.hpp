@@ -20,13 +20,12 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
-#include <string>
 #include <string_view>
 #include <type_traits>
 
 // miniAWARCH library
+#include "miniawarch/comm/base_subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
-#include "miniawarch/comm/subscriber_base.hpp"
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 
@@ -54,7 +53,7 @@ namespace comm {
          *          the `Subscriber` is destroyed.
          */
         template<typename MsgT>
-        class Subscriber: public SubscriberBase<Subscriber<MsgT>, MsgT> {
+        class Subscriber final: public BaseSubscriber<Subscriber<MsgT>, MsgT> {
         public:
             static_assert(
                 std::is_trivially_copyable_v<MsgT>,
@@ -66,14 +65,19 @@ namespace comm {
             );
 
             /***
-             * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
+             * @brief CRTP base class alias
              */
-            static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
+            using Base = BaseSubscriber<Subscriber<MsgT>, MsgT>;
 
             /***
              * @brief process-local read-only slot handle alias for pool-mode zero-copy reading
              */
             using ReadHandle = utils::MemPool::ReadHandle;
+
+            /***
+             * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
+             */
+            static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
 
             /***
              * @brief attach to an existing shared-memory topic and validate its wire contract
@@ -110,7 +114,7 @@ namespace comm {
             [[nodiscard]] static constexpr bool isPoolMode() noexcept;
 
         private:
-            friend class SubscriberBase<Subscriber<MsgT>, MsgT>;
+            friend class BaseSubscriber<Subscriber<MsgT>, MsgT>;
 
             /***
              * @brief CRTP value receive implementation
@@ -122,16 +126,6 @@ namespace comm {
              */
             [[nodiscard]] std::optional<ReadHandle> tryBorrowImpl() noexcept
                 requires(kPoolMode);
-
-            /***
-             * @brief CRTP topic name getter
-             */
-            [[nodiscard]] std::string_view topicImpl() const noexcept;
-
-            /***
-             * @brief original logical topic path
-             */
-            std::string topic_;
 
             /***
              * @brief attached POSIX shared-memory segment

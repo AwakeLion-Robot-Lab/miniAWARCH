@@ -1,0 +1,153 @@
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// C++ standard library
+#include <cstddef>
+#include <limits>
+#include <stdexcept>
+
+// Third-party libraries
+#include <gtest/gtest.h>
+
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+#include "miniawarch/utils/mpmc_queue.hpp"
+#include "miniawarch/utils/spsc_queue.hpp"
+
+namespace {
+
+using miniawarch::utils::alignUp;
+using miniawarch::utils::isAligned;
+using miniawarch::utils::isPow2;
+using miniawarch::utils::isPow2Capacity;
+using miniawarch::utils::kCacheLineSize;
+using miniawarch::utils::MpmcQueue;
+using miniawarch::utils::roundUpPow2;
+using miniawarch::utils::SpscQueue;
+
+static_assert(kCacheLineSize == 64U);
+static_assert(!isPow2(0U));
+static_assert(isPow2(1U));
+static_assert(isPow2(2U));
+static_assert(!isPow2(3U));
+static_assert(isPow2(64ULL));
+static_assert(isPow2(std::size_t { 1 } << (sizeof(std::size_t) * 8U - 1U)));
+
+template<typename T>
+concept AcceptsIsPow2 = requires(T v) { isPow2(v); };
+
+template<typename T>
+concept AcceptsIsPow2Capacity = requires(T v) { isPow2Capacity(v); };
+
+static_assert(AcceptsIsPow2<unsigned char>);
+static_assert(AcceptsIsPow2<unsigned short>);
+static_assert(AcceptsIsPow2<unsigned int>);
+static_assert(AcceptsIsPow2<unsigned long>);
+static_assert(AcceptsIsPow2<unsigned long long>);
+static_assert(!AcceptsIsPow2<bool>);
+static_assert(!AcceptsIsPow2<int>);
+static_assert(!AcceptsIsPow2<char>);
+static_assert(!AcceptsIsPow2<char8_t>);
+static_assert(!AcceptsIsPow2<char16_t>);
+static_assert(!AcceptsIsPow2<char32_t>);
+static_assert(!AcceptsIsPow2<wchar_t>);
+
+static_assert(!AcceptsIsPow2Capacity<bool>);
+static_assert(!AcceptsIsPow2Capacity<int>);
+static_assert(!AcceptsIsPow2Capacity<char>);
+static_assert(!AcceptsIsPow2Capacity<wchar_t>);
+
+static_assert(!isPow2Capacity(0U));
+static_assert(!isPow2Capacity(1U));
+static_assert(isPow2Capacity(2U));
+static_assert(!isPow2Capacity(3U));
+static_assert(isPow2Capacity(1024U));
+
+static_assert(alignUp(0, 64) == 0);
+static_assert(alignUp(1, 1) == 1);
+static_assert(alignUp(1, 64) == 64);
+static_assert(alignUp(64, 64) == 64);
+static_assert(alignUp(65, 64) == 128);
+static_assert(alignUp(10, 0) == 0);
+static_assert(alignUp(10, 3) == 0);
+static_assert(alignUp(std::numeric_limits<std::size_t>::max(), 64) == 0);
+
+static_assert(roundUpPow2(0) == 0);
+static_assert(roundUpPow2(1) == 1);
+static_assert(roundUpPow2(2) == 2);
+static_assert(roundUpPow2(3) == 4);
+static_assert(roundUpPow2(4) == 4);
+static_assert(roundUpPow2(5) == 8);
+static_assert(roundUpPow2(std::numeric_limits<std::size_t>::max()) == 0);
+
+TEST(AlignUtilsTest, PowerOfTwoAndAlignmentBounds)
+{
+    constexpr std::size_t kMaxPow2 = std::size_t { 1 } << (sizeof(std::size_t) * 8U - 1U);
+
+    EXPECT_TRUE(isPow2(kMaxPow2));
+    EXPECT_TRUE(isPow2Capacity(kMaxPow2));
+    EXPECT_EQ(roundUpPow2(kMaxPow2), kMaxPow2);
+    EXPECT_EQ(roundUpPow2(kMaxPow2 + 1U), 0U);
+    EXPECT_EQ(alignUp(kMaxPow2, kMaxPow2), kMaxPow2);
+    EXPECT_EQ(alignUp(kMaxPow2 + 1U, kMaxPow2), 0U);
+}
+
+TEST(AlignUtilsTest, PointerAlignmentCheck)
+{
+    alignas(kCacheLineSize) std::byte buf[kCacheLineSize * 2U] {};
+
+    EXPECT_TRUE(isAligned(buf, 1));
+    EXPECT_TRUE(isAligned(buf, 8));
+    EXPECT_TRUE(isAligned(buf, kCacheLineSize));
+    EXPECT_TRUE(isAligned(buf + kCacheLineSize, kCacheLineSize));
+    EXPECT_FALSE(isAligned(buf + 1, 8));
+    EXPECT_FALSE(isAligned(buf + 8, kCacheLineSize));
+    EXPECT_FALSE(isAligned(nullptr, kCacheLineSize));
+    EXPECT_FALSE(isAligned(buf, 0));
+    EXPECT_FALSE(isAligned(buf, 3));
+}
+
+TEST(AlignUtilsTest, QueueCapacityRoundingAndValidation)
+{
+    MpmcQueue<int> mpmc(5);
+    EXPECT_EQ(mpmc.getCapacity(), 8U);
+    EXPECT_THROW((MpmcQueue<int>(0)), std::invalid_argument);
+    EXPECT_THROW((MpmcQueue<int>(1)), std::invalid_argument);
+    EXPECT_THROW(
+        (MpmcQueue<int>(std::numeric_limits<std::size_t>::max())),
+        std::invalid_argument
+    );
+
+    SpscQueue<int> spsc(5);
+    EXPECT_EQ(spsc.size(), 0U);
+    for (int i = 0; i < 7; ++i)
+    {
+        EXPECT_TRUE(spsc.push(i));
+    }
+    EXPECT_FALSE(spsc.push(99));
+    for (int i = 0; i < 7; ++i)
+    {
+        int out = -1;
+        ASSERT_TRUE(spsc.pop(out));
+        EXPECT_EQ(out, i);
+    }
+    EXPECT_THROW((SpscQueue<int>(0)), std::invalid_argument);
+    EXPECT_THROW((SpscQueue<int>(1)), std::invalid_argument);
+    EXPECT_THROW(
+        (SpscQueue<int>(std::numeric_limits<std::size_t>::max())),
+        std::invalid_argument
+    );
+}
+
+} // namespace

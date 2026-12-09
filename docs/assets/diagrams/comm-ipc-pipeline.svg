@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1480 1850" width="1480" height="1850" role="img" aria-labelledby="title desc">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 2120" width="1520" height="2120" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Shared-Memory IPC Pipeline</title>
-  <desc id="desc">Shows the miniAWARCH shared-memory IPC data flow: local process views and a contiguous physical shared-memory segment for large-payload TopicHeader, PacketBuffer, and MemPool, plus the small-payload inline ring with TopicHeader, seq_array_ sequence buffer, and data_ payload buffer.</desc>
+  <desc id="desc">Shows the miniAWARCH shared-memory IPC view hierarchy and physical memory layout: dashed local-view cards inside each process highlight Publisher, Subscriber, PacketBuffer, and MemPool storing only mapped virtual pointers and cursors, their exact method delegation chain constructing and controlling process-local WriteHandle and ReadHandle views, the seqlock synchronization mechanism exchanging 24-byte integer descriptors, MMU page-table translation to a single contiguous physical RAM segment, and the small-payload inline channel using atomic_ref copy.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif; }
@@ -8,13 +8,14 @@
       .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
       .subtitle { font-size: 12.5px; font-weight: 400; fill: #475569; }
       .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
-      .card-title { font-size: 12.5px; font-weight: 700; fill: #0F172A; }
-      .body { font-size: 11.5px; fill: #1E293B; }
-      .muted { font-size: 11px; fill: #475569; }
-      .code { font-size: 11px; fill: #0F172A; }
-      .badge-text { font-size: 11px; font-weight: 700; fill: #FFFFFF; }
-      .legend-text { font-size: 10.6px; font-weight: 600; fill: #1E293B; }
-      .arrow-label { font-size: 11px; font-weight: 600; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11.2px; fill: #1E293B; }
+      .muted { font-size: 10.8px; fill: #475569; }
+      .code { font-size: 10.8px; fill: #0F172A; }
+      .badge-text { font-size: 10.6px; font-weight: 700; fill: #FFFFFF; }
+      .legend-text { font-size: 10.5px; font-weight: 600; fill: #1E293B; }
+      .arrow-label { font-size: 10.8px; font-weight: 600; }
+      .view-pill { font-size: 10.2px; font-weight: 700; }
     </style>
     <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
@@ -28,575 +29,685 @@
     <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
     </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#334155"/>
+    </marker>
     <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
       <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
     </pattern>
   </defs>
 
   <!-- Background -->
-  <rect x="0" y="0" width="1480" height="1850" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1480" height="1850" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+  <rect x="0" y="0" width="1520" height="2120" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1520" height="2120" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header Banner -->
   <g id="header">
-    <text x="24" y="38" class="sans title">miniAWARCH Shared-Memory IPC Pipeline</text>
-    <text x="24" y="62" class="sans subtitle">Local process views on top; thick black frame holds contiguous physical RAM where large payloads stay in place</text>
+    <text x="24" y="36" class="sans title">miniAWARCH Shared-Memory IPC Pipeline</text>
+    <text x="24" y="59" class="sans subtitle">Lightweight local views and RAII handles per process; integer coordinates cross via seqlock while payloads stay in RAM</text>
 
     <!-- Two-row Legend -->
-    <g transform="translate(804, 10)">
-      <rect x="0" y="0" width="652" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+    <g transform="translate(768, 8)">
+      <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
       <!-- Row 1: Arrows -->
-      <line x1="12" y1="20" x2="30" y2="20" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-      <text x="36" y="24" class="sans legend-text">Alloc &amp; Control</text>
+      <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+      <text x="36" y="25" class="sans legend-text">View Call &amp; Alloc</text>
 
-      <line x1="126" y1="20" x2="144" y2="20" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-      <text x="150" y="24" class="sans legend-text">Seqlock</text>
+      <line x1="146" y1="21" x2="164" y2="21" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <text x="170" y="25" class="sans legend-text">Seqlock Sync</text>
 
-      <line x1="210" y1="20" x2="228" y2="20" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-      <text x="234" y="24" class="sans legend-text">MMU Direct</text>
+      <line x1="258" y1="21" x2="276" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <text x="282" y="25" class="sans legend-text">MMU Direct RAM</text>
 
-      <line x1="316" y1="20" x2="334" y2="20" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-      <text x="340" y="24" class="sans legend-text">Atomic Refcount</text>
+      <line x1="390" y1="21" x2="408" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+      <text x="414" y="25" class="sans legend-text">Handle Refcount</text>
 
-      <line x1="444" y1="20" x2="462" y2="20" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
-      <text x="468" y="24" class="sans legend-text">Dashed: Logical Slot Index</text>
+      <line x1="522" y1="21" x2="540" y2="21" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+      <text x="546" y="25" class="sans legend-text">Dashed: Logical Slot Index</text>
 
-      <!-- Row 2: Frame semantics -->
-      <rect x="12" y="42" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.6"/>
-      <text x="38" y="53" class="sans legend-text">Thick Black: Physical RAM</text>
+      <!-- Row 2: Container semantics -->
+      <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+      <text x="38" y="54" class="sans legend-text">Thick Black: Physical RAM</text>
 
-      <rect x="196" y="42" width="20" height="14" rx="3" fill="#EFF6FF" stroke="#0078D4" stroke-width="1.8"/>
-      <text x="222" y="53" class="sans legend-text">Color: Process Views</text>
+      <rect x="190" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="4 2"/>
+      <text x="216" y="54" class="sans legend-text">Dashed: Local View (Ptrs)</text>
 
-      <rect x="358" y="42" width="20" height="14" rx="3" fill="#F8FAFC" stroke="#475569" stroke-width="1.4" stroke-dasharray="4 2"/>
-      <text x="384" y="53" class="sans legend-text">Dashed: Cache &amp; MMU</text>
+      <rect x="372" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
+      <text x="398" y="54" class="sans legend-text">Solid Tint: Local RAII Handle</text>
 
-      <rect x="520" y="40" width="120" height="18" rx="4" fill="#1E293B"/>
-      <text x="580" y="53" text-anchor="middle" class="sans badge-text">[1][2][3] 1:1 Map</text>
+      <rect x="576" y="41" width="138" height="18" rx="4" fill="#1E293B"/>
+      <text x="645" y="54" text-anchor="middle" class="sans badge-text">[1][2][3] 1:1 Map</text>
     </g>
   </g>
 
   <!-- ==================== ZONE 0: CORE CONCEPTS ==================== -->
   <g id="zone-primer">
-    <rect x="24" y="92" width="1432" height="130" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
-    <text x="40" y="114" class="sans zone-title" fill="#0F172A">Core Concepts</text>
+    <rect x="24" y="92" width="1472" height="134" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+    <text x="40" y="114" class="sans zone-title" fill="#0F172A">Core Design Principles</text>
 
     <!-- Primer Card A -->
-    <rect x="40" y="124" width="458" height="86" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
-    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 64-Byte Cache-Line Isolation</text>
-    <text x="52" y="161" class="sans body">• CPUs load memory into per-core caches in 64-byte cache lines.</text>
-    <text x="52" y="179" class="sans body">• Writing one variable invalidates adjacent variables in the same line.</text>
-    <text x="52" y="197" class="sans muted">• Aligning hot atomics to 64 bytes keeps cores independent.</text>
+    <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 64-Byte Cache Isolation &amp; Dual Channels</text>
+    <text x="52" y="162" class="sans body">• Hot atomic counters align to 64-byte cache lines to keep cores independent.</text>
+    <text x="52" y="181" class="sans body">• sizeof(MsgT) &lt;= 64 B: compile-time inline /dev/shm seqlock ring.</text>
+    <text x="52" y="200" class="sans muted">• sizeof(MsgT) &gt; 64 B: compile-time PacketBuffer + MemPool zero-copy pool.</text>
 
     <!-- Primer Card B -->
-    <rect x="514" y="124" width="458" height="86" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
-    <text x="526" y="143" class="sans card-title" fill="#047857">2. 64-Byte Dual-Channel Dispatch</text>
-    <text x="526" y="161" class="sans body">• Messages up to 64 B: inline /dev/shm seqlock ring copies in nanoseconds.</text>
-    <text x="526" y="179" class="sans body">• Messages over 64 B: zero-copy PacketBuffer and MemPool shared slots.</text>
-    <text x="526" y="197" class="sans muted">• Channel selection resolves automatically at compile time.</text>
+    <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. Lightweight Process-Local View Hierarchy</text>
+    <text x="538" y="162" class="sans body">• Publisher, Subscriber, PacketBuffer, and MemPool are local View objects.</text>
+    <text x="538" y="181" class="sans body">• Each View holds local mapped pointers and cursors; data stays in RAM.</text>
+    <text x="538" y="200" class="sans muted">• Layered method calls map 1:1 onto physical RAM sections [1], [2], and [3].</text>
 
     <!-- Primer Card C -->
-    <rect x="988" y="124" width="452" height="86" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
-    <text x="1000" y="143" class="sans card-title" fill="#5B21B6">3. Process-Local Handles and Descriptors</text>
-    <text x="1000" y="161" class="sans body">• WriteHandle and ReadHandle live privately inside each process.</text>
-    <text x="1000" y="179" class="sans body">• Processes exchange only the 24-byte integer descriptor in /dev/shm.</text>
-    <text x="1000" y="197" class="sans muted">• Each process builds its own handle from its local virtual base.</text>
+    <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Seqlock Coordinates &amp; Local RAII Handles</text>
+    <text x="1024" y="162" class="sans body">• Seqlock sync exchanges 24 B integer { slot, gen, size } in ControlBlock.</text>
+    <text x="1024" y="181" class="sans body">• WriteHandle and ReadHandle are move-only local RAII views per process.</text>
+    <text x="1024" y="200" class="sans muted">• Each process MemPool view builds its handle using its local virtual base.</text>
   </g>
 
-  <!-- ==================== ZONE 1: USER-SPACE PROCESSES ==================== -->
+  <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS & HANDLES ==================== -->
   <g id="zone-processes">
-    <!-- Process A: Publisher -->
-    <rect x="24" y="236" width="448" height="270" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
-    <text x="40" y="259" class="sans zone-title" fill="#005A9E">Process A · Publisher</text>
-    <rect x="256" y="244" width="200" height="20" rx="4" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1"/>
-    <text x="356" y="258" text-anchor="middle" class="sans legend-text" fill="#1E3A8A">Process-Local · WriteHandle</text>
+    <!-- ========== PROCESS A: PUBLISHER ========== -->
+    <rect x="24" y="240" width="478" height="500" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">Process A · Publisher</text>
+    <rect x="242" y="248" width="244" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
+    <text x="364" y="263" text-anchor="middle" class="sans view-pill" fill="#1E3A8A">Local Views: Pointers &amp; Cursors Only</text>
 
-    <!-- Process A Local View Strip -->
-    <rect x="40" y="268" width="416" height="46" rx="7" fill="#DBEAFE" stroke="#1D4ED8" stroke-width="1.3"/>
-    <text x="50" y="284" class="sans muted" font-weight="700" fill="#1E3A8A">Local views mapped to the three physical sections below:</text>
-    <rect x="50" y="290" width="114" height="18" rx="4" fill="#4338CA"/>
-    <text x="107" y="303" text-anchor="middle" class="mono badge-text">[1] Publisher</text>
-    <text x="174" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="184" y="290" width="136" height="18" rx="4" fill="#B45309"/>
-    <text x="252" y="303" text-anchor="middle" class="mono badge-text">[2] PacketBuffer</text>
-    <text x="330" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="340" y="290" width="106" height="18" rx="4" fill="#6D28D9"/>
-    <text x="393" y="303" text-anchor="middle" class="mono badge-text">[3] MemPool</text>
+    <!-- View [1]: Publisher<MsgT> -->
+    <rect x="40" y="280" width="446" height="86" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="287" width="222" height="20" rx="4" fill="#4338CA"/>
+    <text x="159" y="301" text-anchor="middle" class="mono badge-text">[1] Publisher&lt;MsgT&gt; View</text>
+    <rect x="330" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
+    <text x="50" y="324" class="mono code">fields: header_ (-&gt; TopicHeader), pkt_ (-&gt; [2] View)</text>
+    <text x="50" y="342" class="mono code" font-weight="700" fill="#005A9E">API: tryLoan()  |  publish(std::move(h))</text>
+    <text x="50" y="359" class="sans muted">Creates /dev/shm segment, publishes TopicHeader, delegates to [2].</text>
 
-    <rect x="40" y="324" width="416" height="82" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
-    <circle cx="58" cy="343" r="10" fill="#0078D4"/>
-    <text x="58" y="347" text-anchor="middle" class="sans badge-text">1</text>
-    <text x="76" y="347" class="mono code" font-weight="700">tryLoan() -&gt; MemPool::WriteHandle</text>
-    <text x="50" y="367" class="sans body">Pop slot #0 from FreeSlotRing; set gen 10 and refcount 1</text>
-    <circle cx="58" cy="389" r="10" fill="#0F766E"/>
-    <text x="58" y="393" text-anchor="middle" class="sans badge-text">2</text>
-    <text x="76" y="393" class="sans body">Write MsgT in place into SlotData #0 via handle.as&lt;MsgT&gt;()</text>
+    <!-- Call arrows [1] -> [2] inside Process A -->
+    <line x1="142" y1="366" x2="142" y2="394" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="52" y="370" width="180" height="19" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1"/>
+    <text x="142" y="383" text-anchor="middle" class="mono view-pill" fill="#005A9E">1) pkt_-&gt;tryReserve()</text>
 
-    <rect x="40" y="416" width="416" height="78" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.4"/>
-    <circle cx="58" cy="435" r="10" fill="#D97706"/>
-    <text x="58" y="439" text-anchor="middle" class="sans badge-text">3</text>
-    <text x="76" y="439" class="mono code" font-weight="700">publish(std::move(handle))</text>
-    <text x="50" y="460" class="sans body">Write 24 B integer descriptor via seqlock and bump head_</text>
-    <text x="50" y="480" class="sans body">Hold latest frame pin and release previous frame slot #1</text>
+    <line x1="362" y1="366" x2="362" y2="394" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="252" y="370" width="224" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="364" y="383" text-anchor="middle" class="mono view-pill" fill="#92400E">3) pkt_-&gt;commit(move(h), sz)</text>
 
-    <!-- Process B: Subscriber 1 -->
-    <rect x="498" y="236" width="474" height="270" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
-    <text x="514" y="259" class="sans zone-title" fill="#0F766E">Process B · Subscriber</text>
-    <rect x="756" y="244" width="200" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1"/>
-    <text x="856" y="258" text-anchor="middle" class="sans legend-text" fill="#065F46">Process-Local · ReadHandle</text>
+    <!-- View [2]: PacketBuffer -->
+    <rect x="40" y="396" width="446" height="94" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="403" width="222" height="20" rx="4" fill="#B45309"/>
+    <text x="159" y="417" text-anchor="middle" class="mono badge-text">[2] PacketBuffer View</text>
+    <rect x="330" y="403" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
+    <text x="404" y="417" text-anchor="middle" class="sans view-pill" fill="#78350F">View · Maps RAM [2]</text>
+    <text x="50" y="440" class="mono code">fields: ctrl_ (-&gt; ControlBlock), pool_, prev_, pos_</text>
+    <text x="50" y="458" class="sans body">• tryReserve(): calls [3] tryAlloc(); bumps dropped on full pool.</text>
+    <text x="50" y="476" class="sans body">• commit(): seqlock_write 24 B desc; prev_ pins #0 and frees #1.</text>
 
-    <!-- Process B Local View Strip -->
-    <rect x="514" y="268" width="442" height="46" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.3"/>
-    <text x="524" y="284" class="sans muted" font-weight="700" fill="#065F46">Local views with independent mapped address and read cursor:</text>
-    <rect x="524" y="290" width="128" height="18" rx="4" fill="#4338CA"/>
-    <text x="588" y="303" text-anchor="middle" class="mono badge-text">[1] Subscriber</text>
-    <text x="668" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="684" y="290" width="136" height="18" rx="4" fill="#B45309"/>
-    <text x="752" y="303" text-anchor="middle" class="mono badge-text">[2] PacketBuffer</text>
-    <text x="832" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="844" y="290" width="102" height="18" rx="4" fill="#6D28D9"/>
-    <text x="895" y="303" text-anchor="middle" class="mono badge-text">[3] MemPool</text>
+    <!-- Call arrows [2] -> [3] inside Process A -->
+    <line x1="142" y1="490" x2="142" y2="518" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="52" y="494" width="180" height="19" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1"/>
+    <text x="142" y="507" text-anchor="middle" class="mono view-pill" fill="#005A9E">1) pool_-&gt;tryAlloc()</text>
 
-    <rect x="514" y="324" width="442" height="82" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
-    <circle cx="532" cy="343" r="10" fill="#D97706"/>
-    <text x="532" y="347" text-anchor="middle" class="sans badge-text">4</text>
-    <text x="550" y="347" class="mono code" font-weight="700">tryBorrow() reads latest descriptor</text>
-    <text x="524" y="368" class="sans body">Check for a newer frame and read the 24 B descriptor in [2]</text>
-    <text x="524" y="390" class="sans body">Verify matching even seqlock parity before and after copying</text>
+    <line x1="362" y1="490" x2="362" y2="518" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="252" y="494" width="224" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
+    <text x="364" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">3) ~prev_ -&gt; releaseSlot(#1)</text>
 
-    <rect x="514" y="416" width="442" height="78" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.4"/>
-    <circle cx="532" cy="435" r="10" fill="#6D28D9"/>
-    <text x="532" y="439" text-anchor="middle" class="sans badge-text">5</text>
-    <text x="550" y="439" class="mono code" font-weight="700">Build local MemPool::ReadHandle</text>
-    <text x="524" y="460" class="sans body">Verify gen 10, bump refcount, map via local base to read [3]</text>
-    <circle cx="532" cy="480" r="10" fill="#6D28D9"/>
-    <text x="532" y="484" text-anchor="middle" class="sans badge-text">6</text>
-    <text x="550" y="484" class="sans body">ReadHandle drops refcount; 1-&gt;0 returns #0 to FreeSlotRing</text>
+    <!-- View [3]: MemPool -->
+    <rect x="40" y="520" width="446" height="90" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="527" width="192" height="20" rx="4" fill="#6D28D9"/>
+    <text x="144" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
+    <rect x="330" y="527" width="148" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="404" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
+    <text x="50" y="564" class="mono code">fields: ring_*, slot_meta_, slot_data_ (local VA_A)</text>
+    <text x="50" y="582" class="sans body">• tryAlloc(): pops #0, sets SlotMeta[0] = [gen=10 | ref=1].</text>
+    <text x="50" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_A + slot_data_off + 0 * stride</text>
 
-    <!-- Process C: Subscriber 2 / zenoh-pico -->
-    <rect x="998" y="236" width="458" height="270" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2"/>
-    <text x="1014" y="259" class="sans zone-title" fill="#115E59">Process C · Remote Bridge</text>
-    <rect x="1250" y="244" width="190" height="20" rx="4" fill="#CCFBF1" stroke="#0D9488" stroke-width="1"/>
-    <text x="1345" y="258" text-anchor="middle" class="sans legend-text" fill="#115E59">Process-Local · ReadHandle</text>
+    <!-- Arrow [3] -> WriteHandle -->
+    <line x1="263" y1="610" x2="263" y2="636" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="130" y="613" width="266" height="19" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1"/>
+    <text x="263" y="626" text-anchor="middle" class="sans view-pill" fill="#005A9E">Constructs local WriteHandle using VA_A</text>
 
-    <!-- Process C Local View Strip -->
-    <rect x="1014" y="268" width="426" height="46" rx="7" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.3"/>
-    <text x="1024" y="284" class="sans muted" font-weight="700" fill="#115E59">Local views attached concurrently to the same physical RAM:</text>
-    <rect x="1024" y="290" width="144" height="18" rx="4" fill="#4338CA"/>
-    <text x="1096" y="303" text-anchor="middle" class="mono badge-text">[1] ZenohBridge</text>
-    <text x="1180" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="1192" y="290" width="128" height="18" rx="4" fill="#B45309"/>
-    <text x="1256" y="303" text-anchor="middle" class="mono badge-text">[2] PacketBuffer</text>
-    <text x="1328" y="303" text-anchor="middle" class="sans body" font-weight="700">-&gt;</text>
-    <rect x="1336" y="290" width="94" height="18" rx="4" fill="#6D28D9"/>
-    <text x="1383" y="303" text-anchor="middle" class="mono badge-text">[3] MemPool</text>
+    <!-- Handle Card: WriteHandle -->
+    <rect x="40" y="638" width="446" height="90" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
+    <rect x="48" y="645" width="248" height="20" rx="4" fill="#0078D4"/>
+    <text x="172" y="659" text-anchor="middle" class="mono badge-text">WriteHandle · Process-A Local</text>
+    <rect x="338" y="645" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
+    <text x="408" y="659" text-anchor="middle" class="sans view-pill" fill="#005A9E">RAII · Writable</text>
+    <text x="50" y="682" class="mono code">local state (24 B): { pool_ (View), slot=#0, gen=10 }</text>
+    <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">2) as&lt;MsgT&gt;() / data() -&gt; writes RAM SlotData #0 via VA_A</text>
+    <text x="50" y="718" class="sans muted">Moved into prev_ on publish(); uncommitted exit auto-recycles slot.</text>
 
-    <rect x="1014" y="324" width="426" height="82" rx="8" fill="#FFFFFF" stroke="#2DD4BF" stroke-width="1.4"/>
-    <text x="1026" y="347" class="mono code" font-weight="700">Subscriber&lt;MsgT&gt; / ZenohBridge</text>
-    <text x="1026" y="368" class="sans body">Runs steps 4 and 5 independently on the same slot #0 (ref = 3)</text>
-    <text x="1026" y="390" class="sans body">Reuses &lt;namespace&gt;/&lt;topic&gt;; each reader consumes at its own rate</text>
+    <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
+    <rect x="522" y="240" width="478" height="500" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="538" y="264" class="sans zone-title" fill="#0F766E">Process B · Subscriber 1</text>
+    <rect x="740" y="248" width="244" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
+    <text x="862" y="263" text-anchor="middle" class="sans view-pill" fill="#065F46">Independent Views &amp; Cursor · VA_B</text>
 
-    <rect x="1014" y="416" width="426" height="78" rx="8" fill="#F8FAFC" stroke="#64748B" stroke-width="1.4"/>
-    <text x="1026" y="437" class="sans card-title">Late Join and Crash Recovery</text>
-    <text x="1026" y="458" class="sans body">• Late joiners attach in O(1) at the latest committed frame</text>
-    <text x="1026" y="479" class="sans body">• Publisher file lock recovers stale segments after crashes</text>
+    <!-- View [1]: Subscriber<MsgT> -->
+    <rect x="538" y="280" width="446" height="86" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="287" width="228" height="20" rx="4" fill="#4338CA"/>
+    <text x="660" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; View</text>
+    <rect x="828" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
+    <text x="548" y="324" class="mono code">fields: header_ (-&gt; TopicHeader), last_pos_, pkt_</text>
+    <text x="548" y="342" class="mono code" font-weight="700" fill="#0F766E">API: tryBorrow()  |  subscribe(out)</text>
+    <text x="548" y="359" class="sans muted">Validates TopicHeader, checks position() != last_pos_, calls [2].</text>
+
+    <!-- Call arrow [1] -> [2] inside Process B -->
+    <line x1="761" y1="366" x2="761" y2="394" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="630" y="370" width="262" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="761" y="383" text-anchor="middle" class="mono view-pill" fill="#92400E">4) pkt_-&gt;tryAcquire(&amp;consumed)</text>
+
+    <!-- View [2]: PacketBuffer -->
+    <rect x="538" y="396" width="446" height="94" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="403" width="222" height="20" rx="4" fill="#B45309"/>
+    <text x="657" y="417" text-anchor="middle" class="mono badge-text">[2] PacketBuffer View</text>
+    <rect x="828" y="403" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
+    <text x="902" y="417" text-anchor="middle" class="sans view-pill" fill="#78350F">View · Maps RAM [2]</text>
+    <text x="548" y="440" class="mono code">fields: ctrl_ (-&gt; ControlBlock), pool_ (-&gt; [3] View)</text>
+    <text x="548" y="458" class="sans body">• tryAcquire(): seqlock_read fetches 24 B integer Descriptor.</text>
+    <text x="548" y="476" class="sans body">• Verifies matching even seq; forwards integers to local [3] View.</text>
+
+    <!-- Call arrow [2] -> [3] inside Process B -->
+    <line x1="761" y1="490" x2="761" y2="518" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="616" y="494" width="290" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
+    <text x="761" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">5) pool_-&gt;tryAcquire(#0, 10, 2MB)</text>
+
+    <!-- View [3]: MemPool -->
+    <rect x="538" y="520" width="446" height="90" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="527" width="192" height="20" rx="4" fill="#6D28D9"/>
+    <text x="642" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
+    <rect x="828" y="527" width="148" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="902" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
+    <text x="548" y="564" class="mono code">fields: ring_*, slot_meta_, slot_data_ (local VA_B)</text>
+    <text x="548" y="582" class="sans body">• tryAcquire(): single 64-bit CAS checks gen==10 and bumps ref.</text>
+    <text x="548" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_B + slot_data_off + 0 * stride</text>
+
+    <!-- Arrow [3] -> ReadHandle -->
+    <line x1="761" y1="610" x2="761" y2="636" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="628" y="613" width="266" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
+    <text x="761" y="626" text-anchor="middle" class="sans view-pill" fill="#065F46">Constructs local ReadHandle using VA_B</text>
+
+    <!-- Handle Card: ReadHandle B -->
+    <rect x="538" y="638" width="446" height="90" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
+    <rect x="546" y="645" width="248" height="20" rx="4" fill="#0F766E"/>
+    <text x="670" y="659" text-anchor="middle" class="mono badge-text">ReadHandle · Process-B Local</text>
+    <rect x="836" y="645" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+    <text x="906" y="659" text-anchor="middle" class="sans view-pill" fill="#065F46">RAII · Read-Only</text>
+    <text x="548" y="682" class="mono code">local state (32 B): { pool_ (View), #0, gen=10, 2MB }</text>
+    <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">5) as&lt;MsgT&gt;() / data() -&gt; reads RAM SlotData #0 via VA_B</text>
+    <text x="548" y="718" class="sans muted" fill="#5B21B6">6) ~ReadHandle() calls releaseSlot(); ref 1-&gt;0 pushes #0 back.</text>
+
+    <!-- ========== PROCESS C: SUBSCRIBER 2 / ZENOH BRIDGE ========== -->
+    <rect x="1020" y="240" width="476" height="500" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
+    <text x="1036" y="264" class="sans zone-title" fill="#115E59">Process C · Subscriber 2 / Bridge</text>
+    <rect x="1256" y="248" width="224" height="22" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.1"/>
+    <text x="1368" y="263" text-anchor="middle" class="sans view-pill" fill="#115E59">Concurrent Views · O(1) Late-Join</text>
+
+    <!-- View [1]: Subscriber / ZenohBridge -->
+    <rect x="1036" y="280" width="444" height="86" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="287" width="246" height="20" rx="4" fill="#4338CA"/>
+    <text x="1167" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber / ZenohBridge View</text>
+    <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
+    <text x="1046" y="324" class="mono code">fields: header_, last_pos_ = head - 1, pkt_</text>
+    <text x="1046" y="342" class="sans body">• Late-joining readers align to the latest frame in O(1) steps.</text>
+    <text x="1046" y="359" class="sans muted">• Reuses &lt;namespace&gt;/&lt;topic&gt; directly for remote bridge forwarding.</text>
+
+    <!-- Call arrow [1] -> [2] inside Process C -->
+    <line x1="1258" y1="366" x2="1258" y2="394" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="1128" y="370" width="260" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="1258" y="383" text-anchor="middle" class="mono view-pill" fill="#92400E">4) pkt_-&gt;tryAcquire(&amp;consumed)</text>
+
+    <!-- View [2]: PacketBuffer C -->
+    <rect x="1036" y="396" width="444" height="94" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="403" width="222" height="20" rx="4" fill="#B45309"/>
+    <text x="1155" y="417" text-anchor="middle" class="mono badge-text">[2] PacketBuffer View</text>
+    <rect x="1328" y="403" width="144" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
+    <text x="1400" y="417" text-anchor="middle" class="sans view-pill" fill="#78350F">View · Maps RAM [2]</text>
+    <text x="1046" y="440" class="mono code">fields: ctrl_ (-&gt; ControlBlock), pool_ (-&gt; [3] View)</text>
+    <text x="1046" y="458" class="sans body">• Concurrently reads the same 24 B descriptor via seqlock_read().</text>
+    <text x="1046" y="476" class="sans body">• Lock-free read path scales across multiple subscriber processes.</text>
+
+    <!-- Call arrow [2] -> [3] inside Process C -->
+    <line x1="1258" y1="490" x2="1258" y2="518" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="1114" y="494" width="288" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
+    <text x="1258" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">5) pool_-&gt;tryAcquire(#0, 10, 2MB)</text>
+
+    <!-- View [3]: MemPool C -->
+    <rect x="1036" y="520" width="444" height="90" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="527" width="192" height="20" rx="4" fill="#6D28D9"/>
+    <text x="1140" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
+    <rect x="1328" y="527" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="1400" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
+    <text x="1046" y="564" class="mono code">fields: ring_*, slot_meta_, slot_data_ (local VA_C)</text>
+    <text x="1046" y="582" class="sans body">• Single CAS validates gen==10 and raises SlotMeta[0] ref to 3.</text>
+    <text x="1046" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_C + slot_data_off + 0 * stride</text>
+
+    <!-- Arrow [3] -> ReadHandle C -->
+    <line x1="1258" y1="610" x2="1258" y2="636" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1126" y="613" width="264" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
+    <text x="1258" y="626" text-anchor="middle" class="sans view-pill" fill="#115E59">Constructs local ReadHandle using VA_C</text>
+
+    <!-- Handle Card: ReadHandle C -->
+    <rect x="1036" y="638" width="444" height="90" rx="8" fill="#CCFBF1" stroke="#0D9488" stroke-width="2.2"/>
+    <rect x="1044" y="645" width="248" height="20" rx="4" fill="#0D9488"/>
+    <text x="1168" y="659" text-anchor="middle" class="mono badge-text">ReadHandle · Process-C Local</text>
+    <rect x="1334" y="645" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
+    <text x="1403" y="659" text-anchor="middle" class="sans view-pill" fill="#115E59">Pinned · ref = 3</text>
+    <text x="1046" y="682" class="mono code">local state (32 B): { pool_ (View), #0, gen=10, 2MB }</text>
+    <text x="1046" y="700" class="sans body" font-weight="700" fill="#115E59">Zero-copy concurrent read of SlotData #0 via VA_C; RAII drop.</text>
+    <text x="1046" y="718" class="sans muted">Publisher flock recovers crashed segments; live readers keep pages.</text>
   </g>
 
   <!-- Zone 1 -> Zone 2 connectors -->
-  <line x1="248" y1="506" x2="248" y2="532" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-  <line x1="735" y1="506" x2="735" y2="532" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-  <line x1="1227" y1="506" x2="1227" y2="532" stroke="#0D9488" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <line x1="263" y1="740" x2="263" y2="764" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="761" y1="740" x2="761" y2="764" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <line x1="1258" y1="740" x2="1258" y2="764" stroke="#0D9488" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
 
-  <!-- ==================== ZONE 2: PAGE TABLES & CACHE ==================== -->
+  <!-- ==================== ZONE 2: OS PAGE TABLES & MMU BOUNDARY ==================== -->
   <g id="zone-mmu">
-    <rect x="24" y="534" width="1432" height="82" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4"/>
-    <text x="40" y="553" class="sans muted" font-weight="600">OS Page Tables and Address Boundary: each process has its own virtual base; handles stay local while processes exchange integer descriptors below</text>
+    <rect x="24" y="766" width="1472" height="82" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="40" y="785" class="sans muted" font-weight="600">OS MMU Page-Table Boundary: each process view and handle uses an independent virtual base mapping to one physical RAM segment below</text>
 
-    <rect x="44" y="563" width="408" height="44" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
-    <text x="248" y="581" text-anchor="middle" class="sans card-title" fill="#005A9E">Process A Mapping · Local WriteHandle Pointer</text>
-    <text x="248" y="599" text-anchor="middle" class="mono code">VA 0x7f1a0000 + offset  =&gt;  Shared Physical Page</text>
+    <rect x="44" y="795" width="438" height="44" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="263" y="813" text-anchor="middle" class="sans card-title" fill="#005A9E">Process A Page Table · Views &amp; WriteHandle use VA_A</text>
+    <text x="263" y="831" text-anchor="middle" class="mono code">VA_A (0x7f1a0000) + offset  =&gt;  Shared Physical RAM</text>
 
-    <rect x="518" y="563" width="434" height="44" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
-    <text x="735" y="581" text-anchor="middle" class="sans card-title" fill="#0F766E">Process B Mapping · Local ReadHandle Pointer</text>
-    <text x="735" y="599" text-anchor="middle" class="mono code">VA 0x7f820000 + offset  =&gt;  Same Physical Page</text>
+    <rect x="542" y="795" width="438" height="44" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="761" y="813" text-anchor="middle" class="sans card-title" fill="#0F766E">Process B Page Table · Views &amp; ReadHandle use VA_B</text>
+    <text x="761" y="831" text-anchor="middle" class="mono code">VA_B (0x7f820000) + offset  =&gt;  Same Physical RAM</text>
 
-    <rect x="1018" y="563" width="418" height="44" rx="7" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.5"/>
-    <text x="1227" y="581" text-anchor="middle" class="sans card-title" fill="#115E59">Process C Mapping · Local ReadHandle Pointer</text>
-    <text x="1227" y="599" text-anchor="middle" class="mono code">VA 0x7f9c0000 + offset  =&gt;  Same Physical Page</text>
+    <rect x="1040" y="795" width="436" height="44" rx="7" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.5"/>
+    <text x="1258" y="813" text-anchor="middle" class="sans card-title" fill="#115E59">Process C Page Table · Views &amp; ReadHandle use VA_C</text>
+    <text x="1258" y="831" text-anchor="middle" class="mono code">VA_C (0x7f9c0000) + offset  =&gt;  Same Physical RAM</text>
   </g>
 
   <!-- ==================== ZONE 3: SHARED PHYSICAL MEMORY (THICK SOLID BLACK FRAME) ==================== -->
   <g id="zone-shm">
-    <rect x="24" y="706" width="1432" height="528" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.2"/>
+    <!-- Master Thick Solid Black Border = Single Physical RAM Backing Segment -->
+    <rect x="24" y="948" width="1472" height="528" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.4"/>
 
-    <!-- Zone 3 Header badges in arrow-free spans -->
-    <rect x="284" y="714" width="388" height="24" rx="5" fill="#0F172A"/>
-    <text x="478" y="730" text-anchor="middle" class="sans badge-text">Shared Physical RAM · Contiguous /dev/shm Segment</text>
+    <!-- Zone 3 Header badges strictly in arrow-free spans -->
+    <rect x="296" y="956" width="396" height="24" rx="5" fill="#0F172A"/>
+    <text x="494" y="972" text-anchor="middle" class="sans badge-text">Shared Physical Memory · Single /dev/shm RAM Segment</text>
 
-    <rect x="1004" y="714" width="282" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
-    <text x="1145" y="730" text-anchor="middle" class="sans card-title" fill="#4C1D95">Large-Payload Pool · Messages &gt; 64 B</text>
+    <rect x="1016" y="956" width="284" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
+    <text x="1158" y="972" text-anchor="middle" class="sans card-title" fill="#4C1D95">Large-Payload Pool · sizeof(MsgT) &gt; 64 B</text>
 
-    <!-- Block 3A: [1] TopicHeader -->
+    <!-- Block 3A: [1] TopicHeader (comm/layout.hpp) -->
     <g id="block-topic-header">
-      <rect x="44" y="748" width="208" height="370" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="148" y="770" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 B</text>
-      <text x="148" y="787" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
+      <rect x="44" y="990" width="212" height="370" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="150" y="1012" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 B</text>
+      <text x="150" y="1029" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
 
-      <rect x="54" y="797" width="188" height="50" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="816" class="mono code" font-weight="700">magic = "AWIPC"</text>
-      <text x="64" y="836" class="sans muted">Written last when ready</text>
+      <rect x="54" y="1039" width="192" height="50" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1058" class="mono code" font-weight="700">magic = "AWIPC"</text>
+      <text x="64" y="1078" class="sans muted">Stored last with release order</text>
 
-      <rect x="54" y="856" width="188" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="875" class="mono code">version | total_bytes</text>
-      <text x="64" y="896" class="sans muted">Version and mapped size</text>
+      <rect x="54" y="1098" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1117" class="mono code">version | total_bytes</text>
+      <text x="64" y="1138" class="sans muted">Wire version &amp; mapping length</text>
 
-      <rect x="54" y="917" width="188" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="936" class="mono code">type_size | type_align</text>
-      <text x="64" y="955" class="mono code">type_id = TypeId&lt;T&gt;</text>
-      <text x="64" y="976" class="sans muted">Message type verification</text>
+      <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1178" class="mono code">type_size | type_align</text>
+      <text x="64" y="1197" class="mono code">type_id = typeId&lt;T&gt;()</text>
+      <text x="64" y="1218" class="sans muted">Compile-time type verification</text>
 
-      <rect x="54" y="996" width="188" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="1015" class="mono code">pool_mode = 1</text>
-      <text x="64" y="1036" class="mono code">depth = 2^k (&gt;= 2)</text>
+      <rect x="54" y="1238" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1257" class="mono code">pool_mode = 1</text>
+      <text x="64" y="1278" class="mono code">depth = 2^k (&gt;= 2)</text>
 
-      <rect x="54" y="1058" width="188" height="48" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
-      <text x="64" y="1078" class="mono code" font-weight="700">Cache Line 1 · head_</text>
-      <text x="64" y="1096" class="sans muted">Isolated publish progress</text>
+      <rect x="54" y="1300" width="192" height="48" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
+      <text x="64" y="1320" class="mono code" font-weight="700">Cache Line 1 · head</text>
+      <text x="64" y="1338" class="sans muted">Isolated publish progress line</text>
     </g>
 
-    <!-- Block 3B: [2] PacketBuffer ControlBlock -->
+    <!-- Block 3B: [2] PacketBuffer ControlBlock (utils/packet_buffer.hpp) -->
     <g id="block-packet-buffer">
-      <rect x="280" y="748" width="394" height="370" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="477" y="770" text-anchor="middle" class="sans card-title" fill="#92400E">[2] PacketBuffer Control Block · 3 x 64 B Lines</text>
-      <text x="477" y="787" text-anchor="middle" class="mono muted">utils/packet_buffer.hpp</text>
+      <rect x="286" y="990" width="410" height="370" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="491" y="1012" text-anchor="middle" class="sans card-title" fill="#92400E">[2] PacketBuffer ControlBlock · 3 x 64 B Lines</text>
+      <text x="491" y="1029" text-anchor="middle" class="mono muted">utils/packet_buffer.hpp · 192 bytes</text>
 
       <!-- Cache Line 0 -->
-      <rect x="294" y="797" width="366" height="54" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
-      <text x="306" y="816" class="sans card-title" fill="#92400E">Cache Line 0 · Read-Only Config · 0–63 B</text>
-      <text x="306" y="837" class="mono code">version | slot_count | slot_size</text>
+      <rect x="300" y="1039" width="382" height="54" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
+      <text x="312" y="1058" class="sans card-title" fill="#92400E">Cache Line 0 · Immutable Config · 0..63 B</text>
+      <text x="312" y="1079" class="mono code">version | slot_count | slot_size | slot_stride</text>
 
       <!-- Cache Line 1 -->
-      <rect x="294" y="861" width="366" height="172" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
-      <text x="306" y="881" class="sans card-title" fill="#78350F">Cache Line 1 · Latest Frame Seqlock · 64–127 B</text>
-      <text x="306" y="902" class="mono code">seq_ (atomic&lt;u64&gt;)  |  head_ (atomic&lt;u64&gt;)</text>
+      <rect x="300" y="1103" width="382" height="172" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
+      <text x="312" y="1123" class="sans card-title" fill="#78350F">Cache Line 1 · Seqlock Sync Zone · 64..127 B</text>
+      <text x="312" y="1144" class="mono code">atomic&lt;uint64_t&gt; seq  |  atomic&lt;uint64_t&gt; head</text>
 
-      <rect x="302" y="912" width="350" height="36" rx="6" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
-      <text x="477" y="934" text-anchor="middle" class="mono code" font-weight="700">Descriptor (24 B): { slot=#0, gen=10, size=2 MB }</text>
+      <rect x="308" y="1154" width="366" height="36" rx="6" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+      <text x="491" y="1176" text-anchor="middle" class="mono code" font-weight="700">Descriptor (24 B): { slot=#0, gen=10, size=2MB }</text>
 
-      <text x="306" y="966" class="sans body">• Writer: set odd -&gt; write 24 B -&gt; set even and bump head_</text>
-      <text x="306" y="986" class="sans body">• Reader: verify matching even parity before and after copy</text>
-      <text x="306" y="1006" class="sans body">• Pure integer descriptor fits in one 64 B cache line</text>
-      <text x="306" y="1024" class="sans muted">Next commit or destructor releases the previous frame pin</text>
+      <text x="312" y="1208" class="sans body">• Writer: seqlock_write sets odd seq, stores 3 words, sets even.</text>
+      <text x="312" y="1228" class="sans body">• Reader: seqlock_read checks even seq before &amp; after.</text>
+      <text x="312" y="1248" class="sans body">• Exchanges 24 B integer coordinates in one cache-line load.</text>
+      <text x="312" y="1266" class="sans muted">prev_ releases the previous slot pin on next commit or destruction.</text>
 
       <!-- Cache Line 2 -->
-      <rect x="294" y="1043" width="366" height="64" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4"/>
-      <text x="306" y="1063" class="sans card-title" fill="#991B1B">Cache Line 2 · Drop Counter · 128–191 B</text>
-      <text x="306" y="1083" class="mono code">atomic&lt;uint64_t&gt; dropped_</text>
-      <text x="306" y="1100" class="sans muted">Isolated cache line keeps increments separate from CL1 reads</text>
+      <rect x="300" y="1285" width="382" height="64" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4"/>
+      <text x="312" y="1305" class="sans card-title" fill="#991B1B">Cache Line 2 · Drop Counter · 128..191 B</text>
+      <text x="312" y="1325" class="mono code">atomic&lt;uint64_t&gt; dropped</text>
+      <text x="312" y="1342" class="sans muted">Isolated cache line prevents contention with seqlock reads.</text>
     </g>
 
-    <!-- Block 3C: [3] MemPool Region -->
+    <!-- Block 3C: [3] MemPool Region (utils/mempool.hpp) -->
     <g id="block-mempool">
-      <rect x="760" y="748" width="676" height="370" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="1098" y="770" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] MemPool Shared Pool · 64 B Aligned</text>
-      <text x="1098" y="787" text-anchor="middle" class="sans muted">utils/mempool.hpp · Builds local WriteHandle and ReadHandle from each process base</text>
+      <rect x="776" y="990" width="688" height="370" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="1120" y="1012" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] MemPool Physical Region · 64-Byte Aligned</text>
+      <text x="1120" y="1029" text-anchor="middle" class="sans muted">utils/mempool.hpp · Operated by each process MemPool View using its local base address</text>
 
       <!-- Row 1: PoolHeader & FreeSlotRing -->
-      <rect x="774" y="797" width="204" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
-      <text x="784" y="816" class="mono code" font-weight="700">PoolHeader · 64 B</text>
-      <text x="784" y="835" class="mono code">magic = "POOL"</text>
-      <text x="784" y="853" class="mono code">count | size | stride</text>
+      <rect x="790" y="1039" width="206" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
+      <text x="800" y="1058" class="mono code" font-weight="700">PoolHeader · 64 B</text>
+      <text x="800" y="1077" class="mono code">magic = "POOL"</text>
+      <text x="800" y="1095" class="mono code">count | size | stride</text>
 
-      <rect x="992" y="797" width="430" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
-      <text x="1004" y="816" class="sans card-title" fill="#4C1D95">FreeSlotRing · Free Slot Index Ring</text>
-      <text x="1004" y="836" class="mono code">Free slot indices: [#2 | #3 | #4 | #5 | #6 | #7]</text>
-      <text x="1004" y="854" class="sans muted">tryAlloc() pops an index; refcount 1-&gt;0 pushes it back</text>
+      <rect x="1010" y="1039" width="440" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
+      <text x="1022" y="1058" class="sans card-title" fill="#4C1D95">FreeSlotRing · Lock-Free Free Slot Index Ring</text>
+      <text x="1022" y="1078" class="mono code">Free Indices: [#2 | #3 | #4 | #5 | #6 | #7]</text>
+      <text x="1022" y="1096" class="sans muted">tryAlloc() pops a free index; releaseSlot() recycles on ref 1-&gt;0.</text>
 
       <!-- Row 2: SlotMetaTable[0..N-1] -->
-      <rect x="774" y="886" width="648" height="100" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
-      <text x="784" y="905" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · Slot Metadata Table · 64 B per slot · Packed generation and refcount</text>
+      <rect x="790" y="1128" width="660" height="100" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
+      <text x="800" y="1147" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · One 64 B Line per Slot · Packed 64-Bit Atomic [48-bit gen | 16-bit ref]</text>
 
-      <rect x="784" y="915" width="196" height="61" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
-      <text x="792" y="933" class="mono code" font-weight="700" fill="#065F46">SlotMeta #0 · Latest</text>
-      <text x="792" y="951" class="mono code">gen = 10 | ref = 3</text>
-      <text x="792" y="968" class="sans muted">1 writer + 2 readers</text>
+      <rect x="800" y="1157" width="198" height="61" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="808" y="1175" class="mono code" font-weight="700" fill="#065F46">SlotMeta #0 · Latest</text>
+      <text x="808" y="1193" class="mono code">gen = 10 | ref = 3</text>
+      <text x="808" y="1210" class="sans muted">prev_ + Proc B + Proc C</text>
 
-      <rect x="990" y="915" width="152" height="61" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="998" y="933" class="mono code" font-weight="700">SlotMeta #1 · Prev</text>
-      <text x="998" y="951" class="mono code">gen = 9 | ref: 1-&gt;0</text>
-      <text x="998" y="968" class="sans muted">Returned to ring</text>
+      <rect x="1008" y="1157" width="154" height="61" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="1016" y="1175" class="mono code" font-weight="700">SlotMeta #1 · Prev</text>
+      <text x="1016" y="1193" class="mono code">gen = 9 | ref: 1-&gt;0</text>
+      <text x="1016" y="1210" class="sans muted">Returns to free ring</text>
 
-      <rect x="1152" y="915" width="118" height="61" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1160" y="933" class="mono code">SlotMeta #2</text>
-      <text x="1160" y="951" class="mono code">gen=4 | ref=0</text>
-      <text x="1160" y="968" class="sans muted">Free</text>
+      <rect x="1172" y="1157" width="122" height="61" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1180" y="1175" class="mono code">SlotMeta #2</text>
+      <text x="1180" y="1193" class="mono code">gen=4 | ref=0</text>
+      <text x="1180" y="1210" class="sans muted">Available</text>
 
-      <rect x="1280" y="915" width="132" height="61" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1288" y="933" class="mono code">SlotMeta #3..N-1</text>
-      <text x="1288" y="951" class="mono code">ref = 0</text>
-      <text x="1288" y="968" class="sans muted">In free ring</text>
+      <rect x="1304" y="1157" width="136" height="61" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1312" y="1175" class="mono code">SlotMeta #3..N-1</text>
+      <text x="1312" y="1193" class="mono code">ref = 0</text>
+      <text x="1312" y="1210" class="sans muted">In FreeSlotRing</text>
 
-      <!-- Row 3: SlotData[0..N-1] -->
-      <rect x="774" y="1008" width="648" height="98" rx="8" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
-      <text x="784" y="1027" class="sans body" font-weight="700" fill="#065F46">SlotData[0..N-1] · Stationary Payload Storage · 64 B Aligned Stride</text>
+      <!-- Row 3: SlotData[0..N-1] (Actual Physical RAM Payload) -->
+      <rect x="790" y="1250" width="660" height="98" rx="8" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
+      <text x="800" y="1269" class="sans body" font-weight="700" fill="#065F46">SlotData[0..N-1] · Real Physical RAM Payloads · 64 B Aligned Stride, Zero Movement</text>
 
-      <rect x="784" y="1037" width="196" height="59" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
-      <text x="792" y="1055" class="mono code" font-weight="700" fill="#064E3B">SlotData #0 · Frame 10</text>
-      <text x="792" y="1072" class="mono code">offset = 0 * slot_stride</text>
-      <text x="792" y="1089" class="sans body" fill="#064E3B">Direct access from A, B, C</text>
+      <rect x="800" y="1279" width="198" height="59" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
+      <text x="808" y="1297" class="mono code" font-weight="700" fill="#064E3B">SlotData #0 · Frame 10</text>
+      <text x="808" y="1314" class="mono code">offset = 0 * slot_stride</text>
+      <text x="808" y="1331" class="sans body" fill="#064E3B">Direct via A/B/C handles</text>
 
-      <rect x="990" y="1037" width="152" height="59" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.2"/>
-      <text x="998" y="1058" class="mono code">SlotData #1 · F9</text>
-      <text x="998" y="1079" class="sans muted">Reusable at ref = 0</text>
+      <rect x="1008" y="1279" width="154" height="59" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.2"/>
+      <text x="1016" y="1300" class="mono code">SlotData #1 · Frame 9</text>
+      <text x="1016" y="1321" class="sans muted">Reusable on ref == 0</text>
 
-      <rect x="1152" y="1037" width="118" height="59" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1160" y="1059" class="mono code">SlotData #2</text>
-      <text x="1160" y="1079" class="sans muted">Free slot</text>
+      <rect x="1172" y="1279" width="122" height="59" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1180" y="1301" class="mono code">SlotData #2</text>
+      <text x="1180" y="1321" class="sans muted">Fixed free slot</text>
 
-      <rect x="1280" y="1037" width="132" height="59" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1288" y="1059" class="mono code">SlotData #3..N-1</text>
-      <text x="1288" y="1079" class="sans muted">Free slots</text>
+      <rect x="1304" y="1279" width="136" height="59" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1312" y="1301" class="mono code">SlotData #3..N-1</text>
+      <text x="1312" y="1321" class="sans muted">Fixed free slots</text>
     </g>
 
     <!-- Unbroken Contiguous Physical Byte-Offset Strip -->
-    <rect x="44" y="1174" width="240" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="164" y="1193" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..255 B · TopicHeader</text>
+    <rect x="44" y="1416" width="242" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="165" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..255 B · TopicHeader</text>
 
-    <rect x="284" y="1174" width="390" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="479" y="1193" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..447 B · PacketBuffer Control Block</text>
+    <rect x="286" y="1416" width="410" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="491" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..447 B · PacketBuffer ControlBlock</text>
 
-    <rect x="674" y="1174" width="762" height="30" rx="4" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1055" y="1193" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B..EOF · PoolHeader, FreeSlotRing, SlotMetaTable, and SlotData</text>
+    <rect x="696" y="1416" width="768" height="30" rx="4" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1080" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B..end · PoolHeader, FreeSlotRing, SlotMetaTable &amp; SlotData</text>
 
     <!-- Bottom POSIX SHM path note -->
-    <text x="44" y="1224" class="mono muted">Shared-memory path: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · three contiguous physical sections</text>
+    <text x="44" y="1466" class="mono muted">POSIX SHM path: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · Contiguous byte offsets, single physical RAM copy</text>
   </g>
 
-  <!-- ==================== PIPELINE ARROWS ==================== -->
+  <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
   <g id="pipeline-arrows" fill="none">
-    <!-- Step 1 -->
-    <path d="M 340 607 L 340 624 L 1300 624 L 1300 795" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-    <rect x="366" y="613" width="302" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="517" y="628" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1. tryAlloc() pops slot #0 from FreeSlotRing</text>
+    <!-- Step 1: Process A MemPool::tryAlloc() -> FreeSlotRing -->
+    <path d="M 356 839 L 356 862 L 1326 862 L 1326 1037" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="392" y="851" width="332" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="558" y="866" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1) MemPool::tryAlloc() pops #0 from FreeSlotRing</text>
 
     <!-- Inside MemPool: FreeSlotRing -> SlotMetaTable -->
-    <path d="M 1018 863 L 1018 870 L 856 870 L 856 884" stroke="#0078D4" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
+    <path d="M 1034 1105 L 1034 1112 L 872 1112 L 872 1126" stroke="#0078D4" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
 
-    <!-- Step 2 -->
-    <path d="M 404 607 L 404 652 L 746 652 L 746 1066 L 782 1066" stroke="#0F766E" stroke-width="2.4" marker-end="url(#arrow-emerald)"/>
-    <rect x="422" y="641" width="246" height="22" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="545" y="656" text-anchor="middle" class="sans arrow-label" fill="#0F766E">2. Write payload in place into SlotData #0</text>
+    <!-- Step 2: Process A WriteHandle::as<MsgT>() -> SlotData #0 -->
+    <path d="M 424 839 L 424 890 L 758 890 L 758 1308 L 798 1308" stroke="#0F766E" stroke-width="2.4" marker-end="url(#arrow-emerald)"/>
+    <rect x="440" y="879" width="290" height="22" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="585" y="894" text-anchor="middle" class="sans arrow-label" fill="#0F766E">2) WriteHandle::as&lt;T&gt;() writes SlotData #0</text>
 
-    <!-- Step 3 -->
-    <path d="M 266 607 L 266 896 L 292 896" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
-    <rect x="44" y="648" width="212" height="24" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="150" y="664" text-anchor="middle" class="sans arrow-label" fill="#92400E">3. Seqlock write 24 B descriptor</text>
+    <!-- Step 3: Process A PacketBuffer::commit() -> ControlBlock CL1 -->
+    <path d="M 271 839 L 271 1138 L 298 1138" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+    <rect x="40" y="888" width="222" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="151" y="903" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) commit() seqlock_write 24 B</text>
 
-    <!-- Descriptor -> SlotMeta #0 -->
-    <path d="M 652 934 L 782 934" stroke="#B45309" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-amber)"/>
-    <rect x="676" y="912" width="66" height="18" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1"/>
-    <text x="709" y="925" text-anchor="middle" class="sans" font-size="10.5" font-weight="700" fill="#92400E">Index ref</text>
+    <!-- Descriptor -> SlotMeta #0 (logical slot index) -->
+    <path d="M 682 1176 L 798 1176" stroke="#B45309" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-amber)"/>
+    <rect x="698" y="1154" width="66" height="18" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1"/>
+    <text x="731" y="1167" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#92400E">Slot Index</text>
 
-    <!-- Step 4 -->
-    <path d="M 660 876 L 688 876 L 688 609" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-    <rect x="524" y="676" width="208" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="628" y="691" text-anchor="middle" class="sans arrow-label" fill="#92400E">4. seqlock_batch_read 24 B</text>
+    <!-- Step 4: ControlBlock CL1 -> Process B PacketBuffer::tryAcquire() -->
+    <path d="M 682 1118 L 716 1118 L 716 918 L 614 918 L 614 841" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <rect x="486" y="907" width="248" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="610" y="922" text-anchor="middle" class="sans arrow-label" fill="#92400E">4) tryAcquire() seqlock_read 24 B</text>
 
-    <!-- Step 5 -->
-    <path d="M 936 607 L 936 687 L 985 687 L 985 879 L 920 879 L 920 884" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-    <rect x="1002" y="676" width="284" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-    <text x="1144" y="691" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">5. Verify generation and increment refcount</text>
+    <!-- Step 5: Process B MemPool::tryAcquire() -> SlotMetaTable[0] -->
+    <path d="M 918 839 L 918 918 L 1002 918 L 1002 1121 L 936 1121 L 936 1126" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <rect x="1014" y="907" width="298" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="1163" y="922" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">5) MemPool::tryAcquire() CAS gen &amp; ref++</text>
 
     <!-- Inside MemPool: SlotMetaTable -> SlotData -->
-    <path d="M 882 986 L 882 1006" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
-    <rect x="894" y="988" width="184" height="18" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="986" y="1001" text-anchor="middle" class="mono" font-size="10.5" fill="#065F46">slot_data_ + 0 * stride</text>
+    <path d="M 898 1228 L 898 1248" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="910" y="1230" width="194" height="18" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="1007" y="1243" text-anchor="middle" class="mono" font-size="10.2" fill="#065F46">slotDataPtr(#0) address</text>
 
-    <!-- Step 6 -->
-    <path d="M 1066 886 L 1066 865" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-    <rect x="1076" y="866" width="194" height="18" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-    <text x="1173" y="879" text-anchor="middle" class="sans" font-size="10.5" font-weight="600" fill="#5B21B6">6. ref 1-&gt;0 pushes index back</text>
+    <!-- Step 6: SlotMetaTable #1 -> FreeSlotRing (releaseSlot) -->
+    <path d="M 1084 1128 L 1084 1107" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <rect x="1096" y="1108" width="240" height="18" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="1216" y="1121" text-anchor="middle" class="sans" font-size="10.2" font-weight="600" fill="#5B21B6">6) releaseSlot() recycles on ref == 0</text>
 
-    <!-- Process C Return Bus -->
-    <path d="M 1380 607 L 1380 688 L 1444 688 L 1444 1144 L 882 1144 L 882 1098" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
-    <rect x="932" y="1133" width="474" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
-    <text x="1169" y="1148" text-anchor="middle" class="sans arrow-label" fill="#115E59">Concurrent reader path: Process C runs steps 4 &amp; 5 to read SlotData #0</text>
+    <!-- Process B & C Concurrent Read Bus -> SlotData #0 -->
+    <path d="M 1408 839 L 1408 924 L 1480 924 L 1480 1386 L 898 1386 L 898 1340" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
+    <rect x="942" y="1375" width="496" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <text x="1190" y="1390" text-anchor="middle" class="sans arrow-label" fill="#115E59">Concurrent reads: Process B &amp; C ReadHandle::as&lt;T&gt;() read SlotData #0</text>
   </g>
 
   <!-- ==================== ZONE 4: SMALL-PAYLOAD INLINE CHANNEL ==================== -->
   <g id="zone-inline">
-    <rect x="24" y="1252" width="1432" height="574" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
-    <text x="44" y="1278" class="sans zone-title" fill="#005A9E">Small-Payload Inline Ring · Messages up to 64 B Stored Directly in Shared Memory</text>
+    <rect x="24" y="1494" width="1472" height="608" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
+    <text x="44" y="1520" class="sans zone-title" fill="#005A9E">Small-Payload Inline Channel · sizeof(MsgT) &lt;= 64 B · Compile-Time Seqlock Ring</text>
 
     <!-- Row A: Process Views for Small-Payload Inline Ring -->
-    <!-- Process A: Publisher -->
-    <rect x="44" y="1292" width="448" height="122" rx="9" fill="#EFF6FF" stroke="#0078D4" stroke-width="1.8"/>
-    <text x="58" y="1313" class="sans card-title" fill="#005A9E">Process A · Publisher</text>
-    <rect x="216" y="1299" width="262" height="20" rx="4" fill="#DBEAFE" stroke="#60A5FA" stroke-width="1"/>
-    <text x="347" y="1313" text-anchor="middle" class="mono code" font-weight="700" fill="#1E3A8A">Publisher&lt;MsgT&gt;::publish(msg)</text>
-    <text x="58" y="1336" class="sans body">1. Pick [2] seq[0] via pos_ &amp; 63 and store odd 129</text>
-    <text x="58" y="1358" class="sans body">2. Copy 1 cache line up to 64 B into [3] data_[0]</text>
-    <text x="58" y="1380" class="sans body">3. Store even 128 in [2] seq[0] and bump [1] head_ = 65</text>
-    <text x="58" y="1402" class="sans muted">Local monotonic counter pos_ wraps across 64 ring slots</text>
+    <!-- Process A: Publisher Inline View -->
+    <rect x="44" y="1534" width="466" height="156" rx="9" fill="#EFF6FF" stroke="#0078D4" stroke-width="1.8"/>
+    <text x="56" y="1555" class="sans card-title" fill="#005A9E">Process A · Publisher</text>
+    <rect x="226" y="1541" width="272" height="20" rx="4" fill="#4338CA"/>
+    <text x="362" y="1555" text-anchor="middle" class="mono badge-text">[1] Publisher View · Ptrs &amp; pos_</text>
 
-    <!-- Process B: Subscriber 1 -->
-    <rect x="516" y="1292" width="448" height="122" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
-    <text x="530" y="1313" class="sans card-title" fill="#0F766E">Process B · Subscriber</text>
-    <rect x="690" y="1299" width="260" height="20" rx="4" fill="#D1FAE5" stroke="#34D399" stroke-width="1"/>
-    <text x="820" y="1313" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Subscriber&lt;MsgT&gt;::subscribe(out)</text>
-    <text x="530" y="1336" class="sans body">4. Observe [1] head_ = 65 and verify [2] seq[0] == 128</text>
-    <text x="530" y="1358" class="sans body">5. Copy 1 cache line from [3] data_[0] into local out</text>
-    <text x="530" y="1380" class="sans body">6. Re-verify [2] seq[0] == 128 and bump local tail_ = 65</text>
-    <text x="530" y="1402" class="sans muted">Discard torn copy and retry up to 16 times on mismatch</text>
+    <rect x="56" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="66" y="1586" class="mono code" fill="#312E81">ptrs: header_(-&gt;[1]) | seq_array_(-&gt;[2]) | data_(-&gt;[3])</text>
+    <text x="66" y="1605" class="mono code" font-weight="700" fill="#005A9E">publish(msg) -&gt; seqlock sync + atomic_ref copy:</text>
+    <text x="66" y="1624" class="sans body">1) Sets [2] seq[0] to odd 129 using idx = pos_ &amp; 63.</text>
+    <text x="66" y="1643" class="sans body">2) Copies one 64 B cache line into [3] data_[0].</text>
+    <text x="66" y="1662" class="sans body">3) Sets [2] seq[0] to even 128, updates head = 65, ++pos_.</text>
 
-    <!-- Process C: Slow / Late-Join Subscriber -->
-    <rect x="988" y="1292" width="448" height="122" rx="9" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
-    <text x="1002" y="1313" class="sans card-title" fill="#115E59">Process C · Slow or Late Subscriber</text>
-    <text x="1002" y="1336" class="sans body">• Each subscriber tracks its own local read cursor tail_</text>
-    <text x="1002" y="1358" class="sans body">• Lapped readers fast-forward directly to head_ - 1</text>
-    <text x="1002" y="1380" class="sans body">• Late joiners attach at the latest committed frame</text>
-    <text x="1002" y="1402" class="sans muted">Per-process page tables read the same physical RAM below</text>
+    <!-- Process B: Subscriber 1 Inline View -->
+    <rect x="527" y="1534" width="466" height="156" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
+    <text x="539" y="1555" class="sans card-title" fill="#0F766E">Process B · Subscriber 1</text>
+    <rect x="709" y="1541" width="272" height="20" rx="4" fill="#4338CA"/>
+    <text x="845" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Ptrs &amp; tail_</text>
+
+    <rect x="539" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="549" y="1586" class="mono code" fill="#312E81">ptrs: header_(-&gt;[1]) | seq_array_(-&gt;[2]) | data_(-&gt;[3])</text>
+    <text x="549" y="1605" class="mono code" font-weight="700" fill="#0F766E">subscribe(out) -&gt; seqlock sync + atomic_ref copy:</text>
+    <text x="549" y="1624" class="sans body">4) Confirms head = 65 advanced and seq[0] is even 128.</text>
+    <text x="549" y="1643" class="sans body">5) Copies one cache line from [3] data_[0] into out.</text>
+    <text x="549" y="1662" class="sans body">6) Rechecks seq[0] == 128, advances tail_ = 65 (max 16 retries).</text>
+
+    <!-- Process C: Slow / Late-Join Subscriber Inline View -->
+    <rect x="1010" y="1534" width="466" height="156" rx="9" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
+    <text x="1022" y="1555" class="sans card-title" fill="#115E59">Process C · Slow / Late-Join</text>
+    <rect x="1214" y="1541" width="250" height="20" rx="4" fill="#4338CA"/>
+    <text x="1339" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Local tail_</text>
+
+    <rect x="1022" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="1032" y="1586" class="mono code" fill="#312E81">ptrs: independently maps the same [1][2][3] physical RAM</text>
+    <text x="1032" y="1606" class="sans body">• Each subscriber tracks its own private cursor tail_ lock-free.</text>
+    <text x="1032" y="1626" class="sans body">• Lagging over 64 slots fast-forwards directly to head - 1.</text>
+    <text x="1032" y="1646" class="sans body">• Late-joining readers start at tail_ = head - 1 in O(1).</text>
+    <text x="1032" y="1666" class="sans muted">• Value-based publish/subscribe directly over each page table.</text>
 
     <!-- Row B: Shared Physical RAM Thick Solid Black Frame -->
-    <rect x="44" y="1458" width="1392" height="352" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="3.2"/>
+    <rect x="44" y="1734" width="1432" height="352" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="3.4"/>
 
     <!-- Header badges in arrow-free spans -->
-    <rect x="594" y="1466" width="388" height="24" rx="5" fill="#0F172A"/>
-    <text x="788" y="1482" text-anchor="middle" class="sans badge-text">Shared Physical RAM · Contiguous /dev/shm Segment</text>
+    <rect x="612" y="1742" width="396" height="24" rx="5" fill="#0F172A"/>
+    <text x="810" y="1758" text-anchor="middle" class="sans badge-text">Shared Physical Memory · Single /dev/shm RAM Segment</text>
 
-    <rect x="1080" y="1466" width="332" height="24" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.2"/>
-    <text x="1246" y="1482" text-anchor="middle" class="sans card-title" fill="#005A9E">Small-Payload Inline · pool_mode = 0</text>
+    <rect x="1116" y="1742" width="342" height="24" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.2"/>
+    <text x="1287" y="1758" text-anchor="middle" class="sans card-title" fill="#005A9E">Inline Mode · pool_mode = 0</text>
 
     <!-- Block 4A: [1] TopicHeader -->
     <g id="inline-topic-header">
-      <rect x="60" y="1498" width="246" height="216" rx="8" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="183" y="1517" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 B</text>
-      <text x="183" y="1533" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
+      <rect x="60" y="1774" width="248" height="216" rx="8" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="184" y="1793" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 B</text>
+      <text x="184" y="1809" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
 
-      <rect x="70" y="1543" width="226" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1563" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
+      <rect x="70" y="1819" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
 
-      <rect x="70" y="1581" width="226" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1601" class="mono code">TypeId&lt;T&gt; | total_bytes</text>
+      <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="80" y="1877" class="mono code">typeId&lt;T&gt;() | total_bytes</text>
 
-      <rect x="70" y="1619" width="226" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1635" class="mono code">pool_mode = 0 | depth = 64</text>
-      <text x="80" y="1650" class="mono muted">inline_stride = 64 B</text>
+      <rect x="70" y="1895" width="228" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="80" y="1911" class="mono code">pool_mode = 0 | depth = 64</text>
+      <text x="80" y="1926" class="mono muted">inline_stride = 64 B</text>
 
-      <rect x="70" y="1662" width="226" height="42" rx="5" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.3"/>
-      <text x="80" y="1680" class="mono code" font-weight="700">Cache Line 1 · head_ = 65</text>
-      <text x="80" y="1697" class="sans muted">Isolated publish progress</text>
+      <rect x="70" y="1938" width="228" height="42" rx="5" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.3"/>
+      <text x="80" y="1956" class="mono code" font-weight="700">Cache Line 1 · head = 65</text>
+      <text x="80" y="1973" class="sans muted">Isolated publish progress line</text>
     </g>
 
     <!-- Block 4B: [2] seq_array_[0..63] Sequence Buffer -->
     <g id="inline-seq-buffer">
-      <rect x="324" y="1498" width="1088" height="96" rx="8" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="338" y="1517" class="sans card-title" fill="#92400E">[2] seq_array_[0..63] · Seqlock Sequence Buffer · 8 B Atomic per Slot · 512 B Total</text>
+      <rect x="326" y="1774" width="1132" height="96" rx="8" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="340" y="1793" class="sans card-title" fill="#92400E">[2] seq_array_[0..63] · Seqlock Sequence Buffer · 8 B Atomic per Slot · 512 B Total</text>
 
       <!-- seq[0] -->
-      <rect x="338" y="1526" width="256" height="58" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
-      <text x="348" y="1544" class="mono code" font-weight="700" fill="#065F46">seq[0] = 128</text>
-      <text x="348" y="1561" class="sans body" fill="#065F46">Even · Latest frame 64 committed</text>
-      <text x="348" y="1577" class="sans muted">Offset 256 B · odd 129 during write</text>
+      <rect x="340" y="1802" width="266" height="58" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="350" y="1820" class="mono code" font-weight="700" fill="#065F46">seq[0] = 128</text>
+      <text x="350" y="1837" class="sans body" fill="#065F46">Even · Committed · Frame 64</text>
+      <text x="350" y="1853" class="sans muted">Offset 256 B · Odd 129 during write</text>
 
       <!-- seq[1] -->
-      <rect x="606" y="1526" width="256" height="58" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.4"/>
-      <text x="616" y="1544" class="mono code" font-weight="700" fill="#854D0E">seq[1] = 2</text>
-      <text x="616" y="1561" class="sans body" fill="#854D0E">Even · Next slot to overwrite</text>
-      <text x="616" y="1577" class="sans muted">Offset 264 B · odd 131 on next write</text>
+      <rect x="618" y="1802" width="266" height="58" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.4"/>
+      <text x="628" y="1820" class="mono code" font-weight="700" fill="#854D0E">seq[1] = 2</text>
+      <text x="628" y="1837" class="sans body" fill="#854D0E">Even · Next Overwrite Slot</text>
+      <text x="628" y="1853" class="sans muted">Offset 264 B · Next write sets 131</text>
 
       <!-- seq[2] -->
-      <rect x="874" y="1526" width="256" height="58" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="884" y="1544" class="mono code" font-weight="700">seq[2] = 4</text>
-      <text x="884" y="1561" class="sans body">Even · Frame 2 sequence</text>
-      <text x="884" y="1577" class="sans muted">Offset 272 B · 8 B atomic</text>
+      <rect x="896" y="1802" width="266" height="58" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="906" y="1820" class="mono code" font-weight="700">seq[2] = 4</text>
+      <text x="906" y="1837" class="sans body">Even · Frame 2 Sequence</text>
+      <text x="906" y="1853" class="sans muted">Offset 272 B · 8 B atomic</text>
 
       <!-- seq[3..63] -->
-      <rect x="1142" y="1526" width="256" height="58" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1152" y="1544" class="mono code" font-weight="700">seq[3..63]</text>
-      <text x="1152" y="1561" class="sans body">Even · 61 remaining slots</text>
-      <text x="1152" y="1577" class="sans muted">Wraps via idx = pos &amp; 63</text>
+      <rect x="1174" y="1802" width="270" height="58" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1184" y="1820" class="mono code" font-weight="700">seq[3..63]</text>
+      <text x="1184" y="1837" class="sans body">Even · Remaining 61 Slots</text>
+      <text x="1184" y="1853" class="sans muted">Wraps via idx = pos &amp; 63</text>
     </g>
 
     <!-- 1-to-1 vertical mapping between seq_array_[k] and data_[k] -->
     <g id="inline-slot-links" fill="none">
-      <line x1="466" y1="1594" x2="466" y2="1616" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
-      <text x="476" y="1610" class="mono muted" fill="#065F46">idx = 0</text>
+      <line x1="473" y1="1870" x2="473" y2="1892" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+      <text x="483" y="1886" class="mono muted" fill="#065F46">idx = 0</text>
 
-      <line x1="734" y1="1594" x2="734" y2="1616" stroke="#CA8A04" stroke-width="1.8" stroke-dasharray="3 2" marker-end="url(#arrow-amber)"/>
-      <text x="744" y="1610" class="mono muted" fill="#854D0E">idx = 1</text>
+      <line x1="751" y1="1870" x2="751" y2="1892" stroke="#CA8A04" stroke-width="1.8" stroke-dasharray="3 2" marker-end="url(#arrow-amber)"/>
+      <text x="761" y="1886" class="mono muted" fill="#854D0E">idx = 1</text>
 
-      <line x1="1002" y1="1594" x2="1002" y2="1616" stroke="#64748B" stroke-width="1.6" stroke-dasharray="3 2" marker-end="url(#arrow-blue)"/>
-      <text x="1012" y="1610" class="mono muted" fill="#475569">idx = 2</text>
+      <line x1="1029" y1="1870" x2="1029" y2="1892" stroke="#64748B" stroke-width="1.6" stroke-dasharray="3 2" marker-end="url(#arrow-blue)"/>
+      <text x="1039" y="1886" class="mono muted" fill="#475569">idx = 2</text>
 
-      <line x1="1270" y1="1594" x2="1270" y2="1616" stroke="#64748B" stroke-width="1.6" stroke-dasharray="3 2" marker-end="url(#arrow-blue)"/>
-      <text x="1280" y="1610" class="mono muted" fill="#475569">idx = 3..63</text>
+      <line x1="1309" y1="1870" x2="1309" y2="1892" stroke="#64748B" stroke-width="1.6" stroke-dasharray="3 2" marker-end="url(#arrow-blue)"/>
+      <text x="1319" y="1886" class="mono muted" fill="#475569">idx = 3..63</text>
     </g>
 
     <!-- Block 4C: [3] data_[0..63] Inline Payload Data Buffer -->
     <g id="inline-data-buffer">
-      <rect x="324" y="1618" width="1088" height="96" rx="8" fill="#ECFDF5" stroke="#0F172A" stroke-width="2"/>
-      <text x="338" y="1637" class="sans card-title" fill="#065F46">[3] data_[0..63] · Inline Payload Data Buffer · 64 B Aligned per Slot · 4096 B Total</text>
+      <rect x="326" y="1894" width="1132" height="96" rx="8" fill="#ECFDF5" stroke="#0F172A" stroke-width="2"/>
+      <text x="340" y="1913" class="sans card-title" fill="#065F46">[3] data_[0..63] · Real Physical RAM Payload Buffer · 64 B Aligned · 4096 B Total</text>
 
       <!-- data[0] -->
-      <rect x="338" y="1646" width="256" height="58" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
-      <text x="348" y="1664" class="mono code" font-weight="700" fill="#064E3B">data[0] · Frame 64 latest</text>
-      <text x="348" y="1681" class="sans body" fill="#064E3B">Offset 768 B · 64 B aligned slot</text>
-      <text x="348" y="1697" class="sans muted" fill="#065F46">Written by A; copied by B and C</text>
+      <rect x="340" y="1922" width="266" height="58" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
+      <text x="350" y="1940" class="mono code" font-weight="700" fill="#064E3B">data[0] · Frame 64 Latest</text>
+      <text x="350" y="1957" class="sans body" fill="#064E3B">Offset 768 B · 64 B Aligned</text>
+      <text x="350" y="1973" class="sans muted" fill="#065F46">Written by A, copied by B &amp; C</text>
 
       <!-- data[1] -->
-      <rect x="606" y="1646" width="256" height="58" rx="6" fill="#FFFFFF" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="616" y="1664" class="mono code" font-weight="700">data[1] · Next overwrite slot</text>
-      <text x="616" y="1681" class="sans body">Offset 832 B · 64 B stride</text>
-      <text x="616" y="1697" class="sans muted">Next publish() overwrites slot</text>
+      <rect x="618" y="1922" width="266" height="58" rx="6" fill="#FFFFFF" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="628" y="1940" class="mono code" font-weight="700">data[1] · Next Overwrite</text>
+      <text x="628" y="1957" class="sans body">Offset 832 B · 64 B Stride</text>
+      <text x="628" y="1973" class="sans muted">Next publish() writes here</text>
 
       <!-- data[2] -->
-      <rect x="874" y="1646" width="256" height="58" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="884" y="1664" class="mono code" font-weight="700">data[2] · Frame 2 payload</text>
-      <text x="884" y="1681" class="sans body">Offset 896 B · 64 B stride</text>
-      <text x="884" y="1697" class="sans muted">Stores MsgT bytes inline</text>
+      <rect x="896" y="1922" width="266" height="58" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="906" y="1940" class="mono code" font-weight="700">data[2] · Frame 2 Payload</text>
+      <text x="906" y="1957" class="sans body">Offset 896 B · 64 B Stride</text>
+      <text x="906" y="1973" class="sans muted">Stores inline MsgT bytes</text>
 
       <!-- data[3..63] -->
-      <rect x="1142" y="1646" width="256" height="58" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="1152" y="1664" class="mono code" font-weight="700">data[3..63] · 61 ring slots</text>
-      <text x="1152" y="1681" class="sans body">Offset 960..4863 B · 64 B stride</text>
-      <text x="1152" y="1697" class="sans muted">Retains latest 64 small payloads</text>
+      <rect x="1174" y="1922" width="270" height="58" rx="6" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1184" y="1940" class="mono code" font-weight="700">data[3..63] · 61 Slots</text>
+      <text x="1184" y="1957" class="sans body">Offset 960..4863 B · 64 B</text>
+      <text x="1184" y="1973" class="sans muted">Retains latest 64 small frames</text>
     </g>
 
     <!-- Zone 4 Flow Arrows -->
     <g id="inline-arrows" fill="none">
-      <!-- Step 3: Process A -> TopicHeader head_ -->
-      <line x1="183" y1="1414" x2="183" y2="1496" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-      <rect x="68" y="1425" width="230" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-      <text x="183" y="1440" text-anchor="middle" class="sans arrow-label" fill="#92400E">3. Advance head_ = 65 on commit</text>
+      <!-- Step 3: Process A -> TopicHeader head -->
+      <line x1="184" y1="1690" x2="184" y2="1772" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <rect x="70" y="1701" width="228" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+      <text x="184" y="1716" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) Commit updates head = 65</text>
 
       <!-- Steps 1 & 2: Process A -> seq[0] & data[0] -->
-      <line x1="416" y1="1414" x2="416" y2="1496" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-      <rect x="316" y="1425" width="200" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-      <text x="416" y="1440" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1-2. Write seq[0] &amp; data[0]</text>
+      <line x1="422" y1="1690" x2="422" y2="1772" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+      <rect x="316" y="1701" width="212" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+      <text x="422" y="1716" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1-2) Write seq[0] &amp; data[0]</text>
 
       <!-- Steps 4-6: seq[0] & data[0] -> Process B -->
-      <line x1="556" y1="1498" x2="556" y2="1416" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-      <rect x="568" y="1425" width="278" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-      <text x="707" y="1440" text-anchor="middle" class="sans arrow-label" fill="#065F46">4-6. Verify seq[0] = 128 &amp; copy data[0]</text>
+      <line x1="564" y1="1774" x2="564" y2="1692" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <rect x="576" y="1701" width="288" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
+      <text x="720" y="1716" text-anchor="middle" class="sans arrow-label" fill="#065F46">4-6) Verify seq[0] = 128 &amp; copy data[0]</text>
 
       <!-- Process C Concurrent Reader Bus -> data[0] -->
-      <path d="M 1424 1414 L 1424 1729 L 466 1729 L 466 1706" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
-      <rect x="632" y="1718" width="520" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
-      <text x="892" y="1733" text-anchor="middle" class="sans arrow-label" fill="#115E59">Concurrent reader: Process C fast-forwards to head_ - 1 and copies data[0]</text>
+      <path d="M 1466 1690 L 1466 2005 L 473 2005 L 473 1982" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
+      <rect x="652" y="1994" width="526" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+      <text x="915" y="2009" text-anchor="middle" class="sans arrow-label" fill="#115E59">Concurrent reads: Process C fast-forwards to head - 1 &amp; copies data[0]</text>
     </g>
 
     <!-- Unbroken Contiguous Physical Byte-Offset Strip -->
-    <rect x="60" y="1748" width="264" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="192" y="1767" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..255 B · TopicHeader</text>
+    <rect x="60" y="2024" width="266" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="193" y="2043" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..255 B · TopicHeader</text>
 
-    <rect x="324" y="1748" width="448" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="548" y="1767" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..767 B · seq_array_[0..63] · 64 x 8 B</text>
+    <rect x="326" y="2024" width="466" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="559" y="2043" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..767 B · seq_array_[0..63] · 64 x 8 B</text>
 
-    <rect x="772" y="1748" width="640" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1092" y="1767" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[3] 768..4863 B · data_[0..63] · 64 x 64 B Payload Buffer</text>
+    <rect x="792" y="2024" width="666" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1125" y="2043" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[3] 768..4863 B · data_[0..63] · 64 x 64 B Payload Buffer</text>
 
     <!-- Bottom POSIX SHM path note -->
-    <text x="60" y="1798" class="mono muted">Shared-memory path: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · three contiguous sections, default depth = 64, inline_stride = 64 B</text>
+    <text x="60" y="2074" class="mono muted">POSIX SHM path: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · Contiguous byte offsets, default depth = 64, inline_stride = 64 B</text>
   </g>
 </svg>

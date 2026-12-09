@@ -36,14 +36,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
 
-/***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
- * @author jinhua "siyiovo" deng
- */
 namespace miniawarch {
-/***
- * @brief miniawarch utilities
- */
 namespace utils {
     namespace details {
         template<std::size_t N>

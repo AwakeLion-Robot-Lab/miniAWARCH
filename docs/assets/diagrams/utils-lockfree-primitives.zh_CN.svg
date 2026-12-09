@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
-  <title id="title">miniAWARCH 无锁并发原语内存布局与同步流程</title>
-  <desc id="desc">展示 miniawarch-utils 层三种无锁并发原语的内存布局与同步机制：有界多生产者多消费者队列 MpmcQueue、单生产者单消费者队列 SpscQueue 与单写入端多读取端顺序锁 Seqlock。</desc>
+  <title id="title">miniAWARCH 无锁队列与顺序锁同步机制</title>
+  <desc id="desc">展示 miniawarch-utils 层三种无锁并发机制的内存布局与同步流程：有界多生产者多消费者队列 MpmcQueue、单生产者单消费者队列 SpscQueue 与单写入端多读取端顺序锁同步机制 Seqlock。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -35,7 +35,7 @@
   <rect x="0" y="0" width="1440" height="760" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header -->
-  <text x="28" y="42" class="sans title">miniAWARCH 无锁并发原语内存布局与同步流程</text>
+  <text x="28" y="42" class="sans title">miniAWARCH 无锁队列与顺序锁同步机制</text>
   <text x="28" y="66" class="sans subtitle">2 的幂位掩码寻址 · 64 字节缓存行隔离读写索引 · 热路径无锁零堆分配</text>
 
   <!-- Legend -->
@@ -150,7 +150,7 @@
   <!-- ==================== BAND 3: Seqlock ==================== -->
   <g id="band-seqlock">
     <rect x="24" y="530" width="1392" height="206" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
-    <text x="42" y="554" class="sans zone-title" fill="#92400E">3. Seqlock · 单写入端多读取端无阻塞顺序锁</text>
+    <text x="42" y="554" class="sans zone-title" fill="#92400E">3. Seqlock · 单写入端多读取端顺序锁同步机制</text>
 
     <!-- Left: Writer -->
     <rect x="42" y="568" width="420" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
@@ -174,8 +174,8 @@
     <text x="830" y="637" text-anchor="middle" class="sans muted" fill="#065F46">写入完成，槽位一致可读</text>
 
     <text x="502" y="667" class="sans body">• 各读取端维护独立 rIdx；当 avail &gt; capacity 时自动快进至 wIdx - 1</text>
-    <text x="502" y="688" class="sans body">• 同一原语按 mask 取值覆盖两类场景：内联环（mask = N-1）与</text>
-    <text x="502" y="707" class="sans body">  PacketBuffer 单个槽位描述符（mask = 0）</text>
+    <text x="502" y="688" class="sans body">• 同一同步机制按 mask 取值服务两类场景：小载荷内联环（mask = N-1）</text>
+    <text x="502" y="707" class="sans body">  以及 PacketBuffer 交换描述符、供进程获取 MemPool 句柄（mask = 0）</text>
 
     <!-- Right: Reader -->
     <rect x="976" y="568" width="422" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>

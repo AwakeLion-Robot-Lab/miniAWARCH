@@ -20,13 +20,16 @@
 #include <cstddef>
 #include <memory>
 
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
- * @brief miniAWARCH, a lightweighted framework for constrained ARM linux board
+ * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
 namespace miniawarch {
 /***
- * @brief miniawarch utilities
+ * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
  */
 namespace utils {
     /***
@@ -146,20 +149,13 @@ namespace utils {
          * @brief atomic monotonic write index
          * @details isolated onto its own 64-byte cache line to avoid false sharing
          */
-        alignas(64) std::atomic<std::size_t> wIdx_;
+        alignas(kCacheLineSize) std::atomic<std::size_t> wIdx_;
 
         /***
          * @brief atomic monotonic read index
          * @details isolated onto its own 64-byte cache line to avoid false sharing
          */
-        alignas(64) std::atomic<std::size_t> rIdx_;
-
-        /***
-         * @brief round up to power of 2
-         * @param num input number
-         * @return rounded power-of-2 value, or 0 on overflow / zero input
-         */
-        static constexpr std::size_t roundUpPow2(std::size_t num) noexcept;
+        alignas(kCacheLineSize) std::atomic<std::size_t> rIdx_;
 
         /***
          * @brief map monotonic ticket index to physical ring slot index

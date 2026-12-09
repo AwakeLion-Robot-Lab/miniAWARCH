@@ -16,11 +16,11 @@
 #include <atomic>
 #include <cerrno>
 #include <csignal>
-#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <thread>
 #include <type_traits>
@@ -41,9 +41,9 @@
 
 namespace {
 
-using miniawarch::comm::PublisherBase;
+using miniawarch::comm::BasePublisher;
+using miniawarch::comm::BaseSubscriber;
 using miniawarch::comm::PublisherLike;
-using miniawarch::comm::SubscriberBase;
 using miniawarch::comm::SubscriberLike;
 using miniawarch::comm::ZeroCopyPublisherLike;
 using miniawarch::comm::ZeroCopySubscriberLike;
@@ -93,6 +93,10 @@ static_assert(sizeof(Boundary64Msg) == 64);
 static_assert(sizeof(Boundary65Msg) == 65);
 static_assert(sizeof(LargeImageMsg) > 64);
 
+static_assert(std::is_final_v<Publisher<SmallImuMsg>>);
+static_assert(std::is_final_v<Subscriber<SmallImuMsg>>);
+static_assert(std::is_final_v<Publisher<LargeImageMsg>>);
+static_assert(std::is_final_v<Subscriber<LargeImageMsg>>);
 static_assert(!std::is_polymorphic_v<Publisher<SmallImuMsg>>);
 static_assert(!std::is_polymorphic_v<Subscriber<SmallImuMsg>>);
 static_assert(!std::is_polymorphic_v<Publisher<LargeImageMsg>>);
@@ -114,12 +118,14 @@ static_assert(SubscriberLike<Subscriber<LargeImageMsg>>);
 static_assert(ZeroCopyPublisherLike<Publisher<LargeImageMsg>>);
 static_assert(ZeroCopySubscriberLike<Subscriber<LargeImageMsg>>);
 
-class DummyNetPub: public PublisherBase<DummyNetPub, SmallImuMsg> {
+class DummyNetPub final: public BasePublisher<DummyNetPub, SmallImuMsg> {
 public:
-    explicit DummyNetPub(std::string topic): topic_(std::move(topic)) {}
+    using Base = BasePublisher<DummyNetPub, SmallImuMsg>;
+
+    explicit DummyNetPub(std::string_view topic): Base(topic) {}
 
 private:
-    friend class PublisherBase<DummyNetPub, SmallImuMsg>;
+    friend class BasePublisher<DummyNetPub, SmallImuMsg>;
 
     bool publishImpl(const SmallImuMsg&) noexcept
     {
@@ -127,22 +133,91 @@ private:
         return true;
     }
 
-    std::string_view topicImpl() const noexcept
-    {
-        return topic_;
-    }
-
     std::uint64_t droppedCountImpl() const noexcept
     {
         return 0;
     }
 
-    std::string topic_;
     std::uint64_t published_ { 0 };
+};
+
+class DummyNetSub final: public BaseSubscriber<DummyNetSub, SmallImuMsg> {
+public:
+    using Base = BaseSubscriber<DummyNetSub, SmallImuMsg>;
+
+    explicit DummyNetSub(std::string_view topic): Base(topic) {}
+
+private:
+    friend class BaseSubscriber<DummyNetSub, SmallImuMsg>;
+
+    bool subscribeImpl(SmallImuMsg& out) noexcept
+    {
+        if (delivered_)
+        {
+            return false;
+        }
+        out = SmallImuMsg { 1000ULL, 1U, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
+        delivered_ = true;
+        return true;
+    }
+
+    bool delivered_ { false };
+};
+
+class ThrowingDummyPub final: public BasePublisher<ThrowingDummyPub, SmallImuMsg> {
+public:
+    using Base = BasePublisher<ThrowingDummyPub, SmallImuMsg>;
+
+    explicit ThrowingDummyPub(std::string_view topic): Base(topic) {}
+
+private:
+    friend class BasePublisher<ThrowingDummyPub, SmallImuMsg>;
+
+    bool publishImpl(const SmallImuMsg&)
+    {
+        return true;
+    }
+
+    std::uint64_t droppedCountImpl() const
+    {
+        return 0;
+    }
 };
 
 static_assert(PublisherLike<DummyNetPub>);
 static_assert(!ZeroCopyPublisherLike<DummyNetPub>);
+static_assert(PublisherLike<ThrowingDummyPub>);
+static_assert(SubscriberLike<DummyNetSub>);
+static_assert(!ZeroCopySubscriberLike<DummyNetSub>);
+
+static_assert(!std::is_constructible_v<BasePublisher<DummyNetPub, SmallImuMsg>, std::string_view>);
+static_assert(!std::is_destructible_v<BasePublisher<DummyNetPub, SmallImuMsg>>);
+static_assert(!std::is_copy_constructible_v<DummyNetPub>);
+static_assert(!std::is_copy_assignable_v<DummyNetPub>);
+static_assert(std::is_nothrow_move_constructible_v<DummyNetPub>);
+static_assert(std::is_nothrow_move_assignable_v<DummyNetPub>);
+
+static_assert(!std::is_constructible_v<BaseSubscriber<DummyNetSub, SmallImuMsg>, std::string_view>);
+static_assert(!std::is_destructible_v<BaseSubscriber<DummyNetSub, SmallImuMsg>>);
+static_assert(!std::is_copy_constructible_v<DummyNetSub>);
+static_assert(!std::is_copy_assignable_v<DummyNetSub>);
+static_assert(std::is_nothrow_move_constructible_v<DummyNetSub>);
+static_assert(std::is_nothrow_move_assignable_v<DummyNetSub>);
+
+static_assert(noexcept(std::declval<Publisher<SmallImuMsg>&>().publish(
+    std::declval<const SmallImuMsg&>()
+)));
+static_assert(noexcept(std::declval<const Publisher<SmallImuMsg>&>().droppedCount()));
+static_assert(noexcept(std::declval<Publisher<LargeImageMsg>&>().tryLoan()));
+static_assert(noexcept(std::declval<Subscriber<SmallImuMsg>&>().subscribe(
+    std::declval<SmallImuMsg&>()
+)));
+static_assert(noexcept(std::declval<Subscriber<SmallImuMsg>&>().subscribe()));
+static_assert(noexcept(std::declval<Subscriber<LargeImageMsg>&>().tryBorrow()));
+static_assert(!noexcept(std::declval<ThrowingDummyPub&>().publish(
+    std::declval<const SmallImuMsg&>()
+)));
+static_assert(!noexcept(std::declval<const ThrowingDummyPub&>().droppedCount()));
 
 std::string uniqueTopic(const char* suffix)
 {
@@ -188,6 +263,22 @@ TEST(IpcPubSubTest, InlineChannelBasicAndLateJoinO1)
     ASSERT_TRUE(late_sub.subscribe(late_msg));
     EXPECT_EQ(late_msg.seq, 200U);
     EXPECT_FALSE(late_sub.subscribe(late_msg));
+
+    DummyNetPub net_pub("net/imu");
+    EXPECT_EQ(net_pub.topic(), "net/imu");
+    EXPECT_TRUE(net_pub.publish(late_msg));
+    EXPECT_EQ(net_pub.droppedCount(), 0U);
+    DummyNetPub moved_pub(std::move(net_pub));
+    EXPECT_EQ(moved_pub.topic(), "net/imu");
+
+    DummyNetSub net_sub("net/imu");
+    EXPECT_EQ(net_sub.topic(), "net/imu");
+    DummyNetSub moved_sub(std::move(net_sub));
+    EXPECT_EQ(moved_sub.topic(), "net/imu");
+    auto net_msg = moved_sub.subscribe();
+    ASSERT_TRUE(net_msg.has_value());
+    EXPECT_EQ(net_msg->seq, 1U);
+    EXPECT_FALSE(moved_sub.subscribe().has_value());
 }
 
 TEST(IpcPubSubTest, PoolChannelZeroCopyLoanBorrowCopyAndDrops)

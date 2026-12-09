@@ -24,6 +24,9 @@
 #include <string>
 #include <string_view>
 
+// miniAWARCH library
+#include "miniawarch/utils/align.hpp"
+
 /***
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
@@ -40,7 +43,7 @@ namespace comm {
         /***
          * @brief cache-line alignment unit in bytes
          */
-        inline constexpr std::size_t kCacheLineSize = 64;
+        inline constexpr std::size_t kCacheLineSize = utils::kCacheLineSize;
 
         /***
          * @brief fixed size of `TopicHeader` in bytes
@@ -72,6 +75,9 @@ namespace comm {
          */
         inline constexpr std::size_t kDefaultPoolDepth = 8;
 
+        /***
+         * @brief internal implementation details
+         */
         namespace details {
             inline constexpr std::uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
             inline constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
@@ -96,7 +102,7 @@ namespace comm {
 
             inline constexpr std::size_t effectiveAlign(std::size_t type_align) noexcept
             {
-                if (type_align == 0 || (type_align & (type_align - 1U)) != 0U)
+                if (!utils::isPow2(type_align))
                 {
                     return 0;
                 }
@@ -162,32 +168,6 @@ namespace comm {
                 hash *= details::kFnvPrime;
             }
             return hash == 0ULL ? 1ULL : hash;
-        }
-
-        /***
-         * @brief check whether `n` is a power of 2 and at least 2
-         * @param n candidate capacity or depth
-         * @return `true` when `n >= 2` and power of 2
-         */
-        [[nodiscard]] inline constexpr bool isPow2(std::size_t n) noexcept
-        {
-            return n >= 2U && (n & (n - 1U)) == 0U;
-        }
-
-        /***
-         * @brief round `value` up to a multiple of power-of-2 `align`
-         * @param value input byte value
-         * @param align alignment (must be a power of 2)
-         * @return aligned byte value, or `0` on overflow
-         */
-        [[nodiscard]] inline constexpr std::size_t
-        alignUp(std::size_t value, std::size_t align) noexcept
-        {
-            if (value > std::numeric_limits<std::size_t>::max() - (align - 1U))
-            {
-                return 0;
-            }
-            return (value + (align - 1U)) & ~(align - 1U);
         }
 
         /***
@@ -289,7 +269,7 @@ namespace comm {
             {
                 return 0;
             }
-            return alignUp(type_size, align);
+            return utils::alignUp(type_size, align);
         }
 
         /***
@@ -311,7 +291,7 @@ namespace comm {
         inlineDataOffset(std::size_t depth, std::size_t type_align) noexcept
         {
             const std::size_t align = details::effectiveAlign(type_align);
-            if (!isPow2(depth) || align == 0)
+            if (!utils::isPow2Capacity(depth) || align == 0)
             {
                 return 0;
             }
@@ -320,7 +300,7 @@ namespace comm {
             {
                 return 0;
             }
-            return alignUp(kHeaderSize + depth * sizeof(std::atomic<std::uint64_t>), align);
+            return utils::alignUp(kHeaderSize + depth * sizeof(std::atomic<std::uint64_t>), align);
         }
 
         /***

@@ -1,7 +1,3 @@
-<p align="right">
-  English | <a href="ARCHITECTURE.zh_CN.md">简体中文</a>
-</p>
-
 # miniAWARCH layered architecture and design
 
 This document describes the four-layer unidirectional dependency structure of `miniAWARCH`, internal module pipelines, shared-memory layouts, lock-free synchronization mechanisms, and verification strategy. For product positioning, target environments, system-wide engineering contracts, and release milestones, see [Product requirements](PRD.md).
@@ -15,7 +11,7 @@ flowchart TB
     App["Downstream applications and board adapters"]
     Core["miniawarch-core · Planned: Node, RtNode, Executor, Lifecycle"]
     Comm["miniawarch-comm · layout, Publisher, Subscriber, SeamSynchronizer; Phase 1: comm/msg, zenoh-pico"]
-    Utils["miniawarch-utils · MpmcQueue, SpscQueue, Seqlock, MemPool, PacketBuffer, Logger, YamlConfig; Phase 1: CRC"]
+    Utils["miniawarch-utils · Align, MpmcQueue, SpscQueue, Seqlock, MemPool, PacketBuffer, Logger, YamlConfig; Phase 1: CRC"]
     AL["miniawarch-al · SHM, Time; Planned: Event, RtThread, Linux HAL"]
 
     App --> Core
@@ -37,7 +33,7 @@ The `miniawarch-al` layer encapsulates POSIX Linux primitives behind type-safe C
 > [!TIP]
 > **Module highlights**
 >
-> - `ShmOpenMode` paired with the publisher's exclusive file lock separates active publisher contention from crashed-process leftovers.
+> - `SHMOpenMode` paired with the publisher's exclusive file lock separates active publisher contention from crashed-process leftovers.
 > - A restarted publisher recovers stale `/dev/shm` segments automatically while live subscribers mapped to the previous backing pages continue reading safely.
 
 [shm.hpp](../include/miniawarch/osal/shm.hpp) and [shm_impl.hpp](../include/miniawarch/impl/osal/shm_impl.hpp) provide `SHM<SHMType>` with three mapping modes:
@@ -46,7 +42,7 @@ The `miniawarch-al` layer encapsulates POSIX Linux primitives behind type-safe C
 - `SHMType::Persistent`: file-backed shared memory retained across restarts.
 - `SHMType::Anonymous`: anonymous shared mapping created via `memfd_create()` with size sealing (`F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`) and shared between parent and child processes.
 
-`isOwner()` and `isCreated()` report segment ownership and creation state, and `ShmOpenMode` offers `CreateExclusive`, `CreateOrRecover`, and `OpenExisting` modes. Owners acquire a non-blocking exclusive file lock before sizing the segment and recover stale leftovers automatically on collision: `SHMType::Normal` unlinks and recreates the segment while existing subscriber mappings stay valid under POSIX, and `SHMType::Persistent` takes over the persisted file bytes. Subscribers attach with `OpenExisting` so publisher recovery proceeds immediately.
+`isOwner()` and `isCreated()` report segment ownership and creation state, and `SHMOpenMode` offers `CreateExclusive`, `CreateOrRecover`, and `OpenExisting` modes. Owners acquire a non-blocking exclusive file lock before sizing the segment and recover stale leftovers automatically on collision: `SHMType::Normal` unlinks and recreates the segment while existing subscriber mappings stay valid under POSIX, and `SHMType::Persistent` takes over the persisted file bytes. Subscribers attach with `OpenExisting` so publisher recovery proceeds immediately.
 
 ### Time primitives and periodic waiting `osal/time`
 
@@ -69,26 +65,28 @@ The `miniawarch-al` layer encapsulates POSIX Linux primitives behind type-safe C
 
 ### Planned OSAL and Linux HAL modules
 
-Phase 1 adds `osal/event.hpp` and `osal/rt_thread.hpp` for event waiting, real-time `SCHED_FIFO` scheduling, CPU affinity pinning, memory locking, and configurable thread memory reservation. Phase 2 adds generic Linux peripheral interfaces under `include/miniawarch/hal/` (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, and `uart.hpp`).
+Phase 1 adds `osal/event.hpp` and `osal/rt_thread.hpp` for event waiting, real-time `SCHED_FIFO` scheduling, CPU affinity pinning, memory locking, and configurable thread memory reservation. Phase 3 adds generic Linux peripheral interfaces under `include/miniawarch/hal/` (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, and `uart.hpp`) alongside ARM64 target board bring-up.
 
 ## Utilities layer `miniawarch-utils`
 
-The `miniawarch-utils` layer supplies lock-free concurrency primitives, cross-process shared-memory pooling, asynchronous logging, and thread-safe YAML configuration management.
+The `miniawarch-utils` layer supplies alignment utilities, lock-free queues, seqlock synchronization mechanisms, cross-process shared-memory pooling, asynchronous logging, and thread-safe YAML configuration management.
 
-### Lock-free concurrency primitives and shared-memory pool
+### Alignment, lock-free queues, seqlock synchronization, and shared-memory pool
 
 > [!TIP]
 > **Module highlights**
 >
+> - `utils/align` centralizes `kCacheLineSize`, overflow-checked power-of-2 capacity and alignment calculations, and pointer alignment validation shared across `utils` and `comm`.
 > - `MpmcQueue`, `SpscQueue`, and `Seqlock` combine power-of-2 bitmask indexing with 64-byte cache-line isolation for lock-free, heap-free hot paths.
 > - `MemPool` lays out its free slot ring and payload slots contiguously in shared memory and validates slot generations while updating cross-process reference counts in one atomic compare-and-swap.
 > - `WriteHandle` and `ReadHandle` are process-local memory view objects built by each process's `MemPool` view from its mapped virtual base, reclaiming slots automatically on scope exit.
 
 ![miniAWARCH lock-free concurrency primitives](assets/diagrams/utils-lockfree-primitives.svg)
 
+- **`utils/align`**: Defined in [align.hpp](../include/miniawarch/utils/align.hpp), providing `kCacheLineSize` (64 bytes), `isPow2()` and `isPow2Capacity()` restricted to standard unsigned integer types, overflow-checked `alignUp()` and `roundUpPow2()`, and `isAligned()`. Lock-free rings, shared-memory pools, packet buffers, logger counters, and topic wire layouts call these helpers directly.
 - **`MpmcQueue<DataT, Allocator>`**: Defined in [mpmc_queue.hpp](../include/miniawarch/utils/mpmc_queue.hpp) and [mpmc_queue_impl.hpp](../include/miniawarch/impl/utils/mpmc_queue_impl.hpp). This bounded multi-producer multi-consumer lock-free ring rounds capacity to a power of 2 for bitmask indexing. Each cell carries an atomic sequence tag for write-ready, read-ready, and recycle states, while write and read indices occupy separate 64-byte cache lines. Compile-time assertions verify lock-free and nothrow-assignable traits, and `getWritePosition()` exposes monotonic write progress for flush barriers.
-- **`SpscQueue<DataT>`**: Defined in [spsc_queue.hpp](../include/miniawarch/utils/spsc_queue.hpp) and [spsc_queue_impl.hpp](../include/miniawarch/impl/utils/spsc_queue_impl.hpp). This single-producer single-consumer lock-free ring isolates read and write indices on separate 64-byte cache lines and supports in-place construction and explicit destruction over aligned storage.
-- **`Seqlock` helpers**: Defined in [seqlock.hpp](../include/miniawarch/utils/seqlock.hpp), providing `seqlock_write()`, `seqlock_read()`, and `seqlock_batch_read()`. Writers mark a slot odd before writing and even after finishing; readers verify matching even sequence numbers before and after copying, discard torn copies, advance to the latest slot when lapped, and cap retries at 16 attempts.
+- **`SpscQueue<DataT>`**: Defined in [spsc_queue.hpp](../include/miniawarch/utils/spsc_queue.hpp) and [spsc_queue_impl.hpp](../include/miniawarch/impl/utils/spsc_queue_impl.hpp). This single-producer single-consumer lock-free ring isolates read and write indices on separate 64-byte cache lines and supports in-place construction and explicit `std::launder`-guarded destruction over aligned storage.
+- **`Seqlock` synchronization mechanism**: Defined in [seqlock.hpp](../include/miniawarch/utils/seqlock.hpp), providing `seqlock_write()`, `seqlock_read()`, `seqlock_batch_read()`, and C++20 `std::atomic_ref` atomic byte-copy helpers. Writers mark a slot odd before writing and even after finishing; readers verify matching even sequence numbers before and after copying, discard torn copies, advance to the latest slot when lapped, and cap retries at 16 attempts. It serves both small-payload inline rings and cross-process `PacketBuffer` descriptor exchange for acquiring `MemPool` handles.
 - **`MemPool`**: Defined in [mempool.hpp](../include/miniawarch/utils/mempool.hpp) and [mempool_impl.hpp](../include/miniawarch/impl/utils/mempool_impl.hpp). Over caller-provided 64-byte-aligned memory, it lays out four contiguous regions: `PoolHeader` storing dimensions and stride, a fixed-layout lock-free `FreeSlotRing` holding free slot indices, a 64-byte-aligned `SlotMetaTable` packing generation and reference count into one 64-bit atomic word per slot, and a 64-byte-aligned payload storage region `SlotData`. It provides two move-only handles: `WriteHandle` from `tryAlloc()` with `data()` and `as<T>()` that auto-reclaims if dropped uncommitted, and read-only `ReadHandle` from `tryAcquire()` that decrements the reference count on destruction and returns the slot index to the free ring at zero.
 
 ### Asynchronous logger `utils/logger`
@@ -146,7 +144,7 @@ The `miniawarch-comm` layer builds local shared-memory topics and standard fixed
 > - `PacketBuffer` and `MemPool` act as per-process local views mapped onto the same physical RAM segment: processes exchange only a 24-byte integer descriptor in the three-cache-line control block, then construct process-local `WriteHandle` and `ReadHandle` view objects from their own virtual bases for concurrent zero-copy reads through per-process page tables.
 > - Large payloads expose `tryLoan()`, `publish()`, and `tryBorrow()`, with O(1) late-joining attachment at the latest frame.
 
-[layout.hpp](../include/miniawarch/comm/layout.hpp), [publisher_base.hpp](../include/miniawarch/comm/publisher_base.hpp), [subscriber_base.hpp](../include/miniawarch/comm/subscriber_base.hpp), [packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp), [publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp), and [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) implement latest-wins single-writer multi-reader topics over POSIX shared memory, built on CRTP bases `PublisherBase<Derived, MsgT>` and `SubscriberBase<Derived, MsgT>` shared across local IPC, real-time, and remote bridge subclasses.
+[layout.hpp](../include/miniawarch/comm/layout.hpp), [base_publisher.hpp](../include/miniawarch/comm/base_publisher.hpp), [base_subscriber.hpp](../include/miniawarch/comm/base_subscriber.hpp), [packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp), [publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp), and [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) implement latest-wins single-writer multi-reader topics over POSIX shared memory, built on CRTP bases `BasePublisher<Derived, MsgT>` and `BaseSubscriber<Derived, MsgT>` that own the shared logical `topic_` state and enforce static dispatch across local IPC, real-time, and remote bridge subclasses.
 
 ![miniAWARCH shared-memory IPC pipeline](assets/diagrams/comm-ipc-pipeline.svg)
 
@@ -198,13 +196,14 @@ All implemented modules have automated GoogleTest suites under `test/` sharing [
 
 | Test suite | Verified behavior |
 | --- | --- |
+| [test_align.cpp](../test/test_align.cpp) | Compile-time and runtime validation of `kCacheLineSize`, `isPow2()`, `isPow2Capacity()` (excluding `bool`, signed, and character types), overflow-safe `alignUp()` and `roundUpPow2()`, `isAligned()`, and `MpmcQueue`/`SpscQueue` capacity rounding and bounds. |
 | [test_time.cpp](../test/test_time.cpp) | `Duration` saturation and floating-point bounds, compile-time clock isolation, extreme `timespec` round-trips, signal-interruption retry, `PeriodicTimer` phase grid and overrun skip, `Stopwatch`, and multi-threaded concurrency. |
 | [test_logger.cpp](../test/test_logger.cpp) | Compile-time stripping, dual-queue critical isolation and drop accounting, concurrent runtime filter updates, `ConsoleAppender` descriptor output, `FileAppender` buffering and rotation, `hexdump`, `AssertHook`, and multi-producer stress tests. |
 | [test_yaml_parser.cpp](../test/test_yaml_parser.cpp) | Dot-path and sequence traversal, typed scalar and container parsing, `null`/`.inf`/`.nan` round-trips, strong exception safety on invalid reload, atomic `save()`, `onChange`/`offChange` re-entrancy, and multi-threaded reader/writer contention. |
-| [test_shm.cpp](../test/test_shm.cpp) | `Normal`, `Persistent`, and `memfd_create()` size-sealed `Anonymous` mappings, `ShmOpenMode` modes, `EWOULDBLOCK` active-owner protection, `fork()` sharing, and `SIGKILL` crash recovery preserving surviving subscriber mappings. |
+| [test_shm.cpp](../test/test_shm.cpp) | `Normal`, `Persistent`, and `memfd_create()` size-sealed `Anonymous` mappings, `SHMOpenMode` modes, `EWOULDBLOCK` active-owner protection, `fork()` sharing, and `SIGKILL` crash recovery preserving surviving subscriber mappings. |
 | [test_mempool.cpp](../test/test_mempool.cpp) | 64-byte alignment and layout validation, `WriteHandle`/`ReadHandle` RAII lifecycle, uncommitted slot auto-reclaim, pool saturation, 48-bit generation ABA rejection, and multi-threaded acquire/release stress with zero slot leaks. |
 | [test_packet_buffer.cpp](../test/test_packet_buffer.cpp) | Three-cache-line `ControlBlock` validation, `<namespace>/<topic>` encoding, `tryReserve()`/`commit()`/`tryAcquire()`, drop accounting, destructor pin release, and single-writer multi-reader concurrency. |
-| [test_ipc_pubsub.cpp](../test/test_ipc_pubsub.cpp) | CRTP `PublisherBase`/`SubscriberBase` concepts, compile-time 64-byte dual-channel dispatch, O(1) late joining, `TypeId` and wire contract validation, `fork()` cross-process zero-copy transfer, `SIGKILL` publisher recovery, and multi-reader stress. |
+| [test_ipc_pubsub.cpp](../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` concepts, `final` derived types, protected lifecycle and `noexcept` propagation, compile-time 64-byte dual-channel dispatch, O(1) late joining, `TypeId` and wire contract validation, `fork()` cross-process zero-copy transfer, `SIGKILL` publisher recovery, and multi-reader stress. |
 | [test_seam_synchronizer.cpp](../test/test_seam_synchronizer.cpp) | Bound validation, zero-bound exact sync, cross-channel skew pruning, 3-channel multi-rate optimal matching, overflow eviction, equal timestamps, out-of-order rejection, extreme 64-bit timestamps, move-only handles, and `comm::ipc` `pollAndSync()` integration. |
 
 GitHub Actions ([ci.yml](../.github/workflows/ci.yml)) builds (`xmake build -g tests`) and executes (`xmake test -g tests -v`) all test targets on `ubuntu-22.04` and `ubuntu-24.04` across `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer configurations on every push and pull request targeting `main`.

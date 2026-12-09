@@ -23,13 +23,13 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
-#include <string>
 #include <string_view>
 #include <utility>
 
 // miniAWARCH library
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
 namespace miniawarch {
@@ -38,7 +38,7 @@ namespace comm {
         template<typename MsgT>
         inline std::size_t Publisher<MsgT>::computeRegionSize(std::size_t depth)
         {
-            if (!layout::isPow2(depth)
+            if (!utils::isPow2Capacity(depth)
                 || depth > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
             {
                 throw std::invalid_argument(
@@ -79,12 +79,12 @@ namespace comm {
 
         template<typename MsgT>
         inline Publisher<MsgT>::Publisher(std::string_view topic, std::size_t depth):
-            topic_(topic),
+            Base(topic),
             depth_(depth),
             region_(
                 layout::encodeTopicShmName(topic),
                 computeRegionSize(depth),
-                osal::ShmOpenMode::CreateOrRecover
+                osal::SHMOpenMode::CreateOrRecover
             )
         {
             if (!region_.isOwner())
@@ -197,12 +197,6 @@ namespace comm {
             requires(kPoolMode)
         {
             return pkt_->commit(std::move(handle), sizeof(MsgT));
-        }
-
-        template<typename MsgT>
-        inline std::string_view Publisher<MsgT>::topicImpl() const noexcept
-        {
-            return topic_;
         }
 
         template<typename MsgT>
