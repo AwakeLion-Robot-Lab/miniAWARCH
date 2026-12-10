@@ -1,9 +1,22 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/logo.svg" />
-    <img alt="miniAWARCH logo" src="docs/assets/logo/logo.svg" width="420" />
-  </picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/logo/logo.svg" />
+  <img alt="miniAWARCH logo" src="docs/assets/logo/logo.svg" width="420" />
+</picture>
+
+*Lightweight C++20 real-time robotics framework for resource-constrained Linux boards*
+
+[![CI](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml/badge.svg)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](xmake.lua)
+[![Platform](https://img.shields.io/badge/Platform-aarch64%20%7C%20x86__64%20Linux-green.svg)](docs/DEV_SETUP.md)
+[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
+[![Build](https://img.shields.io/badge/Build-xmake%20%3E%3D%202.9.8-22b573.svg)](xmake.lua)
+
+English | [简体中文](docs/README.zh_CN.md)
+
 </div>
 
 > [!NOTE]
@@ -13,14 +26,14 @@
 
 `miniAWARCH` serves embedded C++ developers building robotics applications on resource-constrained Linux single-board computers. Typical workloads include multi-process zero-copy data exchange on the board, high-frequency sensor estimation, closed-loop actuator control, peripheral driver integration, and lightweight remote debugging.
 
-## Core capabilities and real-time constraints
+## Highlights
 
-The framework separates real-time hot paths from startup and auxiliary paths:
-
-- **Real-time hot paths**: Publishing, subscribing, and periodic control loops stay lock-free, heap-allocation-free, and `noexcept`, with 64-byte cache-line isolation and latest-wins broadcast semantics.
-- **Dual-channel shared-memory IPC**: Messages up to 64 bytes (one CPU cache line) travel over an inline `/dev/shm` seqlock ring, while larger payloads travel through a reference-counted shared-memory pool (`PacketBuffer` and `MemPool`) with RAII zero-copy handles (`WriteHandle` and `ReadHandle`) and hierarchical topic names shared with `zenoh-pico`.
-- **Explicit failure and drop visibility**: Configuration checks, system calls, and protocol validation fail immediately during initialization. Pool-full frame drops and overrun events are reported through explicit return values and monotonic atomic counters.
-- **Supporting modules**: Node lifecycle and execution scheduling, OS and peripheral abstraction, asynchronous logging, YAML configuration parsing, and SIMD-capable math utilities.
+- **On-board vision and control over one pub/sub API**: Camera, LiDAR, estimation, and control processes share large frames (`> 64` bytes) in place through `/dev/shm` zero-copy pools and small high-rate messages (`<= 64` bytes) through inline seqlock rings using the same `Publisher` and `Subscriber` interface.
+- **Self-healing publisher restarts**: When a driver or node exits unexpectedly, restarting the publisher automatically cleans up stale `/dev/shm` segments and resumes publishing while running subscribers keep reading safely.
+- **Time-bounded multi-sensor sync**: Stereo cameras, LiDAR, and IMU streams with different rates and jitter pair up within a strict nanosecond disparity bound via `SeamSynchronizer`, consuming each frame once and releasing zero-copy handles immediately.
+- **Steady real-time loops with visible overruns**: Publishing, subscribing, logging, and periodic waiting stay lock-free, heap-allocation-free, and `noexcept`, while `PeriodicTimer` wakes on a monotonic phase grid and reports exact jitter and missed ticks on overrun.
+- **Field-ready logging and power-loss-safe configuration**: `utils/logger` isolates `ERROR` and `FATAL` events in a dedicated queue while batching writes to reduce SD/eMMC wear, and `utils/yaml_parser` validates hot reloads before applying them and saves files atomically against sudden power loss.
+- **Multi-board isolation and clear diagnostics**: `<namespace>/<topic>` names separate streams across boards and match the Phase 1 `zenoh-pico` remote bridge, startup mismatches fail immediately, and drops or overruns are tracked through atomic counters.
 
 ## Architecture and module boundaries
 
@@ -225,12 +238,14 @@ Downstream projects can consume `miniAWARCH` through three paths:
 
 `miniAWARCH` draws design inspiration from the following open-source projects:
 
-| Project                                                                     | License    | Referenced design                                                                                                                                                                                             |
-| --------------------------------------------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `LogLevel`, `LogEvent`, `BaseAppender`, `ConsoleAppender`, `FileAppender`, `Logger`, and `LoggerManager` class hierarchy in `utils/logger`, plus `TicToc` and `Latency` test utilities in `test/utils.hpp`.   |
-| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | Compile-time log level stripping, per-tag/substring/keyword filtering, bitmask metadata formatting, ANSI level coloring, `hexdump`, and size-based rotating file naming in `utils/logger`.                    |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing primitives and upper-layer scheduling policies in `osal/time`.              |
-| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 optimal bounded-disparity multi-channel message synchronization algorithm ported to zero-allocation variadic C++20 in `comm/ipc/seam_synchronizer.hpp`.                                     |
+| Project                                                                     | License      | Referenced design                                                                                                                                                                                                                                                 |
+| --------------------------------------------------------------------------- | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0   | `LogLevel`, `LogEvent`, `BaseAppender`, `ConsoleAppender`, `FileAppender`, `Logger`, and `LoggerManager` class hierarchy in `utils/logger`, plus `TicToc` and `Latency` test utilities in `test/utils.hpp`.                                                       |
+| [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause | Fixed-size pre-allocated memory pool (`MemPool`), embedded lock-free `FreeSlotRing`, 64-byte cache-line isolation, and reference-counted zero-copy packet handles (`PacketBuffer`, `WriteHandle`, and `ReadHandle`) inspired by `rte_mempool`, `rte_ring`, and `rte_mbuf`. |
+| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | Compile-time log level stripping, per-tag/substring/keyword filtering, bitmask metadata formatting, ANSI level coloring, `hexdump`, and size-based rotating file naming in `utils/logger`.                                                                        |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing primitives and upper-layer scheduling policies in `osal/time`.                                                                  |
+| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | Loaned-message zero-copy publishing workflow (`tryLoan()` and `publish(std::move(handle))`), hierarchical `<namespace>/<topic>` topic addressing in `comm`, and the `Node`/`Executor`/`Lifecycle` runtime model planned for `miniawarch-core`.                    |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 optimal bounded-disparity multi-channel message synchronization algorithm ported to zero-allocation variadic C++20 in `comm/ipc/seam_synchronizer.hpp`.                                                                                           |
 
 ## Next steps
 

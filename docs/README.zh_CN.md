@@ -1,9 +1,22 @@
 <div align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo/logo.svg" />
-    <img alt="miniAWARCH logo" src="assets/logo/logo.svg" width="420" />
-  </picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/logo/logo-dark.svg" />
+  <source media="(prefers-color-scheme: light)" srcset="assets/logo/logo.svg" />
+  <img alt="miniAWARCH logo" src="assets/logo/logo.svg" width="420" />
+</picture>
+
+*面向资源受限 Linux 开发板的轻量级 C++20 实时机器人框架*
+
+[![CI](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml/badge.svg)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](../LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](../xmake.lua)
+[![Platform](https://img.shields.io/badge/Platform-aarch64%20%7C%20x86__64%20Linux-green.svg)](DEV_SETUP.zh_CN.md)
+[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
+[![Build](https://img.shields.io/badge/Build-xmake%20%3E%3D%202.9.8-22b573.svg)](../xmake.lua)
+
+[English](../README.md) | 简体中文
+
 </div>
 
 > [!NOTE]
@@ -13,14 +26,14 @@
 
 `miniAWARCH` 面向嵌入式 C++ 开发者，服务资源受限 Linux 单板计算机上的开发板端多进程零拷贝通信、高频传感解算与执行器闭环控制、外设驱动接入及轻量远程调试场景。
 
-## 核心能力与实时约束
+## 核心亮点
 
-框架将实时热路径与初始化及辅助路径分层管理：
-
-- **热路径实时保障**：发布、订阅与周期控制热路径遵循无锁、无堆内存分配、`noexcept`、64 字节缓存行隔离与最新帧广播语义。
-- **双通道共享内存通信**：64 字节（单条 CPU 缓存行）以内的消息经由 `/dev/shm` 内联顺序锁环形缓冲传输；超过 64 字节的大载荷消息经由带引用计数的共享内存池（`PacketBuffer` 与 `MemPool`）传输，支持 RAII 零拷贝句柄（`WriteHandle` 与 `ReadHandle`）以及与 `zenoh-pico` 共用的层级主题命名。
-- **显式错误与丢帧可观测性**：初始化阶段的配置解析、系统调用与协议校验在出错位置立即失败；内存池满载导致的丢帧与周期超时均通过显式返回值和单调原子计数器上报。
-- **配套基础能力**：提供节点生命周期调度、操作系统与外设抽象、日志、配置解析与 SIMD 数学工具。
+- **同一开发板上图像与控制共用一套收发接口**：相机、激光雷达、状态估计与控制进程各自独立运行时，大载荷帧原地写入共享内存供多进程并发零拷贝读取，高频小载荷 IMU 与控制指令走内联顺序锁通道。
+- **单个驱动或节点崩溃重启自动恢复通信**：发布进程异常退出后重新启动即可自动清理残留共享内存并恢复发送，正在读取旧数据的存活订阅进程继续安全运行。
+- **双目、激光雷达与 IMU 异频数据按时间窗稳定配对**：`SeamSynchronizer` 在设定的纳秒级时间差上限内成组输出多路传感器帧，每帧至多消费一次，裁剪或弹出零拷贝句柄时立刻归还槽位。
+- **高频控制循环节拍稳定，超时抖动直观可见**：发布、订阅、日志与周期等待热路径全程无锁、无堆内存分配且 `noexcept`，`PeriodicTimer` 按单调时钟准时唤醒并在超时后直接上报抖动与漏周期计数。
+- **野外无人值守留住关键故障日志，保存配置防止断电损坏**：`utils/logger` 将 `ERROR` 与 `FATAL` 放入独立队列避免被常规日志淹没，并聚合写入保护板载 SD 卡与 eMMC；`utils/yaml_parser` 热重载先校验再切换生效，保存文件时采用原子替换防止突然断电损坏配置。
+- **多台开发板联调清晰隔离，异常与丢帧方便排查**：`<namespace>/<topic>` 层级主题便于区分多台设备数据并衔接阶段一 `zenoh-pico` 远程通道，启动错误直接抛出异常，运行期丢帧与超时经原子计数器随时可查。
 
 ## 架构分层与模块边界
 
@@ -225,12 +238,14 @@ if (sub.subscribe(rx))
 
 `miniAWARCH` 在设计中参考了以下开源项目：
 
-| 项目                                                                        | 开源协议   | 参考内容                                                                                                                                                                                             |
-| --------------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0 | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。 |
-| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT        | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                     |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0 | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对时间相位网格等待、O(1) 跳过错过周期的计数方式，以及操作系统计时原语与上层实时调度策略的职责划分。                                      |
-| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变参 C++20 实现。                                                                 |
+| 项目                                                                        | 开源协议     | 参考内容                                                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0   | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。                                                   |
+| [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause | 借鉴 `rte_mempool`、`rte_ring` 与 `rte_mbuf` 设计，在 `utils/mempool`、`utils/packet_buffer` 与 `utils/align` 中实现定长预分配共享内存池（`MemPool`）、内嵌无锁空闲槽位环（`FreeSlotRing`）、64 字节缓存行隔离与带引用计数的零拷贝报文句柄（`PacketBuffer`、`WriteHandle` 与 `ReadHandle`）。 |
+| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                                                                       |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对时间相位网格等待、O(1) 跳过错过周期的计数方式，以及操作系统计时原语与上层实时调度策略的职责划分。                                                                                        |
+| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。                                                           |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变参 C++20 实现。                                                                                                                   |
 
 ## 下一步
 
