@@ -176,20 +176,40 @@ flowchart TB
 | 发布控制块 `PacketBuffer` | [packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp) | 192 字节三缓存行隔离控制块（`kVersion = 3`）：缓存行 0 存放只读配置，缓存行 1 存放顺序锁序号、发布进度与 24 字节原子最新帧描述符（`slot`、`generation` 与打包的 `(offset << 32) | size`），缓存行 2 独立存放 `dropped` 计数器。控制对象托管最新已提交帧的写入句柄，提供 `discard()` 归还中止写入的槽位，并在新帧提交或析构时自动释放上一帧占用。 |
 | 共享内存池与内联数据区 | [mempool.hpp](../include/miniawarch/utils/mempool.hpp) | 内存池通道（`RawPool` 与 `SerializedPool`）在控制块后紧邻排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，默认深度 8（变长 `RawPool` 与 `SerializedPool` 统一按 `Publisher(topic, capacity, depth)` 构造）；内联通道（`ChannelMode::Inline`）在主题头部后排布按 64 字节对齐的顺序锁环形槽位（`seq_array_` 与 `data_`），默认深度 64，借助 C++20 `std::atomic_ref` 完成无数据竞争的字节读写。 |
 
-### 设计权衡：载荷通道分层与 FlatBuffers 线格式统一
+### 设计思考：从定长 POD 到变长载荷、非 POD 与编译期特征生成
 
-感知与规划任务同时包含三类结构差异明显的载荷：不超过 64 字节的定长控制与采样数据、帧长动态变化的原始二进制数据块（如点云切片与图像帧），以及包含 `std::vector` 或 `std::string` 的嵌套非 POD 对象。
+最开始设计 `comm/ipc` 时，考虑的对象主要是传感器采样和控制指令这类定长 POD：不超过 64 字节使用内联顺序锁环，超过 64 字节就按槽号和代次从 `MemPool` 借出槽位做零拷贝读取。这套机制处理定长消息很直接，等到把场景往感知、规划方向延伸，才发现有两个绕不开的现实问题：一是实际数据经常是变长的，二是很多上层算法直接使用 `pcl::PointCloud` 这种带 `std::vector`、`std::string` 的非 POD 对象，不可能要求所有业务代码全部改为定长数组。
 
-通道设计围绕两项核心边界展开：
+把这两类需求拆开来看，各自的数据路径其实很清楚：
 
-- **原始内存池与通信协议职责分离**：`MemPool` 在定长 `RawPool`、变长 `RawPool` 与 `SerializedPool` 下执行完全相同的定长步长槽位分配与原子引用计数管理；将通道模式、序列化器标识、内存对齐与单槽容量校验集中在通信层 `TopicHeader` 与 `comm/serializer.hpp`，使 `miniawarch-utils` 保持聚焦于原始字节块管理。
-- **非 POD 载荷采用单一跨语言线格式**：非 POD 对象持有进程私有堆指针，写入共享内存前必须完成扁平化编码。将跨语言 FlatBuffers 线字节直接原位构造在共享内存槽位内，使本地订阅端通过 `Serializer<MsgT>::tryView(*handle)` 原地零拷贝读取，同时板端 `zenoh-pico` 桥接进程直接借出同一槽位的 `(handle.data(), handle.size())` 字节切片发往主机端工具（`Foxglove`、`PlotJuggler`、`rqt`、MCAP），全链路只编码一次，省去板端反序列化再重编码的处理器与延迟开销。
+- **变长 POD 大消息**：底层沿用固定步长 `MemPool`。创建内存池时按单帧上限 `capacity` 划分槽位，发布端在槽位里先写入定长头，再紧跟着写入连续元素字节，提交时在描述符中记录从槽位起点算起的实际有效字节数 `size`。订阅端获取 `ReadHandle` 后直接按这段长度原地读取，全程不需要序列化。
+- **非 POD 消息**：对象内部持有发布进程的私有堆指针，跨进程地址空间无法直接读取。写入共享内存前必须先做一次扁平化编码，读取端再按需原地视图读取或还原回 C++ 对象。
 
-为了获得实测数据依据，在同机环境（AMD Ryzen 9 7945HX、MSVC 14.50 `/O2` Release、预分配 512 KB 固定槽位、7 轮中位数）下测试了 `zpp_bits v4.7.7`、`flatbuffers v25.12.19`、`fast-cdr v2.4.0` 与 `protobuf-cpp 36.2` 在 40 字节 `Imu`、4 KB 嵌套 `PathPlan` 与 160 KB 变长 `PointCloud` 三类载荷下的往返耗时：
+顺着这个思路，最初想给板内非 POD 搭配一个极速的纯 C++ 二进制序列化器（如 `zpp_bits`），编解码几乎可以接近内存带宽上限；也考虑过直接在 `MemPool` 上增加枚举区分通道类型。后来仔细考虑发现，内存池在所有池模式下承担的工作完全相同，只是管理原始字节块和引用计数，通道模式、序列化器标识与容量校验留在协议层的 `TopicHeader` 才合适，底层 `utils` 应该保持单纯。
+
+真正需要权衡的地方，出现在把本机 IPC 和跨机 TCP（`zenoh-pico`）放在一起考量的时候。极致 IPC 看重零拷贝和最低延迟，跨机通信则要照顾主机端（Foxglove、PlotJuggler、`rqt` 等工具）的直接解码和易用性。如果板内非 POD 槽位里存放的是只有 C++ 能够解码的私有格式，等到需要向主机发送数据时，板上的桥接进程就得先反序列化重建对象，再重新编码成跨语言格式发往 TCP，主机端还要再解码一次。整条链路经历两次编码和两次解码，主机观测延时和板卡 CPU 开销都会明显升高。
+
+中间还设想过“双句柄分流”的做法：数据写入共享内存后，如果存在 `zenoh_pub` 订阅，就直接给出两个 `ReadHandle`，一个给本地 IPC，一个给 Zenoh 外发，以为这样只多占用一个句柄的内存就能同时兼顾两边。按物理内存仔细核对后发现，这套办法只对两类载荷成立：一是定长 POD 或槽内连续布局的变长 POD（`MemPool` 本身带有原子引用计数，本地订阅端和 `zenoh_pub` 各自借出 `ReadHandle` 指向同一块物理内存，本地零拷贝读取，外发端单独编码一次）；二是本地 IPC 和 Zenoh 共用同一份跨端线格式的非 POD 载荷。只要板内和外发采用两套不同的字节排布，就必须执行两次编码、占用两份槽位内存，这笔开销省不掉。
+
+顺着这个结论继续思考，能够优化的方向只剩一条：在统一跨端线格式的前提下，直接选用更快的通用序列化器。为了拿到真实对比依据，在同机环境（AMD Ryzen 9 7945HX、MSVC 14.50 `/O2` Release、预分配 512 KB 固定槽位、7 轮中位数）下实测了 `zpp_bits v4.7.7`、`flatbuffers v25.12.19`、`fast-cdr v2.4.0` 与 `protobuf-cpp 36.2` 在 40 字节 `Imu`、4 KB 嵌套 `PathPlan` 与 160 KB 变长 `PointCloud` 三类载荷下的往返耗时：
 
 ![miniAWARCH 序列化器往返耗时实测对比](assets/diagrams/comm-serializer-benchmark.zh_CN.svg)
 
-实测结果显示，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时为 `380.3 ns`（读取耗时 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原位构造加零拷贝读取总耗时 `2.65 μs`（单次读取 `18.9 ns`），并原生兼容 `Foxglove` 与 MCAP。因此 [serializer.hpp](../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`FlatBuffersTableMeta<MsgT>`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，依托 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 承载尾对齐 `(offset, size)` 切片。
+实测结果表明，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时仅 `380.3 ns`（读取仅 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原位写入加零拷贝读取总耗时 `2.65 μs`（单次读取 `18.9 ns`），同时原生对接 Foxglove 与 MCAP，板卡桥接进程不再产生二次转码。因此 [serializer.hpp](../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，并借助 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 零膨胀承载尾对齐 `(offset, size)` 切片。
+
+通道与线格式确定后，实际接入 `.fbs` 消息时又浮现出另一层工程问题：如何把通道分派与元信息维护前移到构建期和编译期，减少手写样板并规避调用方配置失误。如果每次发布或订阅变长 POD 都需要手工套用 `RawVariable<HeaderT>` 或补写 `is_raw_variable_v<HeaderT>`，每次新增非 POD 表都要手工特化 `SerializerTraits<FooT>`、重复填写 `file_identifier` 与 `force_align` 内存对齐要求，或者不小心把 `flatc` 生成的线格式只读视图类 `Foo` 误传进 `Publisher<Foo>`，业务代码与 `.fbs` 模式定义之间就很容易出现脱节。
+
+最初考虑过在 `.fbs` 的 `struct` 中直接加一个 `bool` 字段，期待由 `flatc` 生成头文件后让 C++ 编译器直接推导变长通道。顺着 `flatc --cpp` 的代码生成机制仔细核对后，会遇到两处明确限制：一方面，FlatBuffers 语法不允许为 `struct` 字段设置默认值，普通 `bool` 成员既无法在编译期按值求值，还会真实占用消息载荷字节；另一方面，标准 `flatc --cpp` 不会把自定义 `.fbs` 属性（如 `(raw_variable)`）、根表 `file_identifier` 以及嵌套表递归引入的 `force_align` 内存对齐要求导出为 C++ 编译期特征。
+
+参考 ROS 2 `rosidl_generator_traits` 在构建期直接从模式语法树产出配对特征头文件的思路，并结合编译期概念自动识别机制，最终在保持现有头文件边界清晰的前提下把整条链路收拢为两层协作：
+
+- **构建期反射生成配对特征头文件**：[xmake.lua](../xmake.lua) 中的 `rule("miniawarch.flatbuffers")` 对每个 `.fbs` 同步运行 `flatc --cpp --gen-object-api --gen-name-strings` 与 `flatc -b --schema --bfbs-filenames`，并由纯头文件宿主机工具 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) 读取 `.bfbs` 二进制反射模式自动产出 `*_traits.hpp`，统一输出 `is_raw_variable_v<T>`、`channel_mode_v<T>`、携带根表 `file_identifier` 与递归 `force_align` 的 `FlatBuffersTableMeta<FooT>` 以及交叉校验 `static_assert`；一旦在 `table` 上标注 `(raw_variable)` 或声明超过 64 字节的内存对齐，构建阶段即直接报错终止。
+- **编译期统一读取与自动适配**：[layout.hpp](../include/miniawarch/comm/layout.hpp) 提供 `consteval layout::getChannelMode<MsgT>()` 统一读取 `channel_mode_v<MsgT>`，并让 `TypeTag<MsgT>` 自动读取 `GetFullyQualifiedName()` 以保证跨编译器类型标识一致；[serializer.hpp](../include/miniawarch/comm/serializer.hpp) 通过 `FlatBuffersNativeTable<MsgT>` 偏特化自动适配所有生成的原生表对象（解包时先写入全新临时对象再移动赋值，兼顾缺省字段重置与强异常安全），同时在 `TopicContract<MsgT>` 中拦截误传视图类 `Foo` 或矛盾通道特化；[base_synchronizer.hpp](../include/miniawarch/comm/base_synchronizer.hpp) 的 `TimestampTraits<MsgT>` 也同步支持识别生成结构体的只读访问函数（`timestamp_ns()`、`timestamp_us()`、`timestamp()`），让 `.fbs` 生成消息可直接接入 `SeamSynchronizer` 与 `LatestTimeSynchronizer`。
+
+确定这一实现边界后，各类载荷的通道分工保持清晰：
+
+- 定长小消息（`ChannelMode::Inline`）、定长大消息（`ChannelMode::RawPool`）以及槽内连续布局的变长 POD 大消息（`ChannelMode::RawPool`，由 `.fbs` `(raw_variable)` 自动生成或经 `RawVariable<HeaderT>` / `is_raw_variable_v<MsgT>` 声明），全部保持零序列化与零拷贝直接读取，保留本机实时热路径性能。
+- 非 POD 消息（`ChannelMode::SerializedPool`，由 `FlatBuffersNativeTable` 自动适配或自定义特化 `SerializerTraits<MsgT>`）经 `Serializer<MsgT>`（`FlatBuffers`）直接写入预分配共享内存槽位；本机订阅端通过 `Serializer<MsgT>::tryView(*handle)` 校验后原地零拷贝读取或按需调用 `subscribe(out)` 还原，`zenoh-pico` 桥接进程直接借出同一个槽位的 `ReadHandle` 透传精确 `(data(), size())` 字节切片，全链路仅编码一次。
 
 ### 多通道消息同步器 `comm/base_synchronizer`
 
