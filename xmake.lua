@@ -73,11 +73,15 @@ rule("miniawarch.flatbuffers")
 
     on_load(function (target)
         local outdir = path.join(target:autogendir(), "rules", "flatbuffers")
+        local header_prefix = target:extraconf("rules", "miniawarch.flatbuffers", "header_prefix")
+        local gendest = (header_prefix and #header_prefix > 0)
+            and path.join(outdir, header_prefix) or outdir
         os.mkdir(outdir)
+        os.mkdir(gendest)
         target:add("packages", "flatbuffers", {public = true})
         target:add("includedirs", outdir, {public = true})
         -- Ensure downstream targets wait for generated headers before compiling `.cpp` files
-        target:set("policy", "build.across_targets_in_parallel", false)
+        target:set("policy", "build.fence", true)
     end)
 
     before_build(function (target, opt)
@@ -108,15 +112,45 @@ rule("miniawarch.flatbuffers")
         local flatc = flatc_tool.program
 
         local outdir = path.join(target:autogendir(), "rules", "flatbuffers")
+        local header_prefix = target:extraconf("rules", "miniawarch.flatbuffers", "header_prefix")
+        local gendest = (header_prefix and #header_prefix > 0)
+            and path.join(outdir, header_prefix) or outdir
         os.mkdir(outdir)
+        os.mkdir(gendest)
 
         local tool_src = path.join(miniawarch_root, "tools", "fbs_traits_gen.cpp")
         local exe_ext = is_host("windows") and ".exe" or ""
         local tool_bin = path.join(outdir, "fbs_traits_gen" .. exe_ext)
         depend.on_changed(function ()
             progress.show(opt.progress, "${color.build.object}building host fbs_traits_gen")
-            local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
-            if host_cxx then
+            local msvc_envs
+            local host_cl
+            if is_host("windows") then
+                import("core.tool.toolchain")
+                local msvc = toolchain.load("msvc")
+                if msvc and msvc:check() then
+                    host_cl = msvc:tool("cxx")
+                    msvc_envs = msvc:runenvs()
+                end
+            end
+            if host_cl then
+                local obj_file = path.join(outdir, "fbs_traits_gen.obj")
+                os.vrunv(host_cl, {
+                    "/nologo",
+                    "/std:c++20",
+                    "/EHsc",
+                    "/O2",
+                    "/W4",
+                    "/WX",
+                    "/external:W0",
+                    "/external:I" .. fb_inc_dir,
+                    "/Fo:" .. obj_file,
+                    "/Fe:" .. tool_bin,
+                    tool_src,
+                }, {envs = msvc_envs})
+            else
+                local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
+                assert(host_cxx, "miniawarch.flatbuffers: host C++ compiler not found")
                 os.vrunv(host_cxx.program, {
                     "-std=c++20",
                     "-O2",
@@ -128,21 +162,6 @@ rule("miniawarch.flatbuffers")
                     tool_src,
                     "-o",
                     tool_bin,
-                })
-            else
-                local host_cl = is_host("windows") and find_tool("cl") or nil
-                assert(host_cl, "miniawarch.flatbuffers: host C++ compiler not found")
-                os.vrunv(host_cl.program, {
-                    "/nologo",
-                    "/std:c++20",
-                    "/EHsc",
-                    "/O2",
-                    "/W4",
-                    "/WX",
-                    "/external:W0",
-                    "/external:I" .. fb_inc_dir,
-                    tool_src,
-                    "/Fe:" .. tool_bin,
                 })
             end
         end, {
@@ -204,9 +223,9 @@ rule("miniawarch.flatbuffers")
 
         for _, sourcefile in ipairs(sourcefiles) do
             local stem = path.basename(sourcefile)
-            local gen_hdr = path.join(outdir, stem .. "_generated.h")
+            local gen_hdr = path.join(gendest, stem .. "_generated.h")
             local bfbs_file = path.join(outdir, stem .. ".bfbs")
-            local traits_hdr = path.join(outdir, stem .. "_traits.hpp")
+            local traits_hdr = path.join(gendest, stem .. "_traits.hpp")
             local rel_source = path.relative(sourcefile, os.projectdir()):gsub("\\", "/")
 
             depend.on_changed(function ()
@@ -214,7 +233,7 @@ rule("miniawarch.flatbuffers")
                 os.vrunv(flatc, table.join(
                     {"--cpp", "--gen-object-api", "--gen-name-strings"},
                     inc_flags,
-                    {"-o", outdir, sourcefile}
+                    {"-o", gendest, sourcefile}
                 ))
                 os.vrunv(flatc, table.join(
                     {"-b", "--schema", "--bfbs-filenames", os.projectdir()},
@@ -230,7 +249,7 @@ rule("miniawarch.flatbuffers")
             end, {
                 files = dep_inputs,
                 dependfile = path.join(outdir, stem .. ".fbs.d"),
-                values = {flatc, rel_source, inc_flags},
+                values = {flatc, rel_source, header_prefix or "", inc_flags},
                 changed = (not os.isfile(gen_hdr)) or (not os.isfile(traits_hdr)),
             })
         end
@@ -246,6 +265,13 @@ namespace("fosu-awakelion")
         set_kind("headeronly")
         add_includedirs("include", {public = true})
         add_packages("flatbuffers", {public = true})
+
+    -- built-in standard FlatBuffers message headers and compile-time traits
+    target("miniawarch-comm-msgs")
+        set_kind("headeronly")
+        add_rules("miniawarch.flatbuffers", {header_prefix = "miniawarch/comm/msg"})
+        add_deps("miniawarch-comm")
+        add_files("include/miniawarch/comm/msg/*.fbs")
 
     -- core runtime for node lifecycle, executors, and diagnostics
     target("miniawarch-core")
@@ -270,7 +296,13 @@ namespace("fosu-awakelion")
             set_default(false)
             set_group("tests")
             add_includedirs("include", "test")
-            add_deps("miniawarch-al", "miniawarch-utils", "miniawarch-comm", "miniawarch-core")
+            add_deps(
+                "miniawarch-al",
+                "miniawarch-utils",
+                "miniawarch-comm",
+                "miniawarch-comm-msgs",
+                "miniawarch-core"
+            )
             add_packages("gtest")
             if name == "test_fbs_pubsub" then
                 add_rules("miniawarch.flatbuffers")

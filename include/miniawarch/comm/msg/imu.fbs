@@ -1,0 +1,35 @@
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+namespace miniawarch.msg;
+
+/// 6-axis IMU sample for inline shared-memory IPC (40 bytes, 8-byte aligned).
+struct Imu {
+  /// Microseconds since boot.
+  timestamp_us: uint64;
+  /// Monotonic sequence number.
+  seq: uint32;
+  /// Angular velocity around X axis (rad/s).
+  gyro_x: float32;
+  /// Angular velocity around Y axis (rad/s).
+  gyro_y: float32;
+  /// Angular velocity around Z axis (rad/s).
+  gyro_z: float32;
+  /// Linear acceleration along X axis (m/s^2).
+  accel_x: float32;
+  /// Linear acceleration along Y axis (m/s^2).
+  accel_y: float32;
+  /// Linear acceleration along Z axis (m/s^2).
+  accel_z: float32;
+}

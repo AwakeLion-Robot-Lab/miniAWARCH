@@ -176,7 +176,7 @@
     <text x="1124" y="506" class="mono code" font-weight="700" fill="#115E59">IpcLogAppender · Phase 1 Planned</text>
     <text x="1124" y="528" class="sans body">• BaseAppender subclass on unified dispatch</text>
     <text x="1124" y="549" class="sans body">• Tags records with &lt;namespace&gt; / hostname</text>
-    <text x="1124" y="570" class="sans body">• Forwards log.proto over zenoh-pico to</text>
+    <text x="1124" y="570" class="sans body">• Forwards log.fbs over zenoh-pico to</text>
     <text x="1124" y="590" class="sans body">  PlotJuggler / Foxglove / awakelion-viewer</text>
   </g>
 

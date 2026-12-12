@@ -37,6 +37,8 @@
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
 #include "miniawarch/comm/ipc/subscriber.hpp"
+#include "miniawarch/comm/msg/imu_traits.hpp"
+#include "miniawarch/comm/msg/servo_traits.hpp"
 #include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "utils.hpp"
@@ -58,6 +60,8 @@ using miniawarch::comm::layout::RawPodMessage;
 using miniawarch::comm::layout::TypeTag;
 using miniawarch::comm::layout::getChannelMode;
 using miniawarch::comm::layout::is_raw_variable_v;
+using miniawarch::msg::Imu;
+using miniawarch::msg::Servo;
 using miniawarch::osal::Duration;
 using miniawarch::test::uniqueTestName;
 using miniawarch::test_fbs::AlignedBlock16;
@@ -89,6 +93,20 @@ template<typename SubT, typename MsgT>
 concept HasValueSubscribe = requires(SubT& s, MsgT& out) { s.subscribe(out); };
 
 /* compile-time verification of generated traits, channel modes, TypeTag, and API pruning */
+static_assert(RawPodMessage<Imu>);
+static_assert(sizeof(Imu) == 40U);
+static_assert(alignof(Imu) == 8U);
+static_assert(getChannelMode<Imu>() == ChannelMode::Inline);
+static_assert(TypeTag<Imu>::name() == "miniawarch.msg.Imu");
+static_assert(HasTimestampTraits<Imu>);
+
+static_assert(RawPodMessage<Servo>);
+static_assert(sizeof(Servo) == 32U);
+static_assert(alignof(Servo) == 8U);
+static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
+static_assert(TypeTag<Servo>::name() == "miniawarch.msg.Servo");
+static_assert(HasTimestampTraits<Servo>);
+
 static_assert(RawPodMessage<SamplePoint>);
 static_assert(RawPodMessage<AlignedBlock16>);
 static_assert(RawPodMessage<SmallScalarFrame>);
@@ -480,6 +498,45 @@ TEST(FbsPubSubTest, CrossProcessSerializedFbsRoundTrip)
     ASSERT_EQ(::waitpid(pid, &status, 0), pid);
     ASSERT_TRUE(WIFEXITED(status));
     EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+TEST(FbsPubSubTest, BuiltInImuAndServoInlineAndSync)
+{
+    const std::string imu_topic = "sensors/" + uniqueTestName("imu");
+    const std::string servo_topic = "actuators/" + uniqueTestName("servo");
+    Publisher<Imu> pub_imu(imu_topic);
+    Subscriber<Imu> sub_imu(imu_topic);
+    Publisher<Servo> pub_servo(servo_topic);
+    Subscriber<Servo> sub_servo(servo_topic);
+
+    const Imu tx_imu(12'000ULL, 11U, 0.1F, 0.2F, 0.3F, 0.0F, 0.0F, 9.81F);
+    const Servo tx_servo(12'050ULL, 22U, 1.5F, -0.5F, 2.25F, true);
+    ASSERT_TRUE(pub_imu.publish(tx_imu));
+    ASSERT_TRUE(pub_servo.publish(tx_servo));
+
+    SeamSynchronizer<8, Imu, Servo> sync(Duration::fromMicroseconds(100));
+    int synced = 0;
+    const std::size_t emitted = sync.pollAndSync(
+        [&](const Imu& rx_imu, const Servo& rx_servo) {
+            EXPECT_EQ(rx_imu.timestamp_us(), 12'000ULL);
+            EXPECT_EQ(rx_imu.seq(), 11U);
+            EXPECT_FLOAT_EQ(rx_imu.gyro_x(), 0.1F);
+            EXPECT_FLOAT_EQ(rx_imu.gyro_y(), 0.2F);
+            EXPECT_FLOAT_EQ(rx_imu.gyro_z(), 0.3F);
+            EXPECT_FLOAT_EQ(rx_imu.accel_z(), 9.81F);
+            EXPECT_EQ(rx_servo.timestamp_us(), 12'050ULL);
+            EXPECT_EQ(rx_servo.seq(), 22U);
+            EXPECT_FLOAT_EQ(rx_servo.position(), 1.5F);
+            EXPECT_FLOAT_EQ(rx_servo.velocity(), -0.5F);
+            EXPECT_FLOAT_EQ(rx_servo.torque(), 2.25F);
+            EXPECT_TRUE(rx_servo.enable());
+            ++synced;
+        },
+        sub_imu,
+        sub_servo
+    );
+    EXPECT_EQ(emitted, 1U);
+    EXPECT_EQ(synced, 1);
 }
 
 } // namespace

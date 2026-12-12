@@ -185,7 +185,7 @@
     <text x="1124" y="506" class="mono code" font-weight="700" fill="#115E59">IpcLogAppender · 阶段一规划</text>
     <text x="1124" y="528" class="sans body">• 继承 BaseAppender，复用统一分发路径</text>
     <text x="1124" y="549" class="sans body">• 携带 &lt;namespace&gt; / hostname 前缀</text>
-    <text x="1124" y="570" class="sans body">• 经 log.proto 与 zenoh-pico 转发至</text>
+    <text x="1124" y="570" class="sans body">• 经 log.fbs 与 zenoh-pico 转发至</text>
     <text x="1124" y="590" class="sans body">  PlotJuggler / Foxglove / awakelion-viewer</text>
   </g>
 

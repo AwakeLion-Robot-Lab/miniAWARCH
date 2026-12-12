@@ -62,7 +62,7 @@ flowchart TB
 | `miniawarch-al`        | Header-only              | `include/miniawarch/osal/`, `include/miniawarch/hal/` | POSIX shared memory, threads and real-time threads, clocks, events, and generic Linux GPIO, PWM, SPI, and UART interfaces.                   |
 | `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Alignment helpers, lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, `PacketBuffer`, CRC utilities, logger, YAML parser, and math utilities. |
 | `miniawarch-comm`      | Header-only              | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, wire layout, FlatBuffers `Serializer`, multi-channel synchronizers, and planned `zenoh-pico` C++ remote wrappers. |
-| `miniawarch-comm-msgs` | Library (planned)        | `include/miniawarch/comm/msg/`                        | Built-in standard message definitions (Phase 1 migrates draft schemas and code generation to FlatBuffers `.fbs` headers).                                  |
+| `miniawarch-comm-msgs` | Header-only              | `include/miniawarch/comm/msg/`                        | Built-in standard FlatBuffers `.fbs` schemas (`imu.fbs`, `servo.fbs`) compiled into `miniawarch/comm/msg/*_generated.h` and `*_traits.hpp` via `rule("miniawarch.flatbuffers")`. |
 | `miniawarch-core`      | Header-only              | `include/miniawarch/core/`                            | Node lifecycle management, regular and real-time node abstractions, and executors.                                                           |
 
 ## Hardware platforms and software dependencies
@@ -176,7 +176,7 @@ For fixed POD payloads larger than 64 bytes, `Publisher` switches at compile tim
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `include/miniawarch/<layer>/`      | Public headers (`osal`, `hal`, `utils`, `comm`, `core`).                                                         |
 | `include/miniawarch/impl/<layer>/` | Template and inline implementation headers paired with public headers.                                           |
-| `include/miniawarch/comm/msg/`     | Built-in standard message schemas (`imu.proto`, `servo.proto`; Phase 1 migrates to FlatBuffers `.fbs`).          |
+| `include/miniawarch/comm/msg/`     | Built-in standard FlatBuffers message schemas (`imu.fbs`, `servo.fbs`) compiled by `miniawarch-comm-msgs`.        |
 | `tools/`                           | Host build-time code generators (`fbs_traits_gen.cpp` emits `*_traits.hpp` from FlatBuffers `.bfbs` schemas).    |
 | `docs/`                            | Bilingual documentation and visual assets.                                                                       |
 | `examples/`                        | Runnable example programs (added in Phase 1, built via explicit `xmake` targets).                                |
@@ -219,7 +219,7 @@ Downstream projects can consume `miniAWARCH` through three paths:
 | `utils/mempool` and `packet_buffer` | `mempool.hpp`, `packet_buffer.hpp` | Implemented |
 | `comm` local IPC, serialization, and sync | `layout.hpp`, `serializer.hpp`, `base_publisher.hpp`, `base_subscriber.hpp`, `base_synchronizer.hpp`, `publisher.hpp`, `subscriber.hpp`, `seam_synchronizer.hpp`, `latest_time_synchronizer.hpp` | Implemented |
 | `tools/fbs_traits_gen`      | `tools/fbs_traits_gen.cpp`, `rule("miniawarch.flatbuffers")` in `xmake.lua`                              | Implemented                                 |
-| `comm/msg` standard schemas | `imu.proto`, `servo.proto`                                                                               | Draft schemas (FlatBuffers `.fbs` in Phase 1) |
+| `comm/msg` standard schemas | `imu.fbs`, `servo.fbs` (`miniawarch-comm-msgs`)                                                          | Implemented (`Header`, `Log` in Phase 1)    |
 | `osal` runtime primitives   | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                     |
 | `comm` remote and real-time | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`                                     | Planned                                     |
 | `core` runtime              | `node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`                                               | Planned                                     |
@@ -227,7 +227,7 @@ Downstream projects can consume `miniAWARCH` through three paths:
 
 ### Roadmap
 
-1. **Phase 1: Communication and infrastructure**: Complete remaining `osal` primitives (regular threads, `rt_thread`, and `event`) and `utils/crc`; migrate `comm/msg` standard schemas and code generation to FlatBuffers `.fbs` headers; integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
+1. **Phase 1: Communication and infrastructure**: Complete remaining `osal` primitives (regular threads, `rt_thread`, and `event`) and `utils/crc`; extend `miniawarch-comm-msgs` with `Header` and structured `Log` FlatBuffers schemas plus header installation export; integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
 2. **Phase 2: Host framework, math, and ReadTheDocs**: Implement `utils/eigen` and `utils/tf` to support perception and VIO communication workloads, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), and a lock-free double-buffered atomic parameter reconfigure channel for real-time loops; close the phase with ReadTheDocs documentation covering both the API reference and a practical cookbook built around runnable examples (starting with an accessible `comm` pipeline walkthrough).
 3. **Phase 3: Generic Linux HAL and target board validation**: Implement generic Linux `hal` drivers (GPIO, PWM, SPI, UART) and complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
 4. **Phase 4: Architecture expansion**: Extend platform support to 32-bit ARM and RISC-V Linux targets.
