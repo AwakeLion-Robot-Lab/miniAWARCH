@@ -16,7 +16,9 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
+#include <optional>
 #include <stdexcept>
 #include <thread>
 #include <utility>
@@ -44,7 +46,13 @@ struct OversizedPayload {
     std::uint8_t bytes[256];
 };
 
+struct DefaultInitPayload {
+    std::uint64_t seq { 0 };
+    std::uint32_t tag { 7 };
+};
+
 static_assert(sizeof(FramePayload) == 128);
+static_assert(sizeof(MemPool::ReadHandle) == 32);
 
 TEST(MemPoolTest, LayoutAlignmentAndValidation)
 {
@@ -141,6 +149,63 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
     EXPECT_FALSE(reader.tryAcquire(slot, recycled->generation(), 0).has_value());
     EXPECT_FALSE(
         reader.tryAcquire(slot, recycled->generation(), sizeof(FramePayload) + 1).has_value()
+    );
+
+    /* verify non-zero slice offset, alignment guard in as<T>(), and overflow-safe bounds */
+    std::byte* raw = recycled->data();
+    const std::uint64_t marker = 0x1122334455667788ULL;
+    std::memcpy(raw + 16, &marker, sizeof(marker));
+    auto aligned_slice = reader.tryAcquire(recycled->slot(), recycled->generation(), 8, 16);
+    ASSERT_TRUE(aligned_slice.has_value());
+    EXPECT_EQ(aligned_slice->offset(), 16U);
+    EXPECT_EQ(aligned_slice->size(), 8U);
+    EXPECT_EQ(aligned_slice->data(), raw + 16);
+    ASSERT_NE(aligned_slice->as<std::uint64_t>(), nullptr);
+    EXPECT_EQ(*aligned_slice->as<std::uint64_t>(), marker);
+
+    /* ReadHandle move and reset clear non-zero offset_ and size_ */
+    MemPool::ReadHandle moved_slice(std::move(*aligned_slice));
+    EXPECT_FALSE(static_cast<bool>(*aligned_slice));
+    EXPECT_EQ(aligned_slice->offset(), 0U);
+    EXPECT_EQ(aligned_slice->size(), 0U);
+    EXPECT_EQ(moved_slice.offset(), 16U);
+    moved_slice.reset();
+    EXPECT_EQ(moved_slice.offset(), 0U);
+
+    /* trivially copyable structs with default member initializers work with as<T>() */
+    auto* def_ptr = recycled->as<DefaultInitPayload>();
+    ASSERT_NE(def_ptr, nullptr);
+    def_ptr->seq = 88U;
+    def_ptr->tag = 9U;
+    auto def_rd =
+        reader.tryAcquire(recycled->slot(), recycled->generation(), sizeof(DefaultInitPayload));
+    ASSERT_TRUE(def_rd.has_value());
+    ASSERT_NE(def_rd->as<DefaultInitPayload>(), nullptr);
+    EXPECT_EQ(def_rd->as<DefaultInitPayload>()->seq, 88U);
+    EXPECT_EQ(def_rd->as<DefaultInitPayload>()->tag, 9U);
+
+    auto misaligned_slice = reader.tryAcquire(recycled->slot(), recycled->generation(), 8, 1);
+    ASSERT_TRUE(misaligned_slice.has_value());
+    EXPECT_EQ(misaligned_slice->offset(), 1U);
+    EXPECT_EQ(misaligned_slice->as<std::uint64_t>(), nullptr);
+
+    EXPECT_FALSE(
+        reader.tryAcquire(recycled->slot(), recycled->generation(), 1, sizeof(FramePayload))
+            .has_value()
+    );
+    EXPECT_FALSE(
+        reader.tryAcquire(recycled->slot(), recycled->generation(), 17, sizeof(FramePayload) - 16)
+            .has_value()
+    );
+    EXPECT_FALSE(
+        reader
+            .tryAcquire(
+                recycled->slot(),
+                recycled->generation(),
+                1,
+                std::numeric_limits<std::size_t>::max()
+            )
+            .has_value()
     );
 }
 

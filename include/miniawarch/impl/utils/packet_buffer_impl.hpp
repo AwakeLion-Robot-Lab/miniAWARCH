@@ -22,6 +22,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <utility>
 
@@ -92,7 +93,7 @@ namespace utils {
             ctrl_->head.store(0, std::memory_order_relaxed);
             ctrl_->desc_slot.store(0, std::memory_order_relaxed);
             ctrl_->desc_generation.store(0, std::memory_order_relaxed);
-            ctrl_->desc_size.store(0, std::memory_order_relaxed);
+            ctrl_->desc_slice.store(0, std::memory_order_relaxed);
             ctrl_->dropped.store(0, std::memory_order_relaxed);
 
             /* MemPool::magic release store publishes ControlBlock fields written above */
@@ -122,20 +123,27 @@ namespace utils {
         return handle;
     }
 
-    inline bool PacketBuffer::commit(WriteHandle&& handle, std::size_t size) noexcept
+    inline void PacketBuffer::discard(WriteHandle&& handle) noexcept
     {
-        if (!handle.belongsTo(&(*pool_)) || size == 0 || size > pool_->slotSize())
+        handle.reset();
+        ctrl_->dropped.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    inline bool
+    PacketBuffer::commit(WriteHandle&& handle, std::size_t size, std::size_t offset) noexcept
+    {
+        const std::size_t slot_cap = static_cast<std::size_t>(pool_->slotSize());
+        if (!handle.belongsTo(&(*pool_)) || size == 0 || offset > slot_cap
+            || size > slot_cap - offset)
         {
-            handle.reset();
-            ctrl_->dropped.fetch_add(1, std::memory_order_relaxed);
+            discard(std::move(handle));
             return false;
         }
 
-        const Descriptor next {
-            handle.slot(),
-            handle.generation(),
-            static_cast<std::uint64_t>(size),
-        };
+        const std::uint64_t slot = handle.slot();
+        const std::uint64_t generation = handle.generation();
+        const std::uint64_t packed_slice =
+            packSlice(static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(size));
 
         /* single-slot seqlock (mask = 0) publishes relaxed atomic descriptor words */
         seqlock_write(
@@ -143,10 +151,10 @@ namespace utils {
             pos_,
             /*mask=*/0,
             &ctrl_->head,
-            [this, &next](std::size_t) noexcept {
-                ctrl_->desc_slot.store(next.slot, std::memory_order_relaxed);
-                ctrl_->desc_generation.store(next.generation, std::memory_order_relaxed);
-                ctrl_->desc_size.store(next.size, std::memory_order_relaxed);
+            [this, slot, generation, packed_slice](std::size_t) noexcept {
+                ctrl_->desc_slot.store(slot, std::memory_order_relaxed);
+                ctrl_->desc_generation.store(generation, std::memory_order_relaxed);
+                ctrl_->desc_slice.store(packed_slice, std::memory_order_relaxed);
             }
         );
         ++pos_;
@@ -164,10 +172,12 @@ namespace utils {
             &ctrl_->head,
             &local_rIdx,
             [this](std::size_t) noexcept {
+                const std::uint64_t slice = ctrl_->desc_slice.load(std::memory_order_relaxed);
                 return Descriptor {
                     ctrl_->desc_slot.load(std::memory_order_relaxed),
                     ctrl_->desc_generation.load(std::memory_order_relaxed),
-                    ctrl_->desc_size.load(std::memory_order_relaxed),
+                    unpackSize(slice),
+                    unpackOffset(slice),
                 };
             },
             [](Descriptor&&) noexcept {}
@@ -177,20 +187,17 @@ namespace utils {
             return std::nullopt;
         }
 
-        if (out_position != nullptr)
+        auto handle = pool_->tryAcquire(
+            desc->slot,
+            desc->generation,
+            static_cast<std::size_t>(desc->size),
+            static_cast<std::size_t>(desc->offset)
+        );
+        if (handle && out_position != nullptr)
         {
             *out_position = local_rIdx.load(std::memory_order_relaxed);
         }
-        if (desc->size > pool_->slotSize())
-        {
-            return std::nullopt;
-        }
-
-        return pool_->tryAcquire(
-            desc->slot,
-            desc->generation,
-            static_cast<std::size_t>(desc->size)
-        );
+        return handle;
     }
 
     inline std::uint64_t PacketBuffer::droppedCount() const noexcept
@@ -227,6 +234,22 @@ namespace utils {
             return 0;
         }
         return kControlSize + pool_bytes;
+    }
+
+    inline constexpr std::uint64_t
+    PacketBuffer::packSlice(std::uint32_t offset, std::uint32_t size) noexcept
+    {
+        return (static_cast<std::uint64_t>(offset) << 32) | static_cast<std::uint64_t>(size);
+    }
+
+    inline constexpr std::uint32_t PacketBuffer::unpackOffset(std::uint64_t slice) noexcept
+    {
+        return static_cast<std::uint32_t>(slice >> 32);
+    }
+
+    inline constexpr std::uint32_t PacketBuffer::unpackSize(std::uint64_t slice) noexcept
+    {
+        return static_cast<std::uint32_t>(slice & 0xFFFFFFFFULL);
     }
 
 } // namespace utils

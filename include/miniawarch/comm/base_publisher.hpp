@@ -17,6 +17,7 @@
 
 // C++ standard library
 #include <concepts>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -80,6 +81,9 @@ namespace comm {
          * @return `true` when published; `false` when dropped due to backpressure or full pool
          */
         template<typename Self = Derived>
+            requires requires(Self& s, const MsgT& m) {
+                { s.publishImpl(m) } -> std::convertible_to<bool>;
+            }
         bool publish(const MsgT& msg) noexcept(
             noexcept(std::declval<Self&>().publishImpl(msg))
         )
@@ -88,7 +92,7 @@ namespace comm {
         }
 
         /***
-         * @brief publish a previously loaned zero-copy handle
+         * @brief publish a previously loaned zero-copy handle with fixed payload size
          * @tparam HandleT transport-specific writable handle type
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @param handle rvalue writable handle obtained from `tryLoan()`
@@ -105,6 +109,30 @@ namespace comm {
         )
         {
             return static_cast<Derived*>(this)->publishHandleImpl(std::forward<HandleT>(handle));
+        }
+
+        /***
+         * @brief publish a previously loaned zero-copy handle with explicit byte length `size`
+         * @tparam HandleT transport-specific writable handle type
+         * @tparam Self deduced concrete derived type for deferred instantiation
+         * @param handle rvalue writable handle obtained from `tryLoan()`
+         * @param size valid payload length in bytes written into the slot
+         * @return `true` when published; `false` on invalid handle, out-of-range size, or drop
+         */
+        template<typename HandleT, typename Self = Derived>
+            requires(!std::same_as<std::remove_cvref_t<HandleT>, MsgT>
+                     && requires(Self& s, HandleT&& h, std::size_t sz) {
+                            { s.publishHandleImpl(std::forward<HandleT>(h), sz) }
+                                -> std::convertible_to<bool>;
+                        })
+        bool publish(HandleT&& handle, std::size_t size) noexcept(
+            noexcept(std::declval<Self&>().publishHandleImpl(std::forward<HandleT>(handle), size))
+        )
+        {
+            return static_cast<Derived*>(this)->publishHandleImpl(
+                std::forward<HandleT>(handle),
+                size
+            );
         }
 
         /***

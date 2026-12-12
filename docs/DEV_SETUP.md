@@ -7,8 +7,7 @@ This guide explains how to prepare a build environment for `miniAWARCH` on `amd6
 - Linux (`x86_64` or `aarch64`). On Windows hosts, run inside WSL2 or a Linux container.
 - GCC or Clang supporting `C17` (`gnu17`) and `C++20` (`gnuxx20`).
 - `xmake >= 2.9.8`.
-- `git` and network access to pull pinned packages from `awakelion-xmake-repo`.
-- `protoc` and the `nanopb` code generator when building `.proto` definitions under `include/miniawarch/comm/msg/`.
+- `git` and network access to pull pinned packages (`eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19` including `flatc`, and `gtest 1.17.0`) from `awakelion-xmake-repo` and `xmake-repo`. When targets attach `rule("miniawarch.flatbuffers")`, `xmake` automatically compiles `tools/fbs_traits_gen.cpp` on the host and generates `*_generated.h` and `*_traits.hpp` from `.fbs` files (including host `flatbuffers` resolution during `aarch64` cross-compilation).
 - `clang-format` and `pre-commit` for formatting and pre-commit verification.
 
 ## Install build tools on amd64 (x86_64) Linux
@@ -19,7 +18,7 @@ The commands below apply to Ubuntu and Debian systems:
 
    ```bash
    sudo apt update
-   sudo apt install -y build-essential git curl unzip clang-format protobuf-compiler python3-pip
+   sudo apt install -y build-essential git curl unzip clang-format python3-pip
    ```
 
 2. Install `xmake` (`>= 2.9.8`):
@@ -30,10 +29,10 @@ The commands below apply to Ubuntu and Debian systems:
    xmake --version
    ```
 
-3. Install the `nanopb` Python generator and `pre-commit`:
+3. Install `pre-commit`:
 
    ```bash
-   pip install --user nanopb pre-commit
+   pip install --user pre-commit
    ```
 
 ## Install build tools on arm64 (aarch64) Linux

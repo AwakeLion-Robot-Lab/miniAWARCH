@@ -21,11 +21,11 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
-#include <type_traits>
 
 // miniAWARCH library
 #include "miniawarch/comm/base_publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 
@@ -43,55 +43,101 @@ namespace comm {
      */
     namespace ipc {
         /***
-         * @brief single-writer shared-memory IPC publisher with compile-time dual-channel dispatch
-         * @tparam MsgT trivially copyable message type (`alignof(MsgT) <= 64`)
-         * @details payloads with `sizeof(MsgT) <= 64` use an inline `/dev/shm` seqlock ring;
-         *          payloads with `sizeof(MsgT) > 64` use `PacketBuffer` plus `MemPool` and enable
-         *          zero-copy `tryLoan()` and handle-based `publish()`. Each `Publisher` instance
-         *          is intended for single-writer use; all loaned `WriteHandle` objects must be
-         *          destroyed or published before the `Publisher` is destroyed.
+         * @brief single-writer shared-memory IPC publisher with compile-time tri-channel dispatch
+         * @tparam MsgT message type: fixed raw POD (`Inline` for `<= 64 B`, `RawPool` for
+         *              `> 64 B`), variable-length raw POD (`is_raw_variable_v<MsgT>` ->
+         *              `RawPool`), or non-POD specializing `SerializerTraits<MsgT>`
+         *              (`SerializedPool` using FlatBuffers wire format)
+         * @details fixed channels accept `(topic, depth = kDefaultDepth)` with slot capacity equal
+         *          to `sizeof(MsgT)`. Explicit-capacity channels (variable-length `RawPool` and
+         *          `SerializedPool`) accept `(topic, capacity, depth = kDefaultDepth)`. Each
+         *          `Publisher` instance is intended for single-writer use; all loaned
+         *          `WriteHandle` objects must be destroyed or published before the `Publisher` is
+         *          destroyed.
          */
         template<typename MsgT>
         class Publisher final: public BasePublisher<Publisher<MsgT>, MsgT> {
-        public:
-            static_assert(
-                std::is_trivially_copyable_v<MsgT>,
-                "comm::ipc::Publisher<MsgT> requires a trivially copyable message type"
-            );
-            static_assert(
-                alignof(MsgT) <= layout::kCacheLineSize,
-                "comm::ipc::Publisher<MsgT> requires alignof(MsgT) <= 64"
-            );
+        private:
+            /***
+             * @brief compile-time wire contract helper for `MsgT`
+             */
+            using Contract = comm::details::TopicContract<MsgT>;
 
+        public:
             /***
              * @brief CRTP base class alias
              */
             using Base = BasePublisher<Publisher<MsgT>, MsgT>;
 
             /***
-             * @brief process-local writable slot handle alias for pool-mode zero-copy publishing
+             * @brief process-local writable slot handle alias for pool-mode publishing
              */
             using WriteHandle = utils::MemPool::WriteHandle;
 
             /***
-             * @brief compile-time flag selecting zero-copy pool mode (`sizeof(MsgT) > 64`)
+             * @brief fixed POD header type at offset 0 for raw fixed and variable channels
              */
-            static constexpr bool kPoolMode = sizeof(MsgT) > layout::kInlineThreshold;
+            using RawHeader = typename Contract::RawHeader;
 
             /***
-             * @brief default ring depth (`64` for inline mode, `8` for pool mode)
+             * @brief compile-time flag indicating a variable-length `RawPool` message
+             */
+            static constexpr bool kRawVariable = Contract::kRawVariable;
+
+            /***
+             * @brief compile-time selected `ChannelMode` (`Inline`, `RawPool`, or `SerializedPool`)
+             */
+            static constexpr layout::ChannelMode kChannelMode = Contract::kChannelMode;
+
+            /***
+             * @brief compile-time flag indicating `PacketBuffer` + `MemPool` backing
+             */
+            static constexpr bool kPoolMode = Contract::kPoolMode;
+
+            /***
+             * @brief compile-time flag indicating FlatBuffers `SerializedPool` mode
+             */
+            static constexpr bool kSerializedMode = Contract::kSerializedMode;
+
+            /***
+             * @brief compile-time flag indicating whether caller must supply slot `capacity`
+             */
+            static constexpr bool kNeedsExplicitCapacity = Contract::kNeedsExplicitCapacity;
+
+            /***
+             * @brief default ring depth (`64` for `Inline`, `8` for pool modes)
              */
             static constexpr std::size_t kDefaultDepth =
                 kPoolMode ? layout::kDefaultPoolDepth : layout::kDefaultInlineDepth;
 
             /***
-             * @brief create or recover the shared-memory topic segment and publish `TopicHeader`
+             * @brief create or recover a fixed-size shared-memory topic (`Inline` or fixed
+             *        `RawPool`)
              * @param topic hierarchical topic name (for example `"imu"` or `"robot/sensors/imu"`)
-             * @param depth ring slot count (power of 2 and `>= 2`; defaults to `kDefaultDepth`)
+             * @param depth ring or pool slot count (power of 2 and `>= 2`; defaults to
+             *              `kDefaultDepth`)
              * @throw std::invalid_argument invalid topic name or invalid `depth`
              * @throw std::system_error POSIX failure or active owner holding the topic
              */
-            explicit Publisher(std::string_view topic, std::size_t depth = kDefaultDepth);
+            explicit Publisher(std::string_view topic, std::size_t depth = kDefaultDepth)
+                requires(!kNeedsExplicitCapacity);
+
+            /***
+             * @brief create or recover an explicit-capacity topic (variable `RawPool` or
+             *        `SerializedPool`)
+             * @param topic hierarchical topic name (for example `"lidar/cloud"` or `"plan/path"`)
+             * @param capacity maximum payload byte capacity per slot (`>= sizeof(RawHeader)` for
+             *                 variable `RawPool`; `>= 8` and multiple of 8 for `SerializedPool`)
+             * @param depth pool slot count (power of 2 and `>= 2`; defaults to `kDefaultDepth`)
+             * @throw std::invalid_argument invalid topic name, `capacity`, or `depth`
+             * @throw std::system_error POSIX failure or active owner holding the topic
+             */
+            Publisher(
+                std::string_view topic,
+                std::size_t capacity,
+                std::size_t depth = kDefaultDepth
+            )
+                requires(kNeedsExplicitCapacity);
 
             /***
              * @brief unmap and unlink the owned topic segment
@@ -107,46 +153,92 @@ namespace comm {
             Publisher& operator=(Publisher&&) = delete;
 
             /***
-             * @brief get configured ring or pool depth
+             * @brief get configured ring or pool slot count
              * @return slot count
              */
             [[nodiscard]] std::size_t depth() const noexcept;
 
             /***
-             * @brief query whether this message type uses pool mode
-             * @return `true` when `sizeof(MsgT) > 64`
+             * @brief get configured maximum payload byte capacity per slot
+             * @return single-slot payload capacity in bytes
+             */
+            [[nodiscard]] std::size_t capacity() const noexcept;
+
+            /***
+             * @brief get compile-time channel mode for this publisher
+             * @return `ChannelMode::Inline`, `ChannelMode::RawPool`, or
+             *         `ChannelMode::SerializedPool`
+             */
+            [[nodiscard]] static constexpr layout::ChannelMode channelMode() noexcept;
+
+            /***
+             * @brief query whether this topic uses `PacketBuffer` + `MemPool`
+             * @return `true` in `RawPool` and `SerializedPool`
              */
             [[nodiscard]] static constexpr bool isPoolMode() noexcept;
+
+            /***
+             * @brief get total frames dropped due to serialization overflow or invalid output
+             * @return monotonic serialization error counter (`0` in raw modes)
+             */
+            [[nodiscard]] std::uint64_t serializeErrorCount() const noexcept;
 
         private:
             friend class BasePublisher<Publisher<MsgT>, MsgT>;
 
             /***
-             * @brief CRTP value publish implementation
+             * @brief internal tag selecting the shared delegating constructor
              */
-            bool publishImpl(const MsgT& msg) noexcept;
+            struct init_tag_t {};
 
             /***
-             * @brief CRTP zero-copy slot loan implementation (enabled only in pool mode)
+             * @brief shared constructor initializing `TopicHeader` and channel storage
+             */
+            Publisher(
+                init_tag_t,
+                std::string_view topic,
+                std::size_t capacity,
+                std::size_t depth
+            );
+
+            /***
+             * @brief CRTP value publish (`Inline`, fixed `RawPool`, and `SerializedPool`)
+             */
+            bool publishImpl(const MsgT& msg) noexcept(!kSerializedMode)
+                requires(!kRawVariable);
+
+            /***
+             * @brief CRTP zero-copy slot loan implementation (enabled in `RawPool`)
              */
             [[nodiscard]] std::optional<WriteHandle> tryLoanImpl() noexcept
-                requires(kPoolMode);
+                requires(kChannelMode == layout::ChannelMode::RawPool);
 
             /***
-             * @brief CRTP zero-copy handle publish implementation (enabled only in pool mode)
+             * @brief CRTP fixed-size zero-copy handle publish implementation (fixed `RawPool`)
              */
             bool publishHandleImpl(WriteHandle&& handle) noexcept
-                requires(kPoolMode);
+                requires(kChannelMode == layout::ChannelMode::RawPool && !kRawVariable);
 
             /***
-             * @brief CRTP dropped-frame counter getter
+             * @brief CRTP sized zero-copy handle publish implementation (variable `RawPool`)
+             */
+            bool publishHandleImpl(WriteHandle&& handle, std::size_t size) noexcept
+                requires(kChannelMode == layout::ChannelMode::RawPool && kRawVariable);
+
+            /***
+             * @brief CRTP dropped-frame counter getter (pool drops plus serialization errors)
              */
             [[nodiscard]] std::uint64_t droppedCountImpl() const noexcept;
 
             /***
-             * @brief validate `depth` and compute total shared-memory segment size
+             * @brief validate `capacity` and `depth` and compute total shared-memory byte length
              */
-            static std::size_t computeRegionSize(std::size_t depth);
+            static std::size_t computeRegionSize(std::size_t capacity, std::size_t depth);
+
+            /***
+             * @brief configured maximum payload byte capacity per slot
+             */
+            std::size_t capacity_ { 0 };
 
             /***
              * @brief configured ring or pool slot count
@@ -164,17 +256,17 @@ namespace comm {
             layout::TopicHeader* header_ { nullptr };
 
             /***
-             * @brief packet buffer plane emplaced in pool mode
+             * @brief packet buffer plane emplaced in pool modes
              */
             std::optional<utils::PacketBuffer> pkt_;
 
             /***
-             * @brief inline per-slot seqlock sequence array (inline mode)
+             * @brief inline per-slot seqlock sequence array (`Inline` mode)
              */
             std::atomic<std::uint64_t>* seq_array_ { nullptr };
 
             /***
-             * @brief inline aligned payload storage base (inline mode)
+             * @brief inline aligned payload storage base (`Inline` mode)
              */
             std::byte* data_ { nullptr };
 
@@ -189,9 +281,14 @@ namespace comm {
             std::size_t stride_ { 0 };
 
             /***
-             * @brief local monotonic seqlock write position (inline mode)
+             * @brief local monotonic seqlock write position (`Inline` mode)
              */
             std::uint64_t pos_ { 0 };
+
+            /***
+             * @brief monotonic serialization error counter (`SerializedPool` mode)
+             */
+            std::uint64_t serialize_errors_ { 0 };
         };
 
     } // namespace ipc

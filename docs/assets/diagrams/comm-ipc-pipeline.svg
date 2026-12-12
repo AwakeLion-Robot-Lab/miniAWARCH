@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 2120" width="1520" height="2120" role="img" aria-labelledby="title desc">
-  <title id="title">miniAWARCH Shared-Memory IPC Pipeline</title>
-  <desc id="desc">Shows the miniAWARCH shared-memory IPC view hierarchy and physical memory layout: dashed local-view cards inside each process highlight Publisher, Subscriber, PacketBuffer, and MemPool storing only mapped virtual pointers and cursors, their exact method delegation chain constructing and controlling process-local WriteHandle and ReadHandle views, the seqlock synchronization mechanism exchanging 24-byte integer descriptors, MMU page-table translation to a single contiguous physical RAM segment, and the small-payload inline channel using atomic_ref copy.</desc>
+  <title id="title">miniAWARCH Fixed-Size Shared-Memory IPC Pipeline</title>
+  <desc id="desc">Shows the miniAWARCH fixed-size POD shared-memory IPC view hierarchy and physical memory layout: fixed RawPool (sizeof(MsgT) &gt; 64 B) exchanging 24-byte integer descriptors via seqlock with process-local WriteHandle and ReadHandle views over one contiguous physical RAM segment, plus the fixed Inline channel (sizeof(MsgT) &lt;= 64 B) using atomic_ref copy.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif; }
@@ -44,7 +44,9 @@
   <!-- Header Banner -->
   <g id="header">
     <text x="24" y="36" class="sans title">miniAWARCH Shared-Memory IPC Pipeline</text>
-    <text x="24" y="59" class="sans subtitle">Lightweight local views and RAII handles per process; integer coordinates cross via seqlock while payloads stay in RAM</text>
+    <rect x="448" y="16" width="142" height="24" rx="5" fill="#0078D4"/>
+    <text x="519" y="32" text-anchor="middle" class="sans badge-text">Fixed-Size POD</text>
+    <text x="24" y="59" class="sans subtitle">Fixed-size POD channels: Inline (&lt;= 64 B) and Fixed RawPool (&gt; 64 B); local views hold pointers while payloads stay in RAM</text>
 
     <!-- Two-row Legend -->
     <g transform="translate(768, 8)">
@@ -87,10 +89,10 @@
 
     <!-- Primer Card A -->
     <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
-    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 64-Byte Cache Isolation &amp; Dual Channels</text>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 64-Byte Cache Isolation &amp; Three Channels</text>
     <text x="52" y="162" class="sans body">• Hot atomic counters align to 64-byte cache lines to keep cores independent.</text>
-    <text x="52" y="181" class="sans body">• sizeof(MsgT) &lt;= 64 B: compile-time inline /dev/shm seqlock ring.</text>
-    <text x="52" y="200" class="sans muted">• sizeof(MsgT) &gt; 64 B: compile-time PacketBuffer + MemPool zero-copy pool.</text>
+    <text x="52" y="181" class="sans body">• Fixed POD &lt;= 64 B: compile-time inline /dev/shm seqlock ring (Inline).</text>
+    <text x="52" y="200" class="sans muted">• Large/variable POD &amp; non-POD: PacketBuffer + MemPool (Raw / Serialized).</text>
 
     <!-- Primer Card B -->
     <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
@@ -102,7 +104,7 @@
     <!-- Primer Card C -->
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
     <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Seqlock Coordinates &amp; Local RAII Handles</text>
-    <text x="1024" y="162" class="sans body">• Seqlock sync exchanges 24 B integer { slot, gen, size } in ControlBlock.</text>
+    <text x="1024" y="162" class="sans body">• Seqlock exchanges 24 B { slot, gen, size, offset } in ControlBlock.</text>
     <text x="1024" y="181" class="sans body">• WriteHandle and ReadHandle are move-only local RAII views per process.</text>
     <text x="1024" y="200" class="sans muted">• Each process MemPool view builds its handle using its local virtual base.</text>
   </g>
@@ -235,7 +237,7 @@
     <text x="670" y="659" text-anchor="middle" class="mono badge-text">ReadHandle · Process-B Local</text>
     <rect x="836" y="645" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="906" y="659" text-anchor="middle" class="sans view-pill" fill="#065F46">RAII · Read-Only</text>
-    <text x="548" y="682" class="mono code">local state (32 B): { pool_ (View), #0, gen=10, 2MB }</text>
+    <text x="548" y="682" class="mono code">local state (32 B): { pool_, #0, gen=10, off=0, 2MB }</text>
     <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">5) as&lt;MsgT&gt;() / data() -&gt; reads RAM SlotData #0 via VA_B</text>
     <text x="548" y="718" class="sans muted" fill="#5B21B6">6) ~ReadHandle() calls releaseSlot(); ref 1-&gt;0 pushes #0 back.</text>
 
@@ -296,7 +298,7 @@
     <text x="1168" y="659" text-anchor="middle" class="mono badge-text">ReadHandle · Process-C Local</text>
     <rect x="1334" y="645" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
     <text x="1403" y="659" text-anchor="middle" class="sans view-pill" fill="#115E59">Pinned · ref = 3</text>
-    <text x="1046" y="682" class="mono code">local state (32 B): { pool_ (View), #0, gen=10, 2MB }</text>
+    <text x="1046" y="682" class="mono code">local state (32 B): { pool_, #0, gen=10, off=0, 2MB }</text>
     <text x="1046" y="700" class="sans body" font-weight="700" fill="#115E59">Zero-copy concurrent read of SlotData #0 via VA_C; RAII drop.</text>
     <text x="1046" y="718" class="sans muted">Publisher flock recovers crashed segments; live readers keep pages.</text>
   </g>
@@ -333,8 +335,8 @@
     <rect x="296" y="956" width="396" height="24" rx="5" fill="#0F172A"/>
     <text x="494" y="972" text-anchor="middle" class="sans badge-text">Shared Physical Memory · Single /dev/shm RAM Segment</text>
 
-    <rect x="1016" y="956" width="284" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
-    <text x="1158" y="972" text-anchor="middle" class="sans card-title" fill="#4C1D95">Large-Payload Pool · sizeof(MsgT) &gt; 64 B</text>
+    <rect x="1006" y="956" width="320" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
+    <text x="1166" y="972" text-anchor="middle" class="sans card-title" fill="#4C1D95">Fixed RawPool (1) · sizeof(MsgT) &gt; 64 B</text>
 
     <!-- Block 3A: [1] TopicHeader (comm/layout.hpp) -->
     <g id="block-topic-header">
@@ -356,8 +358,8 @@
       <text x="64" y="1218" class="sans muted">Compile-time type verification</text>
 
       <rect x="54" y="1238" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="1257" class="mono code">pool_mode = 1</text>
-      <text x="64" y="1278" class="mono code">depth = 2^k (&gt;= 2)</text>
+      <text x="64" y="1257" class="mono code">channel_mode | cap</text>
+      <text x="64" y="1278" class="mono code">serializer_id | depth</text>
 
       <rect x="54" y="1300" width="192" height="48" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
       <text x="64" y="1320" class="mono code" font-weight="700">Cache Line 1 · head</text>
@@ -381,7 +383,7 @@
       <text x="312" y="1144" class="mono code">atomic&lt;uint64_t&gt; seq  |  atomic&lt;uint64_t&gt; head</text>
 
       <rect x="308" y="1154" width="366" height="36" rx="6" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
-      <text x="491" y="1176" text-anchor="middle" class="mono code" font-weight="700">Descriptor (24 B): { slot=#0, gen=10, size=2MB }</text>
+      <text x="491" y="1176" text-anchor="middle" class="mono code" font-weight="700">Descriptor (24 B): { slot=#0, gen=10, off=0, sz=2MB }</text>
 
       <text x="312" y="1208" class="sans body">• Writer: seqlock_write sets odd seq, stores 3 words, sets even.</text>
       <text x="312" y="1228" class="sans body">• Reader: seqlock_read checks even seq before &amp; after.</text>
@@ -526,7 +528,7 @@
   <!-- ==================== ZONE 4: SMALL-PAYLOAD INLINE CHANNEL ==================== -->
   <g id="zone-inline">
     <rect x="24" y="1494" width="1472" height="608" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
-    <text x="44" y="1520" class="sans zone-title" fill="#005A9E">Small-Payload Inline Channel · sizeof(MsgT) &lt;= 64 B · Compile-Time Seqlock Ring</text>
+    <text x="44" y="1520" class="sans zone-title" fill="#005A9E">Fixed Small-Payload Inline Channel · sizeof(MsgT) &lt;= 64 B · Compile-Time Seqlock Ring</text>
 
     <!-- Row A: Process Views for Small-Payload Inline Ring -->
     <!-- Process A: Publisher Inline View -->
@@ -576,7 +578,7 @@
     <text x="810" y="1758" text-anchor="middle" class="sans badge-text">Shared Physical Memory · Single /dev/shm RAM Segment</text>
 
     <rect x="1116" y="1742" width="342" height="24" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.2"/>
-    <text x="1287" y="1758" text-anchor="middle" class="sans card-title" fill="#005A9E">Inline Mode · pool_mode = 0</text>
+    <text x="1287" y="1758" text-anchor="middle" class="sans card-title" fill="#005A9E">Inline Mode · channel_mode = 0</text>
 
     <!-- Block 4A: [1] TopicHeader -->
     <g id="inline-topic-header">
@@ -591,7 +593,7 @@
       <text x="80" y="1877" class="mono code">typeId&lt;T&gt;() | total_bytes</text>
 
       <rect x="70" y="1895" width="228" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1911" class="mono code">pool_mode = 0 | depth = 64</text>
+      <text x="80" y="1911" class="mono code">channel_mode=0 | depth=64</text>
       <text x="80" y="1926" class="mono muted">inline_stride = 64 B</text>
 
       <rect x="70" y="1938" width="228" height="42" rx="5" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.3"/>

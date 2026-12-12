@@ -1,0 +1,276 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 960" width="1520" height="960" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 多通道消息同步器原理总览（SEAM 与 Latest Time）</title>
+  <desc id="desc">对比展示基于 CRTP BaseSynchronizer 构建的两类零堆内存多通道同步器工作原理与适用场景：左侧为 SeamSynchronizer 有界时间差最优同步（定长环形队列、队首窗口核验与乱序裁剪），右侧为 LatestTimeSynchronizer 速率驱动零阶保持同步（在线 EMA 频率估计、超时主轴自动切换与零阶保持上采样）。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; font-weight: 400; fill: #475569; }
+      .zone-title { font-size: 14px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11.2px; fill: #1E293B; }
+      .muted { font-size: 10.6px; fill: #475569; }
+      .code { font-size: 10.6px; fill: #0F172A; }
+      .badge-text { font-size: 10.6px; font-weight: 700; fill: #FFFFFF; }
+      .pill { font-size: 10.2px; font-weight: 700; }
+      .axis { font-size: 10.4px; font-weight: 600; fill: #475569; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#64748B"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1520" height="960" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1520" height="960" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header -->
+  <g id="header">
+    <text x="24" y="36" class="sans title">miniAWARCH 多通道消息同步器原理总览</text>
+    <rect x="430" y="16" width="152" height="24" rx="5" fill="#0078D4"/>
+    <text x="506" y="32" text-anchor="middle" class="sans badge-text">SEAM · 有界时间窗</text>
+    <rect x="592" y="16" width="174" height="24" rx="5" fill="#0F766E"/>
+    <text x="679" y="32" text-anchor="middle" class="sans badge-text">Latest Time · 零阶保持</text>
+    <text x="24" y="59" class="sans subtitle">基于 CRTP BaseSynchronizer 与 TimestampTraits 的零堆内存多路同步策略（支持任意 N &gt;= 2 通道）</text>
+
+    <!-- Legend -->
+    <g transform="translate(868, 10)">
+      <rect x="0" y="0" width="628" height="58" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+      <circle cx="22" cy="20" r="6" fill="#0F766E"/>
+      <text x="36" y="24" class="sans muted" font-weight="600">成功配对 / 输出</text>
+
+      <circle cx="154" cy="20" r="6" fill="#DC2626"/>
+      <text x="168" y="24" class="sans muted" font-weight="600">超界裁剪 / 停流</text>
+
+      <circle cx="288" cy="20" r="6" fill="#0078D4"/>
+      <text x="302" y="24" class="sans muted" font-weight="600">主轴通道节拍</text>
+
+      <circle cx="412" cy="20" r="6" fill="#D97706"/>
+      <text x="426" y="24" class="sans muted" font-weight="600">零阶保持 / 主轴切换</text>
+
+      <text x="16" y="46" class="mono muted">统一 CRTP 接口: push&lt;I&gt;() | poll() | pollAndSync() | trySync() | syncAll() | reset()</text>
+    </g>
+  </g>
+
+  <!-- ==================== SHARED CRTP FOUNDATION BAR ==================== -->
+  <g id="shared-base">
+    <rect x="24" y="80" width="1472" height="72" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="40" y="92" width="280" height="22" rx="4" fill="#4338CA"/>
+    <text x="180" y="107" text-anchor="middle" class="mono badge-text">BaseSynchronizer&lt;Derived, MsgTs...&gt;</text>
+    <text x="336" y="107" class="sans body" font-weight="700" fill="#312E81">comm/base_synchronizer.hpp · 编译期 CRTP 静态分发 · 零堆内存分配 · noexcept 传播</text>
+    <text x="40" y="135" class="sans body">• TimestampTraits&lt;MsgT&gt; 自动探测 timestamp_ns / timestamp_us / timestamp 字段与 flatc 只读访问函数（timestamp_ns()、timestamp_us()、timestamp()）。</text>
+  </g>
+
+  <!-- ==================== LEFT PANEL: SEAM SYNCHRONIZER ==================== -->
+  <g id="panel-seam">
+    <rect x="24" y="170" width="724" height="766" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
+    <text x="42" y="198" class="sans zone-title" fill="#005A9E">1. SEAM · 有界时间差最优同步</text>
+    <rect x="462" y="180" width="268" height="24" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.2"/>
+    <text x="596" y="196" text-anchor="middle" class="mono pill" fill="#1E3A8A">SeamSynchronizer&lt;Cap, MsgTs...&gt;</text>
+
+    <!-- Principle Diagram Box -->
+    <rect x="42" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
+    <text x="58" y="238" class="sans card-title" fill="#005A9E">原理示意：N 路定长内联环 + 队首时间窗口核验（t_max - t_min &lt;= bound）</text>
+
+    <!-- Timeline axes -->
+    <line x1="126" y1="286" x2="690" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+    <line x1="126" y1="352" x2="690" y2="352" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+    <line x1="126" y1="418" x2="690" y2="418" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+    <text x="58" y="290" class="mono code" font-weight="700" fill="#1E3A8A">通道 0 环</text>
+    <text x="58" y="356" class="mono code" font-weight="700" fill="#1E3A8A">通道 1 环</text>
+    <text x="58" y="422" class="mono code" font-weight="700" fill="#1E3A8A">通道 2 环</text>
+    <text x="698" y="438" class="axis">t</text>
+
+    <!-- Step A: Stale front pruned -->
+    <rect x="150" y="254" width="166" height="184" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4" stroke-dasharray="5 3"/>
+    <text x="233" y="270" text-anchor="middle" class="sans pill" fill="#991B1B">超界裁剪过期队首</text>
+
+    <circle cx="176" cy="286" r="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
+    <text x="176" y="290" text-anchor="middle" class="mono pill" fill="#991B1B">10</text>
+    <line x1="168" y1="278" x2="184" y2="294" stroke="#DC2626" stroke-width="2"/>
+
+    <circle cx="282" cy="352" r="10" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
+    <text x="282" y="356" text-anchor="middle" class="mono pill" fill="#1E3A8A">34</text>
+
+    <circle cx="294" cy="418" r="10" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
+    <text x="294" y="422" text-anchor="middle" class="mono pill" fill="#1E3A8A">37</text>
+
+    <text x="233" y="456" text-anchor="middle" class="mono muted" fill="#991B1B">37 - 10 = 27 &gt; bound (10 ms)</text>
+    <text x="233" y="472" text-anchor="middle" class="sans muted" fill="#991B1B">立即丢弃通道 0 队首 (10)</text>
+
+    <!-- Arrow Step A -> Step B -->
+    <line x1="322" y1="352" x2="364" y2="352" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+
+    <!-- Step B: Bound satisfied -> Emit tuple -->
+    <rect x="374" y="254" width="144" height="184" rx="8" fill="#ECFDF5" stroke="#0F766E" stroke-width="2"/>
+    <text x="446" y="270" text-anchor="middle" class="sans pill" fill="#065F46">满足窗口 · 同步弹出</text>
+
+    <circle cx="420" cy="286" r="10" fill="#0F766E"/>
+    <text x="420" y="290" text-anchor="middle" class="mono badge-text">32</text>
+
+    <circle cx="436" cy="352" r="10" fill="#0F766E"/>
+    <text x="436" y="356" text-anchor="middle" class="mono badge-text">34</text>
+
+    <circle cx="462" cy="418" r="10" fill="#0F766E"/>
+    <text x="462" y="422" text-anchor="middle" class="mono badge-text">37</text>
+
+    <!-- Bracket for bound -->
+    <line x1="420" y1="452" x2="462" y2="452" stroke="#0F766E" stroke-width="2.2"/>
+    <line x1="420" y1="446" x2="420" y2="458" stroke="#0F766E" stroke-width="2.2"/>
+    <line x1="462" y1="446" x2="462" y2="458" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="446" y="472" text-anchor="middle" class="mono pill" fill="#065F46">37 - 32 = 5 &lt;= 10 ms</text>
+
+    <!-- Future buffered frames -->
+    <circle cx="578" cy="286" r="9" fill="#F8FAFC" stroke="#64748B" stroke-width="1.6"/>
+    <text x="578" y="290" text-anchor="middle" class="mono muted">62</text>
+    <circle cx="626" cy="286" r="9" fill="#F8FAFC" stroke="#64748B" stroke-width="1.6"/>
+    <text x="626" y="290" text-anchor="middle" class="mono muted">92</text>
+    <circle cx="592" cy="352" r="9" fill="#F8FAFC" stroke="#64748B" stroke-width="1.6"/>
+    <text x="592" y="356" text-anchor="middle" class="mono muted">64</text>
+    <circle cx="606" cy="418" r="9" fill="#F8FAFC" stroke="#64748B" stroke-width="1.6"/>
+    <text x="606" y="422" text-anchor="middle" class="mono muted">67</text>
+    <text x="612" y="456" text-anchor="middle" class="sans muted">后续帧缓存在定长环中</text>
+
+    <!-- Algorithm loop -->
+    <rect x="58" y="492" width="656" height="98" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="72" y="513" class="sans card-title" fill="#005A9E">核心步骤（IEEE RTSS 2023 SEAM 算法）</text>
+    <text x="72" y="534" class="sans body">① 各通道单调入队：拒绝时间倒退帧（outOfOrderCount），队列满时淘汰最旧槽位（droppedCount）。</text>
+    <text x="72" y="554" class="sans body">② 全部 N 路非空时，计算各路队首区间 (t_min, t_max) 并用精确无符号差值 nonNegativeDiffNs() 判定。</text>
+    <text x="72" y="574" class="sans body">③ 满足 t_max - t_min &lt;= bound 时同步弹出 (32, 34, 37)；超界则立即裁剪落后队首并释放其句柄。</text>
+
+    <!-- Characteristics & Applicable Scenarios -->
+    <rect x="42" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.6"/>
+    <rect x="56" y="636" width="212" height="22" rx="4" fill="#0078D4"/>
+    <text x="162" y="651" text-anchor="middle" class="sans badge-text">核心特征与适用场景</text>
+
+    <text x="58" y="682" class="sans card-title" fill="#1E3A8A">策略约束</text>
+    <text x="58" y="702" class="sans body">• 严格时间差上界：每组输出均保证 t_max - t_min &lt;= bound，杜绝跨时刻错配。</text>
+    <text x="58" y="722" class="sans body">• 帧一一消费不重复复用：每条消息最多进入一组同步元组，过期帧立即销毁释放池槽位。</text>
+    <text x="58" y="742" class="sans body">• 输出频率受限于最慢活跃通道；若任一通道停流，输出自动暂停等待配对。</text>
+
+    <line x1="58" y1="758" x2="712" y2="758" stroke="#E2E8F0" stroke-width="1.2"/>
+    <text x="58" y="780" class="sans card-title" fill="#065F46">典型适用场景</text>
+    <text x="58" y="802" class="sans body">• 双目相机、RGB-D 深度配准以及激光雷达点云与相机的几何投影融合。</text>
+    <text x="58" y="822" class="sans body">• VIO / SLAM 关键帧构造，要求多传感器采样时间严格落在同一时间窗内。</text>
+    <text x="58" y="842" class="sans body">• 多传感器联合标定与离线数据集采集，避免复用旧帧引入几何畸变。</text>
+    <text x="58" y="866" class="mono muted">头文件: comm/ipc/seam_synchronizer.hpp · 兼容可拷贝消息与只移动 ReadHandle</text>
+    <text x="58" y="886" class="mono muted">遥测统计: syncedCount()、droppedCount&lt;I&gt;()、discardedCount&lt;I&gt;()、outOfOrderCount&lt;I&gt;()</text>
+    <text x="58" y="904" class="mono muted">内存模型: 每通道定长内联 std::array&lt;Slot, QueueCapacity&gt;（零堆内存分配）</text>
+  </g>
+
+  <!-- ==================== RIGHT PANEL: LATEST TIME SYNCHRONIZER ==================== -->
+  <g id="panel-latest">
+    <rect x="772" y="170" width="724" height="766" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="790" y="198" class="sans zone-title" fill="#0F766E">2. Latest Time · 速率驱动零阶保持同步</text>
+    <rect x="1192" y="180" width="286" height="24" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1335" y="196" text-anchor="middle" class="mono pill" fill="#065F46">LatestTimeSynchronizer&lt;MsgTs...&gt;</text>
+
+    <!-- Principle Diagram Box -->
+    <rect x="790" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5"/>
+    <text x="806" y="238" class="sans card-title" fill="#0F766E">原理示意：每路单槽最新缓存 + 在线 EMA 主轴选择 + 零阶保持上采样</text>
+
+    <!-- Timeline axes -->
+    <line x1="896" y1="286" x2="1442" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+    <line x1="896" y1="352" x2="1442" y2="352" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+    <line x1="896" y1="422" x2="1442" y2="422" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
+
+    <text x="806" y="290" class="mono code" font-weight="700" fill="#005A9E">通道 0(50Hz)</text>
+    <text x="806" y="356" class="mono code" font-weight="700" fill="#92400E">通道 1(25Hz)</text>
+    <text x="806" y="426" class="mono code" font-weight="700" fill="#065F46">同步输出</text>
+    <text x="1450" y="438" class="axis">t</text>
+
+    <!-- Phase 1: Ch 0 Pivot -->
+    <rect x="912" y="252" width="320" height="196" rx="8" fill="#F0FDFA" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="5 3"/>
+    <text x="1072" y="268" text-anchor="middle" class="sans pill" fill="#065F46">阶段 A：通道 0 频率最快，当选主轴（50 Hz）</text>
+
+    <circle cx="944" cy="286" r="9" fill="#0078D4"/>
+    <text x="944" y="290" text-anchor="middle" class="mono badge-text">a1</text>
+    <circle cx="1024" cy="286" r="9" fill="#0078D4"/>
+    <text x="1024" y="290" text-anchor="middle" class="mono badge-text">a2</text>
+    <circle cx="1104" cy="286" r="9" fill="#0078D4"/>
+    <text x="1104" y="290" text-anchor="middle" class="mono badge-text">a3</text>
+    <circle cx="1184" cy="286" r="9" fill="#0078D4"/>
+    <text x="1184" y="290" text-anchor="middle" class="mono badge-text">a4</text>
+
+    <line x1="944" y1="352" x2="1084" y2="352" stroke="#D97706" stroke-width="4" opacity="0.45"/>
+    <line x1="1104" y1="352" x2="1220" y2="352" stroke="#D97706" stroke-width="4" opacity="0.45"/>
+    <circle cx="944" cy="352" r="9" fill="#D97706"/>
+    <text x="944" y="356" text-anchor="middle" class="mono badge-text">b1</text>
+    <circle cx="1104" cy="352" r="9" fill="#D97706"/>
+    <text x="1104" y="356" text-anchor="middle" class="mono badge-text">b2</text>
+
+    <line x1="1024" y1="296" x2="1024" y2="412" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#arrow-emerald)"/>
+    <line x1="1104" y1="296" x2="1104" y2="412" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#arrow-emerald)"/>
+    <line x1="1184" y1="296" x2="1184" y2="412" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="3 2" marker-end="url(#arrow-emerald)"/>
+
+    <rect x="996" y="410" width="56" height="24" rx="5" fill="#0F766E"/>
+    <text x="1024" y="426" text-anchor="middle" class="mono badge-text">(a2,b1)</text>
+    <rect x="1076" y="410" width="56" height="24" rx="5" fill="#0F766E"/>
+    <text x="1104" y="426" text-anchor="middle" class="mono badge-text">(a3,b2)</text>
+    <rect x="1156" y="410" width="56" height="24" rx="5" fill="#0F766E"/>
+    <text x="1184" y="426" text-anchor="middle" class="mono badge-text">(a4,b2)</text>
+
+    <!-- Phase 2: Ch 0 stalls -> Failover to Ch 1 -->
+    <rect x="1244" y="252" width="218" height="196" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
+    <text x="1353" y="268" text-anchor="middle" class="sans pill" fill="#92400E">阶段 B：主轴超时自动切换</text>
+
+    <line x1="1264" y1="286" x2="1426" y2="286" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
+    <text x="1345" y="281" text-anchor="middle" class="sans pill" fill="#991B1B">通道 0 停流超容忍阈值</text>
+
+    <circle cx="1310" cy="352" r="9" fill="#D97706"/>
+    <text x="1310" y="356" text-anchor="middle" class="mono badge-text">b3</text>
+    <circle cx="1406" cy="352" r="9" fill="#D97706"/>
+    <text x="1406" y="356" text-anchor="middle" class="mono badge-text">b4</text>
+
+    <line x1="1310" y1="362" x2="1310" y2="410" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+    <line x1="1406" y1="362" x2="1406" y2="410" stroke="#D97706" stroke-width="1.8" marker-end="url(#arrow-amber)"/>
+
+    <rect x="1282" y="410" width="56" height="24" rx="5" fill="#D97706"/>
+    <text x="1310" y="426" text-anchor="middle" class="mono badge-text">(a4,b3)</text>
+    <rect x="1378" y="410" width="56" height="24" rx="5" fill="#D97706"/>
+    <text x="1406" y="426" text-anchor="middle" class="mono badge-text">(a4,b4)</text>
+
+    <text x="1072" y="468" text-anchor="middle" class="sans muted" fill="#065F46">b1 / b2 通过零阶保持随快通道节拍输出</text>
+    <text x="1353" y="468" text-anchor="middle" class="sans muted" fill="#92400E">通道 1 自动接管主轴，持续输出</text>
+
+    <!-- Algorithm loop -->
+    <rect x="806" y="492" width="656" height="98" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
+    <text x="820" y="513" class="sans card-title" fill="#0F766E">核心步骤（ROS 2 message_filters::LatestTime 零堆移植）</text>
+    <text x="820" y="534" class="sans body">① 每路通道仅保留 1 帧最新缓存，结合 RateConfig 通过指数移动平均在线估计到达频率与平均绝对误差。</text>
+    <text x="820" y="554" class="sans body">② 经零堆内存原地稳定插入排序选出最快且未超时的活跃通道作为主轴，检测频率阶跃时立即重估。</text>
+    <text x="820" y="574" class="sans body">③ 主轴每到达新帧即搭配其余通道最新缓存（零阶保持）触发输出；主轴停流超阈值时自动切换至次快通道。</text>
+
+    <!-- Characteristics & Applicable Scenarios -->
+    <rect x="790" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#10B981" stroke-width="1.6"/>
+    <rect x="804" y="636" width="212" height="22" rx="4" fill="#0F766E"/>
+    <text x="910" y="651" text-anchor="middle" class="sans badge-text">核心特征与适用场景</text>
+
+    <text x="806" y="682" class="sans card-title" fill="#065F46">策略约束</text>
+    <text x="806" y="702" class="sans body">• 输出节拍跟随最快健康通道，单槽覆盖无排队等待延迟。</text>
+    <text x="806" y="722" class="sans body">• 低频通道通过零阶保持重复输出最新状态，兼容无时间戳消息单调到达打标。</text>
+    <text x="806" y="742" class="sans body">• 支持主轴降频、升频与掉线自动切换，单路传感器短暂停流不会阻塞控制链路。</text>
+
+    <line x1="806" y1="758" x2="1460" y2="758" stroke="#E2E8F0" stroke-width="1.2"/>
+    <text x="806" y="780" class="sans card-title" fill="#005A9E">典型适用场景</text>
+    <text x="806" y="802" class="sans body">• 高频闭环控制融合：高频 IMU / 关节编码器搭配低频视觉位姿或上层规划目标指令。</text>
+    <text x="806" y="822" class="sans body">• 异频状态估计与安全冗余链路：单路传感器抖动或断流时仍需维持稳定周期输出。</text>
+    <text x="806" y="842" class="sans body">• 遥测状态汇总与监控面板：异步整合多路低频状态主题而不阻塞主线程。</text>
+    <text x="806" y="866" class="mono muted">头文件: comm/ipc/latest_time_synchronizer.hpp · syncAll(const MsgTs&amp;...) 零拷贝回调</text>
+    <text x="806" y="886" class="mono muted">遥测统计: syncedCount()、pivotChannel()、estimatedRateHz&lt;I&gt;()、droppedCount&lt;I&gt;()</text>
+    <text x="806" y="904" class="mono muted">内存模型: 每通道 1 个 std::optional&lt;MsgT&gt; + 1 个 rate_state_t（零堆内存分配）</text>
+  </g>
+</svg>

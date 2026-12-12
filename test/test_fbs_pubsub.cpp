@@ -1,0 +1,485 @@
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// C++ standard library
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <memory>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+// POSIX headers
+#include <sys/wait.h>
+#include <unistd.h>
+
+// Third-party libraries
+#include <flatbuffers/flatbuffers.h>
+#include <gtest/gtest.h>
+
+// miniAWARCH library
+#include "channel_messages_traits.hpp"
+#include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/seam_synchronizer.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+#include "miniawarch/osal/time.hpp"
+#include "miniawarch/utils/align.hpp"
+#include "utils.hpp"
+
+namespace {
+
+using miniawarch::comm::HasSerializerTraits;
+using miniawarch::comm::HasTimestampTraits;
+using miniawarch::comm::HasZeroCopyViewTraits;
+using miniawarch::comm::Serializer;
+using miniawarch::comm::TimestampTraits;
+using miniawarch::comm::details::IsFlatBuffersTableView;
+using miniawarch::comm::ipc::LatestTimeSynchronizer;
+using miniawarch::comm::ipc::Publisher;
+using miniawarch::comm::ipc::SeamSynchronizer;
+using miniawarch::comm::ipc::Subscriber;
+using miniawarch::comm::layout::ChannelMode;
+using miniawarch::comm::layout::RawPodMessage;
+using miniawarch::comm::layout::TypeTag;
+using miniawarch::comm::layout::getChannelMode;
+using miniawarch::comm::layout::is_raw_variable_v;
+using miniawarch::osal::Duration;
+using miniawarch::test::uniqueTestName;
+using miniawarch::test_fbs::AlignedBlock16;
+using miniawarch::test_fbs::DynamicEnvelope;
+using miniawarch::test_fbs::DynamicEnvelopeT;
+using miniawarch::test_fbs::LargeFixedFrame;
+using miniawarch::test_fbs::NestedAlignedPayload;
+using miniawarch::test_fbs::NestedAlignedPayloadT;
+using miniawarch::test_fbs::PlainRecord;
+using miniawarch::test_fbs::PlainRecordT;
+using miniawarch::test_fbs::SamplePoint;
+using miniawarch::test_fbs::SmallScalarFrame;
+using miniawarch::test_fbs::VariableHeader;
+
+template<typename PubT, typename MsgT>
+concept HasValuePublish = requires(PubT& p, const MsgT& m) { p.publish(m); };
+
+template<typename PubT>
+concept HasFixedHandlePublish = requires(PubT& p, typename PubT::WriteHandle&& h) {
+    p.publish(std::move(h));
+};
+
+template<typename PubT>
+concept HasSizedHandlePublish = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
+    p.publish(std::move(h), n);
+};
+
+template<typename SubT, typename MsgT>
+concept HasValueSubscribe = requires(SubT& s, MsgT& out) { s.subscribe(out); };
+
+/* compile-time verification of generated traits, channel modes, TypeTag, and API pruning */
+static_assert(RawPodMessage<SamplePoint>);
+static_assert(RawPodMessage<AlignedBlock16>);
+static_assert(RawPodMessage<SmallScalarFrame>);
+static_assert(RawPodMessage<LargeFixedFrame>);
+static_assert(RawPodMessage<VariableHeader>);
+
+static_assert(getChannelMode<SamplePoint>() == ChannelMode::Inline);
+static_assert(getChannelMode<AlignedBlock16>() == ChannelMode::Inline);
+static_assert(getChannelMode<SmallScalarFrame>() == ChannelMode::Inline);
+static_assert(getChannelMode<LargeFixedFrame>() == ChannelMode::RawPool);
+static_assert(!is_raw_variable_v<LargeFixedFrame>);
+static_assert(getChannelMode<VariableHeader>() == ChannelMode::RawPool);
+static_assert(is_raw_variable_v<VariableHeader>);
+static_assert(getChannelMode<DynamicEnvelopeT>() == ChannelMode::SerializedPool);
+static_assert(getChannelMode<NestedAlignedPayloadT>() == ChannelMode::SerializedPool);
+static_assert(getChannelMode<PlainRecordT>() == ChannelMode::SerializedPool);
+
+static_assert(TypeTag<SamplePoint>::name() == "miniawarch.test_fbs.SamplePoint");
+static_assert(TypeTag<SmallScalarFrame>::name() == "miniawarch.test_fbs.SmallScalarFrame");
+static_assert(TypeTag<VariableHeader>::name() == "miniawarch.test_fbs.VariableHeader");
+static_assert(TypeTag<DynamicEnvelopeT>::name() == "miniawarch.test_fbs.DynamicEnvelopeT");
+
+static_assert(HasSerializerTraits<DynamicEnvelopeT>);
+static_assert(HasZeroCopyViewTraits<DynamicEnvelopeT>);
+static_assert(Serializer<DynamicEnvelopeT>::schema() == "miniawarch.test_fbs.DynamicEnvelope");
+static_assert(Serializer<DynamicEnvelopeT>::fileId() == "FENV");
+static_assert(Serializer<DynamicEnvelopeT>::kSlotAlignment == 16U);
+
+static_assert(HasSerializerTraits<NestedAlignedPayloadT>);
+static_assert(Serializer<NestedAlignedPayloadT>::fileId().empty());
+static_assert(Serializer<NestedAlignedPayloadT>::kSlotAlignment == 16U);
+
+static_assert(HasSerializerTraits<PlainRecordT>);
+static_assert(Serializer<PlainRecordT>::fileId().empty());
+static_assert(Serializer<PlainRecordT>::kSlotAlignment == 8U);
+
+static_assert(IsFlatBuffersTableView<DynamicEnvelope>);
+static_assert(IsFlatBuffersTableView<NestedAlignedPayload>);
+static_assert(IsFlatBuffersTableView<PlainRecord>);
+static_assert(!IsFlatBuffersTableView<DynamicEnvelopeT>);
+static_assert(!IsFlatBuffersTableView<SmallScalarFrame>);
+
+static_assert(HasTimestampTraits<SmallScalarFrame>);
+static_assert(HasTimestampTraits<LargeFixedFrame>);
+static_assert(HasTimestampTraits<VariableHeader>);
+static_assert(HasTimestampTraits<DynamicEnvelopeT>);
+static_assert(HasTimestampTraits<PlainRecordT>);
+
+static_assert(!HasValuePublish<Publisher<VariableHeader>, VariableHeader>);
+static_assert(!HasFixedHandlePublish<Publisher<VariableHeader>>);
+static_assert(HasSizedHandlePublish<Publisher<VariableHeader>>);
+static_assert(!HasValueSubscribe<Subscriber<VariableHeader>, VariableHeader>);
+
+struct MethodTimestampNsStub {
+    std::uint64_t ts { 0 };
+
+    std::uint64_t timestamp() const noexcept
+    {
+        return ts;
+    }
+};
+
+struct MethodTimestampPointStub {
+    miniawarch::osal::MonotonicTimePoint tp {};
+
+    miniawarch::osal::MonotonicTimePoint timestamp() const noexcept
+    {
+        return tp;
+    }
+};
+
+static_assert(HasTimestampTraits<MethodTimestampNsStub>);
+static_assert(HasTimestampTraits<MethodTimestampPointStub>);
+
+TEST(FbsPubSubTest, InlineStructRoundTrip)
+{
+    const std::string topic_scalar = "fbs/" + uniqueTestName("inline_scalar");
+    Publisher<SmallScalarFrame> pub(topic_scalar);
+    Subscriber<SmallScalarFrame> sub(topic_scalar);
+
+    EXPECT_EQ(pub.channelMode(), ChannelMode::Inline);
+    EXPECT_EQ(sub.channelMode(), ChannelMode::Inline);
+
+    const std::array<float, 4> vals { 1.25F, -2.5F, 3.75F, 4.0F };
+    const SmallScalarFrame sent(
+        1000000ULL,
+        42U,
+        flatbuffers::span<const float, 4>(vals.data(), vals.size())
+    );
+    ASSERT_TRUE(pub.publish(sent));
+
+    SmallScalarFrame recv;
+    ASSERT_TRUE(sub.subscribe(recv));
+    EXPECT_EQ(recv.timestamp_ns(), 1000000ULL);
+    EXPECT_EQ(recv.seq(), 42U);
+    EXPECT_FLOAT_EQ(recv.values()->Get(0), 1.25F);
+    EXPECT_FLOAT_EQ(recv.values()->Get(3), 4.0F);
+    EXPECT_FALSE(sub.subscribe(recv));
+
+    /* verify included force_align: 16 inline struct works without duplicate traits */
+    const std::string topic_align = "fbs/" + uniqueTestName("inline_align16");
+    Publisher<AlignedBlock16> pub_align(topic_align);
+    Subscriber<AlignedBlock16> sub_align(topic_align);
+    const AlignedBlock16 blk(0x0123456789ABCDEFULL, 0xFEDCBA9876543210ULL);
+    ASSERT_TRUE(pub_align.publish(blk));
+
+    AlignedBlock16 blk_out;
+    ASSERT_TRUE(sub_align.subscribe(blk_out));
+    EXPECT_EQ(blk_out.lo(), blk.lo());
+    EXPECT_EQ(blk_out.hi(), blk.hi());
+}
+
+TEST(FbsPubSubTest, FixedRawPoolStructRoundTrip)
+{
+    const std::string topic = "fbs/" + uniqueTestName("fixed_raw_pool");
+    Publisher<LargeFixedFrame> pub(topic, 8);
+    Subscriber<LargeFixedFrame> sub(topic);
+
+    EXPECT_EQ(pub.channelMode(), ChannelMode::RawPool);
+    EXPECT_EQ(pub.capacity(), sizeof(LargeFixedFrame));
+
+    std::array<std::uint8_t, 128> bytes {};
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+    {
+        bytes[i] = static_cast<std::uint8_t>((i * 3U) & 0xFFU);
+    }
+
+    auto wh = pub.tryLoan();
+    ASSERT_TRUE(wh.has_value());
+    const LargeFixedFrame frame(
+        2500ULL,
+        7U,
+        0U,
+        flatbuffers::span<const std::uint8_t, 128>(bytes.data(), bytes.size())
+    );
+    std::memcpy(wh->data(), &frame, sizeof(frame));
+    ASSERT_TRUE(pub.publish(std::move(*wh)));
+
+    auto rh = sub.tryBorrow();
+    ASSERT_TRUE(rh.has_value());
+    const auto* view = rh->as<LargeFixedFrame>();
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->timestamp_us(), 2500ULL);
+    EXPECT_EQ(view->seq(), 7U);
+    EXPECT_EQ(view->payload()->Get(127), bytes[127]);
+    EXPECT_EQ(TimestampTraits<LargeFixedFrame>::nanoseconds(*view), 2500000LL);
+}
+
+TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
+{
+    const std::string topic = "fbs/" + uniqueTestName("var_raw_pool");
+    constexpr std::size_t kSlotCapacity = 4096;
+    Publisher<VariableHeader> pub(topic, kSlotCapacity, 8);
+    Subscriber<VariableHeader> sub(topic);
+
+    EXPECT_EQ(pub.channelMode(), ChannelMode::RawPool);
+    EXPECT_EQ(pub.capacity(), kSlotCapacity);
+
+    /* reject commit smaller than VariableHeader */
+    {
+        auto wh_small = pub.tryLoan();
+        ASSERT_TRUE(wh_small.has_value());
+        EXPECT_FALSE(pub.publish(std::move(*wh_small), sizeof(VariableHeader) - 1U));
+    }
+
+    constexpr std::size_t kPointOffset =
+        miniawarch::utils::alignUp(sizeof(VariableHeader), alignof(SamplePoint));
+    constexpr std::uint32_t kCount = 3U;
+    const std::size_t total_size = kPointOffset + kCount * sizeof(SamplePoint);
+
+    auto wh = pub.tryLoan();
+    ASSERT_TRUE(wh.has_value());
+    const VariableHeader hdr(9000ULL, kCount, 0x5AU);
+    std::memcpy(wh->data(), &hdr, sizeof(hdr));
+    const std::array<SamplePoint, kCount> pts {
+        SamplePoint(1.0F, 2.0F, 3.0F),
+        SamplePoint(4.0F, 5.0F, 6.0F),
+        SamplePoint(7.0F, 8.0F, 9.0F),
+    };
+    std::memcpy(wh->data() + kPointOffset, pts.data(), sizeof(pts));
+    ASSERT_TRUE(pub.publish(std::move(*wh), total_size));
+
+    auto rh = sub.tryBorrow();
+    ASSERT_TRUE(rh.has_value());
+    EXPECT_EQ(rh->size(), total_size);
+    const auto* rx_hdr = rh->as<VariableHeader>();
+    ASSERT_NE(rx_hdr, nullptr);
+    EXPECT_EQ(rx_hdr->timestamp_ns(), 9000ULL);
+    EXPECT_EQ(rx_hdr->element_count(), kCount);
+    EXPECT_EQ(rx_hdr->flags(), 0x5AU);
+
+    SamplePoint rx_pt;
+    std::memcpy(&rx_pt, rh->data() + kPointOffset + 2U * sizeof(SamplePoint), sizeof(rx_pt));
+    EXPECT_FLOAT_EQ(rx_pt.x(), 7.0F);
+    EXPECT_FLOAT_EQ(rx_pt.y(), 8.0F);
+    EXPECT_FLOAT_EQ(rx_pt.z(), 9.0F);
+}
+
+TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
+{
+    const std::string topic = "fbs/" + uniqueTestName("serialized_root");
+
+    /* recursive force_align: 16 demands 16-byte multiple slot capacity */
+    EXPECT_THROW(
+        (Publisher<DynamicEnvelopeT>(topic + "_bad", 24U, 4U)),
+        std::invalid_argument
+    );
+
+    Publisher<DynamicEnvelopeT> pub(topic, 1024U, 8U);
+    Subscriber<DynamicEnvelopeT> sub(topic);
+
+    EXPECT_EQ(pub.channelMode(), ChannelMode::SerializedPool);
+    EXPECT_EQ(pub.capacity(), 1024U);
+
+    DynamicEnvelopeT msg;
+    msg.timestamp_ns = 123456789LL;
+    msg.label = "frame_alpha";
+    msg.points.emplace_back(1.0F, 2.0F, 3.0F);
+    msg.points.emplace_back(-4.0F, 5.5F, -6.25F);
+    msg.nested = std::make_unique<NestedAlignedPayloadT>();
+    msg.nested->block = std::make_unique<AlignedBlock16>(
+        0x1122334455667788ULL,
+        0x99AABBCCDDEEFF00ULL
+    );
+    msg.nested->note = "aligned_leaf";
+
+    ASSERT_TRUE(pub.publish(msg));
+
+    /* verify zero-copy tryBorrow + Serializer::tryView with file identifier and 16B alignment */
+    {
+        auto rh = sub.tryBorrow();
+        ASSERT_TRUE(rh.has_value());
+        const std::byte* raw_ptr = rh->data();
+        ASSERT_NE(raw_ptr, nullptr);
+        ASSERT_GE(
+            rh->size(),
+            sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength
+        );
+        EXPECT_TRUE(flatbuffers::BufferHasIdentifier(raw_ptr, "FENV"));
+        const auto* view = Serializer<DynamicEnvelopeT>::tryView(*rh);
+        ASSERT_NE(view, nullptr);
+        EXPECT_EQ(view->timestamp_ns(), 123456789LL);
+        ASSERT_NE(view->label(), nullptr);
+        EXPECT_EQ(view->label()->str(), "frame_alpha");
+        ASSERT_NE(view->points(), nullptr);
+        ASSERT_EQ(view->points()->size(), 2U);
+        EXPECT_FLOAT_EQ(view->points()->Get(1)->z(), -6.25F);
+        ASSERT_NE(view->nested(), nullptr);
+        ASSERT_NE(view->nested()->block(), nullptr);
+        EXPECT_TRUE(miniawarch::utils::isAligned(view->nested()->block(), 16U));
+        EXPECT_EQ(view->nested()->block()->lo(), 0x1122334455667788ULL);
+        EXPECT_EQ(view->nested()->block()->hi(), 0x99AABBCCDDEEFF00ULL);
+        ASSERT_NE(view->nested()->note(), nullptr);
+        EXPECT_EQ(view->nested()->note()->str(), "aligned_leaf");
+    }
+
+    /* subscribe into `out`, then verify reusing `out` clears absent optional fields */
+    ASSERT_TRUE(pub.publish(msg));
+    DynamicEnvelopeT out;
+    ASSERT_TRUE(sub.subscribe(out));
+    EXPECT_EQ(out.label, "frame_alpha");
+    ASSERT_EQ(out.points.size(), 2U);
+    ASSERT_NE(out.nested, nullptr);
+    ASSERT_NE(out.nested->block, nullptr);
+    EXPECT_EQ(out.nested->note, "aligned_leaf");
+
+    DynamicEnvelopeT empty_msg;
+    empty_msg.timestamp_ns = 223456789LL;
+    ASSERT_TRUE(pub.publish(empty_msg));
+    ASSERT_TRUE(sub.subscribe(out));
+    EXPECT_EQ(out.timestamp_ns, 223456789LL);
+    EXPECT_TRUE(out.label.empty());
+    EXPECT_TRUE(out.points.empty());
+    EXPECT_EQ(out.nested, nullptr);
+}
+
+TEST(FbsPubSubTest, SerializedNonRootPlainTableAndOverflowTracking)
+{
+    const std::string topic = "fbs/" + uniqueTestName("serialized_plain");
+    Publisher<PlainRecordT> pub(topic, 128U, 4U);
+    Subscriber<PlainRecordT> sub(topic);
+
+    PlainRecordT ok;
+    ok.timestamp_ns = 500LL;
+    ok.tag = "ok";
+    ok.values = { 1.0F, 2.0F };
+    ASSERT_TRUE(pub.publish(ok));
+
+    PlainRecordT out;
+    ASSERT_TRUE(sub.subscribe(out));
+    EXPECT_EQ(out.timestamp_ns, 500LL);
+    EXPECT_EQ(out.tag, "ok");
+    ASSERT_EQ(out.values.size(), 2U);
+    EXPECT_FLOAT_EQ(out.values[1], 2.0F);
+
+    PlainRecordT huge;
+    huge.timestamp_ns = 600LL;
+    huge.tag.assign(256U, 'x');
+    EXPECT_FALSE(pub.publish(huge));
+    EXPECT_EQ(pub.serializeErrorCount(), 1U);
+    EXPECT_EQ(pub.droppedCount(), 1U);
+}
+
+TEST(FbsPubSubTest, SynchronizerAutoTimestampWithFbsStructAndTable)
+{
+    const std::string t_scalar = "fbs/" + uniqueTestName("sync_scalar");
+    const std::string t_env = "fbs/" + uniqueTestName("sync_env");
+    Publisher<SmallScalarFrame> pub_s(t_scalar);
+    Publisher<DynamicEnvelopeT> pub_e(t_env, 512U, 8U);
+    Subscriber<SmallScalarFrame> sub_s(t_scalar);
+    Subscriber<DynamicEnvelopeT> sub_e(t_env);
+
+    SeamSynchronizer<8, SmallScalarFrame, DynamicEnvelopeT> seam(Duration::fromMilliseconds(5));
+    const std::array<float, 4> vals { 0.5F, 1.5F, 2.5F, 3.5F };
+    ASSERT_TRUE(pub_s.publish(SmallScalarFrame(
+        10'000'000ULL,
+        1U,
+        flatbuffers::span<const float, 4>(vals.data(), vals.size())
+    )));
+
+    DynamicEnvelopeT env;
+    env.timestamp_ns = 11'000'000LL;
+    env.label = "synced";
+    ASSERT_TRUE(pub_e.publish(env));
+
+    int synced = 0;
+    const std::size_t emitted = seam.pollAndSync(
+        [&](const SmallScalarFrame& s, const DynamicEnvelopeT& e) {
+            EXPECT_EQ(s.seq(), 1U);
+            EXPECT_EQ(e.label, "synced");
+            ++synced;
+        },
+        sub_s,
+        sub_e
+    );
+    EXPECT_EQ(emitted, 1U);
+    EXPECT_EQ(synced, 1);
+
+    /* verify `timestamp_us()` accessor conversion and `timestamp()` const accessors */
+    LatestTimeSynchronizer<SmallScalarFrame, LargeFixedFrame> latest;
+    EXPECT_TRUE(latest.push<0>(SmallScalarFrame(5'000'000ULL, 2U)));
+    EXPECT_TRUE(latest.push<1>(LargeFixedFrame(5000ULL, 9U, 0U)));
+    EXPECT_FALSE(latest.trySync().has_value());
+    EXPECT_TRUE(latest.push<1>(LargeFixedFrame(15000ULL, 10U, 0U)));
+    EXPECT_TRUE(latest.push<0>(SmallScalarFrame(15'000'000ULL, 3U)));
+    auto matched = latest.trySync();
+    ASSERT_TRUE(matched.has_value());
+    EXPECT_EQ(std::get<0>(*matched).seq(), 3U);
+    EXPECT_EQ(std::get<1>(*matched).seq(), 10U);
+    EXPECT_NEAR(latest.estimatedRateHz<1>(), 100.0, 1e-6);
+
+    const MethodTimestampNsStub ts_ns_stub { 42'000ULL };
+    const MethodTimestampPointStub ts_tp_stub {
+        miniawarch::osal::MonotonicTimePoint::fromNanoseconds(84'000LL)
+    };
+    EXPECT_EQ(TimestampTraits<MethodTimestampNsStub>::nanoseconds(ts_ns_stub), 42'000LL);
+    EXPECT_EQ(TimestampTraits<MethodTimestampPointStub>::nanoseconds(ts_tp_stub), 84'000LL);
+}
+
+TEST(FbsPubSubTest, CrossProcessSerializedFbsRoundTrip)
+{
+    const std::string topic = "fbs/" + uniqueTestName("cross_proc_env");
+    Publisher<DynamicEnvelopeT> pub(topic, 1024U, 8U);
+
+    DynamicEnvelopeT sent;
+    sent.timestamp_ns = 777'000LL;
+    sent.label = "cross_proc";
+    sent.points.emplace_back(9.0F, 8.0F, 7.0F);
+    sent.nested = std::make_unique<NestedAlignedPayloadT>();
+    sent.nested->block = std::make_unique<AlignedBlock16>(42ULL, 84ULL);
+    sent.nested->note = "ok";
+    ASSERT_TRUE(pub.publish(sent));
+
+    const pid_t pid = ::fork();
+    ASSERT_GE(pid, 0);
+    if (pid == 0)
+    {
+        Subscriber<DynamicEnvelopeT> sub(topic);
+        DynamicEnvelopeT rx;
+        const bool ok = sub.subscribe(rx) && rx.timestamp_ns == 777'000LL
+            && rx.label == "cross_proc" && rx.points.size() == 1U
+            && rx.nested != nullptr && rx.nested->block != nullptr
+            && rx.nested->block->lo() == 42ULL && rx.nested->block->hi() == 84ULL
+            && rx.nested->note == "ok";
+        ::_exit(ok ? 0 : 1);
+    }
+
+    int status = 0;
+    ASSERT_EQ(::waitpid(pid, &status, 0), pid);
+    ASSERT_TRUE(WIFEXITED(status));
+    EXPECT_EQ(WEXITSTATUS(status), 0);
+}
+
+} // namespace

@@ -22,7 +22,8 @@ Use GitHub Issues to report bugs or propose changes:
 ### Directory organization
 
 - Place public declarations in `include/miniawarch/<layer>/` and paired template or inline implementations in `include/miniawarch/impl/<layer>/`.
-- Place built-in `.proto` message schemas in `include/miniawarch/comm/msg/`.
+- Place built-in standard message schemas in `include/miniawarch/comm/msg/`.
+- Place host-side build-time generators (such as [fbs_traits_gen.cpp](tools/fbs_traits_gen.cpp)) in `tools/`.
 - Keep board-specific vendor SDK integrations and robot business logic outside the core `include/miniawarch/` tree.
 
 ### Code and comment style
@@ -46,7 +47,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 
 ## Testing requirements
 
-- Add GoogleTest suites under `test/*.cpp` for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, builds them via `xmake build -g tests`, and executes all suites via `xmake test -g tests -v`).
+- Add GoogleTest suites under `test/*.cpp` (and test FlatBuffers schemas under `test/fbs/*.fbs` compiled via `rule("miniawarch.flatbuffers")`) for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, builds them via `xmake build -g tests`, and executes all suites via `xmake test -g tests -v`).
 - Reuse shared timing, redirection, and temporary directory helpers in [test/utils.hpp](test/utils.hpp).
 - Cover both single-threaded edge cases and multi-threaded or multi-process concurrency for lock-free primitives and IPC components.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.

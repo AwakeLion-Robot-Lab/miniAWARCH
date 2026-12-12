@@ -17,7 +17,6 @@
 
 // C++ standard library
 #include <array>
-#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -26,7 +25,7 @@
 #include <utility>
 
 // miniAWARCH library
-#include "miniawarch/comm/base_subscriber.hpp"
+#include "miniawarch/comm/base_synchronizer.hpp"
 #include "miniawarch/osal/time.hpp"
 
 /***
@@ -43,65 +42,42 @@ namespace comm {
      */
     namespace ipc {
         /***
-         * @brief customization point extracting a signed nanosecond timestamp from `MsgT`
-         * @tparam MsgT message type
-         * @details auto-detects fields in precedence order: `timestamp_ns`, `timestamp_us`
-         *          (converted via saturating `Duration::fromMicroseconds`), then `timestamp`
-         *          (`MonotonicTimePoint`, `RealtimeTimePoint`, or numeric integer nanoseconds).
-         *          Specialize `TimestampTraits<MyMsg>` for custom message layouts.
-         */
-        template<typename MsgT>
-        struct TimestampTraits;
-
-        /***
-         * @brief concept satisfied when `TimestampTraits<MsgT>::nanoseconds(msg)` returns `int64_t`
-         * @tparam MsgT candidate message type
-         */
-        template<typename MsgT>
-        concept HasTimestampTraits = requires(const MsgT& msg) {
-            { TimestampTraits<MsgT>::nanoseconds(msg) } noexcept -> std::same_as<std::int64_t>;
-        };
-
-        /***
-         * @brief concept matching a callback invoked with `(const MsgTs&...)` or `(std::tuple&&)`
-         * @tparam Callback candidate callback type
-         * @tparam MsgTs synchronized channel message types
-         */
-        template<typename Callback, typename... MsgTs>
-        concept SeamSyncCallback = std::invocable<Callback&, const MsgTs&...>
-            || std::invocable<Callback&, std::tuple<MsgTs...>&&>;
-
-        /***
          * @brief zero-allocation multi-channel optimal message synchronizer with bounded disparity
          * @tparam QueueCapacity fixed per-channel ring capacity (`>= 1`)
          * @tparam MsgTs synchronized message types (`sizeof...(MsgTs) >= 2`)
          * @details implements the IEEE RTSS 2023 SEAM algorithm (Sun et al.,
          *          [seam_synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer))
-         *          for arbitrary `N >= 2` channels using fixed inline storage, nanosecond
-         *          `osal::Duration` disparity bounds, non-decreasing per-channel monotonicity
-         *          checks, and exact unsigned front pruning across skewed arrivals. Supports
-         *          both copyable and move-only message/handle types.
+         *          for arbitrary `N >= 2` channels on top of CRTP `BaseSynchronizer`, using
+         *          fixed inline storage, nanosecond `osal::Duration` disparity bounds,
+         *          non-decreasing per-channel monotonicity checks, and exact unsigned front
+         *          pruning across skewed arrivals. Supports both copyable and move-only
+         *          message/handle types.
          */
         template<std::size_t QueueCapacity, typename... MsgTs>
-        class SeamSynchronizer {
+        class SeamSynchronizer final:
+            public BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...> {
         public:
             static_assert(
                 QueueCapacity >= 1,
                 "SeamSynchronizer requires QueueCapacity >= 1"
             );
-            static_assert(
-                sizeof...(MsgTs) >= 2,
-                "SeamSynchronizer requires at least 2 message channels"
-            );
-            static_assert(
-                (std::is_nothrow_move_constructible_v<MsgTs> && ...),
-                "SeamSynchronizer requires nothrow move-constructible message types"
-            );
 
             /***
-             * @brief number of synchronized input channels
+             * @brief CRTP base class alias
              */
-            static constexpr std::size_t kChannelCount = sizeof...(MsgTs);
+            using Base = BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
+
+            /***
+             * @brief synchronized output tuple holding one message per channel
+             */
+            using Tuple = typename Base::Tuple;
+
+            /***
+             * @brief message type at channel index `I`
+             * @tparam I zero-based channel index
+             */
+            template<std::size_t I>
+            using ChannelMsg = typename Base::template ChannelMsg<I>;
 
             /***
              * @brief fixed ring capacity per channel
@@ -109,16 +85,9 @@ namespace comm {
             static constexpr std::size_t kQueueCapacity = QueueCapacity;
 
             /***
-             * @brief synchronized output tuple holding one message per channel
+             * @brief maximum messages drained per channel in one `poll()` call
              */
-            using Tuple = std::tuple<MsgTs...>;
-
-            /***
-             * @brief message type at channel index `I`
-             * @tparam I zero-based channel index
-             */
-            template<std::size_t I>
-            using ChannelMsg = std::tuple_element_t<I, Tuple>;
+            static constexpr std::size_t kMaxPollBatch = QueueCapacity;
 
             /***
              * @brief construct a SEAM synchronizer with a non-negative disparity bound
@@ -126,6 +95,27 @@ namespace comm {
              * @throw std::invalid_argument when `max_disparity < Duration::zero()`
              */
             explicit SeamSynchronizer(osal::Duration max_disparity);
+
+            /***
+             * @brief destructor releasing any buffered entries immediately
+             */
+            ~SeamSynchronizer() = default;
+
+            /***
+             * @brief move constructor transferring channel rings and bound
+             */
+            SeamSynchronizer(SeamSynchronizer&&) noexcept = default;
+
+            /***
+             * @brief move assignment transferring channel rings and bound
+             */
+            SeamSynchronizer& operator=(SeamSynchronizer&&) noexcept = default;
+
+            /***
+             * @brief disable copying
+             */
+            SeamSynchronizer(const SeamSynchronizer&) = delete;
+            SeamSynchronizer& operator=(const SeamSynchronizer&) = delete;
 
             /***
              * @brief update the maximum allowed time disparity bound
@@ -141,157 +131,17 @@ namespace comm {
             [[nodiscard]] osal::Duration bound() const noexcept;
 
             /***
-             * @brief push a message with an explicit nanosecond timestamp into channel `I`
-             * @tparam I zero-based channel index (`I < kChannelCount`)
-             * @tparam U message type convertible to `ChannelMsg<I>`
-             * @param msg message value to buffer (copied or moved)
-             * @param timestamp_ns signed nanosecond timestamp
-             * @return `true` if accepted; `false` if rejected for timestamp regression
-             */
-            template<std::size_t I, typename U = ChannelMsg<I>>
-            bool push(U&& msg, std::int64_t timestamp_ns) noexcept(
-                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-            )
-                requires std::constructible_from<ChannelMsg<I>, U&&>;
-
-            /***
-             * @brief push a message with an explicit monotonic time point into channel `I`
-             * @tparam I zero-based channel index
-             * @tparam U message type convertible to `ChannelMsg<I>`
-             * @param msg message value to buffer
-             * @param timestamp monotonic timestamp
-             * @return `true` if accepted; `false` if rejected as out of order
-             */
-            template<std::size_t I, typename U = ChannelMsg<I>>
-            bool push(U&& msg, osal::MonotonicTimePoint timestamp) noexcept(
-                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-            )
-                requires std::constructible_from<ChannelMsg<I>, U&&>;
-
-            /***
-             * @brief push a message with an explicit realtime time point into channel `I`
-             * @tparam I zero-based channel index
-             * @tparam U message type convertible to `ChannelMsg<I>`
-             * @param msg message value to buffer
-             * @param timestamp wall-clock timestamp
-             * @return `true` if accepted; `false` if rejected as out of order
-             */
-            template<std::size_t I, typename U = ChannelMsg<I>>
-            bool push(U&& msg, osal::RealtimeTimePoint timestamp) noexcept(
-                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-            )
-                requires std::constructible_from<ChannelMsg<I>, U&&>;
-
-            /***
-             * @brief push a message into channel `I` using `TimestampTraits<ChannelMsg<I>>`
-             * @tparam I zero-based channel index
-             * @tparam U message type convertible to `ChannelMsg<I>`
-             * @param msg message carrying a timestamp supported by `TimestampTraits`
-             * @return `true` if accepted; `false` if rejected as out of order
-             */
-            template<std::size_t I, typename U = ChannelMsg<I>>
-            bool push(U&& msg) noexcept(
-                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-            )
-                requires(HasTimestampTraits<ChannelMsg<I>>
-                         && std::same_as<std::remove_cvref_t<U>, ChannelMsg<I>>
-                         && std::constructible_from<ChannelMsg<I>, U&&>);
-
-            /***
-             * @brief execute SEAM optimal front-pruning and pop one synchronized tuple if ready
-             * @return synchronized tuple whose disparity is `<= bound()`, or `std::nullopt`
-             */
-            [[nodiscard]] std::optional<Tuple> trySync() noexcept;
-
-            /***
-             * @brief drain all currently matchable synchronized tuples and invoke `on_sync`
-             * @tparam Callback callable satisfying `SeamSyncCallback<Callback, MsgTs...>`
-             * @param on_sync callback invoked once per synchronized tuple
-             * @return number of synchronized tuples emitted
-             */
-            template<typename Callback>
-                requires SeamSyncCallback<Callback, MsgTs...>
-            std::size_t syncAll(Callback&& on_sync);
-
-            /***
-             * @brief poll available messages from `SubscriberLike` channels into internal rings
-             * @tparam SubTs subscriber types matching `SubscriberLike<SubTs, MsgTs>`
-             * @param subscribers one subscriber reference per channel
-             * @return total number of newly accepted messages across all channels
-             * @details drains up to `QueueCapacity` messages per channel per call; latest-wins
-             *          subscribers deliver at most one newest sample per poll while FIFO
-             *          subscribers drain queued samples up to `QueueCapacity`
-             */
-            template<typename... SubTs>
-                requires(sizeof...(SubTs) == sizeof...(MsgTs)
-                         && (SubscriberLike<SubTs, MsgTs> && ...)
-                         && (HasTimestampTraits<MsgTs> && ...)
-                         && (std::default_initializable<MsgTs> && ...))
-            std::size_t poll(SubTs&... subscribers) noexcept(
-                (std::is_nothrow_default_constructible_v<MsgTs> && ...)
-                && (noexcept(std::declval<SubTs&>().subscribe(std::declval<MsgTs&>())) && ...)
-            );
-
-            /***
-             * @brief poll all subscribers and dispatch all ready synchronized tuples to `on_sync`
-             * @tparam Callback callable satisfying `SeamSyncCallback<Callback, MsgTs...>`
-             * @tparam SubTs subscriber types matching `SubscriberLike<SubTs, MsgTs>`
-             * @param on_sync callback invoked once per synchronized tuple
-             * @param subscribers one subscriber reference per channel
-             * @return number of synchronized tuples emitted
-             */
-            template<typename Callback, typename... SubTs>
-                requires(SeamSyncCallback<Callback, MsgTs...>
-                         && sizeof...(SubTs) == sizeof...(MsgTs)
-                         && (SubscriberLike<SubTs, MsgTs> && ...)
-                         && (HasTimestampTraits<MsgTs> && ...)
-                         && (std::default_initializable<MsgTs> && ...))
-            std::size_t pollAndSync(Callback&& on_sync, SubTs&... subscribers);
-
-            /***
-             * @brief clear all buffered messages and per-channel monotonicity state (keeps bound)
-             */
-            void reset() noexcept;
-
-            /***
-             * @brief get current buffered message count in channel `I`
-             * @tparam I zero-based channel index
-             * @return queued message count in `[0, QueueCapacity]`
-             */
-            template<std::size_t I>
-            [[nodiscard]] std::size_t size() const noexcept;
-
-            /***
-             * @brief get overflow eviction count for channel `I`
-             * @tparam I zero-based channel index
-             * @return total oldest messages evicted when channel `I` reached `QueueCapacity`
-             */
-            template<std::size_t I>
-            [[nodiscard]] std::uint64_t droppedCount() const noexcept;
-
-            /***
              * @brief get SEAM disparity-pruned message count for channel `I`
-             * @tparam I zero-based channel index
+             * @tparam I zero-based channel index (`I < kChannelCount`)
              * @return total messages discarded because `t_max - t_front > bound()`
              */
             template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
             [[nodiscard]] std::uint64_t discardedCount() const noexcept;
 
-            /***
-             * @brief get out-of-order rejected message count for channel `I`
-             * @tparam I zero-based channel index
-             * @return total messages rejected for timestamp regression
-             */
-            template<std::size_t I>
-            [[nodiscard]] std::uint64_t outOfOrderCount() const noexcept;
-
-            /***
-             * @brief get total synchronized tuples emitted since construction or `reset()`
-             * @return synchronized tuple count
-             */
-            [[nodiscard]] std::uint64_t syncedCount() const noexcept;
-
         private:
+            friend class BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
+
             /***
              * @brief timestamped queue element stored inline inside a channel ring
              */
@@ -315,18 +165,72 @@ namespace comm {
                 std::uint64_t discarded { 0 };
                 std::uint64_t out_of_order { 0 };
 
+                /***
+                 * @brief check whether this channel ring holds no entries
+                 */
                 [[nodiscard]] bool empty() const noexcept;
+
+                /***
+                 * @brief access the oldest buffered entry
+                 */
                 [[nodiscard]] entry_t<MsgT>& front() noexcept;
+
+                /***
+                 * @brief read-only access to the oldest buffered entry
+                 */
                 [[nodiscard]] const entry_t<MsgT>& front() const noexcept;
 
-                template<typename U>
-                void pushOverwriteOldest(U&& msg, std::int64_t ts_ns) noexcept(
-                    std::is_nothrow_constructible_v<MsgT, U&&>
-                );
+                /***
+                 * @brief append an entry, overwriting the oldest entry when full
+                 */
+                void pushOverwriteOldest(MsgT&& msg, std::int64_t ts_ns) noexcept;
 
+                /***
+                 * @brief destroy and remove the oldest buffered entry
+                 */
                 void popFront() noexcept;
+
+                /***
+                 * @brief destroy all buffered entries and reset channel counters
+                 */
                 void clear() noexcept;
             };
+
+            /***
+             * @brief CRTP explicit-timestamp push implementation
+             */
+            template<std::size_t I, typename U>
+            bool pushImpl(U&& msg, std::int64_t timestamp_ns) noexcept(
+                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
+            );
+
+            /***
+             * @brief CRTP SEAM optimal front-pruning and pop implementation
+             */
+            [[nodiscard]] std::optional<Tuple> trySyncImpl() noexcept;
+
+            /***
+             * @brief CRTP state reset implementation (keeps `bound_`)
+             */
+            void resetImpl() noexcept;
+
+            /***
+             * @brief CRTP channel queue length query
+             */
+            template<std::size_t I>
+            [[nodiscard]] std::size_t sizeImpl() const noexcept;
+
+            /***
+             * @brief CRTP channel overflow eviction count query
+             */
+            template<std::size_t I>
+            [[nodiscard]] std::uint64_t droppedCountImpl() const noexcept;
+
+            /***
+             * @brief CRTP channel out-of-order count query
+             */
+            template<std::size_t I>
+            [[nodiscard]] std::uint64_t outOfOrderCountImpl() const noexcept;
 
             /***
              * @brief check whether every channel currently holds at least one entry
@@ -354,21 +258,6 @@ namespace comm {
             [[nodiscard]] Tuple popSyncedTuple(std::index_sequence<Is...>) noexcept;
 
             /***
-             * @brief drain up to `QueueCapacity` available messages from subscriber `I`
-             */
-            template<std::size_t I, typename SubT>
-            std::size_t pollChannel(SubT& sub) noexcept(
-                std::is_nothrow_default_constructible_v<ChannelMsg<I>>
-                && noexcept(std::declval<SubT&>().subscribe(std::declval<ChannelMsg<I>&>()))
-            );
-
-            /***
-             * @brief compute exact unsigned nanosecond difference (`newer_ns >= older_ns`)
-             */
-            [[nodiscard]] static constexpr std::uint64_t
-            nonNegativeDiffNs(std::int64_t newer_ns, std::int64_t older_ns) noexcept;
-
-            /***
              * @brief maximum allowed inter-channel disparity
              */
             osal::Duration bound_ { osal::Duration::zero() };
@@ -377,11 +266,6 @@ namespace comm {
              * @brief fixed-capacity inline ring queues for all `N` channels
              */
             std::tuple<channel_queue_t<MsgTs>...> queues_ {};
-
-            /***
-             * @brief total number of synchronized tuples emitted
-             */
-            std::uint64_t synced_count_ { 0 };
         };
 
     } // namespace ipc

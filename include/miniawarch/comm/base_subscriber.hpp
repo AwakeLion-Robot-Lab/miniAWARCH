@@ -79,6 +79,9 @@ namespace comm {
          * @return `true` if a newer message was written to `out`; `false` otherwise
          */
         template<typename Self = Derived>
+            requires requires(Self& s, MsgT& o) {
+                { s.subscribeImpl(o) } -> std::convertible_to<bool>;
+            }
         bool subscribe(MsgT& out) noexcept(
             noexcept(std::declval<Self&>().subscribeImpl(out))
         )
@@ -92,7 +95,10 @@ namespace comm {
          * @return received message, or `std::nullopt` when no newer message is available
          */
         template<typename Self = Derived>
-            requires(std::default_initializable<MsgT> && std::move_constructible<MsgT>)
+            requires(std::default_initializable<MsgT> && std::move_constructible<MsgT>
+                     && requires(Self& s, MsgT& o) {
+                            { s.subscribeImpl(o) } -> std::convertible_to<bool>;
+                        })
         [[nodiscard]] std::optional<MsgT> subscribe() noexcept(
             std::is_nothrow_default_constructible_v<MsgT>
             && std::is_nothrow_move_constructible_v<MsgT>

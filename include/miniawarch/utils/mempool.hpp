@@ -133,16 +133,16 @@ namespace utils {
 
             /***
              * @brief reinterpret writable slot payload as an implicit-lifetime object
-             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
-             * @return typed pointer, or `nullptr` if empty or `sizeof(T) > capacity()`
+             * @tparam T trivially copyable type (`alignof(T) <= 64`)
+             * @return typed pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > capacity()`
              */
             template<typename T>
             [[nodiscard]] T* as() noexcept;
 
             /***
              * @brief reinterpret slot payload as a read-only implicit-lifetime object
-             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
-             * @return const typed pointer, or `nullptr` if empty or `sizeof(T) > capacity()`
+             * @tparam T trivially copyable type (`alignof(T) <= 64`)
+             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > capacity()`
              */
             template<typename T>
             [[nodiscard]] const T* as() const noexcept;
@@ -249,24 +249,30 @@ namespace utils {
             void reset() noexcept;
 
             /***
-             * @brief get read-only pointer to slot payload in the calling process address space
-             * @return const pointer to payload bytes, or `nullptr` if empty
+             * @brief get read-only pointer to committed payload slice in the calling process
+             * @return const pointer to payload slice bytes (`slot_base + offset()`), or `nullptr`
              */
             [[nodiscard]] const std::byte* data() const noexcept;
 
             /***
              * @brief reinterpret pinned payload as a read-only implicit-lifetime object
-             * @tparam T trivially copyable and default-constructible type (`alignof(T) <= 64`)
-             * @return const typed pointer, or `nullptr` if empty or `sizeof(T) > size()`
+             * @tparam T trivially copyable type (`alignof(T) <= 64`)
+             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > size()`
              */
             template<typename T>
             [[nodiscard]] const T* as() const noexcept;
 
             /***
-             * @brief get committed payload byte length carried by the descriptor
+             * @brief get valid payload byte length carried by the descriptor
              * @return payload size in bytes, or `0` if empty
              */
             [[nodiscard]] std::size_t size() const noexcept;
+
+            /***
+             * @brief get byte offset from the start of the slot to the valid payload slice
+             * @return byte offset (`0` for left-aligned raw slots), or `0` if empty
+             */
+            [[nodiscard]] std::size_t offset() const noexcept;
 
             /***
              * @brief get pinned slot index within the pool
@@ -288,7 +294,8 @@ namespace utils {
                 MemPool* pool,
                 std::uint64_t slot,
                 std::uint64_t generation,
-                std::size_t size
+                std::uint32_t size,
+                std::uint32_t offset
             ) noexcept;
 
             /***
@@ -307,9 +314,14 @@ namespace utils {
             std::uint64_t generation_ { 0 };
 
             /***
+             * @brief byte offset from slot start to valid payload slice
+             */
+            std::uint32_t offset_ { 0 };
+
+            /***
              * @brief valid payload byte count
              */
-            std::size_t size_ { 0 };
+            std::uint32_t size_ { 0 };
 
             friend class MemPool;
         };
@@ -356,14 +368,19 @@ namespace utils {
         [[nodiscard]] std::optional<WriteHandle> tryAlloc() noexcept;
 
         /***
-         * @brief pin an active slot by descriptor for zero-copy reading
+         * @brief pin an active slot slice by descriptor for zero-copy reading
          * @param slot slot index from descriptor
          * @param generation expected generation from descriptor
-         * @param size committed payload byte count
+         * @param size valid payload byte length (`> 0`)
+         * @param offset byte offset from slot start (`offset + size <= slotSize()`)
          * @return `ReadHandle` on generation match and active refcount, or `std::nullopt`
          */
-        [[nodiscard]] std::optional<ReadHandle>
-        tryAcquire(std::uint64_t slot, std::uint64_t generation, std::size_t size) noexcept;
+        [[nodiscard]] std::optional<ReadHandle> tryAcquire(
+            std::uint64_t slot,
+            std::uint64_t generation,
+            std::size_t size,
+            std::size_t offset = 0
+        ) noexcept;
 
         /***
          * @brief get configured slot count

@@ -22,6 +22,8 @@
 #include <cstdint>
 #include <cstring>
 #include <new>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 
@@ -31,6 +33,7 @@
 // miniAWARCH library
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
@@ -38,9 +41,19 @@
 namespace miniawarch {
 namespace comm {
     namespace ipc {
+        /***
+         * @brief internal implementation details
+         */
         namespace details {
+            /***
+             * @brief maximum wait duration for publisher header magic publication
+             */
             inline constexpr osal::Duration kMagicWaitDeadline =
                 osal::Duration::fromMilliseconds(50);
+
+            /***
+             * @brief sleep interval after initial yield phase while awaiting magic
+             */
             inline constexpr osal::Duration kMagicBackoffSleep =
                 osal::Duration::fromMicroseconds(50);
         } // namespace details
@@ -92,28 +105,37 @@ namespace comm {
             {
                 throw std::runtime_error("Subscriber: wire layout version mismatch");
             }
-            if (header_->type_size != sizeof(MsgT))
+            if (header_->channel_mode != static_cast<std::uint8_t>(kChannelMode))
+            {
+                throw std::runtime_error("Subscriber: topic channel mode mismatch");
+            }
+            if (header_->serializer_id != Contract::serializerId())
+            {
+                throw std::runtime_error("Subscriber: topic serializer identity mismatch");
+            }
+            if (header_->type_size != Contract::typeSize())
             {
                 throw std::runtime_error("Subscriber: message size mismatch");
             }
-            if (header_->type_align != alignof(MsgT))
+            if (header_->type_align != Contract::typeAlign())
             {
                 throw std::runtime_error("Subscriber: message alignment mismatch");
             }
-            if (header_->type_id != layout::typeId<MsgT>())
+            if (header_->type_id != Contract::typeId())
             {
                 throw std::runtime_error("Subscriber: message type identity mismatch");
-            }
-            if (header_->pool_mode != static_cast<std::uint8_t>(kPoolMode ? 1U : 0U))
-            {
-                throw std::runtime_error("Subscriber: topic channel mode mismatch");
             }
             if (!utils::isPow2Capacity(header_->depth))
             {
                 throw std::runtime_error("Subscriber: invalid topic depth in header");
             }
+            if (!Contract::isValidCapacity(header_->capacity))
+            {
+                throw std::runtime_error("Subscriber: invalid slot capacity in header");
+            }
 
             depth_ = static_cast<std::size_t>(header_->depth);
+            capacity_ = static_cast<std::size_t>(header_->capacity);
 
             if constexpr (kPoolMode)
             {
@@ -122,10 +144,7 @@ namespace comm {
                     throw std::runtime_error("Subscriber: non-zero inline_stride in pool mode");
                 }
                 const std::size_t expected_total = layout::poolTopicRegionSize(
-                    utils::PacketBuffer::regionSize(
-                        header_->depth,
-                        static_cast<std::uint32_t>(sizeof(MsgT))
-                    )
+                    utils::PacketBuffer::regionSize(header_->depth, header_->capacity)
                 );
                 if (expected_total == 0
                     || header_->total_bytes != static_cast<std::uint64_t>(expected_total)
@@ -138,7 +157,7 @@ namespace comm {
                     base + layout::poolOffset(),
                     region_.size() - layout::poolOffset(),
                     header_->depth,
-                    static_cast<std::uint32_t>(sizeof(MsgT)),
+                    header_->capacity,
                     false
                 );
 
@@ -179,15 +198,51 @@ namespace comm {
         }
 
         template<typename MsgT>
+        inline std::size_t Subscriber<MsgT>::capacity() const noexcept
+        {
+            return capacity_;
+        }
+
+        template<typename MsgT>
+        inline constexpr layout::ChannelMode Subscriber<MsgT>::channelMode() noexcept
+        {
+            return kChannelMode;
+        }
+
+        template<typename MsgT>
         inline constexpr bool Subscriber<MsgT>::isPoolMode() noexcept
         {
             return kPoolMode;
         }
 
         template<typename MsgT>
-        inline bool Subscriber<MsgT>::subscribeImpl(MsgT& out) noexcept
+        inline std::uint64_t Subscriber<MsgT>::deserializeErrorCount() const noexcept
         {
-            if constexpr (kPoolMode)
+            return deserialize_errors_;
+        }
+
+        template<typename MsgT>
+        inline bool Subscriber<MsgT>::subscribeImpl(MsgT& out) noexcept(subscribeIsNoexcept())
+            requires(!kRawVariable)
+        {
+            if constexpr (kSerializedMode)
+            {
+                auto handle = tryBorrowImpl();
+                if (!handle)
+                {
+                    return false;
+                }
+                if (!Serializer<MsgT>::deserialize(
+                        std::span<const std::byte>(handle->data(), handle->size()),
+                        out
+                    ))
+                {
+                    ++deserialize_errors_;
+                    return false;
+                }
+                return true;
+            }
+            else if constexpr (kPoolMode)
             {
                 auto handle = tryBorrowImpl();
                 if (!handle)
@@ -236,9 +291,16 @@ namespace comm {
             }
             std::uint64_t consumed = 0;
             auto handle = pkt_->tryAcquire(&consumed);
-            if (!handle || handle->size() < sizeof(MsgT))
+            if (!handle)
             {
                 return std::nullopt;
+            }
+            if constexpr (!kSerializedMode)
+            {
+                if (handle->size() < sizeof(RawHeader))
+                {
+                    return std::nullopt;
+                }
             }
             last_pos_ = consumed;
             return handle;

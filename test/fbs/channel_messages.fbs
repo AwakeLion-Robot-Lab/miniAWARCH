@@ -1,0 +1,45 @@
+include "common_types.fbs";
+
+namespace miniawarch.test_fbs;
+
+attribute "raw_variable";
+
+struct SmallScalarFrame {
+  timestamp_ns: ulong;
+  seq: uint;
+  values: [float:4];
+}
+
+struct LargeFixedFrame {
+  timestamp_us: ulong;
+  seq: uint;
+  reserved: uint;
+  payload: [ubyte:128];
+}
+
+struct VariableHeader (raw_variable) {
+  timestamp_ns: ulong;
+  element_count: uint;
+  flags: uint;
+}
+
+table NestedAlignedPayload {
+  block: AlignedBlock16;
+  note: string;
+}
+
+table DynamicEnvelope {
+  timestamp_ns: long;
+  label: string;
+  points: [SamplePoint];
+  nested: NestedAlignedPayload;
+}
+
+table PlainRecord {
+  timestamp_ns: long;
+  tag: string;
+  values: [float];
+}
+
+root_type DynamicEnvelope;
+file_identifier "FENV";

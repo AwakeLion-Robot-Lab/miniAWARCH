@@ -16,6 +16,8 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -27,6 +29,7 @@
 
 // miniAWARCH library
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/utils/mempool.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 #include "utils.hpp"
 
@@ -43,6 +46,7 @@ struct LargePacket {
 };
 
 static_assert(sizeof(LargePacket) == 256);
+static_assert(sizeof(PacketBuffer::Descriptor) == 24);
 
 TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
 {
@@ -149,7 +153,46 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
     auto r3 = reader.tryAcquire(&pos);
     ASSERT_TRUE(r3.has_value());
     EXPECT_EQ(pos, 3U);
+    EXPECT_EQ(r3->offset(), 0U);
     EXPECT_EQ(r3->as<LargePacket>()->seq, 303U);
+    r3->reset();
+
+    /* tail-aligned slice commit/acquire, SIZE_MAX overflow guard, and out_position preservation */
+    auto bad_slice = writer.tryReserve();
+    ASSERT_TRUE(bad_slice.has_value());
+    EXPECT_FALSE(writer.commit(std::move(*bad_slice), 16, sizeof(LargePacket) - 8));
+    EXPECT_EQ(writer.droppedCount(), 6U);
+
+    auto bad_max = writer.tryReserve();
+    ASSERT_TRUE(bad_max.has_value());
+    EXPECT_FALSE(
+        writer.commit(std::move(*bad_max), 16, std::numeric_limits<std::size_t>::max())
+    );
+    EXPECT_EQ(writer.droppedCount(), 7U);
+
+    auto h4 = writer.tryReserve();
+    ASSERT_TRUE(h4.has_value());
+    constexpr std::size_t kTailSize = 48;
+    constexpr std::size_t kTailOffset = sizeof(LargePacket) - kTailSize;
+    std::memset(h4->data() + kTailOffset, 0xAB, kTailSize);
+    ASSERT_TRUE(writer.commit(std::move(*h4), kTailSize, kTailOffset));
+
+    auto r4 = reader.tryAcquire(&pos);
+    ASSERT_TRUE(r4.has_value());
+    EXPECT_EQ(pos, 4U);
+    EXPECT_EQ(r4->offset(), kTailOffset);
+    EXPECT_EQ(r4->size(), kTailSize);
+    EXPECT_EQ(static_cast<unsigned char>(r4->data()[0]), 0xABU);
+    EXPECT_EQ(static_cast<unsigned char>(r4->data()[kTailSize - 1U]), 0xABU);
+    r4->reset();
+
+    /* version mismatch on control block rejects attach */
+    std::uint32_t bad_ver = PacketBuffer::kVersion - 1U;
+    std::memcpy(reg.data(), &bad_ver, sizeof(bad_ver));
+    EXPECT_THROW(
+        PacketBuffer(reg.data(), bytes, 2, sizeof(LargePacket), false),
+        std::runtime_error
+    );
 }
 
 TEST(PacketBufferTest, DestructorReleasesLatestPinnedSlot)

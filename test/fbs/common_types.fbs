@@ -1,0 +1,12 @@
+namespace miniawarch.test_fbs;
+
+struct SamplePoint {
+  x: float;
+  y: float;
+  z: float;
+}
+
+struct AlignedBlock16 (force_align: 16) {
+  lo: ulong;
+  hi: ulong;
+}

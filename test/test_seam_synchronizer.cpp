@@ -14,12 +14,14 @@
 
 // C++ standard library
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -35,7 +37,10 @@
 
 namespace {
 
-using miniawarch::comm::ipc::HasTimestampTraits;
+using miniawarch::comm::BaseSynchronizer;
+using miniawarch::comm::HasTimestampTraits;
+using miniawarch::comm::SynchronizerLike;
+using miniawarch::comm::TrySyncSynchronizerLike;
 using miniawarch::comm::ipc::Publisher;
 using miniawarch::comm::ipc::SeamSynchronizer;
 using miniawarch::comm::ipc::Subscriber;
@@ -80,13 +85,117 @@ struct MoveOnlyMsg {
     std::unique_ptr<int> payload;
 };
 
+struct NarrowSignedMsg {
+    std::int32_t timestamp_ns;
+    std::uint32_t id;
+};
+
+struct NarrowUnsignedMsg {
+    std::uint32_t timestamp_ns;
+    std::uint32_t id;
+};
+
+struct CustomStampMsg {
+    std::int64_t custom_ns;
+    std::uint32_t id;
+};
+
+struct ThrowOnCopyMsg {
+    int value { 0 };
+    bool throw_on_copy { false };
+
+    ThrowOnCopyMsg() noexcept = default;
+    ThrowOnCopyMsg(int v, bool should_throw) noexcept: value(v), throw_on_copy(should_throw) {}
+
+    ThrowOnCopyMsg(const ThrowOnCopyMsg& other):
+        value(other.value),
+        throw_on_copy(other.throw_on_copy)
+    {
+        if (other.throw_on_copy)
+        {
+            throw std::runtime_error("copy failed");
+        }
+    }
+
+    ThrowOnCopyMsg& operator=(const ThrowOnCopyMsg&) = default;
+    ThrowOnCopyMsg(ThrowOnCopyMsg&&) noexcept = default;
+    ThrowOnCopyMsg& operator=(ThrowOnCopyMsg&&) noexcept = default;
+};
+
+} // namespace
+
+namespace miniawarch::comm {
+template<>
+struct TimestampTraits<CustomStampMsg> {
+    static constexpr std::int64_t nanoseconds(const CustomStampMsg& msg) noexcept
+    {
+        return msg.custom_ns;
+    }
+};
+} // namespace miniawarch::comm
+
+namespace {
+
 static_assert(HasTimestampTraits<ImuMsg>);
 static_assert(HasTimestampTraits<CamMsg>);
 static_assert(HasTimestampTraits<LidarMsg>);
 static_assert(HasTimestampTraits<WallMsg>);
+static_assert(HasTimestampTraits<NarrowSignedMsg>);
+static_assert(HasTimestampTraits<NarrowUnsignedMsg>);
+static_assert(HasTimestampTraits<CustomStampMsg>);
 static_assert(!HasTimestampTraits<BareMsg>);
 static_assert(!HasTimestampTraits<BoolStampMsg>);
 static_assert(!HasTimestampTraits<CharStampMsg>);
+
+static_assert(
+    miniawarch::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { -42, 1 })
+    == -42LL
+);
+static_assert(
+    miniawarch::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { 12345, 2 })
+    == 12345LL
+);
+static_assert(
+    miniawarch::comm::TimestampTraits<NarrowUnsignedMsg>::nanoseconds(
+        NarrowUnsignedMsg { 4'000'000'000U, 3 }
+    )
+    == 4'000'000'000LL
+);
+
+using SeamCopyable = SeamSynchronizer<8, ImuMsg, CamMsg>;
+using SeamMoveOnly = SeamSynchronizer<2, MoveOnlyMsg, WallMsg>;
+using SeamBare = SeamSynchronizer<4, BareMsg, BareMsg>;
+
+template<typename SyncT, typename MsgT>
+concept CanOneArgPush0 = requires(SyncT& s, MsgT&& m) { s.template push<0>(std::move(m)); };
+
+template<typename SyncT, typename Sub0, typename Sub1>
+concept CanPollTwo = requires(SyncT& s, Sub0& a, Sub1& b) { s.poll(a, b); };
+
+static_assert(std::is_final_v<SeamCopyable>);
+static_assert(!std::is_polymorphic_v<SeamCopyable>);
+static_assert(SynchronizerLike<SeamCopyable, ImuMsg, CamMsg>);
+static_assert(TrySyncSynchronizerLike<SeamCopyable, ImuMsg, CamMsg>);
+static_assert(SynchronizerLike<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
+static_assert(TrySyncSynchronizerLike<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
+static_assert(!SynchronizerLike<int, ImuMsg, CamMsg>);
+static_assert(!TrySyncSynchronizerLike<int, ImuMsg, CamMsg>);
+static_assert(!CanOneArgPush0<SeamBare, BareMsg>);
+static_assert(!CanPollTwo<SeamBare, Subscriber<BareMsg>, Subscriber<BareMsg>>);
+static_assert(!std::is_constructible_v<BaseSynchronizer<SeamCopyable, ImuMsg, CamMsg>>);
+static_assert(!std::is_destructible_v<BaseSynchronizer<SeamCopyable, ImuMsg, CamMsg>>);
+static_assert(!std::is_copy_constructible_v<SeamCopyable>);
+static_assert(!std::is_copy_assignable_v<SeamCopyable>);
+static_assert(std::is_nothrow_move_constructible_v<SeamCopyable>);
+static_assert(std::is_nothrow_move_assignable_v<SeamCopyable>);
+static_assert(noexcept(std::declval<SeamCopyable&>().push<0>(std::declval<ImuMsg>())));
+static_assert(noexcept(std::declval<SeamCopyable&>().trySync()));
+static_assert(noexcept(std::declval<SeamCopyable&>().reset()));
+static_assert(
+    noexcept(std::declval<SeamCopyable&>().syncAll(
+        std::declval<void (*)(const ImuMsg&, const CamMsg&) noexcept>()
+    ))
+);
 
 std::string uniqueSyncTopic(const char* name)
 {
@@ -259,6 +368,37 @@ TEST(SeamSynchronizerTest, PollIntegrationWithIpcPubSub)
     EXPECT_EQ(synced, 1U);
     EXPECT_EQ(got_imu, 7U);
     EXPECT_EQ(got_cam, 3U);
+}
+
+TEST(SeamSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
+{
+    SeamSynchronizer<4, NarrowSignedMsg, CustomStampMsg> sync(Duration::fromNanoseconds(100));
+    ASSERT_TRUE(sync.push<0>(NarrowSignedMsg { -500, 1 }));
+    ASSERT_TRUE(sync.push<1>(CustomStampMsg { -450, 2 }));
+
+    auto moved = std::move(sync);
+    SeamSynchronizer<4, NarrowSignedMsg, CustomStampMsg> assigned(Duration::zero());
+    assigned = std::move(moved);
+    EXPECT_EQ(assigned.bound(), Duration::fromNanoseconds(100));
+
+    auto matched = assigned.trySync();
+    ASSERT_TRUE(matched.has_value());
+    EXPECT_EQ(std::get<0>(*matched).id, 1U);
+    EXPECT_EQ(std::get<1>(*matched).id, 2U);
+
+    /* throwing copy on a full queue leaves prior entry and monotonicity intact */
+    SeamSynchronizer<1, ThrowOnCopyMsg, BareMsg> safe_sync(Duration::fromMilliseconds(5));
+    ASSERT_TRUE(safe_sync.push<0>(ThrowOnCopyMsg { 11, false }, 1'000'000));
+    const ThrowOnCopyMsg poison { 99, true };
+    EXPECT_THROW((void)safe_sync.push<0>(poison, 2'000'000), std::runtime_error);
+    EXPECT_EQ(safe_sync.size<0>(), 1U);
+    EXPECT_EQ(safe_sync.droppedCount<0>(), 0U);
+
+    ASSERT_TRUE(safe_sync.push<1>(BareMsg { 7 }, 1'000'000));
+    auto res = safe_sync.trySync();
+    ASSERT_TRUE(res.has_value());
+    EXPECT_EQ(std::get<0>(*res).value, 11);
+    EXPECT_EQ(std::get<1>(*res).seq, 7U);
 }
 
 } // namespace

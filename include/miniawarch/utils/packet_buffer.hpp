@@ -44,12 +44,13 @@ namespace utils {
     class PacketBuffer {
     public:
         /***
-         * @brief 24-byte cross-process integer descriptor identifying the latest committed frame
+         * @brief 24-byte cross-process integer descriptor identifying the latest committed slice
          */
         struct Descriptor {
             std::uint64_t slot;
             std::uint64_t generation;
-            std::uint64_t size;
+            std::uint32_t size;
+            std::uint32_t offset;
         };
 
         /***
@@ -75,7 +76,7 @@ namespace utils {
         /***
          * @brief binary wire layout version for `PacketBuffer`
          */
-        static constexpr std::uint32_t kVersion = 2;
+        static constexpr std::uint32_t kVersion = 3;
 
         /***
          * @brief construct a local `PacketBuffer` view over caller-provided 64-byte-aligned memory
@@ -118,13 +119,20 @@ namespace utils {
         [[nodiscard]] std::optional<WriteHandle> tryReserve() noexcept;
 
         /***
-         * @brief publish a filled `WriteHandle` as the latest frame and release the previous pin
+         * @brief publish a filled `WriteHandle` slice as the latest frame and release prior pin
          * @param handle writable handle previously obtained from `tryReserve()` on this buffer
-         * @param size valid payload length in bytes (`0 < size <= slotSize()`)
-         * @return `true` when published; `false` on invalid handle or out-of-range size
+         * @param size valid payload length in bytes (`size > 0`)
+         * @param offset byte offset from slot start (`offset + size <= slotSize()`)
+         * @return `true` when published; `false` on invalid handle or out-of-range slice
          *         (incrementing `droppedCount()` and reclaiming a valid handle)
          */
-        bool commit(WriteHandle&& handle, std::size_t size) noexcept;
+        bool commit(WriteHandle&& handle, std::size_t size, std::size_t offset = 0) noexcept;
+
+        /***
+         * @brief discard a reserved `WriteHandle` and record one dropped frame in shared memory
+         * @param handle writable handle to reclaim immediately
+         */
+        void discard(WriteHandle&& handle) noexcept;
 
         /***
          * @brief acquire a zero-copy read handle to the latest committed frame
@@ -196,7 +204,7 @@ namespace utils {
             std::atomic<std::uint64_t> head;
             std::atomic<std::uint64_t> desc_slot;
             std::atomic<std::uint64_t> desc_generation;
-            std::atomic<std::uint64_t> desc_size;
+            std::atomic<std::uint64_t> desc_slice;
             std::uint8_t reserved1[24];
 
             /***
@@ -204,6 +212,22 @@ namespace utils {
              */
             alignas(kCacheLineSize) std::atomic<std::uint64_t> dropped;
         };
+
+        /***
+         * @brief pack 32-bit slice offset and 32-bit valid byte size into one 64-bit word
+         */
+        static constexpr std::uint64_t
+        packSlice(std::uint32_t offset, std::uint32_t size) noexcept;
+
+        /***
+         * @brief extract 32-bit slice offset from packed slice word
+         */
+        static constexpr std::uint32_t unpackOffset(std::uint64_t slice) noexcept;
+
+        /***
+         * @brief extract 32-bit valid payload size from packed slice word
+         */
+        static constexpr std::uint32_t unpackSize(std::uint64_t slice) noexcept;
 
         /***
          * @brief mapped pointer to `ControlBlock`

@@ -22,6 +22,8 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
+#include <span>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
@@ -29,6 +31,7 @@
 // miniAWARCH library
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
@@ -36,7 +39,8 @@ namespace miniawarch {
 namespace comm {
     namespace ipc {
         template<typename MsgT>
-        inline std::size_t Publisher<MsgT>::computeRegionSize(std::size_t depth)
+        inline std::size_t
+        Publisher<MsgT>::computeRegionSize(std::size_t capacity, std::size_t depth)
         {
             if (!utils::isPow2Capacity(depth)
                 || depth > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
@@ -45,18 +49,17 @@ namespace comm {
                     "Publisher: depth must be a power of 2 in [2, UINT32_MAX]"
                 );
             }
+            if (!Contract::isValidCapacity(capacity))
+            {
+                throw std::invalid_argument("Publisher: invalid slot capacity for channel mode");
+            }
 
             if constexpr (kPoolMode)
             {
-                if (sizeof(MsgT)
-                    > static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max()))
-                {
-                    throw std::invalid_argument("Publisher: sizeof(MsgT) exceeds uint32_t");
-                }
                 const std::size_t bytes = layout::poolTopicRegionSize(
                     utils::PacketBuffer::regionSize(
                         static_cast<std::uint32_t>(depth),
-                        static_cast<std::uint32_t>(sizeof(MsgT))
+                        static_cast<std::uint32_t>(capacity)
                     )
                 );
                 if (bytes == 0)
@@ -78,12 +81,18 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline Publisher<MsgT>::Publisher(std::string_view topic, std::size_t depth):
+        inline Publisher<MsgT>::Publisher(
+            init_tag_t,
+            std::string_view topic,
+            std::size_t capacity,
+            std::size_t depth
+        ):
             Base(topic),
+            capacity_(capacity),
             depth_(depth),
             region_(
                 layout::encodeTopicShmName(topic),
-                computeRegionSize(depth),
+                computeRegionSize(capacity, depth),
                 osal::SHMOpenMode::CreateOrRecover
             )
         {
@@ -98,12 +107,14 @@ namespace comm {
             std::memset(base, 0, layout::kHeaderSize);
             header_ = ::new (base) layout::TopicHeader {};
             header_->version = layout::kVersion;
-            header_->type_size = static_cast<std::uint32_t>(sizeof(MsgT));
-            header_->type_align = static_cast<std::uint32_t>(alignof(MsgT));
+            header_->type_size = Contract::typeSize();
+            header_->type_align = Contract::typeAlign();
             header_->depth = static_cast<std::uint32_t>(depth_);
-            header_->type_id = layout::typeId<MsgT>();
+            header_->type_id = Contract::typeId();
             header_->total_bytes = static_cast<std::uint64_t>(total_bytes);
-            header_->pool_mode = static_cast<std::uint8_t>(kPoolMode ? 1U : 0U);
+            header_->channel_mode = static_cast<std::uint8_t>(kChannelMode);
+            header_->serializer_id = Contract::serializerId();
+            header_->capacity = static_cast<std::uint32_t>(capacity_);
             header_->head.store(0, std::memory_order_relaxed);
 
             if constexpr (kPoolMode)
@@ -113,7 +124,7 @@ namespace comm {
                     base + layout::poolOffset(),
                     total_bytes - layout::poolOffset(),
                     static_cast<std::uint32_t>(depth_),
-                    static_cast<std::uint32_t>(sizeof(MsgT)),
+                    static_cast<std::uint32_t>(capacity_),
                     true
                 );
             }
@@ -129,9 +140,8 @@ namespace comm {
 
                 for (std::size_t i = 0; i < depth_; ++i)
                 {
-                    auto* seq = ::new (seq_base + i * sizeof(std::atomic<std::uint64_t>))
+                    (void)::new (seq_base + i * sizeof(std::atomic<std::uint64_t>))
                         std::atomic<std::uint64_t> { 0 };
-                    seq->store(0, std::memory_order_relaxed);
                 }
             }
 
@@ -140,9 +150,37 @@ namespace comm {
         }
 
         template<typename MsgT>
+        inline Publisher<MsgT>::Publisher(std::string_view topic, std::size_t depth)
+            requires(!kNeedsExplicitCapacity)
+            : Publisher(init_tag_t {}, topic, sizeof(MsgT), depth)
+        {}
+
+        template<typename MsgT>
+        inline Publisher<MsgT>::Publisher(
+            std::string_view topic,
+            std::size_t capacity,
+            std::size_t depth
+        )
+            requires(kNeedsExplicitCapacity)
+            : Publisher(init_tag_t {}, topic, capacity, depth)
+        {}
+
+        template<typename MsgT>
         inline std::size_t Publisher<MsgT>::depth() const noexcept
         {
             return depth_;
+        }
+
+        template<typename MsgT>
+        inline std::size_t Publisher<MsgT>::capacity() const noexcept
+        {
+            return capacity_;
+        }
+
+        template<typename MsgT>
+        inline constexpr layout::ChannelMode Publisher<MsgT>::channelMode() noexcept
+        {
+            return kChannelMode;
         }
 
         template<typename MsgT>
@@ -152,7 +190,14 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline bool Publisher<MsgT>::publishImpl(const MsgT& msg) noexcept
+        inline std::uint64_t Publisher<MsgT>::serializeErrorCount() const noexcept
+        {
+            return serialize_errors_;
+        }
+
+        template<typename MsgT>
+        inline bool Publisher<MsgT>::publishImpl(const MsgT& msg) noexcept(!kSerializedMode)
+            requires(!kRawVariable)
         {
             if constexpr (!kPoolMode)
             {
@@ -172,6 +217,24 @@ namespace comm {
                 ++pos_;
                 return true;
             }
+            else if constexpr (kSerializedMode)
+            {
+                auto handle = pkt_->tryReserve();
+                if (!handle)
+                {
+                    return false;
+                }
+                const auto slice = Serializer<MsgT>::serialize(
+                    msg,
+                    std::span<std::byte>(handle->data(), handle->capacity())
+                );
+                if (!slice)
+                {
+                    ++serialize_errors_;
+                    return false;
+                }
+                return pkt_->commit(std::move(*handle), slice->serialized_size, slice->offset);
+            }
             else
             {
                 auto handle = pkt_->tryReserve();
@@ -187,22 +250,39 @@ namespace comm {
         template<typename MsgT>
         inline std::optional<typename Publisher<MsgT>::WriteHandle>
         Publisher<MsgT>::tryLoanImpl() noexcept
-            requires(kPoolMode)
+            requires(kChannelMode == layout::ChannelMode::RawPool)
         {
             return pkt_->tryReserve();
         }
 
         template<typename MsgT>
         inline bool Publisher<MsgT>::publishHandleImpl(WriteHandle&& handle) noexcept
-            requires(kPoolMode)
+            requires(kChannelMode == layout::ChannelMode::RawPool && !kRawVariable)
         {
             return pkt_->commit(std::move(handle), sizeof(MsgT));
         }
 
         template<typename MsgT>
+        inline bool
+        Publisher<MsgT>::publishHandleImpl(WriteHandle&& handle, std::size_t size) noexcept
+            requires(kChannelMode == layout::ChannelMode::RawPool && kRawVariable)
+        {
+            if (size < sizeof(RawHeader))
+            {
+                pkt_->discard(std::move(handle));
+                return false;
+            }
+            return pkt_->commit(std::move(handle), size, 0);
+        }
+
+        template<typename MsgT>
         inline std::uint64_t Publisher<MsgT>::droppedCountImpl() const noexcept
         {
-            if constexpr (kPoolMode)
+            if constexpr (kSerializedMode)
+            {
+                return pkt_->droppedCount() + serialize_errors_;
+            }
+            else if constexpr (kPoolMode)
             {
                 return pkt_->droppedCount();
             }

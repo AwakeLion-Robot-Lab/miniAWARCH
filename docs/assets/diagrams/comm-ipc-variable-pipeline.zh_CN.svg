@@ -1,0 +1,523 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1760" width="1520" height="1760" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 变长与非 POD 共享内存跨进程通信流水线</title>
+  <desc id="desc">展示 miniAWARCH 变长 RawPool 与 FlatBuffers 非 POD SerializedPool 共享内存跨进程通信流水线：包含构建期 .fbs 到 *_traits.hpp 特征生成、编译期 getChannelMode 静态分派、进程本地发布/订阅/远程桥接视图、24 字节 (offset, size) 顺序锁切片描述符、页表映射以及 SlotData 内部首对齐变长原始载荷与尾对齐零堆内存 FlatBuffers 载荷的字节级切片解剖图。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.5px; font-weight: 400; fill: #475569; }
+      .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11.2px; fill: #1E293B; }
+      .muted { font-size: 10.8px; fill: #475569; }
+      .code { font-size: 10.8px; fill: #0F172A; }
+      .badge-text { font-size: 10.6px; font-weight: 700; fill: #FFFFFF; }
+      .legend-text { font-size: 10.5px; font-weight: 600; fill: #1E293B; }
+      .arrow-label { font-size: 10.8px; font-weight: 600; }
+      .view-pill { font-size: 10.2px; font-weight: 700; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#D97706"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
+    </pattern>
+  </defs>
+
+  <!-- Background -->
+  <rect x="0" y="0" width="1520" height="1760" rx="12" fill="#FFFFFF"/>
+  <rect x="0" y="0" width="1520" height="1760" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
+
+  <!-- Header Banner -->
+  <g id="header">
+    <text x="24" y="36" class="sans title">miniAWARCH 共享内存跨进程通信流水线</text>
+    <rect x="424" y="16" width="136" height="24" rx="5" fill="#6D28D9"/>
+    <text x="492" y="32" text-anchor="middle" class="sans badge-text">变长与非 POD</text>
+    <text x="24" y="59" class="sans subtitle">显式容量池通道：变长 RawPool（首对齐 offset = 0）与 FlatBuffers SerializedPool（尾对齐 offset &gt;= 0）</text>
+
+    <!-- Two-row Legend -->
+    <g transform="translate(768, 8)">
+      <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+      <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+      <text x="36" y="25" class="sans legend-text">槽位申请与构造</text>
+
+      <line x1="138" y1="21" x2="156" y2="21" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <text x="162" y="25" class="sans legend-text">顺序锁切片描述</text>
+
+      <line x1="266" y1="21" x2="284" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <text x="290" y="25" class="sans legend-text">槽内原位直读/写</text>
+
+      <line x1="402" y1="21" x2="420" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+      <text x="426" y="25" class="sans legend-text">原子固定与回收</text>
+
+      <line x1="532" y1="21" x2="550" y2="21" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+      <text x="556" y="25" class="sans legend-text">虚线: 逻辑槽位索引</text>
+
+      <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+      <text x="38" y="54" class="sans legend-text">粗黑框: 单份物理 RAM</text>
+
+      <rect x="172" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="4 2"/>
+      <text x="198" y="54" class="sans legend-text">彩色虚线卡: 本地视图(存指针)</text>
+
+      <rect x="372" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
+      <text x="398" y="54" class="sans legend-text">实线彩卡: 进程私有 RAII 句柄</text>
+
+      <rect x="576" y="41" width="138" height="18" rx="4" fill="#1E293B"/>
+      <text x="645" y="54" text-anchor="middle" class="sans badge-text">(offset, size) 切片</text>
+    </g>
+  </g>
+
+  <!-- ==================== ZONE 0: BUILD-TIME TRAITS & COMPILE-TIME DISPATCH ==================== -->
+  <g id="zone-dispatch">
+    <rect x="24" y="92" width="1472" height="134" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+    <text x="40" y="114" class="sans zone-title" fill="#0F172A">构建期模式特征生成与编译期通道分派</text>
+
+    <!-- Card A -->
+    <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. .fbs → flatc + fbs_traits_gen → *_traits.hpp</text>
+    <text x="52" y="162" class="sans body">• xmake 规则 miniawarch.flatbuffers 同步产出 *_generated.h 与 .bfbs</text>
+    <text x="52" y="181" class="sans body">• fbs_traits_gen 自动生成 is_raw_variable_v、channel_mode_v 与 TableMeta</text>
+    <text x="52" y="200" class="sans muted">• 构建期直接拦截在 table 上误标 (raw_variable) 与超 64 字节内存对齐</text>
+
+    <!-- Card B -->
+    <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. consteval getChannelMode&lt;MsgT&gt;() 与契约校验</text>
+    <text x="538" y="162" class="sans body">• TopicContract 编译期读取 getChannelMode&lt;MsgT&gt;() 并校验布局不变量</text>
+    <text x="538" y="181" class="sans body">• 变长 RawPool：编译期裁剪单参数 publish()，强制使用 (handle, size)</text>
+    <text x="538" y="200" class="sans muted">• SerializedPool：通用偏特化自动绑定 FlatBuffersNativeTable（FooT）</text>
+
+    <!-- Card C -->
+    <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. 零膨胀 (offset, size) 切片传输协议</text>
+    <text x="1024" y="162" class="sans body">• 24 字节 PacketBuffer::Descriptor 打包 (offset &lt;&lt; 32) | size</text>
+    <text x="1024" y="181" class="sans body">• MemPool::ReadHandle 维持 32 字节，data() 返回 slot_base + offset</text>
+    <text x="1024" y="200" class="sans muted">• 统一承载首对齐变长原始字节与尾对齐 FlatBuffers 线格式帧</text>
+  </g>
+
+  <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS & HANDLES ==================== -->
+  <g id="zone-processes">
+    <!-- ========== PROCESS A: PUBLISHER ========== -->
+    <rect x="24" y="240" width="478" height="540" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 发布端</text>
+    <rect x="234" y="248" width="252" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
+    <text x="360" y="263" text-anchor="middle" class="sans view-pill" fill="#1E3A8A">Publisher&lt;MsgT&gt;(topic, capacity, depth)</text>
+
+    <!-- View [1]: Publisher -->
+    <rect x="40" y="280" width="446" height="84" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="287" width="218" height="20" rx="4" fill="#4338CA"/>
+    <text x="157" y="301" text-anchor="middle" class="mono badge-text">[1] Publisher&lt;MsgT&gt; 视图</text>
+    <rect x="330" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">本地视图 · 映射 [1]</text>
+    <text x="50" y="324" class="mono code">Contract::kNeedsExplicitCapacity == true</text>
+    <text x="50" y="342" class="sans body">初始化 TopicHeader v3（channel_mode、serializer_id、capacity）。</text>
+    <text x="50" y="358" class="sans muted">统一汇总序列化失败计数 serialize_errors_ 与内存池丢帧数。</text>
+
+    <!-- Branch 1A: Variable RawPool -->
+    <rect x="40" y="380" width="446" height="118" rx="8" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="387" width="230" height="20" rx="4" fill="#0F766E"/>
+    <text x="163" y="401" text-anchor="middle" class="mono badge-text">模式 1 · 变长 RawPool</text>
+    <rect x="336" y="387" width="142" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+    <text x="407" y="401" text-anchor="middle" class="sans view-pill" fill="#065F46">(raw_variable)</text>
+    <text x="50" y="424" class="mono code" font-weight="700" fill="#065F46">API: tryLoan()  |  publish(std::move(h), size)</text>
+    <text x="50" y="443" class="sans body">① 经 [2] PacketBuffer 与 [3] MemPool 申请可写 WriteHandle</text>
+    <text x="50" y="462" class="sans body">② 从 offset = 0 起依次写入定长头 HeaderT 与连续尾随元素字节</text>
+    <text x="50" y="481" class="sans body">③ 校验 sizeof(HeaderT) &lt;= size &lt;= capacity 后提交 (0, size)</text>
+
+    <!-- Branch 1B: Non-POD SerializedPool -->
+    <rect x="40" y="514" width="446" height="130" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="521" width="256" height="20" rx="4" fill="#6D28D9"/>
+    <text x="176" y="535" text-anchor="middle" class="mono badge-text">模式 2 · 非 POD SerializedPool</text>
+    <rect x="336" y="521" width="142" height="20" rx="4" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1"/>
+    <text x="407" y="535" text-anchor="middle" class="sans view-pill" fill="#4C1D95">FlatBuffers 槽内直写</text>
+    <text x="50" y="558" class="mono code" font-weight="700" fill="#4C1D95">API: publish(const MsgT&amp;)  |  serializeErrorCount()</text>
+    <text x="50" y="577" class="sans body">① 内部申请槽位并将 FixedSlotAllocator 绑定至 [slot, slot + cap)</text>
+    <text x="50" y="596" class="sans body">② FlatBufferBuilder 在槽内自尾部向前零堆内存原位构造线格式帧</text>
+    <text x="50" y="615" class="sans body">③ 核验 kSlotAlignment 与 file_id，提交 (offset, serialized_size)</text>
+    <text x="50" y="633" class="sans muted">超容量或对齐失败时经 discard() 回收槽位并递增 serialize_errors_</text>
+
+    <!-- Handle Card: WriteHandle -->
+    <rect x="40" y="662" width="446" height="104" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
+    <rect x="48" y="669" width="248" height="20" rx="4" fill="#0078D4"/>
+    <text x="172" y="683" text-anchor="middle" class="mono badge-text">WriteHandle · 进程 A 私有句柄</text>
+    <rect x="338" y="669" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
+    <text x="408" y="683" text-anchor="middle" class="sans view-pill" fill="#005A9E">RAII · 可写独占</text>
+    <text x="50" y="706" class="mono code">本地状态 (24 B): { pool_ (视图), slot=#0, gen=10 }</text>
+    <text x="50" y="725" class="sans body" font-weight="700" fill="#065F46">经 VA_A 直接写入物理内存 SlotData #0（无二次拷贝）</text>
+    <text x="50" y="744" class="sans body">• 模式 1 提交 (off=0, 18 KB)；模式 2 提交 (off=420 KB, 92 KB)</text>
+    <text x="50" y="760" class="sans muted">提交后移交 PacketBuffer::prev_ 托管，放弃写入析构自动归还槽位</text>
+
+    <!-- ========== PROCESS B: LOCAL SUBSCRIBER ========== -->
+    <rect x="522" y="240" width="478" height="540" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 本地订阅端</text>
+    <rect x="740" y="248" width="244" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
+    <text x="862" y="263" text-anchor="middle" class="sans view-pill" fill="#065F46">独立本地视图与游标 · VA_B</text>
+
+    <!-- View [1]: Subscriber -->
+    <rect x="538" y="280" width="446" height="90" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="287" width="228" height="20" rx="4" fill="#4338CA"/>
+    <text x="660" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; 视图</text>
+    <rect x="828" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">本地视图 · 映射 [1]</text>
+    <text x="548" y="324" class="mono code">校验: channel_mode、serializer_id、type_id、cap</text>
+    <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">API: tryBorrow()  |  subscribe(out) [模式 2]</text>
+    <text x="548" y="361" class="sans muted">模式 1 编译期裁剪 subscribe(out)；模式 2 记录解包失败计数。</text>
+
+    <line x1="761" y1="370" x2="761" y2="402" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="630" y="376" width="262" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="761" y="389" text-anchor="middle" class="mono view-pill" fill="#92400E">④ pkt_-&gt;tryAcquire(&amp;consumed)</text>
+
+    <!-- View [2]: PacketBuffer -->
+    <rect x="538" y="404" width="446" height="96" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="411" width="218" height="20" rx="4" fill="#B45309"/>
+    <text x="655" y="425" text-anchor="middle" class="mono badge-text">[2] PacketBuffer 视图</text>
+    <rect x="828" y="411" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
+    <text x="902" y="425" text-anchor="middle" class="sans view-pill" fill="#78350F">本地视图 · 映射 [2]</text>
+    <text x="548" y="448" class="mono code">seqlock_read: { slot, gen, (offset &lt;&lt; 32) | size }</text>
+    <text x="548" y="467" class="sans body">• 核对前后偶数序号一致后解包 32 位 offset 与 32 位 size</text>
+    <text x="548" y="486" class="sans body">• 将四元整数坐标直接传入本进程 [3] MemPool 视图</text>
+
+    <line x1="761" y1="500" x2="761" y2="532" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="602" y="506" width="318" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
+    <text x="761" y="519" text-anchor="middle" class="mono view-pill" fill="#5B21B6">⑤ pool_-&gt;tryAcquire(slot, gen, sz, off)</text>
+
+    <!-- View [3]: MemPool -->
+    <rect x="538" y="534" width="446" height="96" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="541" width="188" height="20" rx="4" fill="#6D28D9"/>
+    <text x="640" y="555" text-anchor="middle" class="mono badge-text">[3] MemPool 视图</text>
+    <rect x="828" y="541" width="148" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="902" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">本地视图 · 映射 [3]</text>
+    <text x="548" y="578" class="sans body">• 防溢出边界校验：offset &lt;= capacity 且 size &lt;= capacity - offset</text>
+    <text x="548" y="597" class="sans body">• 单次 64 位 CAS 核对 gen == 10 并将引用计数加 1</text>
+    <text x="548" y="616" class="mono code" fill="#4C1D95">• data() = VA_B + slot_data_off + slot*stride + offset</text>
+
+    <line x1="761" y1="630" x2="761" y2="660" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="628" y="635" width="266" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
+    <text x="761" y="648" text-anchor="middle" class="sans view-pill" fill="#065F46">按本进程基址构造切片只读句柄</text>
+
+    <!-- Handle Card: ReadHandle B -->
+    <rect x="538" y="662" width="446" height="104" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
+    <rect x="546" y="669" width="248" height="20" rx="4" fill="#0F766E"/>
+    <text x="670" y="683" text-anchor="middle" class="mono badge-text">ReadHandle · 进程 B 私有句柄</text>
+    <rect x="836" y="669" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+    <text x="906" y="683" text-anchor="middle" class="sans view-pill" fill="#065F46">32 B · 切片视图</text>
+    <text x="548" y="706" class="mono code">本地状态 (32 B): { pool_, #0, gen=10, offset, size }</text>
+    <text x="548" y="725" class="sans body" font-weight="700" fill="#065F46">• 模式 1：as&lt;HeaderT&gt;() 读取头，data() 读连续尾随字节</text>
+    <text x="548" y="744" class="sans body" font-weight="700" fill="#4C1D95">• 模式 2：Serializer&lt;T&gt;::tryView(*h) 原地读取或 subscribe(out)</text>
+    <text x="548" y="760" class="sans muted" fill="#5B21B6">⑥ 析构递减 ref；最后一个持有方归零后把 #0 推回空闲环</text>
+
+    <!-- ========== PROCESS C: REMOTE BRIDGE (ZENOH-PICO) ========== -->
+    <rect x="1020" y="240" width="476" height="540" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
+    <text x="1036" y="264" class="sans zone-title" fill="#115E59">进程 C · 远程桥接（zenoh-pico）</text>
+    <rect x="1296" y="248" width="184" height="22" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.1"/>
+    <text x="1388" y="263" text-anchor="middle" class="sans view-pill" fill="#115E59">板端零二次转码透传</text>
+
+    <!-- View [1]: Bridge -->
+    <rect x="1036" y="280" width="444" height="90" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="287" width="246" height="20" rx="4" fill="#4338CA"/>
+    <text x="1167" y="301" text-anchor="middle" class="mono badge-text">[1] 桥接订阅视图</text>
+    <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
+    <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">本地视图 · 映射 [1]</text>
+    <text x="1046" y="324" class="mono code">主题名: &lt;namespace&gt;/&lt;topic&gt;（O(1) 晚接入）</text>
+    <text x="1046" y="343" class="sans body">• 与进程 B 共享同一份物理 RAM 中的 FlatBuffers 线字节</text>
+    <text x="1046" y="361" class="sans muted">• 免去板端先反序列化再重新编码的 CPU 与延迟开销</text>
+
+    <line x1="1258" y1="370" x2="1258" y2="402" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="1128" y="376" width="260" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="1258" y="389" text-anchor="middle" class="mono view-pill" fill="#92400E">④ pkt_-&gt;tryAcquire(&amp;consumed)</text>
+
+    <!-- View [2]: PacketBuffer C -->
+    <rect x="1036" y="404" width="444" height="96" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="411" width="218" height="20" rx="4" fill="#B45309"/>
+    <text x="1153" y="425" text-anchor="middle" class="mono badge-text">[2] PacketBuffer 视图</text>
+    <rect x="1328" y="411" width="144" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
+    <text x="1400" y="425" text-anchor="middle" class="sans view-pill" fill="#78350F">本地视图 · 映射 [2]</text>
+    <text x="1046" y="448" class="mono code">并发读取同一 24 B { slot, gen, offset, size }</text>
+    <text x="1046" y="467" class="sans body">• 与本地订阅进程并行无锁读取，不阻塞实时发布路径</text>
+    <text x="1046" y="486" class="sans body">• 直接拿到精确载荷区间，跳过槽位前部空白预留区</text>
+
+    <line x1="1258" y1="500" x2="1258" y2="532" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="1100" y="506" width="316" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
+    <text x="1258" y="519" text-anchor="middle" class="mono view-pill" fill="#5B21B6">⑤ pool_-&gt;tryAcquire(slot, gen, sz, off)</text>
+
+    <!-- View [3]: MemPool C -->
+    <rect x="1036" y="534" width="444" height="96" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="541" width="188" height="20" rx="4" fill="#6D28D9"/>
+    <text x="1138" y="555" text-anchor="middle" class="mono badge-text">[3] MemPool 视图</text>
+    <rect x="1328" y="541" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
+    <text x="1400" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">本地视图 · 映射 [3]</text>
+    <text x="1046" y="578" class="sans body">• 单次 CAS 校验 gen == 10 并将 SlotMeta[0] 引用计数增至 3</text>
+    <text x="1046" y="597" class="sans body">• 在网络发送完成前保持物理页不被发布端复用覆写</text>
+    <text x="1046" y="616" class="mono code" fill="#4C1D95">• data() = VA_C + slot_data_off + slot*stride + offset</text>
+
+    <line x1="1258" y1="630" x2="1258" y2="660" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1126" y="635" width="264" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
+    <text x="1258" y="648" text-anchor="middle" class="sans view-pill" fill="#115E59">按 VA_C 构造桥接只读句柄</text>
+
+    <!-- Handle Card: ReadHandle C -->
+    <rect x="1036" y="662" width="444" height="104" rx="8" fill="#CCFBF1" stroke="#0D9488" stroke-width="2.2"/>
+    <rect x="1044" y="669" width="248" height="20" rx="4" fill="#0D9488"/>
+    <text x="1168" y="683" text-anchor="middle" class="mono badge-text">ReadHandle · 进程 C 私有句柄</text>
+    <rect x="1334" y="669" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
+    <text x="1403" y="683" text-anchor="middle" class="sans view-pill" fill="#115E59">并发固定 · ref = 3</text>
+    <text x="1046" y="706" class="mono code">tx_slice = { handle.data(), handle.size() }</text>
+    <text x="1046" y="725" class="sans body" font-weight="700" fill="#115E59">• 模式 2：直接经 TCP / zenoh 外发精确 FlatBuffers 字节切片</text>
+    <text x="1046" y="744" class="sans body">• 主机端 Foxglove、MCAP 与 PlotJuggler 原生直接解码</text>
+    <text x="1046" y="760" class="sans muted">• 模式 1：按需在桥接进程边缘将原始 POD 切片编码外发</text>
+  </g>
+
+  <!-- Zone 1 -> Zone 2 connectors -->
+  <line x1="263" y1="780" x2="263" y2="804" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="761" y1="780" x2="761" y2="804" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+  <line x1="1258" y1="780" x2="1258" y2="804" stroke="#0D9488" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- ==================== ZONE 2: OS PAGE TABLES & MMU BOUNDARY ==================== -->
+  <g id="zone-mmu">
+    <rect x="24" y="806" width="1472" height="82" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="40" y="825" class="sans muted" font-weight="600">操作系统 MMU 页表映射边界：各进程独立虚拟基址叠加切片偏移后映射到下方同一块连续物理 RAM</text>
+
+    <rect x="44" y="835" width="438" height="44" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="263" y="853" text-anchor="middle" class="sans card-title" fill="#005A9E">进程 A 页表 · FixedSlotAllocator / WriteHandle</text>
+    <text x="263" y="871" text-anchor="middle" class="mono code">VA_A + slot_off + offset  =&gt;  共享物理 RAM</text>
+
+    <rect x="542" y="835" width="438" height="44" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="761" y="853" text-anchor="middle" class="sans card-title" fill="#0F766E">进程 B 页表 · ReadHandle / tryView()</text>
+    <text x="761" y="871" text-anchor="middle" class="mono code">VA_B + slot_off + offset  =&gt;  同一物理 RAM</text>
+
+    <rect x="1040" y="835" width="436" height="44" rx="7" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.5"/>
+    <text x="1258" y="853" text-anchor="middle" class="sans card-title" fill="#115E59">进程 C 页表 · 桥接 ReadHandle</text>
+    <text x="1258" y="871" text-anchor="middle" class="mono code">VA_C + slot_off + offset  =&gt;  同一物理 RAM</text>
+  </g>
+
+  <!-- ==================== ZONE 3: SHARED PHYSICAL MEMORY (THICK SOLID BLACK FRAME) ==================== -->
+  <g id="zone-shm">
+    <rect x="24" y="988" width="1472" height="750" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.4"/>
+
+    <!-- Zone 3 Header badges -->
+    <rect x="296" y="996" width="396" height="24" rx="5" fill="#0F172A"/>
+    <text x="494" y="1012" text-anchor="middle" class="sans badge-text">共享物理内存 · /dev/shm 单份连续物理 RAM</text>
+
+    <rect x="920" y="996" width="440" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
+    <text x="1140" y="1012" text-anchor="middle" class="sans card-title" fill="#4C1D95">变长 RawPool (1) 与 SerializedPool (2) · (offset, size) 切片</text>
+
+    <!-- Block 3A: [1] TopicHeader -->
+    <g id="block-topic-header">
+      <rect x="44" y="1030" width="212" height="348" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="150" y="1052" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 字节</text>
+      <text x="150" y="1069" text-anchor="middle" class="mono muted">comm/layout.hpp · v3</text>
+
+      <rect x="54" y="1079" width="192" height="46" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1097" class="mono code" font-weight="700">magic = "AWIPC" | v3</text>
+      <text x="64" y="1116" class="sans muted">初始化完成后 release 写入</text>
+
+      <rect x="54" y="1133" width="192" height="62" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1151" class="mono code">channel_mode = 1 或 2</text>
+      <text x="64" y="1169" class="mono code">serializer_id (FNV32)</text>
+      <text x="64" y="1187" class="sans muted">模式 1 为 0；模式 2 为 flatbuffers</text>
+
+      <rect x="54" y="1203" width="192" height="62" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1221" class="mono code">capacity（单槽上限）</text>
+      <text x="64" y="1239" class="mono code">type_size | type_align</text>
+      <text x="64" y="1257" class="sans muted">模式 2：0 | kSlotAlignment</text>
+
+      <rect x="54" y="1273" width="192" height="46" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
+      <text x="64" y="1291" class="mono code">type_id (FNV64 摘要)</text>
+      <text x="64" y="1310" class="sans muted">rawVar / ser(schema, file_id)</text>
+
+      <rect x="54" y="1327" width="192" height="40" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
+      <text x="64" y="1345" class="mono code" font-weight="700">depth | total_bytes</text>
+      <text x="64" y="1361" class="sans muted">订阅端接入时全量核验</text>
+    </g>
+
+    <!-- Block 3B: [2] PacketBuffer ControlBlock -->
+    <g id="block-packet-buffer">
+      <rect x="286" y="1030" width="410" height="348" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="491" y="1052" text-anchor="middle" class="sans card-title" fill="#92400E">[2] PacketBuffer 控制块 · 192 字节（v3）</text>
+      <text x="491" y="1069" text-anchor="middle" class="mono muted">utils/packet_buffer.hpp · 3 × 64 B 缓存行</text>
+
+      <rect x="300" y="1079" width="382" height="50" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
+      <text x="312" y="1098" class="sans card-title" fill="#92400E">缓存行 0 · 只读配置区 · 0..63 B</text>
+      <text x="312" y="1118" class="mono code">version=3 | slot_count | capacity | slot_stride</text>
+
+      <rect x="300" y="1138" width="382" height="162" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
+      <text x="312" y="1158" class="sans card-title" fill="#78350F">缓存行 1 · 顺序锁切片描述符区 · 64..127 B</text>
+      <text x="312" y="1178" class="mono code">atomic&lt;uint64_t&gt; seq  |  atomic&lt;uint64_t&gt; head</text>
+
+      <rect x="308" y="1188" width="366" height="36" rx="6" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
+      <text x="491" y="1210" text-anchor="middle" class="mono code" font-weight="700">Descriptor (24 B): { slot, gen, (offset&lt;&lt;32)|size }</text>
+
+      <text x="312" y="1242" class="sans body">• 模式 1：offset = 0，size 位于 [sizeof(HeaderT), capacity]</text>
+      <text x="312" y="1261" class="sans body">• 模式 2：offset = buf_ptr - slot_base，size = builder.GetSize()</text>
+      <text x="312" y="1280" class="sans body">• 维持 24 字节三原子字结构，与定长池模式零体积增长</text>
+      <text x="312" y="1294" class="sans muted">编码溢出时调用 discard() 立即回收预留槽位</text>
+
+      <rect x="300" y="1309" width="382" height="58" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4"/>
+      <text x="312" y="1329" class="sans card-title" fill="#991B1B">缓存行 2 · 丢帧统计区 · 128..191 B</text>
+      <text x="312" y="1349" class="mono code">atomic&lt;uint64_t&gt; dropped</text>
+      <text x="312" y="1363" class="sans muted">独立缓存行隔离，避免丢帧更新干扰顺序锁读取</text>
+    </g>
+
+    <!-- Block 3C: [3] MemPool Metadata -->
+    <g id="block-mempool-meta">
+      <rect x="776" y="1030" width="688" height="348" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="1120" y="1052" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] MemPool 控制元数据 · 64 字节对齐</text>
+      <text x="1120" y="1069" text-anchor="middle" class="sans muted">定长 RawPool、变长 RawPool 与 SerializedPool 共用同一套原始块池实现</text>
+
+      <rect x="790" y="1079" width="206" height="72" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
+      <text x="800" y="1099" class="mono code" font-weight="700">PoolHeader · 64 B</text>
+      <text x="800" y="1119" class="mono code">magic = "POOL" | v2</text>
+      <text x="800" y="1139" class="mono code">count | cap | stride</text>
+
+      <rect x="1010" y="1079" width="440" height="72" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
+      <text x="1022" y="1099" class="sans card-title" fill="#4C1D95">FreeSlotRing · 无锁空闲槽位编号环</text>
+      <text x="1022" y="1120" class="mono code">空闲编号: [#2 | #3 | #4 | #5 | #6 | #7]</text>
+      <text x="1022" y="1139" class="sans muted">按单帧上限 capacity 预分配定长步长槽位，热路径零堆内存分配</text>
+
+      <rect x="790" y="1172" width="660" height="192" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
+      <text x="802" y="1193" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · 每槽占 1 条 64 B 缓存行 · 打包 64 位原子字 [48 位代次 | 16 位引用]</text>
+
+      <rect x="802" y="1205" width="198" height="76" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="812" y="1225" class="mono code" font-weight="700" fill="#065F46">SlotMeta #0 · 当前帧</text>
+      <text x="812" y="1245" class="mono code">gen = 10 | ref = 3</text>
+      <text x="812" y="1265" class="sans muted">prev_ + 进程 B + 桥接</text>
+
+      <rect x="1010" y="1205" width="154" height="76" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="1020" y="1225" class="mono code" font-weight="700">SlotMeta #1 · 上一帧</text>
+      <text x="1020" y="1245" class="mono code">gen = 9 | ref: 1→0</text>
+      <text x="1020" y="1265" class="sans muted">归还至空闲编号环</text>
+
+      <rect x="1174" y="1205" width="122" height="76" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1184" y="1225" class="mono code">SlotMeta #2</text>
+      <text x="1184" y="1245" class="mono code">gen=4 | ref=0</text>
+      <text x="1184" y="1265" class="sans muted">空闲可借</text>
+
+      <rect x="1306" y="1205" width="132" height="76" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="1316" y="1225" class="mono code">SlotMeta #3..N-1</text>
+      <text x="1316" y="1245" class="mono code">ref = 0</text>
+      <text x="1316" y="1265" class="sans muted">位于空闲环中</text>
+
+      <rect x="802" y="1296" width="636" height="54" rx="6" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1.2"/>
+      <text x="814" y="1317" class="sans body" font-weight="700" fill="#4C1D95">防 ABA 切片固定：</text>
+      <text x="932" y="1317" class="sans body">tryAcquire() 先校验 offset &lt;= cap 且 size &lt;= cap - offset，再执行单次 CAS。</text>
+      <text x="814" y="1338" class="sans muted">下方展示同一物理槽位在模式 1（首对齐变长原始）与模式 2（尾对齐 FlatBuffers）下的字节排布差异。</text>
+    </g>
+
+    <!-- Block 3D: Byte-Level SlotData Slice Comparison -->
+    <g id="block-slotdata-anatomy">
+      <rect x="44" y="1398" width="1420" height="270" rx="10" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
+      <text x="62" y="1422" class="sans zone-title" fill="#065F46">[3] SlotData #0 槽内字节切片解剖 · 64 字节对齐基址（slot_stride = alignUp(capacity, 64)）</text>
+
+      <!-- Left: Variable RawPool Slot -->
+      <rect x="60" y="1438" width="684" height="214" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.8"/>
+      <rect x="72" y="1448" width="268" height="22" rx="4" fill="#0F766E"/>
+      <text x="206" y="1463" text-anchor="middle" class="mono badge-text">模式 1 · 变长 RawPool 槽位</text>
+      <text x="354" y="1463" class="mono muted">offset = 0 · size = 18 KB · capacity = 256 KB</text>
+
+      <rect x="76" y="1488" width="150" height="54" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+      <text x="151" y="1511" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">定长头 HeaderT</text>
+      <text x="151" y="1530" text-anchor="middle" class="mono muted">[0 .. sizeof(H))</text>
+
+      <rect x="226" y="1488" width="278" height="54" rx="0" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="365" y="1511" text-anchor="middle" class="sans card-title" fill="#065F46">连续尾随元素字节区</text>
+      <text x="365" y="1530" text-anchor="middle" class="mono muted">[alignUp(sizeof(H), align) .. size)</text>
+
+      <rect x="504" y="1488" width="224" height="54" rx="5" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="5 3"/>
+      <text x="616" y="1511" text-anchor="middle" class="sans body" fill="#64748B">槽位尾部空闲区</text>
+      <text x="616" y="1530" text-anchor="middle" class="mono muted">[size .. capacity)</text>
+
+      <line x1="76" y1="1556" x2="504" y2="1556" stroke="#047857" stroke-width="2.4"/>
+      <line x1="76" y1="1548" x2="76" y2="1564" stroke="#047857" stroke-width="2.4"/>
+      <line x1="504" y1="1548" x2="504" y2="1564" stroke="#047857" stroke-width="2.4"/>
+      <text x="290" y="1576" text-anchor="middle" class="mono code" font-weight="700" fill="#047857">ReadHandle 有效切片: [slot_base + 0, size = 18 KB)</text>
+
+      <text x="76" y="1604" class="sans body">• 自槽位起点 offset = 0 顺序写入，全程无需序列化、零拷贝读取。</text>
+      <text x="76" y="1624" class="sans body">• 提交时强制校验 sizeof(HeaderT) &lt;= size &lt;= capacity，拦截越界长度。</text>
+      <text x="76" y="1642" class="sans muted">• 订阅端用 handle.as&lt;HeaderT&gt;() 解析头部，结合 size() 访问尾随数据。</text>
+
+      <!-- Right: Non-POD SerializedPool Slot -->
+      <rect x="764" y="1438" width="684" height="214" rx="8" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1.8"/>
+      <rect x="776" y="1448" width="298" height="22" rx="4" fill="#6D28D9"/>
+      <text x="925" y="1463" text-anchor="middle" class="mono badge-text">模式 2 · 非 POD SerializedPool 槽位</text>
+      <text x="1086" y="1463" class="mono muted">offset = 420 KB · sz = 92 KB · cap = 512 KB</text>
+
+      <rect x="780" y="1488" width="268" height="54" rx="5" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.4" stroke-dasharray="5 3"/>
+      <text x="914" y="1511" text-anchor="middle" class="sans body" fill="#64748B">前部空闲预留区</text>
+      <text x="914" y="1530" text-anchor="middle" class="mono muted">[0 .. offset) · 自尾部逆向增长</text>
+
+      <rect x="1048" y="1488" width="384" height="54" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.8"/>
+      <text x="1240" y="1511" text-anchor="middle" class="sans card-title" fill="#4C1D95">尾对齐 FlatBuffers 线格式帧</text>
+      <text x="1240" y="1530" text-anchor="middle" class="mono muted">[offset .. capacity) · root + file_id + vtables</text>
+
+      <line x1="1048" y1="1556" x2="1432" y2="1556" stroke="#6D28D9" stroke-width="2.4"/>
+      <line x1="1048" y1="1548" x2="1048" y2="1564" stroke="#6D28D9" stroke-width="2.4"/>
+      <line x1="1432" y1="1548" x2="1432" y2="1564" stroke="#6D28D9" stroke-width="2.4"/>
+      <text x="1240" y="1576" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">ReadHandle 有效切片: [slot_base + offset, serialized_size = 92 KB)</text>
+
+      <text x="780" y="1604" class="sans body">• FixedSlotAllocator 绑定 [slot, slot + capacity)，编码完成无须搬移字节。</text>
+      <text x="780" y="1624" class="sans body">• 校验 kSlotAlignment（支持 force_align 16..64 B）与最大帧长上界。</text>
+      <text x="780" y="1642" class="sans muted">• 本地经 Serializer::tryView(*h) 原地零拷贝读取，远程桥接原样外发 (data(), size())。</text>
+    </g>
+
+    <!-- Contiguous Physical Byte-Offset Strip -->
+    <rect x="44" y="1682" width="242" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="165" y="1701" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..255 B · TopicHeader</text>
+
+    <rect x="286" y="1682" width="410" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="491" y="1701" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..447 B · PacketBuffer 控制块</text>
+
+    <rect x="696" y="1682" width="768" height="30" rx="4" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1080" y="1701" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B..末尾 · PoolHeader、FreeSlotRing、SlotMetaTable 与 SlotData</text>
+
+    <text x="44" y="1729" class="mono muted">POSIX SHM 路径: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · 与定长池共用物理段布局，通过 32 位 offset 零膨胀支持变长与尾对齐切片</text>
+  </g>
+
+  <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
+  <g id="pipeline-arrows" fill="none">
+    <!-- Step 1: Process A reserve -> FreeSlotRing -->
+    <path d="M 356 879 L 356 902 L 1326 902 L 1326 1077" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="392" y="891" width="332" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="558" y="906" text-anchor="middle" class="sans arrow-label" fill="#005A9E">① tryReserve() / tryAlloc() 从空闲环弹出 #0</text>
+
+    <!-- Step 2: Process A write / serialize -> SlotData #0 -->
+    <path d="M 424 879 L 424 930 L 758 930 L 758 1412 L 732 1412" stroke="#0F766E" stroke-width="2.4" marker-end="url(#arrow-emerald)"/>
+    <rect x="438" y="919" width="314" height="22" rx="4" fill="#FFFFFF" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="595" y="934" text-anchor="middle" class="sans arrow-label" fill="#0F766E">② 写入原始切片或尾对齐 FlatBuffers 至槽 #0</text>
+
+    <!-- Step 3: Process A commit(h, sz, off) -> ControlBlock CL1 -->
+    <path d="M 271 879 L 271 1172 L 298 1172" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+    <rect x="34" y="928" width="232" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="150" y="943" text-anchor="middle" class="sans arrow-label" fill="#92400E">③ commit(h, size, offset) 顺序锁</text>
+
+    <!-- Descriptor -> SlotMeta #0 -->
+    <path d="M 682 1210 L 798 1210" stroke="#B45309" stroke-width="2" stroke-dasharray="5 3" marker-end="url(#arrow-amber)"/>
+    <rect x="698" y="1188" width="66" height="18" rx="4" fill="#FFFBEB" stroke="#F59E0B" stroke-width="1"/>
+    <text x="731" y="1201" text-anchor="middle" class="sans" font-size="10.2" font-weight="700" fill="#92400E">槽位索引</text>
+
+    <!-- Step 4: ControlBlock CL1 -> Process B tryAcquire -->
+    <path d="M 682 1152 L 716 1152 L 716 958 L 614 958 L 614 881" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <rect x="486" y="947" width="248" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="610" y="962" text-anchor="middle" class="sans arrow-label" fill="#92400E">④ tryAcquire() 读取 (offset, size)</text>
+
+    <!-- Step 5: Process B MemPool::tryAcquire -> SlotMetaTable[0] -->
+    <path d="M 918 879 L 918 958 L 1002 958 L 1002 1164 L 902 1164 L 902 1170" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <rect x="1014" y="947" width="302" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="1165" y="962" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">⑤ MemPool::tryAcquire() 边界核验与 CAS</text>
+
+    <!-- Step 6: SlotMeta #1 -> FreeSlotRing -->
+    <path d="M 1084 1172 L 1084 1153" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <rect x="1096" y="1152" width="240" height="18" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="1216" y="1165" text-anchor="middle" class="sans" font-size="10.2" font-weight="600" fill="#5B21B6">⑥ releaseSlot() 在 ref == 0 时回收</text>
+
+    <!-- Process B & C Concurrent Slice Read -> SlotData #0 -->
+    <path d="M 1408 879 L 1408 964 L 1482 964 L 1482 1412 L 1466 1412" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
+  </g>
+</svg>

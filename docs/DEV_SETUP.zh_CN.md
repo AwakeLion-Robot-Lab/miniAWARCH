@@ -7,8 +7,7 @@
 - Linux 操作系统（`x86_64` 或 `aarch64`）。在 Windows 主机上请使用 WSL2 或 Linux 容器。
 - 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang 编译器。
 - `xmake >= 2.9.8`。
-- `git` 以及可访问 `awakelion-xmake-repo` 的网络环境，用于拉取固定版本的第三方依赖包。
-- 编译 `include/miniawarch/comm/msg/` 下的 `.proto` 消息定义时，需要安装 `protoc` 与 `nanopb` 代码生成器。
+- `git` 以及可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境，用于拉取固定版本的第三方依赖包（`eigen 5.0.0`、`rapidyaml 0.16.0`、包含 `flatc` 的 `flatbuffers v25.12.19` 与 `gtest 1.17.0`）。当构建目标启用 `rule("miniawarch.flatbuffers")` 时，`xmake` 自动在主机端编译运行 `tools/fbs_traits_gen.cpp`，由 `.fbs` 生成 `*_generated.h` 与 `*_traits.hpp`（`aarch64` 交叉编译时自动拉取主机端 `flatbuffers` 包）。
 - 用于代码格式校验的 `clang-format` 与 `pre-commit`。
 
 ## 在 amd64（x86_64）Linux 上安装构建工具
@@ -19,7 +18,7 @@
 
    ```bash
    sudo apt update
-   sudo apt install -y build-essential git curl unzip clang-format protobuf-compiler python3-pip
+   sudo apt install -y build-essential git curl unzip clang-format python3-pip
    ```
 
 2. 安装 `xmake`（要求 `>= 2.9.8`）：
@@ -30,10 +29,10 @@
    xmake --version
    ```
 
-3. 安装 `nanopb` 代码生成器与 `pre-commit`：
+3. 安装 `pre-commit`：
 
    ```bash
-   pip install --user nanopb pre-commit
+   pip install --user pre-commit
    ```
 
 ## 在 arm64（aarch64）Linux 上安装构建工具

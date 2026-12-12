@@ -60,15 +60,192 @@ if get_config("static_link") then
 end
 
 add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
-add_requires("eigen 5.0.0", "rapidyaml 0.16.0", "nanopb 0.4.9.3")
+add_requires("eigen 5.0.0", "rapidyaml 0.16.0", "flatbuffers v25.12.19")
+if is_cross() then
+    add_requires("flatbuffers v25.12.19", {host = true, alias = "flatbuffers_host"})
+end
 add_requires("gtest 1.17.0", {configs = {main = true}})
+
+-- Compile `.fbs` schemas with `flatc` and generate paired `*_traits.hpp` from `.bfbs` reflection
+local miniawarch_root = os.scriptdir()
+rule("miniawarch.flatbuffers")
+    set_extensions(".fbs")
+
+    on_load(function (target)
+        local outdir = path.join(target:autogendir(), "rules", "flatbuffers")
+        os.mkdir(outdir)
+        target:add("packages", "flatbuffers", {public = true})
+        target:add("includedirs", outdir, {public = true})
+        -- Ensure downstream targets wait for generated headers before compiling `.cpp` files
+        target:set("policy", "build.across_targets_in_parallel", false)
+    end)
+
+    before_build(function (target, opt)
+        import("core.project.depend")
+        import("core.project.project")
+        import("lib.detect.find_tool")
+        import("utils.progress")
+
+        local sourcebatch = target:sourcebatches()["miniawarch.flatbuffers"]
+        local sourcefiles = sourcebatch and sourcebatch.sourcefiles or {}
+        if #sourcefiles == 0 then
+            return
+        end
+
+        local cross = not (target:is_plat(os.host()) and target:is_arch(os.arch()))
+        local fb_pkg = cross and project.required_package("flatbuffers_host")
+            or (target:pkg("flatbuffers") or project.required_package("flatbuffers"))
+        assert(fb_pkg, "miniawarch.flatbuffers: required flatbuffers package not found")
+
+        local fb_bin_dir = fb_pkg:installdir("bin")
+        local fb_inc_dir = table.wrap(fb_pkg:get("sysincludedirs"))[1]
+            or table.wrap(fb_pkg:get("includedirs"))[1]
+            or fb_pkg:installdir("include")
+        assert(fb_inc_dir and os.isdir(fb_inc_dir), "miniawarch.flatbuffers: include dir not found")
+
+        local flatc_tool = find_tool("flatc", {paths = {fb_bin_dir}, norun = true})
+        assert(flatc_tool, "miniawarch.flatbuffers: flatc not found in " .. tostring(fb_bin_dir))
+        local flatc = flatc_tool.program
+
+        local outdir = path.join(target:autogendir(), "rules", "flatbuffers")
+        os.mkdir(outdir)
+
+        local tool_src = path.join(miniawarch_root, "tools", "fbs_traits_gen.cpp")
+        local exe_ext = is_host("windows") and ".exe" or ""
+        local tool_bin = path.join(outdir, "fbs_traits_gen" .. exe_ext)
+        depend.on_changed(function ()
+            progress.show(opt.progress, "${color.build.object}building host fbs_traits_gen")
+            local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
+            if host_cxx then
+                os.vrunv(host_cxx.program, {
+                    "-std=c++20",
+                    "-O2",
+                    "-Wall",
+                    "-Wextra",
+                    "-Werror",
+                    "-isystem",
+                    fb_inc_dir,
+                    tool_src,
+                    "-o",
+                    tool_bin,
+                })
+            else
+                local host_cl = is_host("windows") and find_tool("cl") or nil
+                assert(host_cl, "miniawarch.flatbuffers: host C++ compiler not found")
+                os.vrunv(host_cl.program, {
+                    "/nologo",
+                    "/std:c++20",
+                    "/EHsc",
+                    "/O2",
+                    "/W4",
+                    "/WX",
+                    "/external:W0",
+                    "/external:I" .. fb_inc_dir,
+                    tool_src,
+                    "/Fe:" .. tool_bin,
+                })
+            end
+        end, {
+            files = {tool_src},
+            dependfile = tool_bin .. ".d",
+            values = {fb_inc_dir, tool_bin},
+            changed = not os.isfile(tool_bin),
+        })
+
+        local inc_seen = {}
+        local inc_dirs = {}
+        local inc_flags = {}
+        local function add_inc_dir(dir)
+            if dir and #dir > 0 and not inc_seen[dir] then
+                inc_seen[dir] = true
+                table.insert(inc_dirs, dir)
+                table.insert(inc_flags, "-I")
+                table.insert(inc_flags, dir)
+            end
+        end
+
+        local stem_seen = {}
+        for _, f in ipairs(sourcefiles) do
+            local stem = path.basename(f)
+            assert(
+                not stem_seen[stem],
+                "miniawarch.flatbuffers: duplicate schema basename '" .. stem .. ".fbs'"
+            )
+            stem_seen[stem] = f
+            add_inc_dir(path.directory(f))
+        end
+        local extra_incs = target:extraconf("rules", "miniawarch.flatbuffers", "includedirs")
+        if extra_incs then
+            for _, d in ipairs(table.wrap(extra_incs)) do
+                add_inc_dir(d)
+            end
+        end
+        add_inc_dir(os.projectdir())
+
+        -- Track all `.fbs` schemas in include directories so edited imports trigger regeneration
+        local dep_inputs = {tool_src}
+        local dep_seen = {[tool_src] = true}
+        for _, f in ipairs(sourcefiles) do
+            if not dep_seen[f] then
+                dep_seen[f] = true
+                table.insert(dep_inputs, f)
+            end
+        end
+        for _, d in ipairs(inc_dirs) do
+            if d ~= os.projectdir() then
+                for _, f in ipairs(os.files(path.join(d, "*.fbs"))) do
+                    if not dep_seen[f] then
+                        dep_seen[f] = true
+                        table.insert(dep_inputs, f)
+                    end
+                end
+            end
+        end
+
+        for _, sourcefile in ipairs(sourcefiles) do
+            local stem = path.basename(sourcefile)
+            local gen_hdr = path.join(outdir, stem .. "_generated.h")
+            local bfbs_file = path.join(outdir, stem .. ".bfbs")
+            local traits_hdr = path.join(outdir, stem .. "_traits.hpp")
+            local rel_source = path.relative(sourcefile, os.projectdir()):gsub("\\", "/")
+
+            depend.on_changed(function ()
+                progress.show(opt.progress, "${color.build.object}flatbuffers %s", rel_source)
+                os.vrunv(flatc, table.join(
+                    {"--cpp", "--gen-object-api", "--gen-name-strings"},
+                    inc_flags,
+                    {"-o", outdir, sourcefile}
+                ))
+                os.vrunv(flatc, table.join(
+                    {"-b", "--schema", "--bfbs-filenames", os.projectdir()},
+                    inc_flags,
+                    {"-o", outdir, sourcefile}
+                ))
+                os.vrunv(tool_bin, {
+                    "--bfbs", bfbs_file,
+                    "--source", rel_source,
+                    "--generated-header", stem .. "_generated.h",
+                    "--output", traits_hdr,
+                })
+            end, {
+                files = dep_inputs,
+                dependfile = path.join(outdir, stem .. ".fbs.d"),
+                values = {flatc, rel_source, inc_flags},
+                changed = (not os.isfile(gen_hdr)) or (not os.isfile(traits_hdr)),
+            })
+        end
+    end)
+
+    on_build_files(function (target, sourcebatch, opt)
+    end)
+rule_end()
 
 namespace("fosu-awakelion")
     -- communication library for zero-copy IPC
     target("miniawarch-comm")
-        set_kind("static")
+        set_kind("headeronly")
         add_includedirs("include", {public = true})
-        add_packages("nanopb", {public = true})
+        add_packages("flatbuffers", {public = true})
 
     -- core runtime for node lifecycle, executors, and diagnostics
     target("miniawarch-core")
@@ -93,8 +270,12 @@ namespace("fosu-awakelion")
             set_default(false)
             set_group("tests")
             add_includedirs("include", "test")
-            add_deps("miniawarch-al", "miniawarch-utils", "miniawarch-core")
+            add_deps("miniawarch-al", "miniawarch-utils", "miniawarch-comm", "miniawarch-core")
             add_packages("gtest")
+            if name == "test_fbs_pubsub" then
+                add_rules("miniawarch.flatbuffers")
+                add_files("test/fbs/*.fbs")
+            end
             add_files(file)
             add_syslinks("pthread", "rt", "m", "dl")
             set_rundir("$(projectdir)")

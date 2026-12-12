@@ -28,9 +28,9 @@
 
 ## 核心亮点
 
-- **同一开发板上图像与控制共用一套收发接口**：相机、激光雷达、状态估计与控制进程各自独立运行时，大载荷帧原地写入共享内存供多进程并发零拷贝读取，高频小载荷 IMU 与控制指令走内联顺序锁通道。
+- **同一开发板上感知、规划与控制共用一套收发接口**：不超过 64 字节的定长 POD 消息通过内联顺序锁环传输，大载荷定长与变长 POD（`RawVariable<HeaderT>` / `is_raw_variable_v`）在共享内存池原地零拷贝读写，非 POD C++ 结构体经 FlatBuffers（`comm/serializer.hpp`）直接编码入预分配槽位，支持 `rule("miniawarch.flatbuffers")` 构建期自动生成 `.fbs` 通道特征头文件、本机零拷贝视图读取与远程单次编码透传。
 - **单个驱动或节点崩溃重启自动恢复通信**：发布进程异常退出后重新启动即可自动清理残留共享内存并恢复发送，正在读取旧数据的存活订阅进程继续安全运行。
-- **双目、激光雷达与 IMU 异频数据按时间窗稳定配对**：`SeamSynchronizer` 在设定的纳秒级时间差上限内成组输出多路传感器帧，每帧至多消费一次，裁剪或弹出零拷贝句柄时立刻归还槽位。
+- **多传感器按时间窗配对与快通道零阶保持同步**：基于统一的 CRTP `BaseSynchronizer` 接口，`SeamSynchronizer` 在纳秒级时间差上限内成组输出多路传感器帧，`LatestTimeSynchronizer` 通过在线速率估计、快通道主轴自动切换与零阶保持上采样按最活跃通道节拍驱动输出。
 - **高频控制循环节拍稳定，超时抖动直观可见**：发布、订阅、日志与周期等待热路径全程无锁、无堆内存分配且 `noexcept`，`PeriodicTimer` 按单调时钟准时唤醒并在超时后直接上报抖动与漏周期计数。
 - **野外无人值守留住关键故障日志，保存配置防止断电损坏**：`utils/logger` 将 `ERROR` 与 `FATAL` 放入独立队列避免被常规日志淹没，并聚合写入保护板载 SD 卡与 eMMC；`utils/yaml_parser` 热重载先校验再切换生效，保存文件时采用原子替换防止突然断电损坏配置。
 - **多台开发板联调清晰隔离，异常与丢帧方便排查**：`<namespace>/<topic>` 层级主题便于区分多台设备数据并衔接阶段一 `zenoh-pico` 远程通道，启动错误直接抛出异常，运行期丢帧与超时经原子计数器随时可查。
@@ -61,8 +61,8 @@ flowchart TB
 | ---------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | 纯头文件         | `include/miniawarch/osal/`、`include/miniawarch/hal/` | POSIX 共享内存、普通线程与实时线程、时钟、事件以及通用 Linux GPIO、PWM、SPI、UART 抽象。                       |
 | `miniawarch-utils`     | 纯头文件         | `include/miniawarch/utils/`                           | 内存对齐与 2 的幂工具、无锁 `SpscQueue`、`MpmcQueue`、`Seqlock`、`MemPool`、`PacketBuffer`、CRC 校验、日志、YAML 配置解析与数学工具。 |
-| `miniawarch-comm`      | 静态库           | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、线格式契约以及 `zenoh-pico` C++ 远程通道封装。                             |
-| `miniawarch-comm-msgs` | 静态库（规划中） | `include/miniawarch/comm/msg/`                        | 基于 `.proto` 与 `nanopb` 生成的内置标准固定宽度消息集合，默认开启编译并随安装导出 `*.pb.h` 与 `.proto` 文件。 |
+| `miniawarch-comm`      | 纯头文件         | `include/miniawarch/comm/`                            | 本地共享内存 `Publisher`、`Subscriber`、线格式契约、FlatBuffers `Serializer`、多通道同步器及规划中的 `zenoh-pico` C++ 远程通道封装。 |
+| `miniawarch-comm-msgs` | 独立库（规划中） | `include/miniawarch/comm/msg/`                        | 内置标准消息定义集合（阶段一将现有草案与代码生成统一迁移至 FlatBuffers `.fbs` 头文件）。                                             |
 | `miniawarch-core`      | 纯头文件         | `include/miniawarch/core/`                            | 节点生命周期、普通节点与实时节点抽象以及执行器调度。                                                           |
 
 ## 硬件平台与软件依赖
@@ -81,8 +81,8 @@ flowchart TB
 | 构建工具     | `xmake >= 2.9.8`                                            | 构建规则位于 [xmake.lua](../xmake.lua)，命名空间为 `fosu-awakelion`。                                       |
 | 编译器       | 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang | 交叉编译使用 `aarch64-linux-gnu` 工具链。                                                                   |
 | 系统库       | `pthread`、`rt`、`m`、`dl`                                  | 标准 POSIX Linux 运行库。                                                                                   |
-| 依赖包仓库   | `awakelion-xmake-repo` 与 `xmake-repo`                      | 固定版本接入 `eigen 5.0.0`、`rapidyaml 0.16.0`、`nanopb 0.4.9.3` 及测试框架 `gtest 1.17.0`。                |
-| 消息代码生成 | `protoc` 与 `nanopb` 代码生成器                             | 编译 `include/miniawarch/comm/msg/` 中的 `.proto` 定义文件时需要安装。                                      |
+| 依赖包仓库   | `awakelion-xmake-repo` 与 `xmake-repo`                      | 固定版本接入 `eigen 5.0.0`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19` 及测试框架 `gtest 1.17.0`。          |
+| 模式编译器与特征生成 | `flatc` 与 `tools/fbs_traits_gen.cpp`                       | `flatbuffers v25.12.19` 由 `xmake` 自动拉取；`rule("miniawarch.flatbuffers")` 自动调用 `flatc` 并在主机端编译运行 `tools/fbs_traits_gen.cpp`，生成 `*_generated.h` 与 `*_traits.hpp`。 |
 | 远程遥测通道 | `zenoh-pico`（必需依赖，阶段一接入）                        | 通过 C++ 类封装并共用本地 IPC 共享内存主题名称与数据路径，向 `rqt` 或 `Foxglove` 等外部工具提供零拷贝访问。 |
 
 ## 快速开始
@@ -166,7 +166,7 @@ if (sub.subscribe(rx))
 }
 ```
 
-当消息大小超过 64 字节时，`Publisher` 在编译期切换至零拷贝内存池模式：`Publisher::tryLoan()` 申请可写 `MemPool::WriteHandle`，`Publisher::publish(std::move(handle))` 提交发布，订阅端通过 `Subscriber::tryBorrow()` 获取指向共享内存的只读 `MemPool::ReadHandle` 零拷贝视图句柄。
+当定长 POD 消息超过 64 字节时，`Publisher` 在编译期通过 `layout::getChannelMode<MsgT>()` 切换至零拷贝 `RawPool` 模式：`Publisher::tryLoan()` 申请可写 `MemPool::WriteHandle`，`Publisher::publish(std::move(handle))` 提交发布，订阅端经 `Subscriber::tryBorrow()` 获取指向共享内存的只读 `MemPool::ReadHandle` 视图句柄。变长 POD 消息（使用 `RawVariable<HeaderT>` 或特化 `is_raw_variable_v<MsgT>`）按 `Publisher<MsgT>(topic, capacity, depth)` 构造，原地写入并通过 `publish(std::move(handle), size)` 提交实际有效字节长度。非 POD C++ 对象进入 `SerializedPool` 模式，零堆内存分配地将 FlatBuffers 线字节直接写入预分配槽位，订阅端可调用 `subscribe(out)` 还原 C++ 对象，或通过 `tryBorrow()` 与 `Serializer<MsgT>::tryView(*handle)` 完成校验后的原地零拷贝读取。构建目标挂载 `add_rules("miniawarch.flatbuffers")` 后可自动将 `.fbs` 编译为 `*_generated.h` 与 `*_traits.hpp`（自动生成 `is_raw_variable_v`、`channel_mode_v` 与 `FlatBuffersTableMeta`，使 `FlatBuffersNativeTable` 原生对象可直接用于 `Publisher<FooT>` 与 `Subscriber<FooT>`），自定义 C++ 类型也可在 [serializer.hpp](../include/miniawarch/comm/serializer.hpp) 中特化 `SerializerTraits<MsgT>`。
 
 ## 开发与集成规范
 
@@ -176,10 +176,11 @@ if (sub.subscribe(rx))
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------ |
 | `include/miniawarch/<layer>/`      | 公共头文件（`osal`、`hal`、`utils`、`comm`、`core`）。                                                       |
 | `include/miniawarch/impl/<layer>/` | 与公共头文件配对的模板与内联实现文件。                                                                       |
-| `include/miniawarch/comm/msg/`     | 内置 `.proto` 标准消息定义（`imu.proto`、`servo.proto`）。                                                   |
+| `include/miniawarch/comm/msg/`     | 内置标准消息草案（`imu.proto`、`servo.proto`；阶段一统一迁移至 FlatBuffers `.fbs`）。                        |
+| `tools/`                           | 主机构建期代码生成工具（`fbs_traits_gen.cpp` 解析 FlatBuffers `.bfbs` 模式并生成 `*_traits.hpp`）。            |
 | `docs/`                            | 中英文文档与图标资源。                                                                                       |
 | `examples/`                        | 可运行示例程序（阶段一建立，通过显式 `xmake` 目标构建）。                                                    |
-| `test/`                            | 基于 GoogleTest 的单元测试与并发验证套件（含 `utils.hpp` 与 `*.cpp`，自动注册为 `miniawarch-test-*` 目标）。 |
+| `test/`                            | 基于 GoogleTest 的单元测试与并发验证套件（含 `utils.hpp`、`fbs/*.fbs` 与 `*.cpp`，自动注册为 `miniawarch-test-*` 目标）。 |
 | `xmake.lua`                        | 模块目标、固定版本依赖与交叉编译配置。                                                                       |
 
 ### 构建选项与代码风格
@@ -202,7 +203,7 @@ if (sub.subscribe(rx))
 
 - **`xmake` 私有包仓库引入**：声明 `awakelion-xmake-repo` 并通过 `add_requires("miniawarch")` 按模块选择链接目标。
 - **CMake 工程通过 `xrepo-cmake` 集成**：引入 `xrepo.cmake` 并调用 `xrepo_package("miniawarch")`，直接复用 `awakelion-xmake-repo` 中的包定义及全部传递依赖。
-- **通过 `xmake install` 安装导出**：在库目标启用 `utils.install.cmake_importfiles` 与 `utils.install.pkgconfig_importfiles` 后执行 `xmake install -o <prefix>`，向目标前缀目录安装公共头文件（含生成的 `*.pb.h` 与 `.proto` 文件）、`*Config.cmake` 与 `.pc` 导入文件，供下游 CMake（`find_package`）或 `pkg-config` 工程查找链接。
+- **通过 `xmake install` 安装导出**：在库目标启用 `utils.install.cmake_importfiles` 与 `utils.install.pkgconfig_importfiles` 后执行 `xmake install -o <prefix>`，向目标前缀目录安装公共头文件、`*Config.cmake` 与 `.pc` 导入文件，供下游 CMake（`find_package`）或 `pkg-config` 工程查找链接。
 
 ## 项目状态、路线图与贡献指引
 
@@ -216,8 +217,9 @@ if (sub.subscribe(rx))
 | `utils/logger`           | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                 |
 | `utils/yaml_parser`      | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                 |
 | `utils/mempool` 与 `packet_buffer` | `mempool.hpp`、`packet_buffer.hpp` | 已实现 |
-| `comm` 本地 IPC 与同步 | `layout.hpp`、`base_publisher.hpp`、`base_subscriber.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp` | 已实现 |
-| `comm/msg` 标准消息定义  | `imu.proto`、`servo.proto`                                                                               | 已定义模式（阶段一接入 `nanopb` 构建） |
+| `comm` 本地 IPC、序列化与同步 | `layout.hpp`、`serializer.hpp`、`base_publisher.hpp`、`base_subscriber.hpp`、`base_synchronizer.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp`、`latest_time_synchronizer.hpp` | 已实现 |
+| `tools/fbs_traits_gen`   | `tools/fbs_traits_gen.cpp`、`xmake.lua` 中的 `rule("miniawarch.flatbuffers")`                             | 已实现                                 |
+| `comm/msg` 标准消息定义  | `imu.proto`、`servo.proto`                                                                               | 草案阶段（阶段一迁移至 FlatBuffers `.fbs`） |
 | `osal` 运行时原语        | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                 |
 | `comm` 远程与实时扩展    | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`                                     | 规划中                                 |
 | `core` 运行时            | `node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`                                               | 规划中                                 |
@@ -225,7 +227,7 @@ if (sub.subscribe(rx))
 
 ### 路线图
 
-1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 原语（普通线程、`rt_thread` 与 `event`）与 `utils/crc`；接入 `comm/msg` 的 `nanopb` 代码生成与头文件安装；完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接；补齐 `rt_publisher`/`rt_subscriber` 与 `examples/` 最小示例目标。
+1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 原语（普通线程、`rt_thread` 与 `event`）与 `utils/crc`；将 `comm/msg` 标准消息迁移至 FlatBuffers `.fbs` 并完善代码生成与安装导出；完成 `zenoh-pico` C++ 封装及与共享内存同主题零拷贝桥接；补齐 `rt_publisher`/`rt_subscriber` 与 `examples/` 最小示例目标。
 2. **阶段二（上位机核心框架、数学工具与 ReadTheDocs 文档）**：先完成无外设依赖的上位机框架，实现 `utils/eigen` 与 `utils/tf`（支撑感知与 VIO 通信场景）、`miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）以及基于双原子缓冲的实时参数热更新通道；以 ReadTheDocs 文档站收尾，包含完整 API 参考与简明 Cookbook，重点提供浅显易懂的 `comm` 流水线示例帮助读者掌握核心原理。
 3. **阶段三（通用 Linux HAL 与目标开发板验证）**：实现通用 Linux `hal` 外设驱动（GPIO、PWM、SPI、UART），并在 ARM64 Cortex-A 目标开发板上完成整机运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
 4. **阶段四（多架构扩展）**：扩展 32 位 ARM 与 RISC-V Linux 平台支持。
@@ -243,9 +245,12 @@ if (sub.subscribe(rx))
 | [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0   | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。                                                   |
 | [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause | 借鉴 `rte_mempool`、`rte_ring` 与 `rte_mbuf` 设计，在 `utils/mempool`、`utils/packet_buffer` 与 `utils/align` 中实现定长预分配共享内存池（`MemPool`）、内嵌无锁空闲槽位环（`FreeSlotRing`）、64 字节缓存行隔离与带引用计数的零拷贝报文句柄（`PacketBuffer`、`WriteHandle` 与 `ReadHandle`）。 |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                                                                       |
+| [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0   | `comm/serializer.hpp` 中用于 `ChannelMode::SerializedPool` 的跨语言零拷贝二进制线格式、基于自定义 `Allocator` 的槽内尾对齐原位构造与运行期 `Verifier` 校验。                                                                                          |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对时间相位网格等待、O(1) 跳过错过周期的计数方式，以及操作系统计时原语与上层实时调度策略的职责划分。                                                                                        |
+| [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause | `LatestTime` 在线指数移动平均速率估计、超时主轴自动切换与零阶保持多通道同步算法，在 `comm/ipc/latest_time_synchronizer.hpp` 中基于 `BaseSynchronizer` 移植为零堆内存分配的 C++20 实现。                                                              |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。                                                           |
-| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变参 C++20 实现。                                                                                                                   |
+| [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0   | 借鉴构建期特征头文件代码生成机制（`rosidl_generator_traits`），在 `tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 中由 `.bfbs` 二进制模式自动输出编译期 `channel_mode_v`、`is_raw_variable_v` 与 `FlatBuffersTableMeta` 特征。       |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变模板参数 C++20 实现。                                                                                                             |
 
 ## 下一步
 

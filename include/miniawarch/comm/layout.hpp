@@ -17,12 +17,14 @@
 
 // C++ standard library
 #include <atomic>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <type_traits>
 
 // miniAWARCH library
 #include "miniawarch/utils/align.hpp"
@@ -58,7 +60,27 @@ namespace comm {
         /***
          * @brief binary wire layout version for shared-memory topics
          */
-        inline constexpr std::uint32_t kVersion = 2;
+        inline constexpr std::uint32_t kVersion = 3;
+
+        /***
+         * @brief shared-memory data channel mode recorded in `TopicHeader::channel_mode`
+         */
+        enum class ChannelMode : std::uint8_t {
+            /***
+             * @brief inline seqlock ring inside `/dev/shm` for small fixed raw POD payloads
+             */
+            Inline = 0,
+
+            /***
+             * @brief zero-copy `PacketBuffer` + `MemPool` carrying raw fixed or variable POD bytes
+             */
+            RawPool = 1,
+
+            /***
+             * @brief `PacketBuffer` + `MemPool` carrying FlatBuffers-serialized non-POD payloads
+             */
+            SerializedPool = 2,
+        };
 
         /***
          * @brief compile-time payload threshold separating inline ring and zero-copy pool
@@ -71,7 +93,7 @@ namespace comm {
         inline constexpr std::size_t kDefaultInlineDepth = 64;
 
         /***
-         * @brief default slot depth for pool topics (`sizeof(MsgT) > kInlineThreshold`)
+         * @brief default slot depth for pool topics (`RawPool` and `SerializedPool`)
          */
         inline constexpr std::size_t kDefaultPoolDepth = 8;
 
@@ -79,9 +101,52 @@ namespace comm {
          * @brief internal implementation details
          */
         namespace details {
+            /***
+             * @brief 64-bit FNV-1a offset basis
+             */
             inline constexpr std::uint64_t kFnvOffsetBasis = 14695981039346656037ULL;
-            inline constexpr std::uint64_t kFnvPrime = 1099511628211ULL;
 
+            /***
+             * @brief 64-bit FNV-1a prime multiplier
+             */
+            inline constexpr std::uint64_t kFnvPrime = 1099591628211ULL;
+
+            /***
+             * @brief 32-bit FNV-1a offset basis
+             */
+            inline constexpr std::uint32_t kFnv32OffsetBasis = 2166136261U;
+
+            /***
+             * @brief 32-bit FNV-1a prime multiplier
+             */
+            inline constexpr std::uint32_t kFnv32Prime = 16777619U;
+
+            /***
+             * @brief concept satisfied by types opting into variable-length `RawPool` via
+             *        `static constexpr bool kRawVariable = true`
+             */
+            template<typename T>
+            concept HasRawVariableFlag = requires {
+                { T::kRawVariable } -> std::convertible_to<bool>;
+                requires static_cast<bool>(T::kRawVariable);
+            };
+
+            /***
+             * @brief concept satisfied by generated types exposing compile-time
+             *        `GetFullyQualifiedName()` returning a non-empty string
+             * @tparam T candidate message type
+             */
+            template<typename T>
+            concept HasConstexprFullyQualifiedName = requires {
+                { T::GetFullyQualifiedName() } -> std::convertible_to<const char*>;
+                typename std::enable_if_t<
+                    T::GetFullyQualifiedName() != nullptr
+                    && !std::string_view(T::GetFullyQualifiedName()).empty()>;
+            };
+
+            /***
+             * @brief extract compiler-generated type signature string for `MsgT`
+             */
             template<typename MsgT>
             constexpr std::string_view rawTypeSignature() noexcept
             {
@@ -94,12 +159,43 @@ namespace comm {
 #endif
             }
 
+            /***
+             * @brief mix byte size and alignment into a 64-bit FNV-1a hash state
+             * @param hash current 64-bit FNV-1a digest
+             * @param size object size in bytes
+             * @param align object alignment in bytes
+             * @return non-zero updated 64-bit digest
+             */
+            inline constexpr std::uint64_t
+            mixSizeAndAlign(std::uint64_t hash, std::size_t size, std::size_t align) noexcept
+            {
+                const std::uint64_t sz = static_cast<std::uint64_t>(size);
+                const std::uint64_t al = static_cast<std::uint64_t>(align);
+                for (int shift = 0; shift < 64; shift += 8)
+                {
+                    hash ^= (sz >> shift) & 0xFFULL;
+                    hash *= kFnvPrime;
+                }
+                for (int shift = 0; shift < 64; shift += 8)
+                {
+                    hash ^= (al >> shift) & 0xFFULL;
+                    hash *= kFnvPrime;
+                }
+                return hash == 0ULL ? 1ULL : hash;
+            }
+
+            /***
+             * @brief check whether `c` is allowed in a POSIX topic path segment
+             */
             inline constexpr bool isValidTopicChar(char c) noexcept
             {
                 return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
                     || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.';
             }
 
+            /***
+             * @brief clamp valid power-of-two `type_align` up to `kCacheLineSize`
+             */
             inline constexpr std::size_t effectiveAlign(std::size_t type_align) noexcept
             {
                 if (!utils::isPow2(type_align))
@@ -111,20 +207,139 @@ namespace comm {
         } // namespace details
 
         /***
+         * @brief concept satisfied by raw POD types transferred directly over shared memory
+         * @tparam T candidate message or variable-payload header type
+         */
+        template<typename T>
+        concept RawPodMessage = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>
+            && (alignof(T) <= kCacheLineSize);
+
+        /***
+         * @brief compile-time tag marking a fixed POD header as a variable-length `RawPool` topic
+         * @tparam HeaderT fixed POD header placed at offset 0 of each slot
+         */
+        template<typename HeaderT>
+            requires RawPodMessage<HeaderT>
+        struct RawVariable {
+            /***
+             * @brief fixed POD header type stored at the beginning of every slot
+             */
+            using Header = HeaderT;
+        };
+
+        /***
+         * @brief customization point marking `MsgT` as a variable-length `RawPool` message
+         * @tparam MsgT candidate message or header type
+         * @details evaluates to `true` for `RawVariable<HeaderT>` and for types declaring
+         *          `static constexpr bool kRawVariable = true;`; may be explicitly specialized
+         *          for third-party POD header structs
+         */
+        template<typename MsgT>
+        inline constexpr bool is_raw_variable_v = details::HasRawVariableFlag<MsgT>;
+
+        /***
+         * @brief specialization marking `RawVariable<HeaderT>` as a variable-length raw message
+         * @tparam HeaderT fixed POD header type
+         */
+        template<typename HeaderT>
+        inline constexpr bool is_raw_variable_v<RawVariable<HeaderT>> = true;
+
+        /***
+         * @brief resolve the fixed header type carried at offset 0 of a raw channel payload
+         * @tparam MsgT message or `RawVariable<HeaderT>` tag type
+         */
+        template<typename MsgT>
+        struct RawHeader {
+            using type = MsgT;
+        };
+
+        /***
+         * @brief specialization unwrapping `RawVariable<HeaderT>` to `HeaderT`
+         * @tparam HeaderT fixed POD header type
+         */
+        template<typename HeaderT>
+        struct RawHeader<RawVariable<HeaderT>> {
+            using type = HeaderT;
+        };
+
+        /***
+         * @brief convenience alias resolving the fixed POD header type of `MsgT`
+         * @tparam MsgT message or `RawVariable<HeaderT>` tag type
+         */
+        template<typename MsgT>
+        using RawHeaderT = typename RawHeader<MsgT>::type;
+
+        /***
+         * @brief internal channel-mode deduction helper
+         */
+        namespace details {
+            /***
+             * @brief deduce default compile-time `ChannelMode` from layout and raw-variable traits
+             * @tparam MsgT published or subscribed message type
+             * @return `Inline`, `RawPool`, or `SerializedPool`
+             */
+            template<typename MsgT>
+            [[nodiscard]] consteval ChannelMode deduceChannelMode() noexcept
+            {
+                if constexpr (is_raw_variable_v<MsgT>)
+                {
+                    return ChannelMode::RawPool;
+                }
+                else if constexpr (RawPodMessage<MsgT>)
+                {
+                    return sizeof(MsgT) > kInlineThreshold ? ChannelMode::RawPool
+                                                           : ChannelMode::Inline;
+                }
+                else
+                {
+                    return ChannelMode::SerializedPool;
+                }
+            }
+        } // namespace details
+
+        /***
+         * @brief customization point storing the compile-time `ChannelMode` for `MsgT`
+         * @tparam MsgT published or subscribed message type
+         * @details defaults to `details::deduceChannelMode<MsgT>()`; build-generated
+         *          `*_traits.hpp` headers specialize this variable template from `.bfbs` metadata
+         */
+        template<typename MsgT>
+        inline constexpr ChannelMode channel_mode_v = details::deduceChannelMode<MsgT>();
+
+        /***
+         * @brief read the compile-time `ChannelMode` selected for `MsgT`
+         * @tparam MsgT published or subscribed message type
+         * @return `Inline`, `RawPool`, or `SerializedPool`
+         */
+        template<typename MsgT>
+        [[nodiscard]] consteval ChannelMode getChannelMode() noexcept
+        {
+            return channel_mode_v<MsgT>;
+        }
+
+        /***
          * @brief customization point providing a stable explicit name for `MsgT`
          * @tparam MsgT message type
-         * @details specialize `TypeTag<MyMsg>` with a static `constexpr std::string_view
-         *          name() noexcept` function to pin cross-compiler type identity
+         * @details uses `MsgT::GetFullyQualifiedName()` automatically when available (such as
+         *          `flatc --gen-name-strings` output), or falls back to compiler signature;
+         *          specialize `TypeTag<MyMsg>` to pin custom C++ type identity
          */
         template<typename MsgT>
         struct TypeTag {
             /***
-             * @brief default compile-time type identifier derived from compiler signature
-             * @return compile-time type signature view
+             * @brief default compile-time type identifier from schema name or compiler signature
+             * @return compile-time type identifier view
              */
             static constexpr std::string_view name() noexcept
             {
-                return details::rawTypeSignature<MsgT>();
+                if constexpr (details::HasConstexprFullyQualifiedName<MsgT>)
+                {
+                    return MsgT::GetFullyQualifiedName();
+                }
+                else
+                {
+                    return details::rawTypeSignature<MsgT>();
+                }
             }
         };
 
@@ -147,6 +362,24 @@ namespace comm {
         }
 
         /***
+         * @brief compute non-zero 32-bit FNV-1a digest over a byte view
+         * @param data input string view
+         * @param seed initial hash state (defaults to FNV-1a 32-bit offset basis)
+         * @return non-zero 32-bit FNV-1a digest
+         */
+        [[nodiscard]] inline constexpr std::uint32_t
+        fnv1a32(std::string_view data, std::uint32_t seed = details::kFnv32OffsetBasis) noexcept
+        {
+            std::uint32_t hash = seed;
+            for (const char ch: data)
+            {
+                hash ^= static_cast<std::uint8_t>(ch);
+                hash *= details::kFnv32Prime;
+            }
+            return hash == 0U ? 1U : hash;
+        }
+
+        /***
          * @brief compute compile-time 64-bit type identity mixing name, size, and alignment
          * @tparam MsgT message type
          * @return non-zero 64-bit type hash
@@ -154,18 +387,45 @@ namespace comm {
         template<typename MsgT>
         [[nodiscard]] constexpr std::uint64_t typeId() noexcept
         {
-            std::uint64_t hash = fnv1a64(TypeTag<MsgT>::name());
-            const std::uint64_t sz = static_cast<std::uint64_t>(sizeof(MsgT));
-            const std::uint64_t al = static_cast<std::uint64_t>(alignof(MsgT));
-            for (int shift = 0; shift < 64; shift += 8)
+            return details::mixSizeAndAlign(
+                fnv1a64(TypeTag<MsgT>::name()),
+                sizeof(MsgT),
+                alignof(MsgT)
+            );
+        }
+
+        /***
+         * @brief compute compile-time 64-bit identity for a variable-length `RawPool` header
+         * @tparam HeaderT fixed POD header type at offset 0 of each slot
+         * @return non-zero 64-bit type hash distinct from fixed `typeId<HeaderT>()`
+         */
+        template<typename HeaderT>
+        [[nodiscard]] constexpr std::uint64_t rawVariableTypeId() noexcept
+        {
+            std::uint64_t hash = fnv1a64("raw_var:");
+            hash = fnv1a64(TypeTag<HeaderT>::name(), hash);
+            return details::mixSizeAndAlign(hash, sizeof(HeaderT), alignof(HeaderT));
+        }
+
+        /***
+         * @brief compute compile-time 64-bit identity for a serialized non-POD message schema
+         * @tparam MsgT non-POD C++ message type
+         * @param schema wire schema name returned by `SerializerTraits<MsgT>::schema()`
+         * @param file_id optional 4-byte FlatBuffers file identifier
+         * @return non-zero 64-bit contract hash
+         */
+        template<typename MsgT>
+        [[nodiscard]] constexpr std::uint64_t
+        serializedTypeId(std::string_view schema, std::string_view file_id = {}) noexcept
+        {
+            std::uint64_t hash = fnv1a64("ser:");
+            hash = fnv1a64(TypeTag<MsgT>::name(), hash);
+            hash = fnv1a64(":", hash);
+            hash = fnv1a64(schema, hash);
+            if (!file_id.empty())
             {
-                hash ^= (sz >> shift) & 0xFFULL;
-                hash *= details::kFnvPrime;
-            }
-            for (int shift = 0; shift < 64; shift += 8)
-            {
-                hash ^= (al >> shift) & 0xFFULL;
-                hash *= details::kFnvPrime;
+                hash = fnv1a64(":", hash);
+                hash = fnv1a64(file_id, hash);
             }
             return hash == 0ULL ? 1ULL : hash;
         }
@@ -188,12 +448,13 @@ namespace comm {
             std::uint32_t version;
 
             /***
-             * @brief `sizeof(MsgT)` in bytes
+             * @brief `sizeof(MsgT)` for raw fixed/variable headers, or `0` in `SerializedPool`
              */
             std::uint32_t type_size;
 
             /***
-             * @brief `alignof(MsgT)` in bytes
+             * @brief `alignof(MsgT)` for raw channels, or `Serializer::kSlotAlignment` in
+             *        `SerializedPool`
              */
             std::uint32_t type_align;
 
@@ -203,7 +464,8 @@ namespace comm {
             std::uint32_t depth;
 
             /***
-             * @brief compile-time `typeId<MsgT>()` contract digest
+             * @brief compile-time wire contract digest (`typeId`, `rawVariableTypeId`, or
+             *        `serializedTypeId`)
              */
             std::uint64_t type_id;
 
@@ -213,19 +475,36 @@ namespace comm {
             std::uint64_t total_bytes;
 
             /***
-             * @brief slot stride in bytes for inline mode (`0` in pool mode)
+             * @brief slot stride in bytes for inline mode (`0` in pool modes)
              */
             std::uint32_t inline_stride;
 
             /***
-             * @brief channel mode flag (`0` = inline ring, `1` = `PacketBuffer` + `MemPool`)
+             * @brief channel mode encoded as `ChannelMode` (`0`=Inline, `1`=RawPool,
+             *        `2`=SerializedPool)
              */
-            std::uint8_t pool_mode;
+            std::uint8_t channel_mode;
 
             /***
-             * @brief zero-initialized padding completing cache line 0
+             * @brief zero-initialized alignment padding before `serializer_id`
              */
-            std::uint8_t reserved0[19];
+            std::uint8_t pad0[3];
+
+            /***
+             * @brief wire serializer identifier (`0` in raw modes, `Serializer::kSerializerId` in
+             *        `SerializedPool`)
+             */
+            std::uint32_t serializer_id;
+
+            /***
+             * @brief maximum payload byte capacity per slot
+             */
+            std::uint32_t capacity;
+
+            /***
+             * @brief zero-initialized reserved space completing cache line 0
+             */
+            std::uint8_t reserved0[8];
 
             /***
              * @brief monotonic publish sequence counter for inline topics (cache line 1)
@@ -245,6 +524,18 @@ namespace comm {
         static_assert(
             alignof(TopicHeader) == kCacheLineSize,
             "TopicHeader must be 64-byte aligned"
+        );
+        static_assert(
+            offsetof(TopicHeader, channel_mode) == 44,
+            "TopicHeader::channel_mode must reside at byte offset 44"
+        );
+        static_assert(
+            offsetof(TopicHeader, serializer_id) == 48,
+            "TopicHeader::serializer_id must reside at byte offset 48"
+        );
+        static_assert(
+            offsetof(TopicHeader, capacity) == 52,
+            "TopicHeader::capacity must reside at byte offset 52"
         );
         static_assert(
             offsetof(TopicHeader, head) == kCacheLineSize,

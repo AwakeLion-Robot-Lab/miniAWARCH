@@ -10,7 +10,7 @@
 flowchart TB
     App["下游应用与板级私有适配"]
     Core["miniawarch-core · 规划中：Node、RtNode、Executor、Lifecycle"]
-    Comm["miniawarch-comm · layout、Publisher、Subscriber、SeamSynchronizer；阶段一：comm/msg、zenoh-pico"]
+    Comm["miniawarch-comm · layout、Serializer、Publisher、Subscriber、BaseSynchronizer、SeamSynchronizer、LatestTimeSynchronizer；阶段一：comm/msg、zenoh-pico"]
     Utils["miniawarch-utils · Align、MpmcQueue、SpscQueue、Seqlock、MemPool、PacketBuffer、Logger、YamlConfig；阶段一：CRC"]
     AL["miniawarch-al · SHM、Time；规划中：Event、RtThread、Linux HAL"]
 
@@ -87,7 +87,7 @@ flowchart TB
 - **`MpmcQueue<DataT, Allocator>`**：位于 [mpmc_queue.hpp](../include/miniawarch/utils/mpmc_queue.hpp) 与 [mpmc_queue_impl.hpp](../include/miniawarch/impl/utils/mpmc_queue_impl.hpp)。该有界多生产者多消费者无锁环形队列将容量向上取 2 的幂并用位掩码寻址，每个槽位携带原子序号区分可写入、可读取与复用状态，读写索引位于独立的 64 字节缓存行。编译期校验无锁与无异常赋值属性，并提供 `getWritePosition()` 支持刷新屏障。
 - **`SpscQueue<DataT>`**：位于 [spsc_queue.hpp](../include/miniawarch/utils/spsc_queue.hpp) 与 [spsc_queue_impl.hpp](../include/miniawarch/impl/utils/spsc_queue_impl.hpp)。该单生产者单消费者无锁环形队列将读写索引按 64 字节缓存行隔离，支持在对齐原始存储上原地构造与基于 `std::launder` 的显式析构。
 - **`Seqlock` 顺序锁同步机制**：位于 [seqlock.hpp](../include/miniawarch/utils/seqlock.hpp)，提供 `seqlock_write()`、`seqlock_read()`、`seqlock_batch_read()` 与基于 C++20 `std::atomic_ref` 的原子拷贝机制。写入端先将槽位序号设为奇数，写入完成后翻转为偶数并递增写入索引；读取端在拷贝前后两次核对偶数序号一致，丢弃被并发覆盖的副本并在落后一圈后自动快进至最新槽位，单次读取最多重试 16 次。该同步机制既服务于小载荷内联环形槽位读写，也负责跨进程发布/订阅交换 `PacketBuffer` 描述符以获取 `MemPool` 句柄。
-- **`MemPool`**：位于 [mempool.hpp](../include/miniawarch/utils/mempool.hpp) 与 [mempool_impl.hpp](../include/miniawarch/impl/utils/mempool_impl.hpp)。它在调用方提供的 64 字节对齐内存上依次排布四个区域：记录池尺寸与步长的 `PoolHeader`、存放空闲槽位编号的定长无锁环 `FreeSlotRing`、按 64 字节缓存行隔离并打包代次与引用计数的槽位状态表 `SlotMetaTable`，以及按 64 字节对齐步长排列的载荷存储区 `SlotData`。池对象提供两类可移动句柄：`WriteHandle` 由 `tryAlloc()` 返回，提供 `data()` 与 `as<T>()`，未移交时析构自动归还槽位；`ReadHandle` 由 `tryAcquire()` 返回，提供只读 `data()` 与 `as<T>()`，析构递减引用计数并在归零时将槽位编号推回空闲环。
+- **`MemPool`**：位于 [mempool.hpp](../include/miniawarch/utils/mempool.hpp) 与 [mempool_impl.hpp](../include/miniawarch/impl/utils/mempool_impl.hpp)。它在调用方提供的 64 字节对齐内存上依次排布四个区域：记录池尺寸与步长的 `PoolHeader`、存放空闲槽位编号的定长无锁环 `FreeSlotRing`、按 64 字节缓存行隔离并打包代次与引用计数的槽位状态表 `SlotMetaTable`，以及按 64 字节对齐步长排列的载荷存储区 `SlotData`。池对象提供两类只移动句柄：`WriteHandle` 由 `tryAlloc()` 返回，提供 `data()`、`size()` 与 `as<T>()`，未移交时析构自动归还槽位；32 字节只读 `ReadHandle` 由 `tryAcquire(slot, generation, size, offset)` 返回，携带经溢出校验的 `(offset, size)` 切片坐标，`data()` 返回 `slot_base + offset`，`as<T>()` 面向可平凡复制类型并校验对齐与边界，析构递减引用计数并在归零时将槽位编号推回空闲环。
 
 ### 异步日志系统 `utils/logger`
 
@@ -133,57 +133,94 @@ flowchart TB
 
 ## 通信层 `miniawarch-comm`
 
-`miniawarch-comm` 层在 `osal/shm`、`utils/seqlock`、`utils/mempool` 与 `utils/packet_buffer` 之上构建本地共享内存主题通信与标准消息定义。
+`miniawarch-comm` 层在 `osal/shm`、`utils/seqlock`、`utils/mempool` 与 `utils/packet_buffer` 之上构建本地共享内存主题通信、FlatBuffers 非 POD 序列化与多通道消息同步器。
 
-### 双通道共享内存 IPC
+### 三通道共享内存 IPC
 
 > [!TIP]
 > **模块亮点**
 >
-> - 以 64 字节（单条处理器缓存行宽度）为编译期分界自动分流：不超过 64 字节的消息使用 `/dev/shm` 内联顺序锁环，超过 64 字节的消息使用 `PacketBuffer` 与 `MemPool` 零拷贝池。
-> - `PacketBuffer` 与 `MemPool` 在各进程中作为映射于同一共享物理内存的本地视图协作运行：跨进程在三缓存行控制块中仅交换 24 字节纯整数描述符，各进程结合本地映射基址构造私有 `WriteHandle` 与 `ReadHandle` 视图对象，经各自页表并发零拷贝访问同一物理内存页。
-> - 大载荷路径对外提供 `tryLoan()`、`publish()` 与 `tryBorrow()` 接口，晚接入订阅端以 O(1) 步长读取最新已提交帧。
+> - 编译期通过 `consteval layout::getChannelMode<MsgT>()` 读取 `channel_mode_v<MsgT>` 分派三类通道：不超过 64 字节的定长 POD 消息使用 `/dev/shm` 内联顺序锁环（`ChannelMode::Inline`）；超过 64 字节的定长 POD 与变长 POD 使用 `PacketBuffer` 与 `MemPool` 零拷贝池（`ChannelMode::RawPool`）；非 POD C++ 对象经 FlatBuffers（`comm/serializer.hpp`）直接零堆内存分配地编码写入预分配池槽位（`ChannelMode::SerializedPool`）。
+> - [xmake.lua](../xmake.lua) 中的 `miniawarch.flatbuffers` 规则组合 `flatc` 与纯头文件宿主机反射生成器 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp)，从 `.bfbs` 元数据自动产出 `*_traits.hpp`（生成 `is_raw_variable_v`、`channel_mode_v` 以及携带根表 `file_identifier` 与递归 `force_align` 内存对齐要求的 `FlatBuffersTableMeta`）；[serializer.hpp](../include/miniawarch/comm/serializer.hpp) 通过通用偏特化自动适配所有 `FlatBuffersNativeTable` 类型。
+> - `PacketBuffer` 与 `MemPool` 在各进程中作为映射于同一共享物理内存的本地视图协作运行：跨进程在三缓存行控制块中仅交换 24 字节纯整数描述符（`slot`、`generation` 与打包字段 `(offset << 32) | size`），各进程结合本地映射基址构造私有 32 字节 `ReadHandle` 视图，经各自页表并发零拷贝访问同一物理内存页。
+> - 单模板参数 `Publisher<MsgT>` 与 `Subscriber<MsgT>` 在编译期裁剪不适用接口，并在编译阶段拦截矛盾的 `channel_mode_v` 特化以及误传 FlatBuffers 线格式视图类（如传入 `Foo` 应改用 `FooT`）的调用错误。
 
-[layout.hpp](../include/miniawarch/comm/layout.hpp)、[base_publisher.hpp](../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../include/miniawarch/comm/base_subscriber.hpp)、[packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp)、[publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp) 与 [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) 实现基于 POSIX 共享内存的单写入端多读取端最新帧广播，并由 CRTP 基类 `BasePublisher<Derived, MsgT>` 与 `BaseSubscriber<Derived, MsgT>` 统一持有公共逻辑主题名 `topic_` 及静态发布订阅分发接口，支撑共享内存 IPC、实时通道与远程桥接子类复用。
+[layout.hpp](../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../include/miniawarch/comm/serializer.hpp)、[base_publisher.hpp](../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../include/miniawarch/comm/base_subscriber.hpp)、[packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp)、[publisher.hpp](../include/miniawarch/comm/ipc/publisher.hpp) 与 [subscriber.hpp](../include/miniawarch/comm/ipc/subscriber.hpp) 在 CRTP 基类 `BasePublisher<Derived, MsgT>` 与 `BaseSubscriber<Derived, MsgT>` 之上实现基于 POSIX 共享内存的单写入端多读取端最新帧广播。
 
-![miniAWARCH 共享内存跨进程通信流水线](assets/diagrams/comm-ipc-pipeline.zh_CN.svg)
+#### 定长 POD 流水线（`Inline` 与定长 `RawPool`）
 
-处理器每次以 64 字节缓存行为单位从主存加载数据；不同核心高频读写同一缓存行中的变量会反复触发缓存失效。通信层因此以 64 字节作为缓存行隔离基准与编译期双通道分界：`sizeof(MsgT) <= 64` 字节的消息使用 `/dev/shm` 内联顺序锁环，`sizeof(MsgT) > 64` 字节的消息使用 `PacketBuffer` 与 `MemPool` 零拷贝共享内存池。
+![miniAWARCH 定长 POD 共享内存跨进程通信流水线](assets/diagrams/comm-ipc-pipeline.zh_CN.svg)
 
-大载荷通道按六个步骤在多个独立进程之间完成零拷贝传输：
+处理器每次以 64 字节缓存行为单位从主存加载数据；不同核心高频读写同一缓存行中的变量会反复触发缓存失效。通信层以 64 字节作为缓存行隔离基准与定长 POD 通道分界：
 
-1. **申请可写槽位**：发布端调用 `Publisher<MsgT>::tryLoan()`，经 `PacketBuffer::tryReserve()` 与 `MemPool::tryAlloc()` 从空闲环取出槽位编号，递增该槽位代次并将引用计数设为 1，返回 `MemPool::WriteHandle`。内存池满载时在独立缓存行递增 `dropped_` 并返回空结果。
-2. **原地写入载荷**：发布端通过 `handle.as<MsgT>()` 或 `handle.data()` 将消息写入本地虚拟地址，由进程页表映射到 `/dev/shm` 对应的物理内存页。
-3. **顺序锁发布描述符**：发布端调用 `publisher.publish(std::move(handle))`，经 `PacketBuffer::commit()` 通过顺序锁更新 24 字节最新帧描述符并推进发布进度，同时接管最新帧句柄并自动释放上一帧的写入占用。未提交的 `WriteHandle` 离开作用域时自动归还槽位。
-4. **轮询并核验描述符**：各订阅端调用 `Subscriber<MsgT>::tryBorrow()` 检查发布进度变化，经 `PacketBuffer::tryAcquire()` 与顺序锁读取 24 字节描述符，拷贝前后两次核对偶数序号一致以确认完整。
-5. **固定槽位并只读访问**：`MemPool::tryAcquire()` 经单次原子比较交换验证代次一致并将引用计数加 1，结合本进程映射基址在本地构造只读 `MemPool::ReadHandle` 视图对象返回。各订阅端与 `zenoh-pico` 桥接进程在各自虚拟地址空间内通过页表并发只读访问同一物理内存页。
-6. **自动回收槽位**：`ReadHandle` 离开作用域时原子递减引用计数，最后一个将计数从 1 降至 0 的持有方把槽位编号推回空闲环。
+- **`ChannelMode::Inline`（`sizeof(MsgT) <= 64` 字节）**：满足 `RawPodMessage` 的小定长结构体通过按 64 字节内存对齐的 `/dev/shm` 内联顺序锁环（默认深度 64）传输，使用 C++20 `std::atomic_ref` 原子字节读写与值语义 `publish(const MsgT&)` / `subscribe(MsgT&)` 收发。
+- **定长 `ChannelMode::RawPool`（`sizeof(MsgT) > 64` 字节）**：大定长结构体经 `Publisher<MsgT>::tryLoan()` 申请可写槽位，通过 `WriteHandle` 原地写入 `/dev/shm` 物理内存页，经 `publish(std::move(handle))` 提交（`offset = 0`、`size = sizeof(MsgT)`），订阅端经 `Subscriber<MsgT>::tryBorrow()` 与 `ReadHandle::as<MsgT>()` 并发零拷贝读取。
+
+#### 变长与非 POD 流水线（变长 `RawPool` 与 `SerializedPool`）
+
+![miniAWARCH 变长与非 POD 共享内存跨进程通信流水线](assets/diagrams/comm-ipc-variable-pipeline.zh_CN.svg)
+
+变长原始 POD 与非 POD FlatBuffers 消息复用同一套 `PacketBuffer` 与 `MemPool` 存储平面，统一按 `Publisher<MsgT>(topic, capacity, depth)` 构造显式容量发布端：
+
+1. **构建期 `.fbs` 特征生成与编译期契约校验**：目标挂载 [xmake.lua](../xmake.lua) 中的 `add_rules("miniawarch.flatbuffers")` 后，构建阶段自动对每个 `.fbs` 执行 `flatc --cpp --gen-object-api --gen-name-strings`、`flatc -b --schema --bfbs-filenames` 与 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp)，产出配对的 `*_generated.h` 与 `*_traits.hpp`。生成器按 `declaration_file` 过滤当前文件声明的类型、自动包含被引用模式的 `*_traits.hpp`、为 `(raw_variable)` 结构体生成 `is_raw_variable_v<T>`、为所有类型输出 `channel_mode_v<T>`，并在存在根表 `file_identifier` 或递归 `force_align > 8` 时输出 `FlatBuffersTableMeta<FooT>`；若在 `table` 上标注 `(raw_variable)` 或内存对齐超过 64 字节，则在构建期立即报错终止。编译期由 `TopicContract<MsgT>` 调用 `layout::getChannelMode<MsgT>()`，自动读取 `GetFullyQualifiedName()` 固定跨编译器 `TypeTag<MsgT>`，并通过 `static_assert` 核验所有通道与布局不变量。
+2. **申请槽位并原地写入或编码**：在变长 `RawPool` 下，发布端经 `tryLoan()` 获取 `WriteHandle`，从 `offset = 0` 起写入定长头部 `HeaderT` 与连续尾随元素字节，再调用双参数 `publish(std::move(handle), size)` 校验 `sizeof(HeaderT) <= size <= capacity`。在 `SerializedPool` 下，`publish(const MsgT&)` 在内部预留槽位，将 `FixedSlotAllocator` 绑定至 `[slot, slot + capacity)`，驱动 `flatbuffers::FlatBufferBuilder` 在槽内尾对齐零堆内存原位构造；容量溢出或内存对齐不满足时经 `PacketBuffer::discard()` 归还槽位并递增 `serializeErrorCount()`。
+3. **顺序锁交换 `(offset, size)` 描述符**：`PacketBuffer::commit(handle, size, offset)` 通过顺序锁写入 24 字节最新帧描述符（`slot`、`generation` 与打包字段 `(offset << 32) | size`），推进发布进度并释放上一帧的写入占用。
+4. **固定切片并零拷贝读取或远程透传**：订阅端接入时核验 `TopicHeader` v3 全量字段，经 `PacketBuffer::tryAcquire()` 读取 24 字节描述符，再调用 `MemPool::tryAcquire(slot, generation, size, offset)` 完成防溢出边界校验与单次 64 位 CAS 引用计数递增，构造指向 `slot_base + offset`、长度为 `size` 的 32 字节本地 `ReadHandle`。变长 `RawPool` 订阅端经 `handle.as<HeaderT>()` 与 `data()` 读取头部和尾随字节；`SerializedPool` 订阅端经 `Serializer<MsgT>::tryView(*handle)` 校验后原地零拷贝访问，或通过 `subscribe(out)` 解包至全新临时对象后移动赋值（重置缺省字段并维持强异常安全，失败累计至 `deserializeErrorCount()`）。板端 `zenoh-pico` 远程桥接进程同时借出同一物理槽位的精确 `(handle.data(), handle.size())` 字节切片，全链路仅编码一次即可供 Foxglove、MCAP 与 PlotJuggler 直接解码。
+5. **作用域结束自动回收**：当最后一个 `ReadHandle` 或发布端上一帧占用句柄离开作用域时，原子引用计数从 1 降至 0，槽位编号自动推回 `FreeSlotRing`。
 
 共享内存主题区域的三个连续段职责如下：
 
 | 区域 | 所在头文件 | 内存布局与职责 |
 | --- | --- | --- |
-| 主题头部 `TopicHeader` | [layout.hpp](../include/miniawarch/comm/layout.hpp) | 256 字节对齐头部。前 64 字节存放就绪魔数 `"AWIPC"`、版本号、消息大小与对齐、类型标识、通道模式、深度与映射总字节数，后 64 字节独立存放发布进度 `head`；同时提供 `<namespace>/<topic>` 共享内存名称编码。 |
-| 发布控制块 `PacketBuffer` | [packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp) | 192 字节三缓存行隔离控制块：缓存行 0 存放只读配置，缓存行 1 存放顺序锁序号、发布进度与 24 字节原子最新帧描述符，缓存行 2 独立存放 `dropped` 计数器。控制对象托管最新已提交帧的写入句柄，在新帧提交或析构时自动释放。 |
-| 共享内存池与内联数据区 | [mempool.hpp](../include/miniawarch/utils/mempool.hpp) | 大载荷通道在控制块后紧邻排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，默认深度 8；小载荷通道在主题头部后排布按 64 字节对齐的顺序锁环形槽位（`seq_array_` 与 `data_`），默认深度 64，借助 C++20 `std::atomic_ref` 原子拷贝机制完成无数据竞争的字节读写，各订阅端维护私有读取游标并通过 `publish(const MsgT&)` 与 `subscribe(MsgT&)` 收发。 |
+| 主题头部 `TopicHeader` | [layout.hpp](../include/miniawarch/comm/layout.hpp) | 256 字节对齐头部（`kVersion = 3`）。前 64 字节存放就绪魔数 `"AWIPC"`、版本号、`type_size`（`SerializedPool` 为 `0`）、`type_align`（`SerializedPool` 为 `Serializer::kSlotAlignment`）、`depth`、编译期 `type_id`（`typeId`、`rawVariableTypeId` 或 `serializedTypeId`）、`total_bytes`、`inline_stride`、`channel_mode`、`serializer_id` 与单槽容量 `capacity`；后 64 字节独立存放发布进度 `head`。同时提供 `channel_mode_v<MsgT>`、`consteval getChannelMode<MsgT>()`、自动 `TypeTag<MsgT>` 与 `<namespace>/<topic>` 共享内存名称编码。 |
+| 发布控制块 `PacketBuffer` | [packet_buffer.hpp](../include/miniawarch/utils/packet_buffer.hpp) | 192 字节三缓存行隔离控制块（`kVersion = 3`）：缓存行 0 存放只读配置，缓存行 1 存放顺序锁序号、发布进度与 24 字节原子最新帧描述符（`slot`、`generation` 与打包的 `(offset << 32) | size`），缓存行 2 独立存放 `dropped` 计数器。控制对象托管最新已提交帧的写入句柄，提供 `discard()` 归还中止写入的槽位，并在新帧提交或析构时自动释放上一帧占用。 |
+| 共享内存池与内联数据区 | [mempool.hpp](../include/miniawarch/utils/mempool.hpp) | 内存池通道（`RawPool` 与 `SerializedPool`）在控制块后紧邻排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，默认深度 8（变长 `RawPool` 与 `SerializedPool` 统一按 `Publisher(topic, capacity, depth)` 构造）；内联通道（`ChannelMode::Inline`）在主题头部后排布按 64 字节对齐的顺序锁环形槽位（`seq_array_` 与 `data_`），默认深度 64，借助 C++20 `std::atomic_ref` 完成无数据竞争的字节读写。 |
 
-### 多通道消息同步器 `comm/ipc/seam_synchronizer`
+### 设计权衡：载荷通道分层与 FlatBuffers 线格式统一
+
+感知与规划任务同时包含三类结构差异明显的载荷：不超过 64 字节的定长控制与采样数据、帧长动态变化的原始二进制数据块（如点云切片与图像帧），以及包含 `std::vector` 或 `std::string` 的嵌套非 POD 对象。
+
+通道设计围绕两项核心边界展开：
+
+- **原始内存池与通信协议职责分离**：`MemPool` 在定长 `RawPool`、变长 `RawPool` 与 `SerializedPool` 下执行完全相同的定长步长槽位分配与原子引用计数管理；将通道模式、序列化器标识、内存对齐与单槽容量校验集中在通信层 `TopicHeader` 与 `comm/serializer.hpp`，使 `miniawarch-utils` 保持聚焦于原始字节块管理。
+- **非 POD 载荷采用单一跨语言线格式**：非 POD 对象持有进程私有堆指针，写入共享内存前必须完成扁平化编码。将跨语言 FlatBuffers 线字节直接原位构造在共享内存槽位内，使本地订阅端通过 `Serializer<MsgT>::tryView(*handle)` 原地零拷贝读取，同时板端 `zenoh-pico` 桥接进程直接借出同一槽位的 `(handle.data(), handle.size())` 字节切片发往主机端工具（`Foxglove`、`PlotJuggler`、`rqt`、MCAP），全链路只编码一次，省去板端反序列化再重编码的处理器与延迟开销。
+
+为了获得实测数据依据，在同机环境（AMD Ryzen 9 7945HX、MSVC 14.50 `/O2` Release、预分配 512 KB 固定槽位、7 轮中位数）下测试了 `zpp_bits v4.7.7`、`flatbuffers v25.12.19`、`fast-cdr v2.4.0` 与 `protobuf-cpp 36.2` 在 40 字节 `Imu`、4 KB 嵌套 `PathPlan` 与 160 KB 变长 `PointCloud` 三类载荷下的往返耗时：
+
+![miniAWARCH 序列化器往返耗时实测对比](assets/diagrams/comm-serializer-benchmark.zh_CN.svg)
+
+实测结果显示，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时为 `380.3 ns`（读取耗时 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原位构造加零拷贝读取总耗时 `2.65 μs`（单次读取 `18.9 ns`），并原生兼容 `Foxglove` 与 MCAP。因此 [serializer.hpp](../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`FlatBuffersTableMeta<MsgT>`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，依托 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 承载尾对齐 `(offset, size)` 切片。
+
+### 多通道消息同步器 `comm/base_synchronizer`
 
 > [!TIP]
 > **模块亮点**
 >
-> - 基于 IEEE RTSS 2023 有界时间差最优同步算法 SEAM，通过 C++20 可变参折叠表达式支持任意 `N >= 2` 路通道，全程零堆内存分配。
-> - 以精确无符号纳秒差值比对 `osal::Duration` 上界，校验单通道时间戳单调不减，并在弹出或裁剪时立即释放槽位对象，兼容只移动句柄类型。
+> - CRTP 基类 `BaseSynchronizer<Derived, MsgTs...>` 统一提供时间戳提取、`push()`、`trySync()`、`syncAll()`、`poll()`、`pollAndSync()`、`reset()` 与通道统计接口，保持静态分发与 `noexcept` 传播。
+> - `TimestampTraits<MsgT>` 同时自动识别成员变量（`timestamp_ns`、`timestamp_us`、`timestamp`）与 `flatc` 生成结构体的只读访问函数（`timestamp_ns()`、`timestamp_us()`、`timestamp()`）。
+> - `SeamSynchronizer` 实现 IEEE RTSS 2023 有界时间差最优同步算法 SEAM，支持任意 `N >= 2` 路通道，全程零堆内存分配并在裁剪或弹出时立即释放句柄资源。
+> - `LatestTimeSynchronizer` 移植 ROS 2 `message_filters::LatestTime` 在线速率估计、超时主轴自动切换与零阶保持算法，全程零堆内存分配，并通过 `(const MsgTs&...)` 零拷贝回调兼容只移动句柄。
 
-[seam_synchronizer.hpp](../include/miniawarch/comm/ipc/seam_synchronizer.hpp) 与 [seam_synchronizer_impl.hpp](../include/miniawarch/impl/comm/ipc/seam_synchronizer_impl.hpp) 提供 `SeamSynchronizer<QueueCapacity, MsgTs...>`：
+![miniAWARCH SEAM 与 Latest Time 多通道同步器原理总览](assets/diagrams/comm-synchronizer-overview.zh_CN.svg)
 
-- **最优队首裁剪循环**：当全部 `N` 个通道队列均非空时，`trySync()` 计算各通道队首时间区间 `(t_min, t_max)`。当 `t_max - t_min <= bound` 时同时弹出各路队首组成同步元组；当差值超过上界时，裁剪全部落后 `t_max` 超过 `bound` 的队首消息，在跨通道到达乱序与传输延迟下保持结果最优且无可行匹配遗漏。
-- **定长内联环形缓冲与可观测计数**：每个通道使用固定容量 `std::array` 内联保存 `std::optional<MsgT>` 带时间戳槽位，淘汰或匹配时立即析构释放持有的句柄资源，并提供 `droppedCount<I>()`、`discardedCount<I>()`、`outOfOrderCount<I>()` 与 `syncedCount()` 统计。
-- **统一订阅接口集成**：`TimestampTraits<MsgT>` 自动提取 `timestamp_ns`、`timestamp_us`、`MonotonicTimePoint`、`RealtimeTimePoint` 或自定义特化时间戳，`poll()` 与 `pollAndSync()` 可直接对接任意满足 `SubscriberLike` 概念的订阅端。
+[base_synchronizer.hpp](../include/miniawarch/comm/base_synchronizer.hpp) 在 `miniawarch::comm` 命名空间中提供多通道同步公共基类与概念契约：
+
+- **统一 CRTP 基类与概念约束**：`BaseSynchronizer<Derived, MsgTs...>` 统一持有 `synced_count_` 计数，提供显式时间戳与 `TimestampTraits` 自动提取重载的 `push<I>()`，在 `poll()` 中按通道下标升序逐路拉取最多 `Derived::kMaxPollBatch` 条消息，提供精确无符号纳秒差值计算 `nonNegativeDiffNs()`，并导出 `SynchronizerLike`、`TrySyncSynchronizerLike` 概念与支持有符号/无符号整型安全限幅的 `TimestampTraits<MsgT>`（自动识别字段、只读成员函数、`MonotonicTimePoint`、`RealtimeTimePoint` 及自定义特化）。
+- **有界时间差最优同步器（`SeamSynchronizer`）**：位于 [seam_synchronizer.hpp](../include/miniawarch/comm/ipc/seam_synchronizer.hpp) 与 [seam_synchronizer_impl.hpp](../include/miniawarch/impl/comm/ipc/seam_synchronizer_impl.hpp)。每个通道使用固定容量 `std::array` 内联保存 `QueueCapacity` 个带时间戳的 `std::optional<MsgT>` 槽位。全部 `N` 路队列非空时，`trySync()` 计算各路队首时间区间 `(t_min, t_max)`：当 `t_max - t_min <= bound` 时同时弹出组成同步元组；当差值超过上界时裁剪全部落后 `t_max` 超过 `bound` 的队首，并维护 `droppedCount<I>()`、`discardedCount<I>()`、`outOfOrderCount<I>()` 与 `syncedCount()` 统计。
+- **速率驱动零阶保持同步器（`LatestTimeSynchronizer`）**：位于 [latest_time_synchronizer.hpp](../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp) 与 [latest_time_synchronizer_impl.hpp](../include/miniawarch/impl/comm/ipc/latest_time_synchronizer_impl.hpp)。按通道编号直接索引定长单槽位与在线速率状态，使用可配置参数 `RateConfig` 的指数移动平均估计到达频率与绝对误差，检测到频率阶跃时立即重置重估，通过零堆内存分配的原地稳定插入排序选取最快活跃未超时主轴，对低频通道以零阶保持方式按主轴节拍输出。支持显式时间戳、`TimestampTraits`、无时间戳消息的单调到达打标、可拷贝类型的 `trySync()` 以及兼容只移动句柄的零拷贝 `syncAll(const MsgTs&...)`。
+
+#### 同步策略选型与适用场景
+
+| 比较维度 | `SeamSynchronizer`（SEAM） | `LatestTimeSynchronizer`（Latest Time） |
+| --- | --- | --- |
+| 时间一致性约束 | 每组输出严格保证各通道队首时间差满足 `t_max - t_min <= bound`。 | 在主轴通道到达新帧时，将低频通道当前最新缓存以零阶保持方式组合输出。 |
+| 输出节拍与容错 | 输出节拍由最慢活跃通道决定；任意一路停流时暂停输出等待配对。 | 输出节拍跟随最快健康通道；主轴停流超过容忍阈值时自动切换至次快活跃通道。 |
+| 缓冲与帧复用策略 | 每通道维护固定容量 `QueueCapacity` 环形队列；每帧最多消费一次，超界滞后帧立即裁剪销毁。 | 每通道仅保留 1 帧最新缓存，无排队延迟；低频通道帧会在高频主轴节拍间重复输出。 |
+| 典型机器人适用场景 | 双目相机、RGB-D 深度配准、激光雷达与相机几何融合、VIO/SLAM 关键帧构造以及多传感器标定等禁止复用旧帧引发几何畸变的场景。 | 高频 IMU 或关节编码器搭配低频视觉位姿与规划指令的闭环控制、对单路传感器断流具备容错要求的异频状态估计以及异步遥测状态汇总。 |
 
 ### 标准消息与规划中的远程桥接
 
-- **内置 `.proto` 标准消息**：`include/miniawarch/comm/msg/` 下的 `imu.proto`、`servo.proto` 及阶段一补充的 `log.proto` 定义固定宽度标准数据结构，经 `nanopb` 生成静态库 `miniawarch-comm-msgs`。
+- **内置标准消息**：`include/miniawarch/comm/msg/` 当前保存 `imu.proto` 与 `servo.proto` 草案文件；阶段一将内置 `Header`、`Imu`、`Servo` 与 `Log` 模式统一迁移至 FlatBuffers `.fbs` 定义并构建 `miniawarch-comm-msgs`。
 - **规划中的远程遥测与实时扩展**：阶段一集成 `zenoh-pico` C++ 封装与 `IpcLogAppender`，复用本地共享内存主题名称与数据路径对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补齐 `rt_publisher.hpp` 与 `rt_subscriber.hpp`。
 
 ## 核心运行时层 `miniawarch-core`
@@ -201,10 +238,12 @@ flowchart TB
 | [test_logger.cpp](../test/test_logger.cpp) | 编译期日志裁剪、双队列关键日志隔离与丢弃计数、并发动态过滤配置切换、`ConsoleAppender` 描述符输出、`FileAppender` 缓冲与按体积轮转、`hexdump`、`AssertHook` 以及多生产者并发压力测试。 |
 | [test_yaml_parser.cpp](../test/test_yaml_parser.cpp) | 点分路径与序列下标访问、标量与容器类型转换、`null`/`.inf`/`.nan` 往返、异常文件重载下的强异常安全、原子 `save()`、`onChange`/`offChange` 回调重入安全以及多线程读写并发测试。 |
 | [test_shm.cpp](../test/test_shm.cpp) | `Normal`、`Persistent` 与基于 `memfd_create()` 尺寸封存的 `Anonymous` 映射、`SHMOpenMode` 三元模式、活跃持有者 `EWOULDBLOCK` 拦截、`fork()` 父子共享以及 `SIGKILL` 崩溃残留恢复与存活订阅映射保持。 |
-| [test_mempool.cpp](../test/test_mempool.cpp) | 64 字节对齐与布局校验、`WriteHandle`/`ReadHandle` 生命周期管理、未提交槽位自动回收、内存池满载复用、48 位代次防 ABA 以及多线程并发压力零槽位泄漏测试。 |
-| [test_packet_buffer.cpp](../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock` 布局校验、`<namespace>/<topic>` 编码、`tryReserve()`/`commit()`/`tryAcquire()` 零拷贝流程、丢帧统计、析构释放最新帧以及单写入端多读取端并发一致性测试。 |
-| [test_ipc_pubsub.cpp](../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念校验、`final` 派生类与受保护生命周期及 `noexcept` 传播、编译期 64 字节双通道分流、O(1) 晚接入、`TypeId` 与头部契约校验、`fork()` 跨进程零拷贝传输、`SIGKILL` 发布端重启恢复及多线程并发压力测试。 |
-| [test_seam_synchronizer.cpp](../test/test_seam_synchronizer.cpp) | 时间差上界校验、零上界精确匹配、跨通道到达乱序裁剪、三通道异频最优同步、满队列淘汰、等时间戳接收、乱序拒绝、64 位极值差值、只移动句柄以及与 `comm::ipc` 联合轮询同步测试。 |
+| [test_mempool.cpp](../test/test_mempool.cpp) | 64 字节对齐与布局校验、`WriteHandle`/`ReadHandle`（`sizeof == 32`）生命周期管理、`(offset, size)` 切片运算与溢出拦截、`as<T>()` 对齐及带默认初始化可平凡复制结构体校验、未提交槽位自动回收、内存池满载复用、48 位代次防 ABA 以及多线程并发压力零槽位泄漏测试。 |
+| [test_packet_buffer.cpp](../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`（`kVersion = 3`）布局与版本不匹配校验、`<namespace>/<topic>` 编码、`tryReserve()`/`commit(handle, size, offset)`/`discard()`/`tryAcquire()` 流程、切片边界校验、丢帧统计、析构释放最新帧以及单写入端多读取端并发一致性测试。 |
+| [test_ipc_pubsub.cpp](../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念校验、`final` 派生类与受保护生命周期及 `noexcept` 传播、编译期三通道分流（`Inline`、通过 `RawVariable<HeaderT>` / `is_raw_variable_v` 声明的定长与变长 `RawPool`，以及 FlatBuffers `SerializedPool`）、零堆内存 `FixedSlotAllocator`、`force_align: 16` 对齐校验、`Serializer<MsgT>::tryView(*handle)`、`serializeErrorCount()`/`deserializeErrorCount()`、O(1) 晚接入、`TopicHeader` v3 契约校验、`fork()` 跨进程零拷贝传输、`SIGKILL` 发布端重启恢复及多线程并发压力测试。 |
+| [test_fbs_pubsub.cpp](../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 构建规则与 `fbs_traits_gen` 反射生成端到端测试（基于 `test/fbs/*.fbs`）：跨文件 `.fbs` 引用、`channel_mode_v` 与 `consteval getChannelMode<MsgT>()`、自动读取 `GetFullyQualifiedName()` 的 `TypeTag`、`FlatBuffersNativeTable` 自动序列化适配、经 `FlatBuffersTableMeta` 传递的根表 `file_identifier` 与递归 `force_align: 16`、复用目标对象解包时的缺省字段清空、生成结构体只读时间戳访问函数自动探测以及跨进程往返验证。 |
+| [test_seam_synchronizer.cpp](../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念与 `noexcept` 传播、窄整型与自定义 `TimestampTraits`、时间差上界校验、零上界精确匹配、跨通道到达乱序裁剪、三通道异频最优同步、满队列淘汰、乱序拒绝、64 位极值差值、只移动句柄、强异常安全及与 `comm::ipc` 联合轮询同步测试。 |
+| [test_latest_time_synchronizer.cpp](../test/test_latest_time_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念与只移动句柄条件裁剪、快慢通道前导与后随零阶保持上采样、降频/升频/停流后的主轴切换与恢复、`RateConfig` 参数校验与强异常安全、非零下标首达、极值时间戳、无时间戳单调到达打标及与 `comm::ipc` 联合轮询同步测试。 |
 
 GitHub Actions 工作流（[ci.yml](../.github/workflows/ci.yml)）在每次推送与 Pull Request 合并至 `main` 时，在 `ubuntu-22.04` 与 `ubuntu-24.04` 环境下通过 `xmake build -g tests` 与 `xmake test -g tests -v` 自动执行 `release`、`debug` 与 AddressSanitizer + UndefinedBehaviorSanitizer 三组验证。
 

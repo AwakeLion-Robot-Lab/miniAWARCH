@@ -44,8 +44,8 @@
 | 构建工具 | `xmake >= 2.9.8` | 构建规则位于 [xmake.lua](../xmake.lua)，命名空间为 `fosu-awakelion`。 |
 | 编译器 | 支持 `C17` 与 `C++20` 的 GCC 或 Clang | 交叉编译使用 `aarch64-linux-gnu` 工具链。 |
 | 系统运行库 | `pthread`、`rt`、`m`、`dl` | 标准 POSIX Linux 运行库。 |
-| 依赖包仓库 | `awakelion-xmake-repo` 与 `xmake-repo` | 固定版本引入 `eigen 5.0.0`、`rapidyaml 0.16.0`、`nanopb 0.4.9.3` 及测试框架 `gtest 1.17.0`。 |
-| 消息代码生成 | `protoc` 与 `nanopb` 代码生成器 | 根据 `include/miniawarch/comm/msg/` 中的 `.proto` 文件生成固定宽度 C/C++ 消息源码与头文件。 |
+| 依赖包仓库 | `awakelion-xmake-repo` 与 `xmake-repo` | 固定版本引入 `eigen 5.0.0`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19` 及测试框架 `gtest 1.17.0`。 |
+| 模式编译器与特征生成 | `flatc` 与 `tools/fbs_traits_gen.cpp` | `flatbuffers v25.12.19` 由 `xmake` 自动拉取；`rule("miniawarch.flatbuffers")` 调用 `flatc` 与 `tools/fbs_traits_gen.cpp` 将 `.fbs` 编译为 `*_generated.h` 与 `*_traits.hpp`。 |
 | 远程传输组件 | `zenoh-pico`（必需依赖，阶段一接入） | 通过 C++ 类封装并复用本地共享内存主题名称与数据路径，实现零拷贝远程观测。 |
 
 ## 实时性与工程约束
@@ -81,7 +81,7 @@
 | 模块 | 当前状态 | 功能需求与验收标准 |
 | --- | --- | --- |
 | `align`、`mpmc_queue`、`spsc_queue`、`seqlock` | 已实现 | 提供统一的 64 字节缓存行常量与防溢出 2 的幂对齐工具（`utils/align.hpp`）、无锁 `MpmcQueue` 与 `SpscQueue` 以及单写入端多读取端 `Seqlock` 顺序锁同步机制。 |
-| `utils/mempool` | 已实现 | 提供定长跨进程引用计数共享内存池，在 64 字节对齐共享内存中排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，提供自动回收句柄 `WriteHandle` 与 `ReadHandle`，并配套单元与跨进程测试。 |
+| `utils/mempool` | 已实现 | 提供定长跨进程引用计数共享内存池，在 64 字节对齐共享内存中排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，提供自动回收句柄 `WriteHandle` 与携带 `(offset, size)` 切片坐标的 32 字节 `ReadHandle`，并配套单元与跨进程测试。 |
 | `utils/logger` | 已实现（阶段一完善项） | 提供零堆内存分配双优先级队列异步日志器、定长内联 `LogEvent`、无锁双缓冲动态过滤配置、编译期级别裁剪、`ConsoleAppender`、按体积轮转并支持 `fsync()` 的 `FileAppender`、`hexdump()` 与 `AssertHook`。阶段一补充工作线程内存上限配置、同步模式跳过异步队列分配以及丢弃计数诊断上报。 |
 | `utils/yaml_parser` | 已实现（阶段二扩展） | 基于 `rapidyaml 0.16.0` 提供线程安全 `YamlConfig`，支持读写并发、点分路径遍历、严格标量与容器类型转换、强异常安全热重载、防断电原子保存以及锁外重入安全变更回调。阶段二配套双原子缓冲无锁快照原语桥接实时控制循环。 |
 | `utils/crc` | 规划中（阶段一） | 提供面向帧校验与协议解析的循环冗余校验工具。 |
@@ -91,10 +91,10 @@
 
 | 模块 | 当前状态 | 功能需求与验收标准 |
 | --- | --- | --- |
-| `comm/layout` 与 `utils/packet_buffer` | 已实现 | 由 `comm/layout.hpp` 定义 256 字节主题头部、类型标识与 `<namespace>/<topic>` 编码规则；`PacketBuffer` 采用三条 64 字节缓存行隔离控制块管理最新帧描述符与丢帧计数，使用 `MemPool::WriteHandle` 与 `MemPool::ReadHandle` 完成零拷贝发布与自动释放，配套单元与并发测试。 |
-| `comm/ipc` | 已实现 | 基于 CRTP 基类 `BasePublisher` 与 `BaseSubscriber`，提供编译期按 64 字节单缓存行阈值分流的双通道共享内存发布与订阅：小消息使用 `/dev/shm` 内联顺序锁环形缓冲，大载荷使用 `PacketBuffer` 与 `MemPool` 零拷贝池。提供 `publish()`、`subscribe()`、`tryLoan()` 与 `tryBorrow()` 接口，支持协议校验、残留恢复、O(1) 晚接入与多进程测试。 |
-| `comm/ipc/seam_synchronizer` | 已实现 | 基于 IEEE RTSS 2023 有界时间差最优同步算法 SEAM，提供零堆内存分配的可变参多通道同步器 `SeamSynchronizer`，支持 `osal::Duration` 纳秒上界、`TimestampTraits` 自动提取与 `SubscriberLike` 轮询同步。 |
-| `comm/msg` | 已定义模式（阶段一接入构建） | 在 `include/miniawarch/comm/msg/` 中维护 `.proto` 定义文件，覆盖通用 `Header`、`Imu`、`Servo` 与结构化日志 `Log`。通过默认开启的 `xmake` 目标经 `nanopb` 生成静态库 `miniawarch-comm-msgs`，安装时导出生成的 `*.pb.h` 与 `.proto` 文件。 |
+| `comm/layout`、`comm/serializer`、`tools/fbs_traits_gen` 与 `utils/packet_buffer` | 已实现 | 由 `comm/layout.hpp` 定义 256 字节主题头部（`kVersion = 3`、`ChannelMode`、`serializer_id`、`capacity`）、`RawPodMessage`/`RawVariable`/`is_raw_variable_v`、`channel_mode_v`/`getChannelMode`、自动识别 `GetFullyQualifiedName()` 的 `TypeTag` 与 `<namespace>/<topic>` 编码规则；`comm/serializer.hpp` 基于 `FlatBuffers v25.12.19` 提供零堆内存槽内原位序列化（`FixedSlotAllocator`、`SerializerTraits<MsgT>`、`FlatBuffersNativeTable` 自动偏特化、`FlatBuffersTableMeta`、`Serializer<MsgT>`、`tryView`）；`tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 从 `.bfbs` 模式自动生成 `*_traits.hpp`；`PacketBuffer`（`kVersion = 3`）采用三条 64 字节缓存行隔离控制块打包 `(offset, size)` 切片、管理 `commit()`/`discard()` 与丢帧计数，复用 `MemPool::WriteHandle` 与 `MemPool::ReadHandle`。 |
+| `comm/ipc` | 已实现 | 基于 CRTP 基类 `BasePublisher` 与 `BaseSubscriber`，经 `layout::getChannelMode<MsgT>()` 提供编译期三通道共享内存发布与订阅：不超过 64 字节定长 POD 通过内联顺序锁环（`Inline`）传输，大载荷定长与变长 POD 通过 `PacketBuffer` 与 `MemPool` 零拷贝池（`RawPool`）传输，非 POD C++ 对象通过 FlatBuffers 槽内序列化池（`SerializedPool`）传输。提供 `publish()`、`subscribe()`、`tryLoan()`、`tryBorrow()` 与错误计数接口，支持编译期接口裁剪、协议校验、残留恢复、O(1) 晚接入与多进程测试。 |
+| `comm/base_synchronizer` 与 `comm/ipc` 同步器 | 已实现 | 提供 CRTP `BaseSynchronizer`、`TimestampTraits`（支持公共字段与 `const` 成员访问函数 `timestamp_ns()`/`timestamp_us()`/`timestamp()`）、`SynchronizerLike`/`TrySyncSynchronizerLike` 概念与 `SubscriberLike` 轮询同步集成，配套零堆内存分配的 `SeamSynchronizer`（IEEE RTSS 2023 有界时间差最优同步算法 SEAM）与 `LatestTimeSynchronizer`（ROS 2 `LatestTime` 在线速率估计、超时主轴自动切换与零阶保持上采样）。 |
+| `comm/msg` | 草案阶段（阶段一迁移至 FlatBuffers） | 在 `include/miniawarch/comm/msg/` 中保存 `imu.proto` 与 `servo.proto` 草案；阶段一将内置 `Header`、`Imu`、`Servo` 与结构化日志 `Log` 统一迁移至 FlatBuffers `.fbs` 定义，构建 `miniawarch-comm-msgs` 并在 `xmake install` 时导出头文件。 |
 | `comm/web` | 规划中（阶段一） | 封装 `zenoh-pico` C++ 客户端与桥接组件，复用本地共享内存主题名称与载荷路径向外部可视化工具提供零拷贝远程观测；提供 `IpcLogAppender` 携带命名空间或主机名前缀转发结构化日志。 |
 | `comm` 实时通道扩展 | 规划中（阶段一） | 补齐 `rt_publisher.hpp` 与 `rt_subscriber.hpp`。 |
 
@@ -113,7 +113,7 @@
 - **下游集成方式**：支持三条标准消费路径：
   1. 通过 `awakelion-xmake-repo` 包仓库引入（`add_requires("miniawarch")`）。
   2. 在 CMake 工程中通过 `xrepo-cmake` 引入（`xrepo_package("miniawarch")`）。
-  3. 执行 `xmake install -o <prefix>` 导出公共头文件（含生成的 `*.pb.h` 与 `.proto` 文件）、`*Config.cmake` 与 `.pc` 导入文件。
+  3. 执行 `xmake install -o <prefix>` 导出公共头文件、`*Config.cmake` 与 `.pc` 导入文件。
 
 ### 自动化验证与持续集成
 
@@ -126,7 +126,7 @@
 
 1. **阶段一 · 通信与基础设施完善**
    - 实现剩余 `osal` 原语（普通线程、`rt_thread` 与 `event`）、`utils/crc` 以及 `utils/logger` 阶段一内存优化项。
-   - 接入 `miniawarch-comm-msgs` 的 `nanopb` 代码生成（含 `log.proto`）与头文件安装导出。
+   - 将 `miniawarch-comm-msgs` 标准消息（含结构化 `Log`）统一迁移至 FlatBuffers `.fbs` 代码生成与头文件安装导出。
    - 完成 `zenoh-pico` C++ 封装、`IpcLogAppender`、`rt_publisher`/`rt_subscriber`、共享内存零拷贝桥接及 `examples/` 最小示例目标。
 2. **阶段二 · 上位机核心框架、数学工具与 ReadTheDocs 文档**
    - 实现 `utils/eigen` 与 `utils/tf`，优先完成无外设依赖的上位机通信与感知框架以支撑 VIO 等应用。

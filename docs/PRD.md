@@ -44,8 +44,8 @@ Any proposal to add or modify core APIs under `include/miniawarch/` in response 
 | Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](../xmake.lua) under namespace `fosu-awakelion`. |
 | Compiler | GCC or Clang supporting `C17` and `C++20` | Cross-compilation targets `aarch64-linux-gnu`. |
 | System libraries | `pthread`, `rt`, `m`, `dl` | Standard POSIX Linux runtime libraries. |
-| Package repositories | `awakelion-xmake-repo` and `xmake-repo` | Pinned versions `eigen 5.0.0`, `rapidyaml 0.16.0`, `nanopb 0.4.9.3`, and `gtest 1.17.0` for tests. |
-| Message code generation | `protoc` and `nanopb` generator | Generates fixed-width C/C++ message headers and sources from `.proto` schemas under `include/miniawarch/comm/msg/`. |
+| Package repositories | `awakelion-xmake-repo` and `xmake-repo` | Pinned versions `eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, and `gtest 1.17.0` for tests. |
+| Schema compiler and traits generator | `flatc` and `tools/fbs_traits_gen.cpp` | `xmake` fetches `flatbuffers v25.12.19` automatically; `rule("miniawarch.flatbuffers")` compiles `.fbs` schemas into `*_generated.h` and `*_traits.hpp` using `flatc` and `tools/fbs_traits_gen.cpp`. |
 | Remote transport | `zenoh-pico` (required dependency, Phase 1) | Wrapped in C++ classes reusing local shared-memory topic names and payload paths for zero-copy remote observation. |
 
 ## Real-time and engineering invariants
@@ -81,7 +81,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
 | `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide unified 64-byte cache-line and overflow-checked power-of-2 alignment helpers (`utils/align.hpp`), lock-free `MpmcQueue` and `SpscQueue`, and single-writer multi-reader `Seqlock` synchronization mechanisms. |
-| `utils/mempool` | Implemented | Provide a fixed-size cross-process reference-counted shared-memory pool over 64-byte-aligned memory with `PoolHeader`, `FreeSlotRing`, `SlotMetaTable`, `SlotData`, RAII `WriteHandle` and `ReadHandle` handles, and unit plus multi-process tests. |
+| `utils/mempool` | Implemented | Provide a fixed-size cross-process reference-counted shared-memory pool over 64-byte-aligned memory with `PoolHeader`, `FreeSlotRing`, `SlotMetaTable`, `SlotData`, RAII `WriteHandle` and 32-byte slice-aware `ReadHandle` (`(offset, size)`), and unit plus multi-process tests. |
 | `utils/logger` | Implemented (Phase 1 follow-ups) | Provide zero-heap dual-queue asynchronous logging with fixed-capacity inline `LogEvent`, lock-free double-buffered runtime filters, compile-time level stripping, `ConsoleAppender`, buffered rotating `FileAppender` with `fsync()`, `hexdump()`, and `AssertHook`. Phase 1 adds worker memory bounds, skipped ring allocation in synchronous mode, and diagnostic drop-counter exposure. |
 | `utils/yaml_parser` | Implemented (Phase 2 extension) | Provide thread-safe `YamlConfig` over `rapidyaml 0.16.0` supporting concurrent reads, exclusive writes, dot-path traversal, strict typed conversions, strong-exception-safe hot reload, power-loss-safe atomic saving, and unlocked re-entrant `onChange()` callbacks. Phase 2 adds a lock-free double-buffered atomic snapshot primitive for real-time loops. |
 | `utils/crc` | Planned (Phase 1) | Provide cyclic redundancy check helpers for frame integrity and protocol parsing. |
@@ -91,10 +91,10 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
-| `comm/layout` and `utils/packet_buffer` | Implemented | Define the 256-byte `TopicHeader`, type identity, and `<namespace>/<topic>` encoding in `comm/layout.hpp`. Implement `PacketBuffer` with a three-cache-line control block for latest-frame descriptors and drop counts, using `MemPool::WriteHandle` and `MemPool::ReadHandle` with unit and concurrency tests. |
-| `comm/ipc` | Implemented | Built on CRTP bases `BasePublisher` and `BaseSubscriber`, provide compile-time dual-channel POSIX shared-memory pub/sub split at 64 bytes: inline `/dev/shm` seqlock ring for small messages and `PacketBuffer` plus `MemPool` for larger payloads. Expose `publish()`, `subscribe()`, `tryLoan()`, and `tryBorrow()`, with protocol validation, stale recovery, O(1) late joining, and multi-process tests. |
-| `comm/ipc/seam_synchronizer` | Implemented | Provide zero-allocation variadic multi-channel message synchronization implementing the IEEE RTSS 2023 optimal bounded-disparity SEAM algorithm with `osal::Duration` bounds, `TimestampTraits`, and `SubscriberLike` `poll()`/`pollAndSync()` integration. |
-| `comm/msg` | Schema defined (Phase 1 build integration) | Maintain `.proto` schemas under `include/miniawarch/comm/msg/` covering common `Header`, `Imu`, `Servo`, and structured `Log`. Build generated `nanopb` sources into `miniawarch-comm-msgs` by default and export generated `*.pb.h` and `.proto` files during `xmake install`. |
+| `comm/layout`, `comm/serializer`, `tools/fbs_traits_gen`, and `utils/packet_buffer` | Implemented | Define the 256-byte `TopicHeader` (`kVersion = 3`, `ChannelMode`, `serializer_id`, `capacity`), `RawPodMessage`/`RawVariable`/`is_raw_variable_v`, `channel_mode_v`/`getChannelMode`, `GetFullyQualifiedName()`-aware `TypeTag`, and `<namespace>/<topic>` encoding in `comm/layout.hpp`. Implement zero-heap FlatBuffers (`v25.12.19`) in-slot serialization (`FixedSlotAllocator`, `SerializerTraits<MsgT>`, `FlatBuffersNativeTable` automatic specialization, `FlatBuffersTableMeta`, `Serializer<MsgT>`, `tryView`) in `comm/serializer.hpp`. Provide `tools/fbs_traits_gen.cpp` and `rule("miniawarch.flatbuffers")` to generate `*_traits.hpp` from `.bfbs` schemas. Implement `PacketBuffer` (`kVersion = 3`) with a three-cache-line control block packing `(offset, size)` slices, `commit()`, `discard()`, and drop counts using `MemPool::WriteHandle` and `MemPool::ReadHandle`. |
+| `comm/ipc` | Implemented | Built on CRTP bases `BasePublisher` and `BaseSubscriber`, provide compile-time tri-channel POSIX shared-memory pub/sub routed via `layout::getChannelMode<MsgT>()`: inline `/dev/shm` seqlock ring (`Inline`) for small fixed POD (`<= 64` bytes), `PacketBuffer` plus `MemPool` (`RawPool`) for large fixed and variable-length POD, and `SerializedPool` for FlatBuffers-serialized non-POD C++ messages. Expose `publish()`, `subscribe()`, `tryLoan()`, `tryBorrow()`, and error counters with compile-time API pruning, protocol validation, stale recovery, O(1) late joining, and multi-process tests. |
+| `comm/base_synchronizer` and `comm/ipc` synchronizers | Implemented | Provide CRTP `BaseSynchronizer` with `TimestampTraits` (supporting public fields and `const` `timestamp_ns()`/`timestamp_us()`/`timestamp()` accessor methods), `SynchronizerLike`/`TrySyncSynchronizerLike` concepts, and `SubscriberLike` `poll()`/`pollAndSync()` integration, backed by zero-allocation `SeamSynchronizer` (IEEE RTSS 2023 optimal bounded-disparity SEAM) and `LatestTimeSynchronizer` (ROS 2 `LatestTime` online EMA rate tracking, late-pivot failover, and zero-order hold). |
+| `comm/msg` | Draft schemas (Phase 1 FlatBuffers migration) | Hold draft `imu.proto` and `servo.proto` under `include/miniawarch/comm/msg/`; Phase 1 migrates built-in `Header`, `Imu`, `Servo`, and structured `Log` schemas to FlatBuffers `.fbs` definitions built into `miniawarch-comm-msgs` and exported during `xmake install`. |
 | `comm/web` | Planned (Phase 1) | Wrap `zenoh-pico` C++ clients and bridges reusing local shared-memory topic names and payload paths for external visualization tools, and provide `IpcLogAppender` forwarding structured `LogEvent` records with namespace or hostname prefixes. |
 | `comm` real-time extensions | Planned (Phase 1) | Provide `rt_publisher.hpp` and `rt_subscriber.hpp`. |
 
@@ -113,7 +113,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 - **Downstream consumption**: Support three integration paths:
   1. Direct package consumption via `awakelion-xmake-repo` (`add_requires("miniawarch")`).
   2. CMake consumption via `xrepo-cmake` (`xrepo_package("miniawarch")`).
-  3. Prefix installation via `xmake install -o <prefix>` exporting public headers (including generated `*.pb.h` and `.proto` files), `*Config.cmake`, and `.pc` files.
+  3. Prefix installation via `xmake install -o <prefix>` exporting public headers, `*Config.cmake`, and `.pc` files.
 
 ### Verification and continuous integration
 
@@ -126,7 +126,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 
 1. **Phase 1 · Communication and infrastructure**
    - Implement remaining `osal` primitives (regular threads, `rt_thread`, and `event`), `utils/crc`, and `utils/logger` Phase 1 memory-footprint follow-ups.
-   - Integrate `miniawarch-comm-msgs` `nanopb` code generation (including `log.proto`) and header installation.
+   - Migrate `miniawarch-comm-msgs` standard schemas (including structured `Log`) to FlatBuffers `.fbs` generation and header installation.
    - Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/` targets.
 2. **Phase 2 · Host framework, math, and ReadTheDocs**
    - Implement `utils/eigen` and `utils/tf` to support perception and VIO communication pipelines on Linux hosts.

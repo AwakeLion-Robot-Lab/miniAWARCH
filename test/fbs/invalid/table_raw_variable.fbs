@@ -1,0 +1,7 @@
+namespace miniawarch.test_fbs.invalid;
+
+attribute "raw_variable";
+
+table InvalidVariableTable (raw_variable) {
+  value: int;
+}

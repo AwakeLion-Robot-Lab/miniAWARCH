@@ -22,6 +22,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <optional>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
@@ -30,11 +31,18 @@
 #include <sched.h>
 
 // miniAWARCH library
+#include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/mempool.hpp"
 
 namespace miniawarch {
 namespace utils {
+    /***
+     * @brief internal implementation details
+     */
     namespace details {
+        /***
+         * @brief architecture-specific pause hint for spin loops
+         */
         inline void mempoolCpuPause() noexcept
         {
 #if defined(__aarch64__) || defined(__arm__)
@@ -44,13 +52,20 @@ namespace utils {
 #endif
         }
 
+        /***
+         * @brief cast a raw slot byte slice to a typed pointer after checking bounds and alignment
+         * @tparam T trivially copyable target type (`alignof(T) <= 64`)
+         * @tparam BytePtr `std::byte*` or `const std::byte*`
+         * @param ptr byte pointer to payload slice
+         * @param avail_bytes valid byte count starting at `ptr`
+         * @return laundered typed pointer, or `nullptr` on null, misalignment, or insufficient size
+         */
         template<typename T, typename BytePtr>
         inline auto* castSlotPayload(BytePtr ptr, std::size_t avail_bytes) noexcept
         {
             static_assert(
-                std::is_trivially_copyable_v<T> && std::is_trivially_default_constructible_v<T>,
-                "MemPool handle as<T>() requires a trivially copyable, trivially "
-                "default-constructible type"
+                std::is_trivially_copyable_v<T>,
+                "MemPool handle as<T>() requires a trivially copyable type"
             );
             static_assert(
                 alignof(T) <= MemPool::kCacheLineSize,
@@ -59,7 +74,7 @@ namespace utils {
             using TargetT = std::conditional_t<std::is_const_v<std::remove_pointer_t<BytePtr>>,
                                                const T,
                                                T>;
-            if (ptr == nullptr || sizeof(T) > avail_bytes)
+            if (ptr == nullptr || sizeof(T) > avail_bytes || !isAligned(ptr, alignof(T)))
             {
                 return static_cast<TargetT*>(nullptr);
             }
@@ -162,11 +177,13 @@ namespace utils {
         MemPool* pool,
         std::uint64_t slot,
         std::uint64_t generation,
-        std::size_t size
+        std::uint32_t size,
+        std::uint32_t offset
     ) noexcept:
         pool_(pool),
         slot_(slot),
         generation_(generation),
+        offset_(offset),
         size_(size)
     {}
 
@@ -179,6 +196,7 @@ namespace utils {
         pool_(std::exchange(other.pool_, nullptr)),
         slot_(std::exchange(other.slot_, kInvalidSlot)),
         generation_(std::exchange(other.generation_, 0)),
+        offset_(std::exchange(other.offset_, 0)),
         size_(std::exchange(other.size_, 0))
     {}
 
@@ -190,6 +208,7 @@ namespace utils {
             pool_ = std::exchange(other.pool_, nullptr);
             slot_ = std::exchange(other.slot_, kInvalidSlot);
             generation_ = std::exchange(other.generation_, 0);
+            offset_ = std::exchange(other.offset_, 0);
             size_ = std::exchange(other.size_, 0);
         }
         return *this;
@@ -209,23 +228,29 @@ namespace utils {
         pool_ = nullptr;
         slot_ = kInvalidSlot;
         generation_ = 0;
+        offset_ = 0;
         size_ = 0;
     }
 
     inline const std::byte* MemPool::ReadHandle::data() const noexcept
     {
-        return *this ? pool_->slotDataPtr(slot_) : nullptr;
+        return *this ? (pool_->slotDataPtr(slot_) + offset_) : nullptr;
     }
 
     template<typename T>
     inline const T* MemPool::ReadHandle::as() const noexcept
     {
-        return details::castSlotPayload<T>(data(), size_);
+        return details::castSlotPayload<T>(data(), size());
     }
 
     inline std::size_t MemPool::ReadHandle::size() const noexcept
     {
-        return size_;
+        return static_cast<std::size_t>(size_);
+    }
+
+    inline std::size_t MemPool::ReadHandle::offset() const noexcept
+    {
+        return static_cast<std::size_t>(offset_);
     }
 
     inline std::uint64_t MemPool::ReadHandle::slot() const noexcept
@@ -266,6 +291,10 @@ namespace utils {
         static_assert(
             sizeof(slot_meta_t) == kCacheLineSize && alignof(slot_meta_t) == kCacheLineSize,
             "SlotMetaTable entry must occupy one 64-byte cache line"
+        );
+        static_assert(
+            sizeof(ReadHandle) == 32,
+            "MemPool::ReadHandle must stay 32 bytes"
         );
 
         if (base == nullptr)
@@ -384,11 +413,16 @@ namespace utils {
         return WriteHandle(this, slot, next_gen);
     }
 
-    inline std::optional<MemPool::ReadHandle>
-    MemPool::tryAcquire(std::uint64_t slot, std::uint64_t generation, std::size_t size) noexcept
+    inline std::optional<MemPool::ReadHandle> MemPool::tryAcquire(
+        std::uint64_t slot,
+        std::uint64_t generation,
+        std::size_t size,
+        std::size_t offset
+    ) noexcept
     {
+        const std::size_t slot_cap = static_cast<std::size_t>(slot_size_);
         if (slot >= slot_count_ || generation == 0 || generation > kGenerationMask || size == 0
-            || size > slot_size_)
+            || offset > slot_cap || size > slot_cap - offset)
         {
             return std::nullopt;
         }
@@ -417,7 +451,13 @@ namespace utils {
                     std::memory_order_relaxed
                 ))
             {
-                return ReadHandle(this, slot, generation, size);
+                return ReadHandle(
+                    this,
+                    slot,
+                    generation,
+                    static_cast<std::uint32_t>(size),
+                    static_cast<std::uint32_t>(offset)
+                );
             }
         }
     }
