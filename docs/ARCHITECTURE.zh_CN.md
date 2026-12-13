@@ -12,7 +12,7 @@ flowchart TB
     Core["miniawarch-core · 规划中：Node、RtNode、Executor、Lifecycle"]
     Comm["miniawarch-comm · layout、Serializer、Publisher、Subscriber、BaseSynchronizer、SEAMSynchronizer、LatestTimeSynchronizer；阶段一：zenoh-pico"]
     Utils["miniawarch-utils · Align、Crc、MpmcQueue、SpscQueue、Seqlock、MemPool、PacketBuffer、Logger、YamlConfig"]
-    AL["miniawarch-al · SHM、Time；规划中：Event、RtThread、Linux HAL"]
+    AL["miniawarch-al · SHM、Time、Event；规划中：RtThread、Linux HAL"]
 
     App -.-> Core
     App --> Comm
@@ -63,9 +63,23 @@ flowchart TB
 - **可重试信号中断的等待函数**：`sleepUntil()` 基于 `clock_nanosleep` 绝对时间模式等待并在收到 `EINTR` 时重试；`sleepFor()` 计算绝对单调截止时刻后复用 `sleepUntil()`；`spinUntil()` 轮询单调时钟并按架构发出退让指令，ARM/AArch64 执行 `yield`，x86/x86_64 执行 `__builtin_ia32_pause()`。
 - **固定周期锁定 `PeriodicTimer` 与 `Stopwatch`**：`PeriodicTimer` 按固定周期整数倍推进目标唤醒时刻。发生超时时，`wait()` 在 O(1) 时间内计算跳过节拍数并前推至下一网格点，返回包含期望时刻、实际时刻、时间增量与错过周期数的 `TickInfo`，同时累计 `tickCount()` 与 `missedTickCount()`，把降频或告警策略交给上层决定。`Stopwatch` 提供单调耗时测量与基于单次采样的 `lap()` 分段计时。
 
+### 事件通知与等待集合 `osal/event`
+
+> [!TIP]
+> **模块亮点**
+>
+> - `Event` 以 `EFD_NONBLOCK | EFD_CLOEXEC` 封装 Linux `eventfd`，`notify()` 在系统调用前后保存并恢复 `errno`，支持在信号处理函数中直接唤醒等待循环。
+> - `WaitSet<MaxEntries>` 基于 `ppoll(2)` 使用编译期固定数组同时等待 `Event` 与任意 Linux 文件描述符，支持纳秒级 `CLOCK_MONOTONIC` 绝对截止时刻，全程零堆内存分配。
+> - `WaitResult::events` 指向内部独立快照数组，调用方在遍历就绪事件期间增删或修改注册项不会破坏当前遍历视图。
+
+[event.hpp](../include/miniawarch/osal/event.hpp) 与 [event_impl.hpp](../include/miniawarch/impl/osal/event_impl.hpp) 提供零堆内存分配的事件唤醒与多路复用等待能力：
+
+- **`Event`（`EventMode::Nonblock` 与 `EventMode::Semaphore`）**：创建只允许移动的 `eventfd` 对象，或通过 `adoptFd()` 接管跨进程传递的已打开描述符并统一启用 `O_NONBLOCK` 与 `FD_CLOEXEC`。`EventMode::Nonblock` 将多次通知合并并在读取时归零返回累计值；`EventMode::Semaphore` 启用 `EFD_SEMAPHORE`，每次读取递减 1 并返回 `1`。`notify()` 校验 `1 <= count < UINT64_MAX`、在 `EINTR` 时重试、保持 `errno` 不变，计数器饱和（`EAGAIN`）时立即返回 `false`。`tryWait()`、`wait()`、`waitFor(Duration)`、`waitUntil(MonotonicTimePoint)` 与 `reset()` 自动处理信号中断、按绝对单调截止时刻重算剩余时间，并在多线程竞争消耗或永久读取错误下保持行为确定。
+- **`WaitSet<MaxEntries>`**：以编译期容量 `MaxEntries`（默认 `32`）内联保存 `pollfd` 数组、调用方 `tag` 与 16 字节 `ReadyEvent` 快照缓冲区。`add()`、`addFd()`、`modifyFd()`、`remove()` 与 `removeFd()` 校验容量上限和唯一性，移除操作以 O(1) 尾部交换完成。`tryWait()`、`wait()`、`waitFor(Duration)` 与 `waitUntil(MonotonicTimePoint)` 返回包含 `WaitStatus`（`Ready`、`Timeout`、`Empty`、`Error`）、就绪切片 `events` 与错误码 `error_code` 的 `WaitResult`，并原样保留内核上报的 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 状态位。
+
 ### 规划中的 OSAL 与通用 Linux HAL 模块
 
-阶段一实现 `osal/event.hpp` 与 `osal/rt_thread.hpp`，提供事件等待、实时调度优先级、CPU 亲和性绑定、内存锁定与线程调用内存上限配置；阶段三结合 ARM64 目标开发板验证，在 `include/miniawarch/hal/` 中实现 `gpio.hpp`、`pwm.hpp`、`spi.hpp` 与 `uart.hpp` 通用 Linux 外设驱动抽象。
+阶段一实现 `osal/rt_thread.hpp`，提供普通线程与实时调度优先级、CPU 亲和性绑定、内存锁定与线程调用内存上限配置；阶段三结合 ARM64 目标开发板验证，在 `include/miniawarch/hal/` 中实现 `gpio.hpp`、`pwm.hpp`、`spi.hpp` 与 `uart.hpp` 通用 Linux 外设驱动抽象。
 
 ## 基础工具层 `miniawarch-utils`
 

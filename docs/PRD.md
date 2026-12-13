@@ -81,7 +81,7 @@ Under the expected load on the target board, record scheduled wakeup, actual wak
 | `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` covering POSIX `/dev/shm`, file-backed persistent, and `memfd_create()` size-sealed anonymous mappings with `SHMOpenMode` modes, ownership and creation queries, automatic stale segment recovery for crashed publishers, and unit plus multi-process tests. |
 | `osal/time` | Implemented | Provide 8-byte saturating `Duration`, compile-time isolated monotonic and wall-clock time points, lossless POSIX `timespec` round-trips across 64-bit bounds, signal-safe sleep and spin functions, phase-locked `PeriodicTimer` returning `TickInfo` with O(1) missed-tick advancement, and `Stopwatch`. |
 | `osal/rt_thread` and threads | Planned (Phase 1) | Provide regular and real-time thread abstractions supporting `SCHED_FIFO` priority, CPU affinity pinning, memory locking, and configurable thread memory reservation reusable by logging and runtime layers. |
-| `osal/event` | Planned (Phase 1) | Provide event notification and timed waiting accepting `MonotonicTimePoint` absolute deadlines and `Duration` timeout overloads. |
+| `osal/event` | Implemented | Provide RAII Linux `eventfd` notification (`Event` in `Nonblock` coalescing and `Semaphore` unit-consumption modes, `adoptFd()`, `errno`-preserving async-signal-safe `notify()`, `reset()`, and `MonotonicTimePoint`/`Duration` timed waits) and fixed-capacity zero-allocation `ppoll(2)` multiplexing (`WaitSet<MaxEntries>`) with multi-thread, signal, and multi-process tests. |
 | `hal` | Planned (Phase 3) | Provide generic Linux peripheral abstractions (`gpio`, `pwm`, `spi`, `uart`) over standard kernel interfaces. |
 
 ### Utilities layer `miniawarch-utils`
@@ -147,7 +147,7 @@ Applications that need every sample size buffers for the peak rate and longest r
 ## Release roadmap and milestones
 
 1. **Phase 1 · Communication and infrastructure**
-   - Implement remaining `osal` modules (regular threads, `rt_thread`, and `event`).
+   - Implement remaining `osal` thread wrappers (regular threads and `rt_thread`).
    - Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/` targets.
 2. **Phase 2 · Host framework, math, and ReadTheDocs**
    - Implement `utils/eigen` and `utils/tf` to support perception and VIO communication pipelines on Linux hosts.

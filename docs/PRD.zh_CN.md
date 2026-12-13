@@ -81,7 +81,7 @@
 | `osal/shm` | 已实现 | 提供模板类 `SHM<SHMType>`，支持标准 POSIX 共享内存、持久化文件映射与基于 `memfd_create()` 尺寸封存的匿名映射，提供 `SHMOpenMode` 打开语义、所有权与创建状态查询、发布端崩溃残留自动恢复及单元与多进程测试。 |
 | `osal/time` | 已实现 | 提供 8 字节饱和时长 `Duration`、编译期隔离的单调与墙上时钟点、覆盖 64 位极值的 POSIX `timespec` 互转、可重试信号中断的等待函数、按固定周期时间网格锁定并以 O(1) 跳过超时周期的 `PeriodicTimer` 与 `TickInfo`，以及 `Stopwatch`。 |
 | `osal/rt_thread` 与普通线程封装 | 规划中（阶段一） | 提供普通线程与实时线程抽象，支持 `SCHED_FIFO` 优先级、CPU 亲和性绑定、内存锁定与可配置的线程调用内存上限，供日志系统与运行时层复用。 |
-| `osal/event` | 规划中（阶段一） | 提供事件通知与限时等待接口，支持 `MonotonicTimePoint` 绝对截止时刻与 `Duration` 超时重载。 |
+| `osal/event` | 已实现 | 提供基于 Linux `eventfd` 的 RAII 事件通知（`Event` 支持 `Nonblock` 合并计数与 `Semaphore` 信号量模式、`adoptFd()`、保存 `errno` 且满足异步信号安全的 `notify()`、`reset()` 及 `MonotonicTimePoint`/`Duration` 限时等待）与固定容量零堆内存分配 `ppoll(2)` 多路复用（`WaitSet<MaxEntries>`），覆盖多线程、信号中断与跨进程测试。 |
 | `hal` | 规划中（阶段三） | 基于标准 Linux 内核接口提供 `gpio`、`pwm`、`spi` 与 `uart` 通用外设抽象。 |
 
 ### 基础工具层 `miniawarch-utils`
@@ -147,7 +147,7 @@
 ## 发布路线图与阶段里程碑
 
 1. **阶段一 · 通信与基础设施完善**
-   - 实现剩余 `osal` 组件（普通线程、`rt_thread` 与 `event`）。
+   - 实现剩余 `osal` 线程组件（普通线程与 `rt_thread`）。
    - 完成 `zenoh-pico` C++ 封装、`IpcLogAppender`、`rt_publisher`/`rt_subscriber`、共享内存零拷贝桥接及 `examples/` 最小示例目标。
 2. **阶段二 · 上位机核心框架、数学工具与 ReadTheDocs 文档**
    - 实现 `utils/eigen` 与 `utils/tf`，优先完成无外设依赖的上位机通信与感知框架以支撑 VIO 等应用。

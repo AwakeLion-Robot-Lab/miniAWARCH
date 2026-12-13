@@ -13,10 +13,11 @@ All notable changes to miniAWARCH are documented here. The format follows
 - `setMaxBuffered()` and `setMaxPendingSpan()` bound pending SEAM samples. `setPivotTimeout()` and `setMaxAge()` control trigger selection and sample reuse in `LatestTimeSynchronizer`.
 - `SEAMSynchronizer` groups samples within a specified timestamp spread. `LatestTimeSynchronizer` combines the most recent samples at the rate of a selected input.
 - The `miniawarch.flatbuffers` build rule generates C++ types and channel metadata from `.fbs` files. The `miniawarch-comm-msgs` target provides `Header`, `Imu`, `Servo`, and `Log`.
+- RAII Linux `eventfd` notifications (`Event` with `EventMode::Nonblock` and `EventMode::Semaphore`, `adoptFd()`, `errno`-preserving async-signal-safe `notify()`, and monotonic `waitFor()`/`waitUntil()`) and fixed-capacity zero-allocation `ppoll(2)` multiplexing (`WaitSet<MaxEntries>`) in `osal/event`.
 - Monotonic and wall-clock time types, a periodic timer that reports jitter and missed ticks, and a stopwatch.
 - Thread-safe YAML configuration with typed access, change notifications, atomic saves, and validation before reload.
 - Checked alignment and capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
-- GoogleTest coverage for shared memory, concurrent access, generated messages, and synchronization. CI runs release, debug, and ASan/UBSan builds on Ubuntu 22.04 and 24.04.
+- GoogleTest coverage for shared memory, event notification and wait sets, concurrent access, generated messages, and synchronization. CI runs release, debug, and ASan/UBSan builds on Ubuntu 22.04 and 24.04.
 
 ### Changed
 

@@ -34,7 +34,7 @@
 - **共享图像帧**。小型定长 POD 消息通过 `/dev/shm` 内联环按值传递。大帧和变长数据可以用 `tryLoan()` 直接写入内存池槽位，订阅端通过 `tryBorrow()` 读取同一份数据。FlatBuffers 表在槽位内编码，读取者可以原地校验和访问表中的字段。
 - **从进程异常退出中恢复**。驱动重启后，原订阅端通过 `tryReconnect()` 接收新帧，先前借用的帧在句柄释放前仍可读取。读取进程异常退出后，发布端通过 `reclaimDeadReaders()` 回收遗留引用。
 - **组合多路输入**。两个同步器共用 `BaseSynchronizer`。`SEAMSynchronizer` 按纳秒级时间差上限给图像配对，并限制等待配对的句柄数量。`LatestTimeSynchronizer` 跟踪各路频率，触发通道超时后重新选择，低频样本在指定年龄内可以重复使用。
-- **测量控制周期**。`PeriodicTimer` 按单调时钟计算每次唤醒的目标时间。用 `TickInfo::jitter()` 和 `missed_ticks` 检查唤醒偏差和错过的周期数，另外记录从采集到使用样本的时间。
+- **测量控制周期并等待事件**。`PeriodicTimer` 按单调时钟计算每次唤醒的目标时间，通过 `TickInfo::jitter()` 和 `missed_ticks` 检查唤醒偏差与错过周期数。`Event` 封装 Linux `eventfd` 提供合并计数与信号量唤醒，`WaitSet` 按单调时钟截止时刻同时等待多个事件与文件描述符。
 - **记录现场数据**。日志模块为 `ERROR` 和 `FATAL` 事件保留独立队列，批量写入 SD 卡或 eMMC。YAML 配置模块先校验新配置再应用，保存时同步文件和父目录，并原子替换文件。
 - **区分设备和故障来源**。用 `<namespace>/<topic>` 区分多台设备的同名主题。初始化时检查类型和协议，运行期间分别查看发布丢弃、订阅遗漏和定时器超时。规划中的 `zenoh-pico` 桥接会复用主题名和已编码的数据，供主机远程调试。
 
@@ -49,7 +49,7 @@ flowchart TB
     Msgs["miniawarch-comm-msgs（生成的消息类型）"]
     Comm["miniawarch-comm（共享内存 IPC、同步器；规划中：zenoh-pico 桥接）"]
     Utils["miniawarch-utils（无锁队列、MemPool、Seqlock、日志、YAML；规划中：数学工具）"]
-    AL["miniawarch-al（共享内存、时钟；规划中：线程、事件、Linux HAL）"]
+    AL["miniawarch-al（共享内存、时钟、事件；规划中：线程、Linux HAL）"]
 
     App -.-> Core
     Core -.-> Comm
@@ -64,7 +64,7 @@ flowchart TB
 
 | 构建目标               | 类型             | 头文件目录                                            | 职责范围                                                                                                       |
 | ---------------------- | ---------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `miniawarch-al` | 纯头文件 | `include/miniawarch/osal/` | POSIX 共享内存、时钟与周期定时器。 |
+| `miniawarch-al` | 纯头文件 | `include/miniawarch/osal/` | POSIX 共享内存、时钟、周期定时器与 Linux 事件等待。 |
 | `miniawarch-utils` | 纯头文件 | `include/miniawarch/utils/` | 内存对齐、队列、`Seqlock`、`MemPool`、`PacketBuffer`、CRC 校验、日志和 YAML 配置。 |
 | `miniawarch-comm` | 纯头文件 | `include/miniawarch/comm/` | 共享内存布局、发布与订阅、FlatBuffers 序列化和多通道同步。 |
 | `miniawarch-comm-msgs` | 纯头文件         | `include/miniawarch/comm/msg/`                        | 内置标准 FlatBuffers `.fbs` 消息模式（`header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs`），由 `rule("miniawarch.flatbuffers")` 编译生成 `miniawarch/comm/msg/*_generated.h` 与 `*_traits.hpp` 并通过 `xmake install` 导出。 |
@@ -240,6 +240,7 @@ g++ -std=c++20 -Iinclude -I"$FLATBUFFERS_INCLUDE" sample.cpp -pthread -lrt -o sa
 | ------------------------ | -------------------------------------------------------------------------------------------------------- | -------------------------------------- |
 | `osal/shm`               | `shm.hpp`、`shm_impl.hpp`                                                                                | 已实现                                 |
 | `osal/time`              | `time.hpp`、`time_impl.hpp`                                                                              | 已实现                                 |
+| `osal/event`             | `event.hpp`、`event_impl.hpp`                                                                            | 已实现                                 |
 | `utils` 对齐、CRC 与无锁队列 | `align.hpp`、`crc.hpp`、`crc_impl.hpp`、`seqlock.hpp`、`spsc_queue.hpp`、`mpmc_queue.hpp`                      | 已实现                                 |
 | `utils/logger`           | `logger.hpp`、`logger_impl.hpp`                                                                          | 已实现                                 |
 | `utils/yaml_parser`      | `yaml_parser.hpp`、`yaml_parser_impl.hpp`                                                                | 已实现                                 |
@@ -247,14 +248,14 @@ g++ -std=c++20 -Iinclude -I"$FLATBUFFERS_INCLUDE" sample.cpp -pthread -lrt -o sa
 | `comm` 本地 IPC、序列化与同步 | `layout.hpp`、`serializer.hpp`、`base_publisher.hpp`、`base_subscriber.hpp`、`base_synchronizer.hpp`、`publisher.hpp`、`subscriber.hpp`、`seam_synchronizer.hpp`、`latest_time_synchronizer.hpp` | 已实现 |
 | `tools/fbs_traits_gen`   | `tools/fbs_traits_gen.cpp`、`xmake.lua` 中的 `rule("miniawarch.flatbuffers")`                             | 已实现                                 |
 | `comm/msg` 标准消息与安装导出 | `header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs`（`miniawarch-comm-msgs`）、`rule("miniawarch.install_export")` | 已实现                                 |
-| `osal` 线程与事件封装    | `event.hpp`、`rt_thread.hpp`                                                                             | 规划中                                 |
+| `osal/rt_thread`         | `rt_thread.hpp`                                                                                          | 规划中                                 |
 | `comm` 远程与实时扩展    | `bridge.hpp`、`zenoh_*.hpp`、`rt_publisher.hpp`、`rt_subscriber.hpp`                                     | 规划中                                 |
 | `core` 运行时            | `node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`                                               | 规划中                                 |
 | `hal` 与数学工具         | `gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`、`eigen.hpp`、`tf.hpp`                                      | 规划中                                 |
 
 ### 路线图
 
-1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 组件（普通线程、`rt_thread` 与 `event`）；完成 `zenoh-pico` C++ 封装、`IpcLogAppender` 及与共享内存同主题零拷贝桥接；增加 `rt_publisher`、`rt_subscriber` 与 `examples/` 最小示例目标。
+1. **阶段一（通信与基础设施完善）**：实现剩余 `osal` 线程封装（普通线程与 `rt_thread`）；完成 `zenoh-pico` C++ 封装、`IpcLogAppender` 及与共享内存同主题零拷贝桥接；增加 `rt_publisher`、`rt_subscriber` 与 `examples/` 最小示例目标。
 2. **阶段二（上位机核心框架、数学工具与 ReadTheDocs 文档）**：先完成无外设依赖的上位机框架，实现 `utils/eigen` 与 `utils/tf`（支撑感知与 VIO 通信场景）、`miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）以及基于双原子缓冲的实时参数热更新通道；最后完成 ReadTheDocs 文档站，包含完整 API 参考与简明 Cookbook，重点提供浅显易懂的 `comm` 流水线示例帮助读者掌握核心原理。
 3. **阶段三（通用 Linux HAL 与目标开发板验证）**：实现通用 Linux `hal` 外设驱动（GPIO、PWM、SPI、UART），并在 ARM64 Cortex-A 目标开发板上完成完整系统运行验证，包括基于 SG2002 的 LicheeRV Nano 与银河派（Galaxy-Pi）。
 4. **阶段四（多架构扩展）**：扩展 32 位 ARM 与 RISC-V Linux 平台支持。
@@ -273,12 +274,13 @@ g++ -std=c++20 -Iinclude -I"$FLATBUFFERS_INCLUDE" sample.cpp -pthread -lrt -o sa
 | [corsix/fast-crc32](https://github.com/corsix/fast-crc32)                   | MIT / zlib   | 移植 x86_64 AVX-512 + `VPCLMULQDQ` + `SSE4.2` `CRC-32C` 向量与标量融合内核（`v3s1_s3`）及 `xnmodp` GF(2) 移位折叠辅助函数至 `utils/crc`。                                                                                                              |
 | [DPDK](https://github.com/DPDK/dpdk) | BSD-3-Clause | 内存池的固定步长槽位、缓存行隔离和零拷贝报文句柄借鉴了 `rte_mempool`、`rte_ring` 与 `rte_mbuf` 的设计。 |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                                                                       |
+| [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | `osal/event` 借鉴了将原生事件通知与原始操作系统文件描述符统一纳入 `WaitSet` 多路复用的接口设计。                                                                                                                                                     |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0   | `comm/serializer.hpp` 中用于 `ChannelMode::SerializedPool` 的跨语言零拷贝二进制线格式、基于自定义 `Allocator` 的槽内尾对齐原地构造与运行期 `Verifier` 校验。                                                                                          |
 | [google/crc32c](https://github.com/google/crc32c)                           | BSD-3-Clause | 借鉴紧凑的 4 位半字节 GF(2) 跳跃查表布局（`[8][16]`，单表 512 字节）用于 `utils/crc`，降低多路移位表在嵌入式 ARM64 处理器 L1 数据缓存中的占用。                                                                                                       |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对周期时间网格等待、O(1) 跳过错过周期的计数方式，以及操作系统基础计时接口与上层实时调度策略的职责划分。                                                                                    |
 | [Kronuz/crc32c](https://github.com/Kronuz/crc32c)                           | MIT          | 移植纯头文件 C++20 运行期硬件分派架构（函数级 `target` 属性免全局指令集参数）、三路交错 `SSE4.2` 与 `ARMv8` `CRC32` 流水线、编译期 GF(2) 移位运算、`Slicing-by-8` 软件回退与 `constexpr` `combine()` 至 `utils/crc`。                               |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters) | BSD-3-Clause | `LatestTimeSynchronizer` 借鉴了 `LatestTime` 的频率估计方法、触发通道选择规则和低频样本复用方式。 |
-| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。                                                           |
+| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，`osal/event` 中借鉴静态容量 `WaitSet`、`GuardCondition` 职责分离与 `waitUntil()` 语义，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。 |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0   | 借鉴构建期特征头文件代码生成机制（`rosidl_generator_traits`），在 `tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 中由 `.bfbs` 二进制模式自动输出编译期 `channel_mode_v`、`is_raw_variable_v` 与 `FlatBuffersTableMeta` 特征。       |
 | [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变模板参数 C++20 实现。                                                                                                             |
 | [zlib-ng](https://github.com/zlib-ng/zlib-ng)                               | zlib         | 移植 x86_64 `PCLMULQDQ` 与 `VPCLMULQDQ` 并行折叠及两阶段 Barrett 规约算法至 `utils/crc`，用于加速 IEEE `CRC-32` 计算。                                                                                                                                  |

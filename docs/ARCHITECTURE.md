@@ -12,7 +12,7 @@ flowchart TB
     Core["miniawarch-core · Planned: Node, RtNode, Executor, Lifecycle"]
     Comm["miniawarch-comm · layout, Serializer, Publisher, Subscriber, BaseSynchronizer, SEAMSynchronizer, LatestTimeSynchronizer; Phase 1: zenoh-pico"]
     Utils["miniawarch-utils · Align, Crc, MpmcQueue, SpscQueue, Seqlock, MemPool, PacketBuffer, Logger, YamlConfig"]
-    AL["miniawarch-al · SHM, Time; Planned: Event, RtThread, Linux HAL"]
+    AL["miniawarch-al · SHM, Time, Event; Planned: RtThread, Linux HAL"]
 
     App -.-> Core
     App --> Comm
@@ -65,9 +65,23 @@ The `miniawarch-al` layer wraps POSIX Linux system interfaces behind type-safe C
 - **Signal-safe waiting**: `sleepUntil()` sleeps on absolute `CLOCK_MONOTONIC` deadlines and retries on `EINTR`. `sleepFor()` computes an absolute monotonic deadline and calls `sleepUntil()`. `spinUntil()` polls the monotonic clock using architecture pause hints (`yield` on ARM/AArch64 and `__builtin_ia32_pause()` on x86/x86_64).
 - **Phase-locked `PeriodicTimer` and `Stopwatch`**: `PeriodicTimer` schedules wakeups on integer multiples of the period. On overrun, `wait()` computes skipped ticks in O(1), advances to the next grid boundary, returns `TickInfo` with expected time, actual time, delta, and missed ticks, and updates `tickCount()` and `missedTickCount()`. Upper layers decide how to react to overruns. `Stopwatch` provides monotonic `elapsed()` and single-sample `lap()` timing.
 
+### Event notification and wait set `osal/event`
+
+> [!TIP]
+> **Module highlights**
+>
+> - `Event` wraps Linux `eventfd` with `EFD_NONBLOCK | EFD_CLOEXEC`, preserving `errno` across `notify()` so signal handlers can wake waiting loops directly.
+> - `WaitSet<MaxEntries>` multiplexes `Event` instances and arbitrary Linux file descriptors over `ppoll(2)` in fixed inline storage with nanosecond `CLOCK_MONOTONIC` deadlines.
+> - `WaitResult::events` exposes a read-only span over an internal snapshot buffer, so callers can add, modify, or remove registrations while iterating ready entries.
+
+[event.hpp](../include/miniawarch/osal/event.hpp) and [event_impl.hpp](../include/miniawarch/impl/osal/event_impl.hpp) provide zero-allocation event notification and descriptor multiplexing:
+
+- **`Event` (`EventMode::Nonblock` and `EventMode::Semaphore`)**: Creates a move-only `eventfd` descriptor or adopts an existing open descriptor via `adoptFd()` (enforcing `O_NONBLOCK` and `FD_CLOEXEC`). `EventMode::Nonblock` coalesces notifications and clears the kernel counter on each read; `EventMode::Semaphore` sets `EFD_SEMAPHORE` so each read consumes one unit. `notify()` validates `1 <= count < UINT64_MAX`, retries `EINTR`, restores `errno`, and returns `false` on saturation (`EAGAIN`) without blocking. `tryWait()`, `wait()`, `waitFor(Duration)`, `waitUntil(MonotonicTimePoint)`, and `reset()` handle `EINTR`, recompute remaining monotonic wait time across multi-waiter contention, and exit cleanly on permanent read errors.
+- **`WaitSet<MaxEntries>`**: Stores up to `MaxEntries` (default `32`) `pollfd` entries, caller `tag` values, and a decoupled 16-byte `ReadyEvent` snapshot buffer inline. `add()`, `addFd()`, `modifyFd()`, `remove()`, and `removeFd()` validate capacity and uniqueness with O(1) swap removal. `tryWait()`, `wait()`, `waitFor(Duration)`, and `waitUntil(MonotonicTimePoint)` return `WaitResult` with `WaitStatus` (`Ready`, `Timeout`, `Empty`, or `Error`), `events`, and `error_code`. Kernel `POLLERR`, `POLLHUP`, and `POLLNVAL` flags are preserved verbatim in `ReadyEvent::events`.
+
 ### Planned OSAL and Linux HAL modules
 
-Phase 1 adds `osal/event.hpp` and `osal/rt_thread.hpp` for event waiting, real-time `SCHED_FIFO` scheduling, CPU affinity pinning, memory locking, and configurable thread memory reservation. Phase 3 adds generic Linux peripheral interfaces under `include/miniawarch/hal/` (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, and `uart.hpp`) alongside ARM64 target board bring-up.
+Phase 1 adds `osal/rt_thread.hpp` for regular threads, real-time `SCHED_FIFO` scheduling, CPU affinity pinning, memory locking, and configurable thread memory reservation. Phase 3 adds generic Linux peripheral interfaces under `include/miniawarch/hal/` (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, and `uart.hpp`) alongside ARM64 target board bring-up.
 
 ## Utilities layer `miniawarch-utils`
 
