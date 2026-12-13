@@ -36,7 +36,7 @@
 
   <!-- Header -->
   <text x="28" y="42" class="sans title">miniAWARCH 无锁队列与顺序锁同步机制</text>
-  <text x="28" y="66" class="sans subtitle">2 的幂位掩码寻址 · 64 字节缓存行隔离读写索引 · 热路径无锁零堆分配</text>
+  <text x="28" y="66" class="sans subtitle">2 的幂位掩码寻址 · 64 字节缓存行隔离读写索引 · 高频路径无锁零堆分配</text>
 
   <!-- Legend -->
   <g transform="translate(940, 22)">

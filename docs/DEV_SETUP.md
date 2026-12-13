@@ -93,11 +93,13 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
    xmake test -g tests -v
    ```
 
-5. Install headers and libraries to a custom prefix or target sysroot:
+5. Install public headers, generated built-in message headers (`miniawarch/comm/msg/*_generated.h` and `*_traits.hpp`), CMake config and target import files (`miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`), and `pkg-config` `.pc` files to a custom prefix or target sysroot:
 
    ```bash
    xmake install -o /path/to/prefix
    ```
+
+   Use `--libdir=lib64` or `--libdir=lib/aarch64-linux-gnu` when installing into multiarch library directories.
 
 ## Real-time kernel and runtime permissions
 

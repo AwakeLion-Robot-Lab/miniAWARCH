@@ -159,6 +159,17 @@ namespace comm {
         };
 
         /***
+         * @brief concept matching a synchronizer channel supporting 1-arg `push<I>(MsgT&&)`
+         * @tparam SyncT synchronizer type
+         * @tparam I zero-based channel index
+         * @tparam MsgT channel message type
+         */
+        template<typename SyncT, std::size_t I, typename MsgT>
+        concept CanPushDefaultChannel = requires(SyncT& s, MsgT&& m) {
+            { s.template push<I>(std::move(m)) } -> std::convertible_to<bool>;
+        };
+
+        /***
          * @brief check whether `SyncT` supports 1-arg `push<I>(MsgT&&)` across every channel
          * @tparam SyncT synchronizer type
          * @tparam IndexSeq channel index sequence
@@ -175,10 +186,21 @@ namespace comm {
          */
         template<typename SyncT, std::size_t... Is, typename... MsgTs>
         struct CanPushDefaultAll<SyncT, std::index_sequence<Is...>, MsgTs...>:
-            std::bool_constant<
-                (requires(SyncT& s, MsgTs&& m) {
-                    { s.template push<Is>(std::move(m)) } -> std::convertible_to<bool>;
-                } && ...)> {};
+            std::bool_constant<(CanPushDefaultChannel<SyncT, Is, MsgTs> && ...)> {};
+
+        /***
+         * @brief concept matching one synchronizer channel's explicit push and telemetry queries
+         * @tparam SyncT synchronizer type
+         * @tparam I zero-based channel index
+         * @tparam MsgT channel message type
+         */
+        template<typename SyncT, std::size_t I, typename MsgT>
+        concept SatisfiesSyncChannel = requires(SyncT& s, const SyncT& cs, MsgT&& m) {
+            { s.template push<I>(std::move(m), std::int64_t {}) } -> std::convertible_to<bool>;
+            { cs.template size<I>() } -> std::convertible_to<std::size_t>;
+            { cs.template droppedCount<I>() } -> std::convertible_to<std::uint64_t>;
+            { cs.template outOfOrderCount<I>() } -> std::convertible_to<std::uint64_t>;
+        };
 
         /***
          * @brief check whether `SyncT` satisfies explicit-timestamp push and per-channel queries
@@ -197,14 +219,27 @@ namespace comm {
          */
         template<typename SyncT, std::size_t... Is, typename... MsgTs>
         struct SatisfiesSyncChannels<SyncT, std::index_sequence<Is...>, MsgTs...>:
-            std::bool_constant<
-                (requires(SyncT& s, const SyncT& cs, MsgTs&& m) {
-                    { s.template push<Is>(std::move(m), std::int64_t {}) }
-                        -> std::convertible_to<bool>;
-                    { cs.template size<Is>() } -> std::convertible_to<std::size_t>;
-                    { cs.template droppedCount<Is>() } -> std::convertible_to<std::uint64_t>;
-                    { cs.template outOfOrderCount<Is>() } -> std::convertible_to<std::uint64_t>;
-                } && ...)> {};
+            std::bool_constant<(SatisfiesSyncChannel<SyncT, Is, MsgTs> && ...)> {};
+
+        /***
+         * @brief concept matching a derived synchronizer implementing `trySyncImpl()`
+         * @tparam Self concrete derived synchronizer type
+         * @tparam Tuple synchronized output tuple type
+         */
+        template<typename Self, typename Tuple>
+        concept HasTrySync = requires(Self& s) {
+            { s.trySyncImpl() } -> std::same_as<std::optional<Tuple>>;
+        };
+
+        /***
+         * @brief concept matching a derived synchronizer implementing `dispatchNextImpl(cb)`
+         * @tparam Self concrete derived synchronizer type
+         * @tparam Callback synchronized callback type
+         */
+        template<typename Self, typename Callback>
+        concept HasDispatchNext = requires(Self& s, Callback& cb) {
+            { s.dispatchNextImpl(cb) } -> std::same_as<bool>;
+        };
     } // namespace details
 
     /***
@@ -436,9 +471,7 @@ namespace comm {
          * @return synchronized tuple, or `std::nullopt` when no match is ready
          */
         template<typename Self = Derived>
-            requires requires(Self& s) {
-                { s.trySyncImpl() } -> std::same_as<std::optional<Tuple>>;
-            }
+            requires details::HasTrySync<Self, Tuple>
         [[nodiscard]] std::optional<Tuple> trySync() noexcept(
             noexcept(std::declval<Self&>().trySyncImpl())
         )
@@ -455,20 +488,14 @@ namespace comm {
          */
         template<typename Callback, typename Self = Derived>
             requires(SyncCallback<Callback, MsgTs...>
-                     && (requires(Self& s, Callback& cb) {
-                             { s.dispatchNextImpl(cb) } -> std::same_as<bool>;
-                         }
-                         || requires(Self& s) {
-                             { s.trySyncImpl() } -> std::same_as<std::optional<Tuple>>;
-                         }))
+                     && (details::HasDispatchNext<Self, Callback>
+                         || details::HasTrySync<Self, Tuple>))
         std::size_t syncAll(Callback&& on_sync) noexcept(
             BaseSynchronizer::template syncAllIsNoexcept<Self, Callback>()
         )
         {
             std::size_t emitted = 0;
-            if constexpr (requires(Self& s, Callback& cb) {
-                              { s.dispatchNextImpl(cb) } -> std::same_as<bool>;
-                          })
+            if constexpr (details::HasDispatchNext<Self, Callback>)
             {
                 while (static_cast<Derived*>(this)->dispatchNextImpl(on_sync))
                 {
@@ -512,10 +539,7 @@ namespace comm {
                          std::make_index_sequence<sizeof...(MsgTs)>,
                          MsgTs...>::value)
         std::size_t poll(SubTs&... subscribers) noexcept(
-            noexcept(this->template pollAllChannels<Self>(
-                std::make_index_sequence<kChannelCount> {},
-                subscribers...
-            ))
+            BaseSynchronizer::template pollIsNoexcept<Self, SubTs...>()
         )
         {
             return this->template pollAllChannels<Self>(
@@ -535,8 +559,8 @@ namespace comm {
          */
         template<typename Callback, typename... SubTs, typename Self = Derived>
             requires(SyncCallback<Callback, MsgTs...>
-                     && requires(Self& s, Callback&& cb, SubTs&... subs) {
-                            s.poll(subs...);
+                     && requires(Self& s, Callback&& cb) {
+                            s.poll(std::declval<SubTs&>()...);
                             s.syncAll(std::forward<Callback>(cb));
                         })
         std::size_t pollAndSync(Callback&& on_sync, SubTs&... subscribers) noexcept(
@@ -672,9 +696,7 @@ namespace comm {
         template<typename Self, typename Callback>
         static constexpr bool syncAllIsNoexcept() noexcept
         {
-            if constexpr (requires(Self& s, Callback& cb) {
-                              { s.dispatchNextImpl(cb) } -> std::same_as<bool>;
-                          })
+            if constexpr (details::HasDispatchNext<Self, Callback>)
             {
                 return noexcept(std::declval<Self&>().dispatchNextImpl(std::declval<Callback&>()));
             }
@@ -693,21 +715,46 @@ namespace comm {
         }
 
         /***
+         * @brief compute `noexcept` predicate for one channel poll step
+         */
+        template<std::size_t I, typename Self, typename SubT>
+        static constexpr bool pollChannelIsNoexcept() noexcept
+        {
+            return std::is_nothrow_default_constructible_v<ChannelMsg<I>>
+                && noexcept(std::declval<SubT&>().subscribe(std::declval<ChannelMsg<I>&>()))
+                && noexcept(std::declval<Self&>().template push<I>(
+                    std::declval<ChannelMsg<I>&&>()
+                ));
+        }
+
+        /***
+         * @brief compute `noexcept` predicate for `poll()` across all channels
+         */
+        template<typename Self, typename... SubTs, std::size_t... Is>
+        static constexpr bool pollAllIsNoexcept(std::index_sequence<Is...>) noexcept
+        {
+            return (pollChannelIsNoexcept<Is, Self, SubTs>() && ...);
+        }
+
+        /***
+         * @brief compute `noexcept` predicate for `poll()`
+         */
+        template<typename Self, typename... SubTs>
+        static constexpr bool pollIsNoexcept() noexcept
+        {
+            return pollAllIsNoexcept<Self, SubTs...>(std::make_index_sequence<kChannelCount> {});
+        }
+
+        /***
          * @brief drain up to `Derived::kMaxPollBatch` available messages from subscriber `I`
          */
         template<std::size_t I, typename Self, typename SubT>
-        std::size_t pollChannel(SubT& sub) noexcept(
-            std::is_nothrow_default_constructible_v<ChannelMsg<I>>
-            && noexcept(std::declval<SubT&>().subscribe(std::declval<ChannelMsg<I>&>()))
-            && noexcept(std::declval<Self&>().template push<I>(
-                std::declval<ChannelMsg<I>&&>()
-            ))
-        )
+        std::size_t pollChannel(SubT& sub) noexcept(pollChannelIsNoexcept<I, Self, SubT>())
         {
             std::size_t pushed = 0;
-            ChannelMsg<I> msg {};
             for (std::size_t n = 0; n < Self::kMaxPollBatch; ++n)
             {
+                ChannelMsg<I> msg {};
                 if (!sub.subscribe(msg))
                 {
                     break;
@@ -727,7 +774,7 @@ namespace comm {
         std::size_t pollAllChannels(
             std::index_sequence<Is...>,
             SubTs&... subscribers
-        ) noexcept((noexcept(this->template pollChannel<Is, Self>(subscribers)) && ...))
+        ) noexcept(pollAllIsNoexcept<Self, SubTs...>(std::index_sequence<Is...> {}))
         {
             std::size_t total = 0;
             ((total += this->template pollChannel<Is, Self>(subscribers)), ...);

@@ -53,7 +53,7 @@
       <text x="36" y="24" class="sans muted" font-weight="600">成功配对 / 输出</text>
 
       <circle cx="154" cy="20" r="6" fill="#DC2626"/>
-      <text x="168" y="24" class="sans muted" font-weight="600">超界裁剪 / 停流</text>
+      <text x="168" y="24" class="sans muted" font-weight="600">超时裁剪 / 停止发送</text>
 
       <circle cx="288" cy="20" r="6" fill="#0078D4"/>
       <text x="302" y="24" class="sans muted" font-weight="600">主轴通道节拍</text>
@@ -160,7 +160,7 @@
     <text x="58" y="682" class="sans card-title" fill="#1E3A8A">策略约束</text>
     <text x="58" y="702" class="sans body">• 严格时间差上界：每组输出均保证 t_max - t_min &lt;= bound，杜绝跨时刻错配。</text>
     <text x="58" y="722" class="sans body">• 帧一一消费不重复复用：每条消息最多进入一组同步元组，过期帧立即销毁释放池槽位。</text>
-    <text x="58" y="742" class="sans body">• 输出频率受限于最慢活跃通道；若任一通道停流，输出自动暂停等待配对。</text>
+    <text x="58" y="742" class="sans body">• 输出频率受限于最慢活跃通道；若任一通道停止发送，输出自动暂停等待配对。</text>
 
     <line x1="58" y1="758" x2="712" y2="758" stroke="#E2E8F0" stroke-width="1.2"/>
     <text x="58" y="780" class="sans card-title" fill="#065F46">典型适用场景</text>
@@ -181,7 +181,7 @@
 
     <!-- Principle Diagram Box -->
     <rect x="790" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5"/>
-    <text x="806" y="238" class="sans card-title" fill="#0F766E">原理示意：每路单槽最新缓存 + 在线 EMA 主轴选择 + 零阶保持上采样</text>
+    <text x="806" y="238" class="sans card-title" fill="#0F766E">原理示意：每路单个槽位最新缓存 + 在线 EMA 主轴选择 + 零阶保持上采样</text>
 
     <!-- Timeline axes -->
     <line x1="896" y1="286" x2="1442" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
@@ -229,7 +229,7 @@
     <text x="1353" y="268" text-anchor="middle" class="sans pill" fill="#92400E">阶段 B：主轴超时自动切换</text>
 
     <line x1="1264" y1="286" x2="1426" y2="286" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
-    <text x="1345" y="281" text-anchor="middle" class="sans pill" fill="#991B1B">通道 0 停流超容忍阈值</text>
+    <text x="1345" y="281" text-anchor="middle" class="sans pill" fill="#991B1B">通道 0 停止超容忍阈值</text>
 
     <circle cx="1310" cy="352" r="9" fill="#D97706"/>
     <text x="1310" y="356" text-anchor="middle" class="mono badge-text">b3</text>
@@ -252,7 +252,7 @@
     <text x="820" y="513" class="sans card-title" fill="#0F766E">核心步骤（ROS 2 message_filters::LatestTime 零堆移植）</text>
     <text x="820" y="534" class="sans body">① 每路通道仅保留 1 帧最新缓存，结合 RateConfig 通过指数移动平均在线估计到达频率与平均绝对误差。</text>
     <text x="820" y="554" class="sans body">② 经零堆内存原地稳定插入排序选出最快且未超时的活跃通道作为主轴，检测频率阶跃时立即重估。</text>
-    <text x="820" y="574" class="sans body">③ 主轴每到达新帧即搭配其余通道最新缓存（零阶保持）触发输出；主轴停流超阈值时自动切换至次快通道。</text>
+    <text x="820" y="574" class="sans body">③ 主轴每到达新帧即搭配其余通道最新缓存（零阶保持）触发输出；主轴停止发送超阈值时自动切换至次快通道。</text>
 
     <!-- Characteristics & Applicable Scenarios -->
     <rect x="790" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#10B981" stroke-width="1.6"/>
@@ -260,14 +260,14 @@
     <text x="910" y="651" text-anchor="middle" class="sans badge-text">核心特征与适用场景</text>
 
     <text x="806" y="682" class="sans card-title" fill="#065F46">策略约束</text>
-    <text x="806" y="702" class="sans body">• 输出节拍跟随最快健康通道，单槽覆盖无排队等待延迟。</text>
-    <text x="806" y="722" class="sans body">• 低频通道通过零阶保持重复输出最新状态，兼容无时间戳消息单调到达打标。</text>
-    <text x="806" y="742" class="sans body">• 支持主轴降频、升频与掉线自动切换，单路传感器短暂停流不会阻塞控制链路。</text>
+    <text x="806" y="702" class="sans body">• 输出节拍跟随最快健康通道，单个槽位覆盖无排队等待延迟。</text>
+    <text x="806" y="722" class="sans body">• 低频通道通过零阶保持重复输出最新状态，支持为无时间戳消息记录单调到达时刻。</text>
+    <text x="806" y="742" class="sans body">• 支持主轴降频、升频与掉线自动切换，单路传感器短暂停止发送不会阻塞控制循环。</text>
 
     <line x1="806" y1="758" x2="1460" y2="758" stroke="#E2E8F0" stroke-width="1.2"/>
     <text x="806" y="780" class="sans card-title" fill="#005A9E">典型适用场景</text>
     <text x="806" y="802" class="sans body">• 高频闭环控制融合：高频 IMU / 关节编码器搭配低频视觉位姿或上层规划目标指令。</text>
-    <text x="806" y="822" class="sans body">• 异频状态估计与安全冗余链路：单路传感器抖动或断流时仍需维持稳定周期输出。</text>
+    <text x="806" y="822" class="sans body">• 不同频率状态估计与冗余传感器通路：单路传感器抖动或中断时仍维持稳定周期输出。</text>
     <text x="806" y="842" class="sans body">• 遥测状态汇总与监控面板：异步整合多路低频状态主题而不阻塞主线程。</text>
     <text x="806" y="866" class="mono muted">头文件: comm/ipc/latest_time_synchronizer.hpp · syncAll(const MsgTs&amp;...) 零拷贝回调</text>
     <text x="806" y="886" class="mono muted">遥测统计: syncedCount()、pivotChannel()、estimatedRateHz&lt;I&gt;()、droppedCount&lt;I&gt;()</text>

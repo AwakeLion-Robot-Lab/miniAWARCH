@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Real-Time Clocks and Periodic Timer Pipeline</title>
-  <desc id="desc">Architecture of osal/time: 8-byte saturating Duration, compile-time isolated MonotonicTimePoint and RealtimeTimePoint, phase-locked PeriodicTimer with O(1) overrun skip, Stopwatch, and signal-safe wait primitives.</desc>
+  <desc id="desc">Architecture of osal/time: 8-byte saturating Duration, compile-time isolated MonotonicTimePoint and RealtimeTimePoint, phase-locked PeriodicTimer with O(1) overrun skip, Stopwatch, and signal-safe wait functions.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
@@ -135,10 +135,10 @@
     <text x="524" y="488" class="sans body">elapsed() reads delta; lap() computes delta &amp; resets start_ from one sample</text>
   </g>
 
-  <!-- ==================== COLUMN 3: WAIT PRIMITIVES ==================== -->
+  <!-- ==================== COLUMN 3: WAIT FUNCTIONS ==================== -->
   <g id="col-wait">
     <rect x="1052" y="92" width="364" height="426" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
-    <text x="1068" y="117" class="sans zone-title" fill="#92400E">POSIX Sleep &amp; User-Space Spin Primitives</text>
+    <text x="1068" y="117" class="sans zone-title" fill="#92400E">POSIX Sleep &amp; User-Space Spin Waiting</text>
 
     <!-- sleepUntil -->
     <rect x="1068" y="130" width="332" height="126" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>

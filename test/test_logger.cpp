@@ -12,19 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// POSIX library
-#include <fcntl.h>
-#include <unistd.h>
-
-// GoogleTest library
-#include <gtest/gtest.h>
-
 // C++ standard library
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <mutex>
 #include <set>
 #include <stdexcept>
@@ -33,6 +28,14 @@
 #include <thread>
 #include <type_traits>
 #include <vector>
+
+// POSIX headers
+#include <fcntl.h>
+#include <pthread.h>
+#include <unistd.h>
+
+// Third-party libraries
+#include <gtest/gtest.h>
 
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
@@ -187,6 +190,36 @@ private:
     std::atomic<bool> stop_threw_ { false };
 };
 
+/***
+ * @brief appender recording the active POSIX worker stack size via `pthread_getattr_np`
+ */
+class StackProbeAppender final: public BaseAppender {
+public:
+    void append(const LogEvent&) noexcept override
+    {
+#if defined(__linux__)
+        pthread_attr_t attr {};
+        if (::pthread_getattr_np(::pthread_self(), &attr) == 0)
+        {
+            std::size_t stack_sz = 0U;
+            if (::pthread_attr_getstacksize(&attr, &stack_sz) == 0)
+                observed_stack_.store(stack_sz, std::memory_order_release);
+            (void)::pthread_attr_destroy(&attr);
+        }
+#endif
+    }
+
+    void flush() noexcept override {}
+
+    std::size_t observedStack() const noexcept
+    {
+        return observed_stack_.load(std::memory_order_acquire);
+    }
+
+private:
+    std::atomic<std::size_t> observed_stack_ { 0 };
+};
+
 TEST(LoggerLevel, ConversionsAndColors)
 {
     EXPECT_EQ(LogLevel::toString(LogLevel::level::VERBOSE), "VERBOSE");
@@ -257,9 +290,7 @@ TEST(LoggerEvent, ZeroHeapMetadataAndFormatting)
 TEST(LoggerMacros, DispatchAcrossReferencePointerAndNull)
 {
     CaptureAppender cap;
-    Logger::Options opts {};
-    opts.async = false;
-    Logger logger("macro-test", LogLevel::level::VERBOSE, opts);
+    Logger logger("macro-test", LogLevel::level::VERBOSE, Logger::Options { .async = false });
     logger.setAppender(&cap);
 
     LOG_VERBOSE(logger, "m", "v");
@@ -303,9 +334,11 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
         console.setFormatMask(kLogFmtAll);
         console.enableColor(true);
 
-        Logger::Options opts {};
-        opts.async = false;
-        Logger logger("console-test", LogLevel::level::VERBOSE, opts);
+        Logger logger(
+            "console-test",
+            LogLevel::level::VERBOSE,
+            Logger::Options { .async = false }
+        );
         logger.setHostname("node-alpha");
         logger.setAppender(&console);
 
@@ -334,9 +367,7 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
     ASSERT_EQ(::close(closed_fd), 0);
 
     ConsoleAppender broken_console(closed_fd, false);
-    Logger::Options opts {};
-    opts.async = false;
-    Logger err_logger("console-err", LogLevel::level::VERBOSE, opts);
+    Logger err_logger("console-err", LogLevel::level::VERBOSE, Logger::Options { .async = false });
     err_logger.setAppender(&broken_console);
     LOG_ERROR(err_logger, "serial", "write failure expected");
     EXPECT_EQ(broken_console.getWriteErrors(), 1U);
@@ -357,9 +388,7 @@ TEST(FileAppender, DirectoryCreationRotationAndReopen)
         FileAppender file_app(log_path.string(), 256U, 3U, true, LogLevel::level::ERROR);
         EXPECT_FALSE(file_app.isColorEnabled());
 
-        Logger::Options opts {};
-        opts.async = false;
-        Logger logger("file-test", LogLevel::level::VERBOSE, opts);
+        Logger logger("file-test", LogLevel::level::VERBOSE, Logger::Options { .async = false });
         logger.setHostname("licheerv-01");
         logger.setAppender(&file_app);
 
@@ -402,9 +431,7 @@ TEST(FileAppender, DirectoryCreationRotationAndReopen)
 TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
 {
     CaptureAppender cap;
-    Logger::Options opts {};
-    opts.async = false;
-    Logger logger("filter-test", LogLevel::level::DEBUG, opts);
+    Logger logger("filter-test", LogLevel::level::DEBUG, Logger::Options { .async = false });
     logger.setAppender(&cap);
 
     /* global threshold */
@@ -413,6 +440,7 @@ TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
     EXPECT_EQ(cap.count(), 1U);
 
     /* per-tag level override */
+    EXPECT_FALSE(logger.setTagLevel("imu", LogLevel::level::UNKNOWN));
     EXPECT_TRUE(logger.setTagLevel("imu", LogLevel::level::WARN));
     EXPECT_EQ(logger.getTagLevel("imu"), LogLevel::level::WARN);
     LOG_INFO(logger, "imu", "drop imu info");
@@ -479,9 +507,7 @@ TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
 TEST(LoggerHostname, DefaultOverrideAndEventPreservation)
 {
     CaptureAppender cap;
-    Logger::Options opts {};
-    opts.async = false;
-    Logger logger("host-test", LogLevel::level::INFO, opts);
+    Logger logger("host-test", LogLevel::level::INFO, Logger::Options { .async = false });
     logger.setAppender(&cap);
 
     char os_host[LogEvent::kHostCapacity + 1] {};
@@ -722,6 +748,109 @@ TEST(LoggerManager, SingletonAndProducerLatencySmoke)
     root.removeAppender(&cap);
     EXPECT_EQ(latency.count(), static_cast<std::size_t>(kSamples));
     EXPECT_EQ(cap.count(), static_cast<std::size_t>(kSamples));
+}
+
+TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
+{
+    /* compact inline object footprint suitable for bounded-stack threads and Node embedding */
+    static_assert(sizeof(Logger) <= 512U);
+
+    /* zero queue capacities succeed in sync mode because MpmcQueue rings are never allocated */
+    CaptureAppender cap;
+    Logger sync_logger(
+        "sync-lean",
+        LogLevel::level::INFO,
+        Logger::Options { .normal_capacity = 0U, .critical_capacity = 0U, .async = false }
+    );
+    EXPECT_FALSE(sync_logger.isAsync());
+    EXPECT_EQ(sync_logger.getWorkerStackSize(), 0U);
+    const Logger::Stats sync_stats = sync_logger.getStats();
+    EXPECT_EQ(sync_stats.total_dropped, 0U);
+    EXPECT_EQ(sync_stats.normal_completed, 0U);
+    EXPECT_EQ(sync_stats.critical_completed, 0U);
+
+    sync_logger.setAppender(&cap);
+    sync_logger.start();
+    LOG_INFO(sync_logger, "sync", "zero-queue dispatch");
+    sync_logger.flush();
+    sync_logger.stop();
+    EXPECT_EQ(cap.count(), 1U);
+
+    /* re-entrant flush/stop inside sync-mode appender callback must not deadlock */
+    BlockingAppender sync_reentrant(&sync_logger, BlockingAppender::CallbackAction::Flush);
+    sync_reentrant.release();
+    sync_logger.clearAppenders();
+    sync_logger.setAppender(&sync_reentrant);
+    LOG_INFO(sync_logger, "sync", "reentrant-flush");
+
+    BlockingAppender sync_stop(&sync_logger, BlockingAppender::CallbackAction::Stop);
+    sync_stop.release();
+    sync_logger.clearAppenders();
+    sync_logger.setAppender(&sync_stop);
+    LOG_INFO(sync_logger, "sync", "reentrant-stop");
+    EXPECT_TRUE(sync_stop.stopThrew());
+    sync_logger.clearAppenders();
+
+    /* worker stack size below host minimum or overflowing page alignment fails fast */
+    EXPECT_THROW(
+        (void)Logger(
+            "bad-stack",
+            LogLevel::level::INFO,
+            Logger::Options {
+                .async = true,
+                .worker_stack_size = Logger::minWorkerStackSize() - 1U,
+            }
+        ),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        (void)Logger(
+            "overflow-stack",
+            LogLevel::level::INFO,
+            Logger::Options {
+                .async = true,
+                .worker_stack_size = std::numeric_limits<std::size_t>::max(),
+            }
+        ),
+        std::invalid_argument
+    );
+
+    /* non-page-aligned stack request rounds up to host page multiple */
+    const std::size_t unaligned_req =
+        std::max<std::size_t>(Logger::kDefaultWorkerStackSize, Logger::minWorkerStackSize()) + 1U;
+    StackProbeAppender probe;
+    Logger async_logger(
+        "bounded-worker",
+        LogLevel::level::VERBOSE,
+        Logger::Options {
+            .normal_capacity = 4U,
+            .critical_capacity = 4U,
+            .async = true,
+            .worker_stack_size = unaligned_req,
+        }
+    );
+    EXPECT_TRUE(async_logger.isAsync());
+    EXPECT_GE(async_logger.getWorkerStackSize(), unaligned_req);
+
+    async_logger.setAppender(&probe);
+    for (int i = 0; i < 6; ++i)
+        LOG_PRINTF_INFO(async_logger, "drop", "i=%d", i);
+    LOG_ERROR(async_logger, "crit", "fault");
+
+    async_logger.start();
+    async_logger.flush();
+    async_logger.stop();
+
+    const Logger::Stats stats = async_logger.getStats();
+    EXPECT_EQ(stats.normal_dropped, 2U);
+    EXPECT_EQ(stats.critical_dropped, 0U);
+    EXPECT_EQ(stats.total_dropped, 2U);
+    EXPECT_EQ(stats.normal_completed, 4U);
+    EXPECT_EQ(stats.critical_completed, 1U);
+#if defined(__linux__)
+    EXPECT_GE(probe.observedStack(), async_logger.getWorkerStackSize());
+    EXPECT_LT(probe.observedStack(), 2U * 1024U * 1024U);
+#endif
 }
 
 } // namespace

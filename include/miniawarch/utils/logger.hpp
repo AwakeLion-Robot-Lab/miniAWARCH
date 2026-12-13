@@ -21,14 +21,17 @@
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <source_location>
 #include <string_view>
-#include <thread>
 #include <type_traits>
 #if __has_include(<format>)
     #include <format>
 #endif
+
+// POSIX headers
+#include <pthread.h>
 
 // miniAWARCH library
 #include "miniawarch/utils/align.hpp"
@@ -152,8 +155,8 @@ namespace utils {
         static constexpr char toShortChar(level lvl) noexcept;
 
         /***
-         * @brief parse severity level from ASCII text (case-insensitive)
-         * @param text level name or short tag
+         * @brief parse severity level from exact uppercase full name
+         * @param text uppercase level name (for example `"INFO"` or `"ERROR"`)
          * @return parsed severity level, or `level::UNKNOWN` if unrecognized
          */
         static constexpr level fromString(std::string_view text) noexcept;
@@ -595,7 +598,7 @@ namespace utils {
         void append(const LogEvent& event) noexcept override;
 
         /***
-         * @brief flush standard output streams when targeting `stdout` or `stderr`
+         * @brief no-op flush (`append()` writes directly to `fd_` without user-space buffering)
          */
         void flush() noexcept override;
 
@@ -706,8 +709,8 @@ namespace utils {
         void setFsyncEnabled(bool enabled) noexcept;
 
         /***
-         * @brief get current active log file byte size including buffered bytes
-         * @return current file size in bytes
+         * @brief get active log file byte size flushed to the file descriptor
+         * @return flushed file size in bytes (excludes unflushed in-memory buffer bytes)
          */
         std::size_t getFileSize() const noexcept;
 
@@ -846,22 +849,27 @@ namespace utils {
         static constexpr std::size_t kMaxAppenders = MINIAWARCH_LOG_MAX_APPENDERS;
 
         /***
-         * @brief callback invoked by `assertFailed()` after logging and flushing
+         * @brief default bounded POSIX worker thread stack size in bytes (256 KiB)
+         */
+        static constexpr std::size_t kDefaultWorkerStackSize = 256U * 1024U;
+
+        /***
+         * @brief callback invoked by `assertFailed()` in place of default `FATAL` logging
          */
         using AssertHook =
             void (*)(std::string_view expression, const std::source_location& location) noexcept;
 
         /***
-         * @brief queue capacity (rounded up to power of 2, >= 2) and execution mode options
+         * @brief queue capacity (rounded up to power of 2, >= 2), stack bound, and mode options
          */
         struct Options {
             /***
-             * @brief capacity of the normal-severity MPMC ring buffer
+             * @brief capacity of the normal-severity MPMC ring buffer (used when `async == true`)
              */
             std::size_t normal_capacity = 256;
 
             /***
-             * @brief capacity of the critical (`ERROR`/`FATAL`) MPMC ring buffer
+             * @brief capacity of the critical (`ERROR`/`FATAL`) MPMC ring buffer (`async == true`)
              */
             std::size_t critical_capacity = 64;
 
@@ -869,7 +877,49 @@ namespace utils {
              * @brief true for asynchronous background dispatch; false for synchronous dispatch
              */
             bool async = true;
+
+            /***
+             * @brief bounded POSIX worker stack size in bytes (rounded up to page size; `0` uses
+             *        OS default)
+             */
+            std::size_t worker_stack_size = kDefaultWorkerStackSize;
         };
+
+        /***
+         * @brief relaxed diagnostic snapshot of async logger drop and completion counters
+         */
+        struct Stats {
+            /***
+             * @brief cumulative events dropped from the normal-severity ring
+             */
+            std::uint64_t normal_dropped { 0 };
+
+            /***
+             * @brief cumulative events dropped from the critical (`ERROR`/`FATAL`) ring
+             */
+            std::uint64_t critical_dropped { 0 };
+
+            /***
+             * @brief sum of `normal_dropped` and `critical_dropped`
+             */
+            std::uint64_t total_dropped { 0 };
+
+            /***
+             * @brief cumulative normal-severity events dispatched by the async worker
+             */
+            std::uint64_t normal_completed { 0 };
+
+            /***
+             * @brief cumulative critical-severity events dispatched by the async worker
+             */
+            std::uint64_t critical_completed { 0 };
+        };
+
+        /***
+         * @brief minimum valid non-zero page-aligned POSIX worker stack size on this host
+         * @return minimum stack size in bytes (`>= PTHREAD_STACK_MIN` and `>= page size`)
+         */
+        [[nodiscard]] static std::size_t minWorkerStackSize() noexcept;
 
         /***
          * @brief construct logger with default options (`normal=256`, `critical=64`, `async=true`)
@@ -882,11 +932,12 @@ namespace utils {
         );
 
         /***
-         * @brief construct with explicit queue capacities and async mode
+         * @brief construct with explicit queue capacities, worker stack bound, and execution mode
          * @param name logger instance name
          * @param lvl initial global severity threshold
-         * @param options queue capacities and async execution setting
-         * @throw std::invalid_argument when queue capacities are invalid (< 2 or overflow)
+         * @param options queue capacities, bounded worker stack size, and async execution setting
+         * @throw std::invalid_argument when queue capacities are invalid (< 2 or overflow) or
+         *        `worker_stack_size` is non-zero and below `minWorkerStackSize()` or overflows
          */
         explicit Logger(
             std::string_view name,
@@ -909,6 +960,8 @@ namespace utils {
 
         /***
          * @brief start background worker thread (idempotent; no-op in synchronous mode)
+         * @throw std::invalid_argument if invoked from inside an appender callback
+         * @throw std::system_error when POSIX thread attribute setup or thread creation fails
          */
         void start();
 
@@ -951,7 +1004,7 @@ namespace utils {
          * @brief set per-tag severity threshold (`VERBOSE` removes the tag override)
          * @param tag target module tag
          * @param lvl severity threshold for `tag`
-         * @return true on success; false when `tag` is empty or the table is full
+         * @return true on success; false when `tag` is empty, `lvl` is `UNKNOWN`, or table is full
          */
         bool setTagLevel(std::string_view tag, LogLevel::level lvl) noexcept;
 
@@ -1078,10 +1131,10 @@ namespace utils {
 #endif
 
         /***
-         * @brief emit EasyLogger-style hex dump lines at `DEBUG` level (`width` clamped to [1, 32])
+         * @brief emit EasyLogger-style hex dump lines at `DEBUG` level
          * @param tag module tag
          * @param name label printed in each dump header
-         * @param width bytes per output row (clamped to `[1, 32]`)
+         * @param width bytes per output row (`0` defaults to `16`, otherwise clamped to `[1, 32]`)
          * @param buf source memory buffer
          * @param size byte count to dump
          * @param loc caller source location
@@ -1102,7 +1155,7 @@ namespace utils {
         void setAssertHook(AssertHook hook) noexcept;
 
         /***
-         * @brief log a `FATAL` assertion message, flush appenders, and invoke `AssertHook`
+         * @brief invoke `AssertHook` if installed; otherwise log `FATAL` assertion and flush
          * @param expression failed assertion expression string
          * @param loc caller source location
          */
@@ -1115,26 +1168,43 @@ namespace utils {
          * @brief get total dropped events across normal and critical rings
          * @return cumulative dropped event count
          */
-        std::uint64_t getDroppedCount() const noexcept;
+        [[nodiscard]] std::uint64_t getDroppedCount() const noexcept;
 
         /***
          * @brief get dropped event count for the normal-severity ring
          * @return cumulative normal dropped count
          */
-        std::uint64_t getNormalDroppedCount() const noexcept;
+        [[nodiscard]] std::uint64_t getNormalDroppedCount() const noexcept;
 
         /***
          * @brief get dropped event count for the critical (`ERROR`/`FATAL`) ring
          * @return cumulative critical dropped count
          */
-        std::uint64_t getCriticalDroppedCount() const noexcept;
+        [[nodiscard]] std::uint64_t getCriticalDroppedCount() const noexcept;
+
+        /***
+         * @brief get diagnostic drop and completion counter snapshot
+         * @return relaxed snapshot of drop and async dispatch counters (`0` in synchronous mode)
+         */
+        [[nodiscard]] Stats getStats() const noexcept;
+
+        /***
+         * @brief check whether this logger runs in asynchronous mode
+         * @return true when configured with `Options::async == true`
+         */
+        [[nodiscard]] bool isAsync() const noexcept;
+
+        /***
+         * @brief get effective configured worker thread stack size in bytes
+         * @return page-aligned stack size (`0` for OS default or synchronous mode)
+         */
+        [[nodiscard]] std::size_t getWorkerStackSize() const noexcept;
 
     private:
         /***
-         * @brief per-tag severity threshold table entry
+         * @brief per-tag severity threshold table entry (`tag_len == 0` marks an unused slot)
          */
         struct tag_level_entry_t {
-            bool used { false };
             LogLevel::level level { LogLevel::level::VERBOSE };
             std::uint16_t tag_len { 0 };
             std::array<char, LogEvent::kTagCapacity + 1> tag {};
@@ -1156,12 +1226,58 @@ namespace utils {
 
         /***
          * @brief double-buffered reader-counted slot for lock-free filter/hostname reads
-         * @details readers acquire without locking; writers hold `config_mtx_`, wait for
-         *          zero readers on the inactive slot, mutate it, and atomically flip index
          */
         struct config_slot_t {
             alignas(kCacheLineSize) std::atomic<std::uint32_t> readers { 0 };
             filter_config_t data {};
+        };
+
+        /***
+         * @brief heap-allocated asynchronous queues, counters, and worker lifecycle state
+         * @details allocated only when `Options::async == true`, keeping synchronous loggers
+         *          free of unused MPMC rings and reducing inline `sizeof(Logger)`
+         */
+        struct async_state_t {
+            async_state_t(std::size_t normal_cap, std::size_t critical_cap):
+                normal_queue(normal_cap),
+                critical_queue(critical_cap)
+            {}
+
+            MpmcQueue<LogEvent> normal_queue;
+            MpmcQueue<LogEvent> critical_queue;
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_dropped { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_dropped { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> work_seq { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_completed { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_completed { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> flush_seq { 0 };
+            alignas(kCacheLineSize) std::atomic<std::uint64_t> submission_state { 0 };
+            std::atomic<bool> running { false };
+            std::atomic<bool> worker_active { false };
+            std::mutex lifecycle_mtx;
+            pthread_t worker {};
+            bool worker_joinable { false };
+        };
+
+        /***
+         * @brief RAII guard marking the current thread as inside this logger's appender dispatch
+         */
+        struct dispatch_guard_t {
+            const Logger* prev { nullptr };
+
+            explicit dispatch_guard_t(const Logger* self) noexcept:
+                prev(active_worker_logger_)
+            {
+                active_worker_logger_ = self;
+            }
+
+            ~dispatch_guard_t() noexcept
+            {
+                active_worker_logger_ = prev;
+            }
+
+            dispatch_guard_t(const dispatch_guard_t&) = delete;
+            dispatch_guard_t& operator=(const dispatch_guard_t&) = delete;
         };
 
         /***
@@ -1170,12 +1286,12 @@ namespace utils {
         inline static thread_local const Logger* active_worker_logger_ = nullptr;
 
         /***
-         * @brief MSB in `submission_state_` marking closed admission (low 63 bits count producers)
+         * @brief MSB in `submission_state` marking closed admission (low 63 bits count producers)
          */
         static constexpr std::uint64_t kStoppedMask = std::uint64_t { 1 } << 63U;
 
         /***
-         * @brief immutable queue capacity and execution mode configuration
+         * @brief immutable queue capacity, stack bound, and execution mode configuration
          */
         Options options_;
 
@@ -1188,16 +1304,6 @@ namespace utils {
          * @brief NUL-terminated logger instance name
          */
         std::array<char, LogEvent::kTagCapacity + 1> name_ {};
-
-        /***
-         * @brief lock-free MPMC queue for `VERBOSE` through `WARN` events
-         */
-        MpmcQueue<LogEvent> normal_queue_;
-
-        /***
-         * @brief lock-free MPMC queue for `ERROR` and `FATAL` events
-         */
-        MpmcQueue<LogEvent> critical_queue_;
 
         /***
          * @brief global output enable flag
@@ -1225,9 +1331,9 @@ namespace utils {
         std::atomic<std::uint32_t> active_config_slot_ { 0 };
 
         /***
-         * @brief double-buffered filter and hostname snapshots
+         * @brief pre-allocated double-buffered filter and hostname snapshots
          */
-        mutable std::array<config_slot_t, 2> config_slots_ {};
+        std::unique_ptr<std::array<config_slot_t, 2>> config_slots_;
 
         /***
          * @brief monotonic sequence generator stamped on accepted events
@@ -1235,54 +1341,9 @@ namespace utils {
         alignas(kCacheLineSize) std::atomic<std::uint64_t> seq_counter_ { 0 };
 
         /***
-         * @brief dropped event counter for `normal_queue_`
+         * @brief async-only queues, worker thread, and counters (`nullptr` in synchronous mode)
          */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_dropped_ { 0 };
-
-        /***
-         * @brief dropped event counter for `critical_queue_`
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_dropped_ { 0 };
-
-        /***
-         * @brief futex wake counter incremented when events are enqueued or worker stops
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> work_seq_ { 0 };
-
-        /***
-         * @brief count of normal events dispatched by the worker
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_completed_ { 0 };
-
-        /***
-         * @brief count of critical events dispatched by the worker
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_completed_ { 0 };
-
-        /***
-         * @brief futex notification counter incremented after worker drain batches
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> flush_seq_ { 0 };
-
-        /***
-         * @brief admission state bitmask (`kStoppedMask` plus active producer count)
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> submission_state_ { 0 };
-
-        /***
-         * @brief flag indicating whether the background worker thread is active
-         */
-        std::atomic<bool> running_ { false };
-
-        /***
-         * @brief mutex serializing `start()` and `stop()` lifecycle transitions
-         */
-        std::mutex lifecycle_mtx_;
-
-        /***
-         * @brief background consumer thread draining both MPMC rings
-         */
-        std::thread worker_;
+        std::unique_ptr<async_state_t> async_state_;
 
         /***
          * @brief mutex protecting registration edits to `appenders_`
@@ -1308,6 +1369,11 @@ namespace utils {
          * @brief atomic assertion failure callback pointer
          */
         std::atomic<AssertHook> assert_hook_ { nullptr };
+
+        /***
+         * @brief POSIX `pthread_create` entry trampoline forwarding to `workerLoop()`
+         */
+        static void* workerEntry(void* arg) noexcept;
 
         /***
          * @brief look up a clipped tag in a filter snapshot's per-tag threshold table
@@ -1372,9 +1438,9 @@ namespace utils {
         bool passesKeywordFilter(std::string_view msg) const noexcept;
 
         /***
-         * @brief finalize hostname, sequence number, and enqueue/dispatch a filtered event
-         * @param event event passing `passesPreFilter()`
-         * @return true if accepted; false if filtered by keyword, stopped, or queue full
+         * @brief stamp monotonic sequence number and enqueue or dispatch a filtered event
+         * @param event event passing pre-filter and keyword filter
+         * @return true if accepted; false if stopped or queue full
          */
         bool submitValidated(LogEvent& event) noexcept;
 

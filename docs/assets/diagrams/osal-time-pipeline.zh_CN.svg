@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH 实时时钟与周期定时器流水线</title>
-  <desc id="desc">展示 osal/time 模块的 8 字节饱和时长 Duration、编译期隔离的单调与墙上时钟点、相位锁定周期定时器 PeriodicTimer，以及绝对休眠与用户态自旋等待原语。</desc>
+  <desc id="desc">展示 osal/time 模块的 8 字节饱和时长 Duration、编译期隔离的单调与墙上时钟点、固定周期锁定定时器 PeriodicTimer，以及绝对休眠与用户态自旋等待函数。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -97,7 +97,7 @@
   <!-- ==================== COLUMN 2: PERIODIC TIMER & STOPWATCH ==================== -->
   <g id="col-timer">
     <rect x="496" y="92" width="520" height="426" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
-    <text x="512" y="117" class="sans zone-title" fill="#0F766E">相位锁定周期定时器 PeriodicTimer::wait() 与 Stopwatch</text>
+    <text x="512" y="117" class="sans zone-title" fill="#0F766E">固定周期定时器 PeriodicTimer::wait() 与 Stopwatch</text>
 
     <!-- Step 1 -->
     <rect x="512" y="130" width="488" height="44" rx="7" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
@@ -111,7 +111,7 @@
     <text x="524" y="260" class="sans body">• 唤醒后采样 actual_wakeup</text>
     <text x="524" y="280" class="mono code">missed_ticks = 0</text>
     <text x="524" y="300" class="mono code">next_wakeup_ += period_</text>
-    <text x="524" y="320" class="sans muted">严格锁定在固定相位网格上</text>
+    <text x="524" y="320" class="sans muted">严格锁定在固定周期网格上</text>
 
     <!-- Branch B: Overrun -->
     <rect x="760" y="198" width="240" height="134" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.6" stroke-dasharray="5 3"/>
@@ -124,7 +124,7 @@
 
     <!-- Step 3: TickInfo -->
     <rect x="512" y="352" width="488" height="82" rx="8" fill="#F5F3FF" stroke="#7C3AED" stroke-width="1.5"/>
-    <text x="524" y="372" class="sans card-title" fill="#4C1D95">③ 返回结构化 TickInfo · 热路径无锁零堆分配</text>
+    <text x="524" y="372" class="sans card-title" fill="#4C1D95">③ 返回结构化 TickInfo · 高频路径无锁零堆分配</text>
     <text x="524" y="393" class="mono code">{ expected_wakeup, actual_wakeup, dt, missed_ticks } · tick_count_++</text>
     <text x="524" y="413" class="sans body">• jitter() = actual_wakeup - expected_wakeup；overrun() = (missed_ticks &gt; 0)</text>
     <text x="524" y="429" class="sans muted">• 将告警、降频或降级决策交由上层实时节点处理</text>
@@ -135,10 +135,10 @@
     <text x="524" y="488" class="sans body">elapsed() 计算单调时长；lap() 基于同一次时钟读数返回耗时并重置起点，零分段误差</text>
   </g>
 
-  <!-- ==================== COLUMN 3: WAIT PRIMITIVES ==================== -->
+  <!-- ==================== COLUMN 3: WAIT FUNCTIONS ==================== -->
   <g id="col-wait">
     <rect x="1052" y="92" width="364" height="426" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
-    <text x="1068" y="117" class="sans zone-title" fill="#92400E">POSIX 阻塞与用户态自旋等待原语</text>
+    <text x="1068" y="117" class="sans zone-title" fill="#92400E">POSIX 阻塞休眠与用户态自旋等待</text>
 
     <!-- sleepUntil -->
     <rect x="1068" y="130" width="332" height="126" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>

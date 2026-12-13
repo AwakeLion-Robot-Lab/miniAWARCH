@@ -7,7 +7,7 @@
 - Linux 操作系统（`x86_64` 或 `aarch64`）。在 Windows 主机上请使用 WSL2 或 Linux 容器。
 - 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang 编译器。
 - `xmake >= 2.9.8`。
-- `git` 以及可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境，用于拉取固定版本的第三方依赖包（`eigen 5.0.0`、`rapidyaml 0.16.0`、包含 `flatc` 的 `flatbuffers v25.12.19` 与 `gtest 1.17.0`）。当构建目标启用 `rule("miniawarch.flatbuffers")` 时，`xmake` 自动在主机端编译运行 `tools/fbs_traits_gen.cpp`，由 `.fbs` 生成 `*_generated.h` 与 `*_traits.hpp`（`aarch64` 交叉编译时自动拉取主机端 `flatbuffers` 包）。
+- `git` 以及可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境，用于下载固定版本的第三方依赖包（`eigen 5.0.0`、`rapidyaml 0.16.0`、包含 `flatc` 的 `flatbuffers v25.12.19` 与 `gtest 1.17.0`）。当构建目标启用 `rule("miniawarch.flatbuffers")` 时，`xmake` 自动在主机端编译运行 `tools/fbs_traits_gen.cpp`，由 `.fbs` 生成 `*_generated.h` 与 `*_traits.hpp`（`aarch64` 交叉编译时自动下载主机端 `flatbuffers` 包）。
 - 用于代码格式校验的 `clang-format` 与 `pre-commit`。
 
 ## 在 amd64（x86_64）Linux 上安装构建工具
@@ -93,11 +93,13 @@
    xmake test -g tests -v
    ```
 
-5. 将头文件与库文件安装至指定前缀目录或目标 `sysroot`：
+5. 将公共头文件、自动生成的内置标准消息头文件（`miniawarch/comm/msg/*_generated.h` 与 `*_traits.hpp`）、CMake 配置与目标导入文件（`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake`）以及 `pkg-config` `.pc` 文件安装至指定前缀目录或目标 `sysroot`：
 
    ```bash
    xmake install -o /path/to/prefix
    ```
+
+   若需安装到多架构库目录，可附加 `--libdir=lib64` 或 `--libdir=lib/aarch64-linux-gnu`。
 
 ## 实时内核与运行权限说明
 

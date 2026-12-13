@@ -81,7 +81,7 @@
     <text x="52" y="581" class="sans body">③ 原子交换生效 tree_ 与绑定路径 file_path_</text>
     <text x="52" y="603" class="sans body">④ 按前缀匹配提取待触发回调快照，随后释放独占锁</text>
     <text x="52" y="625" class="sans body">⑤ reload() 返回 bool 显式指示是否存在实际值变更</text>
-    <text x="52" y="654" class="sans muted">冷路径校验在出错位置立即抛出类型化异常</text>
+    <text x="52" y="654" class="sans muted">初始化与解析校验在出错位置立即抛出类型化异常</text>
   </g>
 
   <!-- ==================== COLUMN 2: CONCURRENT CORE ==================== -->
@@ -153,7 +153,7 @@
     <text x="1024" y="497" class="sans body">• 锁内筛选匹配监听者并拷贝快照，先释放锁再逐一调用</text>
     <text x="1024" y="518" class="sans body">• 回调内安全调用 get() / set() / offChange()，避免死锁</text>
     <text x="1024" y="539" class="sans body">• CallbackId 单调递增，支持动态注销监听者</text>
-    <text x="1024" y="558" class="sans muted">• 配置解析与回调通知在冷路径线程中执行</text>
+    <text x="1024" y="558" class="sans muted">• 配置解析与回调通知在非实时线程中执行</text>
 
     <!-- Phase 2 Double-Buffered Atomic Snapshot -->
     <rect x="1012" y="582" width="388" height="118" rx="8" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.6" stroke-dasharray="5 3"/>
@@ -161,7 +161,7 @@
     <text x="1024" y="623" class="mono code">static_assert(std::is_trivially_copyable_v&lt;ParamT&gt;)</text>
     <text x="1024" y="644" class="sans body">• onChange() 校验新参数后写入非活跃快照槽位并原子切换</text>
     <text x="1024" y="665" class="sans body">• 实时控制循环无锁、零堆分配直接读取最新已校验参数</text>
-    <text x="1024" y="686" class="sans muted">• 严格隔离 YAML 解析锁与实时控制热路径</text>
+    <text x="1024" y="686" class="sans muted">• 严格隔离 YAML 解析锁与实时控制高频路径</text>
   </g>
 
   <!-- Inter-column & intra-column arrows -->

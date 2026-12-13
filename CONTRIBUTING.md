@@ -34,8 +34,8 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Use `<LAYER>__<FILE>_HPP` and `IMPL__<LAYER>__<FILE>_IMPL_HPP` include guards with `//! <GUARD>` closing comments.
 - Group `#include` directives by origin (`// C++ standard library`, `// POSIX headers`, `// Third-party libraries`, `// miniAWARCH library`).
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
-- Explain memory-ordering pairings and boundary invariants directly above implementation lines with `/* ... */` comments.
-- Enforce compile-time contracts (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
+- Explain memory-ordering pairings and boundary conditions directly above implementation lines with `/* ... */` comments.
+- Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
 - Follow the existing naming conventions: `PascalCase` classes, `camelCase` methods, `snake_case_` private members, and `snake_case_t` internal types.
 
 ### Real-time and build constraints
@@ -49,7 +49,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 
 - Add GoogleTest suites under `test/*.cpp` (and test FlatBuffers schemas under `test/fbs/*.fbs` compiled via `rule("miniawarch.flatbuffers")`) for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, builds them via `xmake build -g tests`, and executes all suites via `xmake test -g tests -v`).
 - Reuse shared timing, redirection, and temporary directory helpers in [test/utils.hpp](test/utils.hpp).
-- Cover both single-threaded edge cases and multi-threaded or multi-process concurrency for lock-free primitives and IPC components.
+- Cover both single-threaded edge cases and multi-threaded or multi-process concurrency for lock-free data structures and IPC components.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.
 
 ## Next steps

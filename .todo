@@ -1,9 +1,9 @@
 Logger & AL / Comm Integration Notes:
-  ☐ bound async `Logger` worker thread stack size via `pthread_attr_setstacksize` (or `osal::Thread`) so real-time processes calling `mlockall(MCL_CURRENT | MCL_FUTURE)` do not pin the default 8 MB glibc reservation. @al @medium
-  ☐ defer or skip `MpmcQueue` ring allocation when `Logger::Options::async == false` so synchronous loggers do not allocate unused async queues. @utils @low
-  ☐ review `sizeof(Logger)` (`config_slots_[2]` tag-level table sizing) when downstream processes instantiate many independent `Logger` instances. @utils @low
-  ☐ implement structured `Log` schema (FlatBuffers `.fbs`) and `utils::BaseAppender` to forward structured `LogEvent` records over shared-memory IPC and `zenoh-pico` with namespace/`hostname` topic prefixing. @comm @high
-  ☐ expose async logger drop counters (`getNormalDroppedCount()` / `getCriticalDroppedCount()`) alongside `comm` diagnostics under multi-device telemetry bursts. @comm @medium
+  ✔ bound async `Logger` worker thread stack size via `pthread_attr_setstacksize` (page-aligned, `Options::worker_stack_size`, `kDefaultWorkerStackSize = 256 KiB`, `minWorkerStackSize()`) so real-time processes calling `mlockall(MCL_CURRENT | MCL_FUTURE)` do not pin the default 8 MB glibc reservation. @al @medium
+  ✔ skip `MpmcQueue` ring allocation when `Logger::Options::async == false` by isolating async queues, counters, and worker state inside `async_state_`. @utils @low
+  ✔ shrink inline `sizeof(Logger)` to `<= 512` bytes by moving double-buffered `config_slots_[2]` out of line and removing redundant `tag_level_entry_t::used`, and expose `Logger::Stats` via `getStats()`. @utils @low
+  ✔ implement header-only compile-time table-driven `utils/crc.hpp` (`Crc8`, `Crc8Maxim`, `Crc16Ccitt`, `Crc16Modbus`, `Crc32`, `Crc32c`), built-in `comm/msg/header.fbs` and `comm/msg/log.fbs` (`MLOG`), and `xmake install` export (`rule("miniawarch.install_export")` + `miniawarch.flatbuffers` `install_headers`). @utils @comm @high
+  ☐ implement `IpcLogAppender` (`utils::BaseAppender`) forwarding structured `miniawarch::msg::Log` records over shared-memory IPC and `zenoh-pico` with namespace/`hostname` topic prefixing and logger `Stats` telemetry exposure. @comm @high
 
 YAML Parser & Real-Time Reconfigure Notes:
   ☐ implement a lock-free double-buffered atomic snapshot primitive (`std::is_trivially_copyable_v<T>`) for publishing validated parameter structs from `YamlConfig::onChange` into hard real-time control loops in a later roadmap phase. @utils @core @medium

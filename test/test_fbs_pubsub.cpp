@@ -37,7 +37,9 @@
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
 #include "miniawarch/comm/ipc/subscriber.hpp"
+#include "miniawarch/comm/msg/header_traits.hpp"
 #include "miniawarch/comm/msg/imu_traits.hpp"
+#include "miniawarch/comm/msg/log_traits.hpp"
 #include "miniawarch/comm/msg/servo_traits.hpp"
 #include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/align.hpp"
@@ -60,7 +62,11 @@ using miniawarch::comm::layout::RawPodMessage;
 using miniawarch::comm::layout::TypeTag;
 using miniawarch::comm::layout::getChannelMode;
 using miniawarch::comm::layout::is_raw_variable_v;
+using miniawarch::msg::Header;
 using miniawarch::msg::Imu;
+using miniawarch::msg::Log;
+using miniawarch::msg::LogSeverity;
+using miniawarch::msg::LogT;
 using miniawarch::msg::Servo;
 using miniawarch::osal::Duration;
 using miniawarch::test::uniqueTestName;
@@ -93,6 +99,13 @@ template<typename SubT, typename MsgT>
 concept HasValueSubscribe = requires(SubT& s, MsgT& out) { s.subscribe(out); };
 
 /* compile-time verification of generated traits, channel modes, TypeTag, and API pruning */
+static_assert(RawPodMessage<Header>);
+static_assert(sizeof(Header) == 16U);
+static_assert(alignof(Header) == 8U);
+static_assert(getChannelMode<Header>() == ChannelMode::Inline);
+static_assert(TypeTag<Header>::name() == "miniawarch.msg.Header");
+static_assert(HasTimestampTraits<Header>);
+
 static_assert(RawPodMessage<Imu>);
 static_assert(sizeof(Imu) == 40U);
 static_assert(alignof(Imu) == 8U);
@@ -106,6 +119,13 @@ static_assert(alignof(Servo) == 8U);
 static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
 static_assert(TypeTag<Servo>::name() == "miniawarch.msg.Servo");
 static_assert(HasTimestampTraits<Servo>);
+
+static_assert(getChannelMode<LogT>() == ChannelMode::SerializedPool);
+static_assert(HasSerializerTraits<LogT>);
+static_assert(HasZeroCopyViewTraits<LogT>);
+static_assert(Serializer<LogT>::schema() == "miniawarch.msg.Log");
+static_assert(Serializer<LogT>::fileId() == "MLOG");
+static_assert(IsFlatBuffersTableView<Log>);
 
 static_assert(RawPodMessage<SamplePoint>);
 static_assert(RawPodMessage<AlignedBlock16>);
@@ -537,6 +557,83 @@ TEST(FbsPubSubTest, BuiltInImuAndServoInlineAndSync)
     );
     EXPECT_EQ(emitted, 1U);
     EXPECT_EQ(synced, 1);
+}
+
+TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
+{
+    const std::string hdr_topic = "meta/" + uniqueTestName("hdr");
+    Publisher<Header> hdr_pub(hdr_topic);
+    Subscriber<Header> hdr_sub(hdr_topic);
+
+    const Header tx_hdr(987'654'321ULL, 42U, 7U);
+    ASSERT_TRUE(hdr_pub.publish(tx_hdr));
+    Header rx_hdr;
+    ASSERT_TRUE(hdr_sub.subscribe(rx_hdr));
+    EXPECT_EQ(rx_hdr.timestamp_ns(), 987'654'321ULL);
+    EXPECT_EQ(rx_hdr.seq(), 42U);
+    EXPECT_EQ(rx_hdr.frame_id(), 7U);
+    EXPECT_EQ(TimestampTraits<Header>::nanoseconds(rx_hdr), 987'654'321LL);
+
+    const std::string log_topic = "logs/" + uniqueTestName("board01");
+    Publisher<LogT> log_pub(log_topic, 1024U, 4U);
+    Subscriber<LogT> log_sub(log_topic);
+
+    LogT tx_log;
+    tx_log.monotonic_us = 123'456ULL;
+    tx_log.realtime_us = 1'700'000'000'000'000LL;
+    tx_log.seq = 9U;
+    tx_log.pid = 1001U;
+    tx_log.tid = 1002U;
+    tx_log.line = 88U;
+    tx_log.level = miniawarch::msg::LogSeverity_Error;
+    tx_log.truncated = false;
+    tx_log.hostname = "galaxy-pi-01";
+    tx_log.tag = "comm";
+    tx_log.file = "publisher.hpp";
+    tx_log.function = "publish";
+    tx_log.message = "pool saturated";
+    ASSERT_TRUE(log_pub.publish(tx_log));
+
+    auto rh = log_sub.tryBorrow();
+    ASSERT_TRUE(rh.has_value());
+    const std::byte* raw_ptr = rh->data();
+    ASSERT_NE(raw_ptr, nullptr);
+    EXPECT_TRUE(flatbuffers::BufferHasIdentifier(raw_ptr, "MLOG"));
+    const Log* view = Serializer<LogT>::tryView(*rh);
+    ASSERT_NE(view, nullptr);
+    EXPECT_EQ(view->monotonic_us(), 123'456ULL);
+    EXPECT_EQ(view->realtime_us(), 1'700'000'000'000'000LL);
+    EXPECT_EQ(view->seq(), 9U);
+    EXPECT_EQ(view->pid(), 1001U);
+    EXPECT_EQ(view->tid(), 1002U);
+    EXPECT_EQ(view->line(), 88U);
+    EXPECT_EQ(view->level(), miniawarch::msg::LogSeverity_Error);
+    EXPECT_FALSE(view->truncated());
+    ASSERT_NE(view->hostname(), nullptr);
+    EXPECT_EQ(view->hostname()->string_view(), "galaxy-pi-01");
+    ASSERT_NE(view->tag(), nullptr);
+    EXPECT_EQ(view->tag()->string_view(), "comm");
+    ASSERT_NE(view->file(), nullptr);
+    EXPECT_EQ(view->file()->string_view(), "publisher.hpp");
+    ASSERT_NE(view->function(), nullptr);
+    EXPECT_EQ(view->function()->string_view(), "publish");
+    ASSERT_NE(view->message(), nullptr);
+    EXPECT_EQ(view->message()->string_view(), "pool saturated");
+
+    /* publish a minimal second record and verify reused output object clears omitted strings */
+    LogT tx_log2;
+    tx_log2.seq = 10U;
+    tx_log2.level = miniawarch::msg::LogSeverity_Info;
+    tx_log2.message = "recovered";
+    ASSERT_TRUE(log_pub.publish(tx_log2));
+
+    LogT rx_log = tx_log;
+    ASSERT_TRUE(log_sub.subscribe(rx_log));
+    EXPECT_EQ(rx_log.seq, 10U);
+    EXPECT_EQ(rx_log.level, miniawarch::msg::LogSeverity_Info);
+    EXPECT_TRUE(rx_log.hostname.empty());
+    EXPECT_TRUE(rx_log.tag.empty());
+    EXPECT_EQ(rx_log.message, "recovered");
 }
 
 } // namespace

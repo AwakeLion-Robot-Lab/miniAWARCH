@@ -15,23 +15,26 @@
 #ifndef IMPL__UTILS__LOGGER_IMPL_HPP
 #define IMPL__UTILS__LOGGER_IMPL_HPP
 
-// POSIX library
-#include <fcntl.h>
-#include <pthread.h>
-#include <sys/stat.h>
-#include <sys/syscall.h>
-#include <unistd.h>
-
 // C++ standard library
-#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <exception>
+#include <limits>
+#include <memory>
 #include <stdexcept>
 #include <system_error>
+#include <thread>
 #include <utility>
+
+// POSIX headers
+#include <fcntl.h>
+#include <limits.h>
+#include <pthread.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
@@ -47,9 +50,9 @@ namespace utils {
         ) noexcept
         {
             static_assert(N >= 1U, "destination buffer must fit at least NUL");
-            constexpr std::size_t max_len = N - 1U;
-            const bool clipped = src.size() > max_len;
-            const std::size_t len = clipped ? max_len : src.size();
+            constexpr std::size_t kMaxLen = N - 1U;
+            const bool clipped = src.size() > kMaxLen;
+            const std::size_t len = clipped ? kMaxLen : src.size();
             if (len > 0U)
                 std::memcpy(dst.data(), src.data(), len);
             dst[len] = '\0';
@@ -150,9 +153,57 @@ namespace utils {
         {
             throw std::system_error(errno, std::generic_category(), what);
         }
-    } // namespace details
 
-    /* ============================== LogLevel ============================== */
+        inline std::size_t pageSizeBytes() noexcept
+        {
+#if defined(_SC_PAGESIZE)
+            const long ps = ::sysconf(_SC_PAGESIZE);
+            if (ps > 0)
+                return static_cast<std::size_t>(ps);
+#endif
+            return 4096U;
+        }
+
+        inline std::size_t roundUpToMultiple(std::size_t value, std::size_t unit) noexcept
+        {
+            if (unit <= 1U)
+                return value;
+            if (isPow2(unit))
+                return alignUp(value, unit);
+            const std::size_t rem = value % unit;
+            if (rem == 0U)
+                return value;
+            const std::size_t add = unit - rem;
+            if (value > std::numeric_limits<std::size_t>::max() - add)
+                return 0U;
+            return value + add;
+        }
+
+        struct pthread_attr_guard_t {
+            pthread_attr_t attr {};
+
+            pthread_attr_guard_t()
+            {
+                const int rc = ::pthread_attr_init(&attr);
+                if (rc != 0)
+                {
+                    throw std::system_error(
+                        rc,
+                        std::generic_category(),
+                        "Logger::start failed to initialize pthread_attr_t"
+                    );
+                }
+            }
+
+            ~pthread_attr_guard_t()
+            {
+                (void)::pthread_attr_destroy(&attr);
+            }
+
+            pthread_attr_guard_t(const pthread_attr_guard_t&) = delete;
+            pthread_attr_guard_t& operator=(const pthread_attr_guard_t&) = delete;
+        };
+    } // namespace details
 
     inline constexpr std::string_view LogLevel::toString(level lvl) noexcept
     {
@@ -245,8 +296,6 @@ namespace utils {
                 return "";
         }
     }
-
-    /* ============================== LogEvent ============================== */
 
     inline void LogEvent::captureRuntimeContext() noexcept
     {
@@ -400,8 +449,6 @@ namespace utils {
         return truncated_;
     }
 
-    /* ============================ BaseAppender ============================ */
-
     inline BaseAppender::BaseAppender(
         LogLevel::level lvl,
         std::uint32_t format_mask,
@@ -475,10 +522,10 @@ namespace utils {
             const std::string_view tag = event.getTag();
             builder.appendView(tag);
             /* pad short tags to half capacity for columnar EasyLogger readability */
-            constexpr std::size_t pad_width = LogEvent::kTagCapacity / 2U;
-            if (tag.size() < pad_width)
+            constexpr std::size_t kPadWidth = LogEvent::kTagCapacity / 2U;
+            if (tag.size() < kPadWidth)
             {
-                for (std::size_t i = tag.size(); i < pad_width; ++i)
+                for (std::size_t i = tag.size(); i < kPadWidth; ++i)
                     builder.appendChar(' ');
             }
             builder.appendChar(' ');
@@ -596,8 +643,6 @@ namespace utils {
         return builder.size;
     }
 
-    /* =========================== ConsoleAppender ========================== */
-
     inline ConsoleAppender::ConsoleAppender(std::string_view stream_type):
         BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, true),
         fd_(resolveStreamFd(stream_type)),
@@ -652,8 +697,6 @@ namespace utils {
             return STDERR_FILENO;
         throw std::invalid_argument("ConsoleAppender stream_type must be 'stdout' or 'stderr'");
     }
-
-    /* ============================ FileAppender ============================ */
 
     inline FileAppender::FileAppender(
         std::string_view file_path,
@@ -937,7 +980,22 @@ namespace utils {
         file_size_.store(0U, std::memory_order_relaxed);
     }
 
-    /* =============================== Logger =============================== */
+    inline std::size_t Logger::minWorkerStackSize() noexcept
+    {
+        const std::size_t page_size = details::pageSizeBytes();
+        std::size_t min_size = page_size > 16384U ? page_size : 16384U;
+#if defined(_SC_THREAD_STACK_MIN)
+        const long sys_min = ::sysconf(_SC_THREAD_STACK_MIN);
+        if (std::cmp_greater(sys_min, min_size))
+            min_size = static_cast<std::size_t>(sys_min);
+#elif defined(PTHREAD_STACK_MIN)
+        const auto macro_min = PTHREAD_STACK_MIN;
+        if (std::cmp_greater(macro_min, min_size))
+            min_size = static_cast<std::size_t>(macro_min);
+#endif
+        const std::size_t aligned = details::roundUpToMultiple(min_size, page_size);
+        return aligned != 0U ? aligned : min_size;
+    }
 
     inline Logger::Logger(std::string_view name, LogLevel::level lvl):
         Logger(name, lvl, Options {})
@@ -945,9 +1003,8 @@ namespace utils {
 
     inline Logger::Logger(std::string_view name, LogLevel::level lvl, const Options& options):
         options_(options),
-        normal_queue_(options.normal_capacity),
-        critical_queue_(options.critical_capacity),
-        threshold_level_(lvl)
+        threshold_level_(lvl),
+        config_slots_(std::make_unique<std::array<config_slot_t, 2>>())
     {
         static_assert(
             std::is_default_constructible_v<LogEvent>,
@@ -963,6 +1020,32 @@ namespace utils {
             "Logger requires lock-free std::atomic<std::uint64_t>"
         );
 
+        if (options_.async)
+        {
+            if (options_.worker_stack_size != 0U)
+            {
+                if (options_.worker_stack_size < minWorkerStackSize())
+                {
+                    throw std::invalid_argument(
+                        "Logger worker_stack_size must be 0 or >= Logger::minWorkerStackSize()"
+                    );
+                }
+                const std::size_t aligned_stack = details::roundUpToMultiple(
+                    options_.worker_stack_size,
+                    details::pageSizeBytes()
+                );
+                if (aligned_stack == 0U)
+                {
+                    throw std::invalid_argument("Logger worker_stack_size overflowed page align");
+                }
+                options_.worker_stack_size = aligned_stack;
+            }
+            async_state_ = std::make_unique<async_state_t>(
+                options_.normal_capacity,
+                options_.critical_capacity
+            );
+        }
+
         name_len_ = details::copyBounded(name_, name.empty() ? std::string_view("root") : name);
         initHostname();
     }
@@ -974,6 +1057,12 @@ namespace utils {
 
         flush();
         stop();
+    }
+
+    inline void* Logger::workerEntry(void* arg) noexcept
+    {
+        static_cast<Logger*>(arg)->workerLoop();
+        return nullptr;
     }
 
     inline void Logger::initHostname() noexcept
@@ -988,45 +1077,47 @@ namespace utils {
                 host = std::string_view(buf.data(), len);
         }
 
-        config_slots_[0].data.host_len = details::copyBounded(config_slots_[0].data.host, host);
-        config_slots_[1].data = config_slots_[0].data;
+        auto& slots = *config_slots_;
+        slots[0].data.host_len = details::copyBounded(slots[0].data.host, host);
+        slots[1].data = slots[0].data;
     }
 
     inline std::uint32_t Logger::acquireConfigSlot() const noexcept
     {
+        auto& slots = *config_slots_;
         while (true)
         {
             const std::uint32_t idx = active_config_slot_.load(std::memory_order_seq_cst);
             /* seq_cst pairs with updateConfig store/load against ARM64 StoreLoad reordering */
-            config_slots_[idx].readers.fetch_add(1U, std::memory_order_seq_cst);
+            slots[idx].readers.fetch_add(1U, std::memory_order_seq_cst);
             if (active_config_slot_.load(std::memory_order_seq_cst) == idx)
                 return idx;
-            config_slots_[idx].readers.fetch_sub(1U, std::memory_order_release);
+            slots[idx].readers.fetch_sub(1U, std::memory_order_release);
         }
     }
 
     inline void Logger::releaseConfigSlot(std::uint32_t idx) const noexcept
     {
-        config_slots_[idx].readers.fetch_sub(1U, std::memory_order_release);
+        (*config_slots_)[idx].readers.fetch_sub(1U, std::memory_order_release);
     }
 
     template<typename Mutator>
     inline void Logger::updateConfig(Mutator&& mutator) noexcept
     {
         std::lock_guard<std::mutex> lk(config_mtx_);
+        auto& slots = *config_slots_;
         const std::uint32_t curr = active_config_slot_.load(std::memory_order_relaxed);
         const std::uint32_t next = curr ^ 1U;
 
         /* wait for any readers still referencing the inactive slot from an earlier flip */
-        while (config_slots_[next].readers.load(std::memory_order_seq_cst) != 0U)
+        while (slots[next].readers.load(std::memory_order_seq_cst) != 0U)
             std::this_thread::yield();
 
-        config_slots_[next].data = config_slots_[curr].data;
-        mutator(config_slots_[next].data);
+        slots[next].data = slots[curr].data;
+        mutator(slots[next].data);
 
-        const bool any_filter = config_slots_[next].data.active_tag_lvl_count != 0U
-            || config_slots_[next].data.filter_tag_len != 0U
-            || config_slots_[next].data.filter_kw_len != 0U;
+        const bool any_filter = slots[next].data.active_tag_lvl_count != 0U
+            || slots[next].data.filter_tag_len != 0U || slots[next].data.filter_kw_len != 0U;
 
         /* publish updated slot before updating fast-path filter flag */
         active_config_slot_.store(next, std::memory_order_seq_cst);
@@ -1035,38 +1126,65 @@ namespace utils {
 
     inline void Logger::start()
     {
-        if (!options_.async)
-        {
-            submission_state_.fetch_and(~kStoppedMask, std::memory_order_release);
+        if (!async_state_)
             return;
+
+        if (active_worker_logger_ == this)
+        {
+            throw std::invalid_argument(
+                "Logger::start cannot be called from an appender callback"
+            );
         }
 
-        std::lock_guard<std::mutex> lk(lifecycle_mtx_);
-        if (running_.load(std::memory_order_acquire))
+        auto& st = *async_state_;
+        std::lock_guard<std::mutex> lk(st.lifecycle_mtx);
+        if (st.running.load(std::memory_order_acquire))
             return;
 
-        if (worker_.joinable())
+        if (st.worker_joinable)
         {
-            if (active_worker_logger_ == this)
+            (void)::pthread_join(st.worker, nullptr);
+            st.worker_joinable = false;
+        }
+
+        details::pthread_attr_guard_t attr_guard;
+        if (options_.worker_stack_size != 0U)
+        {
+            const int rc = ::pthread_attr_setstacksize(
+                &attr_guard.attr,
+                options_.worker_stack_size
+            );
+            if (rc != 0)
             {
-                throw std::invalid_argument(
-                    "Logger::start cannot join worker from its own callback"
+                throw std::system_error(
+                    rc,
+                    std::generic_category(),
+                    "Logger::start failed to configure worker stack size"
                 );
             }
-            worker_.join();
         }
 
-        submission_state_.fetch_and(~kStoppedMask, std::memory_order_release);
-        /* publish running state before launching background worker thread */
-        running_.store(true, std::memory_order_release);
-        try
+        const std::uint64_t prev_sub =
+            st.submission_state.fetch_and(~kStoppedMask, std::memory_order_release);
+        /* publish active/running state before launching background worker thread */
+        st.worker_active.store(true, std::memory_order_release);
+        st.running.store(true, std::memory_order_release);
+        const int rc = ::pthread_create(&st.worker, &attr_guard.attr, &Logger::workerEntry, this);
+        if (rc != 0)
         {
-            worker_ = std::thread([this]() noexcept { workerLoop(); });
-        } catch (...)
-        {
-            running_.store(false, std::memory_order_release);
-            throw;
+            if ((prev_sub & kStoppedMask) != 0U)
+                st.submission_state.fetch_or(kStoppedMask, std::memory_order_release);
+            st.running.store(false, std::memory_order_release);
+            st.worker_active.store(false, std::memory_order_release);
+            st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.flush_seq.notify_all();
+            throw std::system_error(
+                rc,
+                std::generic_category(),
+                "Logger::start failed to create worker thread"
+            );
         }
+        st.worker_joinable = true;
     }
 
     inline void Logger::stop()
@@ -1074,29 +1192,34 @@ namespace utils {
         if (active_worker_logger_ == this)
             throw std::invalid_argument("Logger::stop cannot be called from an appender callback");
 
-        /* close producer admission before draining in-flight submissions */
-        submission_state_.fetch_or(kStoppedMask, std::memory_order_acq_rel);
-
-        auto state = submission_state_.load(std::memory_order_acquire);
-        while ((state & ~kStoppedMask) != 0U)
+        if (async_state_)
         {
-            submission_state_.wait(state, std::memory_order_acquire);
-            state = submission_state_.load(std::memory_order_acquire);
-        }
+            auto& st = *async_state_;
+            std::lock_guard<std::mutex> lk(st.lifecycle_mtx);
+            /* close producer admission before draining in-flight submissions */
+            st.submission_state.fetch_or(kStoppedMask, std::memory_order_acq_rel);
 
-        {
-            std::lock_guard<std::mutex> lk(lifecycle_mtx_);
-            running_.store(false, std::memory_order_release);
+            auto state = st.submission_state.load(std::memory_order_acquire);
+            while ((state & ~kStoppedMask) != 0U)
+            {
+                st.submission_state.wait(state, std::memory_order_acquire);
+                state = st.submission_state.load(std::memory_order_acquire);
+            }
+
+            st.running.store(false, std::memory_order_release);
             /* wake worker so it drains remaining items and exits */
-            work_seq_.fetch_add(1U, std::memory_order_seq_cst);
-            work_seq_.notify_all();
-            if (worker_.joinable())
-                worker_.join();
-        }
+            st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.work_seq.notify_all();
+            if (st.worker_joinable)
+            {
+                (void)::pthread_join(st.worker, nullptr);
+                st.worker_joinable = false;
+            }
 
-        /* drain any events queued when worker was never started */
-        while (drainBatch() > 0U)
-        {}
+            /* drain any events queued when worker was never started */
+            while (drainBatch() > 0U)
+            {}
+        }
 
         flushAllAppenders();
     }
@@ -1106,28 +1229,29 @@ namespace utils {
         if (active_worker_logger_ == this)
             return;
 
-        if (options_.async)
+        if (async_state_)
         {
-            if (running_.load(std::memory_order_acquire))
+            auto& st = *async_state_;
+            if (st.worker_active.load(std::memory_order_acquire))
             {
                 /* capture exact MpmcQueue write watermarks at flush entry */
-                const std::uint64_t normal_target = normal_queue_.getWritePosition();
-                const std::uint64_t critical_target = critical_queue_.getWritePosition();
+                const std::uint64_t normal_target = st.normal_queue.getWritePosition();
+                const std::uint64_t critical_target = st.critical_queue.getWritePosition();
 
-                while (running_.load(std::memory_order_acquire))
+                while (st.worker_active.load(std::memory_order_acquire))
                 {
-                    const std::uint64_t fseq = flush_seq_.load(std::memory_order_seq_cst);
+                    const std::uint64_t fseq = st.flush_seq.load(std::memory_order_seq_cst);
                     const bool normal_done =
-                        normal_completed_.load(std::memory_order_acquire) >= normal_target;
+                        st.normal_completed.load(std::memory_order_acquire) >= normal_target;
                     const bool critical_done =
-                        critical_completed_.load(std::memory_order_acquire) >= critical_target;
+                        st.critical_completed.load(std::memory_order_acquire) >= critical_target;
                     if (normal_done && critical_done)
                         break;
 
                     /* nudge worker in case a producer just finished publishing */
-                    work_seq_.fetch_add(1U, std::memory_order_seq_cst);
-                    work_seq_.notify_one();
-                    flush_seq_.wait(fseq, std::memory_order_seq_cst);
+                    st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+                    st.work_seq.notify_one();
+                    st.flush_seq.wait(fseq, std::memory_order_seq_cst);
                 }
             }
             else
@@ -1167,8 +1291,11 @@ namespace utils {
             return nullptr;
         for (const auto& entry: cfg.tag_levels)
         {
-            if (entry.used && std::string_view(entry.tag.data(), entry.tag_len) == clipped_tag)
+            if (entry.tag_len != 0U
+                && std::string_view(entry.tag.data(), entry.tag_len) == clipped_tag)
+            {
                 return &entry;
+            }
         }
         return nullptr;
     }
@@ -1189,7 +1316,7 @@ namespace utils {
 
     inline bool Logger::setTagLevel(std::string_view tag, LogLevel::level lvl) noexcept
     {
-        if (tag.empty())
+        if (tag.empty() || lvl == LogLevel::level::UNKNOWN)
             return false;
 
         const std::string_view clipped = details::clipTag(tag);
@@ -1199,12 +1326,13 @@ namespace utils {
             tag_level_entry_t* free_slot = nullptr;
             for (auto& entry: cfg.tag_levels)
             {
-                if (entry.used && std::string_view(entry.tag.data(), entry.tag_len) == clipped)
+                if (entry.tag_len != 0U
+                    && std::string_view(entry.tag.data(), entry.tag_len) == clipped)
                 {
                     match = &entry;
                     break;
                 }
-                if (!entry.used && free_slot == nullptr)
+                if (entry.tag_len == 0U && free_slot == nullptr)
                     free_slot = &entry;
             }
 
@@ -1225,9 +1353,8 @@ namespace utils {
                 ok = false;
                 return;
             }
-            if (!target->used)
+            if (target->tag_len == 0U)
                 ++cfg.active_tag_lvl_count;
-            target->used = true;
             target->level = lvl;
             target->tag_len = details::copyBounded(target->tag, clipped);
             ok = true;
@@ -1241,7 +1368,7 @@ namespace utils {
             return LogLevel::level::VERBOSE;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto* entry = findTagLevelEntry(config_slots_[idx].data, details::clipTag(tag));
+        const auto* entry = findTagLevelEntry((*config_slots_)[idx].data, details::clipTag(tag));
         const LogLevel::level result =
             entry != nullptr ? entry->level : LogLevel::level::VERBOSE;
         releaseConfigSlot(idx);
@@ -1283,7 +1410,7 @@ namespace utils {
             return 0U;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto& cfg = config_slots_[idx].data;
+        const auto& cfg = (*config_slots_)[idx].data;
         const std::size_t max_copy = capacity - 1U;
         const std::size_t len = cfg.host_len < max_copy ? cfg.host_len : max_copy;
         if (len > 0U)
@@ -1352,7 +1479,7 @@ namespace utils {
             return true;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto& cfg = config_slots_[idx].data;
+        const auto& cfg = (*config_slots_)[idx].data;
         bool pass = true;
 
         if (cfg.filter_tag_len != 0U)
@@ -1379,7 +1506,7 @@ namespace utils {
             return true;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto& cfg = config_slots_[idx].data;
+        const auto& cfg = (*config_slots_)[idx].data;
         bool pass = true;
         if (cfg.filter_kw_len != 0U)
         {
@@ -1396,11 +1523,12 @@ namespace utils {
         /* relaxed: seq_ is a monotonic event identifier synchronized by the queue release store */
         event.setSeq(seq_counter_.fetch_add(1U, std::memory_order_relaxed) + 1U);
 
-        if (!options_.async)
+        if (!async_state_)
         {
             std::array<BaseAppender*, kMaxAppenders> snapshot {};
             const std::size_t count = snapshotAppenders(snapshot);
             std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+            dispatch_guard_t guard(this);
             dispatchEvent(event, snapshot, count);
             return true;
         }
@@ -1408,19 +1536,20 @@ namespace utils {
         if (!beginSubmission())
             return false;
 
+        auto& st = *async_state_;
         const bool critical = event.getLogLevel() >= LogLevel::level::ERROR;
-        auto& queue = critical ? critical_queue_ : normal_queue_;
+        auto& queue = critical ? st.critical_queue : st.normal_queue;
         if (!queue.push(event))
         {
-            auto& dropped = critical ? critical_dropped_ : normal_dropped_;
+            auto& dropped = critical ? st.critical_dropped : st.normal_dropped;
             dropped.fetch_add(1U, std::memory_order_relaxed);
             finishSubmission();
             return false;
         }
 
-        /* seq_cst pairs with workerLoop's work_seq_ load before wait() to prevent lost wakeups */
-        work_seq_.fetch_add(1U, std::memory_order_seq_cst);
-        work_seq_.notify_one();
+        /* seq_cst pairs with workerLoop's work_seq load before wait() to prevent lost wakeups */
+        st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+        st.work_seq.notify_one();
         finishSubmission();
         return true;
     }
@@ -1602,26 +1731,49 @@ namespace utils {
 
     inline std::uint64_t Logger::getDroppedCount() const noexcept
     {
-        return normal_dropped_.load(std::memory_order_relaxed)
-            + critical_dropped_.load(std::memory_order_relaxed);
+        return getNormalDroppedCount() + getCriticalDroppedCount();
     }
 
     inline std::uint64_t Logger::getNormalDroppedCount() const noexcept
     {
-        return normal_dropped_.load(std::memory_order_relaxed);
+        return async_state_ ? async_state_->normal_dropped.load(std::memory_order_relaxed) : 0U;
     }
 
     inline std::uint64_t Logger::getCriticalDroppedCount() const noexcept
     {
-        return critical_dropped_.load(std::memory_order_relaxed);
+        return async_state_ ? async_state_->critical_dropped.load(std::memory_order_relaxed) : 0U;
+    }
+
+    inline Logger::Stats Logger::getStats() const noexcept
+    {
+        Stats stats {};
+        if (!async_state_)
+            return stats;
+        stats.normal_dropped = async_state_->normal_dropped.load(std::memory_order_relaxed);
+        stats.critical_dropped = async_state_->critical_dropped.load(std::memory_order_relaxed);
+        stats.total_dropped = stats.normal_dropped + stats.critical_dropped;
+        stats.normal_completed = async_state_->normal_completed.load(std::memory_order_relaxed);
+        stats.critical_completed = async_state_->critical_completed.load(std::memory_order_relaxed);
+        return stats;
+    }
+
+    inline bool Logger::isAsync() const noexcept
+    {
+        return options_.async;
+    }
+
+    inline std::size_t Logger::getWorkerStackSize() const noexcept
+    {
+        return options_.async ? options_.worker_stack_size : 0U;
     }
 
     inline bool Logger::beginSubmission() noexcept
     {
-        auto state = submission_state_.load(std::memory_order_acquire);
+        auto& st = *async_state_;
+        auto state = st.submission_state.load(std::memory_order_acquire);
         while ((state & kStoppedMask) == 0U)
         {
-            if (submission_state_.compare_exchange_weak(
+            if (st.submission_state.compare_exchange_weak(
                     state,
                     state + 1U,
                     std::memory_order_acq_rel,
@@ -1636,10 +1788,11 @@ namespace utils {
 
     inline void Logger::finishSubmission() noexcept
     {
-        const auto prev = submission_state_.fetch_sub(1U, std::memory_order_release);
+        auto& st = *async_state_;
+        const auto prev = st.submission_state.fetch_sub(1U, std::memory_order_release);
         /* only wake stop() when admission is closed and this was the last active producer */
         if ((prev & kStoppedMask) != 0U && (prev & ~kStoppedMask) == 1U)
-            submission_state_.notify_all();
+            st.submission_state.notify_all();
     }
 
     inline std::size_t
@@ -1656,6 +1809,7 @@ namespace utils {
         std::array<BaseAppender*, kMaxAppenders> snapshot {};
         const std::size_t count = snapshotAppenders(snapshot);
         std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+        dispatch_guard_t guard(this);
         for (std::size_t i = 0U; i < count; ++i)
             snapshot[i]->flush();
     }
@@ -1669,7 +1823,7 @@ namespace utils {
         if (event.getHostname().empty())
         {
             const std::uint32_t idx = acquireConfigSlot();
-            const auto& cfg = config_slots_[idx].data;
+            const auto& cfg = (*config_slots_)[idx].data;
             event.setHostname(std::string_view(cfg.host.data(), cfg.host_len));
             releaseConfigSlot(idx);
         }
@@ -1680,10 +1834,12 @@ namespace utils {
 
     inline std::size_t Logger::drainBatch() noexcept
     {
+        auto& st = *async_state_;
         std::array<BaseAppender*, kMaxAppenders> snapshot {};
         const std::size_t app_count = snapshotAppenders(snapshot);
 
         std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
+        dispatch_guard_t guard(this);
 
         /* prioritize critical events (8:1) while preserving normal progress */
         std::size_t critical_budget = 8U;
@@ -1694,22 +1850,22 @@ namespace utils {
         for (; processed < 64U; ++processed)
         {
             bool is_critical = false;
-            if (critical_budget != 0U && critical_queue_.pop(event))
+            if (critical_budget != 0U && st.critical_queue.pop(event))
             {
                 --critical_budget;
                 is_critical = true;
             }
-            else if (normal_budget != 0U && normal_queue_.pop(event))
+            else if (normal_budget != 0U && st.normal_queue.pop(event))
             {
                 critical_budget = 8U;
                 normal_budget = 1U;
             }
-            else if (critical_queue_.pop(event))
+            else if (st.critical_queue.pop(event))
             {
                 critical_budget = 7U;
                 is_critical = true;
             }
-            else if (normal_queue_.pop(event))
+            else if (st.normal_queue.pop(event))
             {
                 critical_budget = 8U;
                 normal_budget = 0U;
@@ -1721,44 +1877,43 @@ namespace utils {
 
             dispatchEvent(event, snapshot, app_count);
 
-            auto& completed = is_critical ? critical_completed_ : normal_completed_;
+            auto& completed = is_critical ? st.critical_completed : st.normal_completed;
             completed.fetch_add(1U, std::memory_order_release);
         }
 
         if (processed > 0U)
         {
-            flush_seq_.fetch_add(1U, std::memory_order_seq_cst);
-            flush_seq_.notify_all();
+            st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.flush_seq.notify_all();
         }
         return processed;
     }
 
     inline void Logger::workerLoop() noexcept
     {
-        active_worker_logger_ = this;
+        auto& st = *async_state_;
+        dispatch_guard_t guard(this);
 
         while (true)
         {
-            const std::uint64_t seq = work_seq_.load(std::memory_order_seq_cst);
+            const std::uint64_t seq = st.work_seq.load(std::memory_order_seq_cst);
             if (drainBatch() > 0U)
                 continue;
 
-            if (!running_.load(std::memory_order_acquire))
+            if (!st.running.load(std::memory_order_acquire))
             {
                 /* drain any remaining queued items after stop() waited for active submissions */
                 while (drainBatch() > 0U)
                 {}
-                flush_seq_.fetch_add(1U, std::memory_order_seq_cst);
-                flush_seq_.notify_all();
-                active_worker_logger_ = nullptr;
+                st.worker_active.store(false, std::memory_order_release);
+                st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+                st.flush_seq.notify_all();
                 return;
             }
 
-            work_seq_.wait(seq, std::memory_order_seq_cst);
+            st.work_seq.wait(seq, std::memory_order_seq_cst);
         }
     }
-
-    /* =========================== LoggerManager ============================ */
 
     inline LoggerManager& LoggerManager::getInstance()
     {

@@ -8,19 +8,19 @@
 
 *Lightweight C++20 real-time robotics framework for resource-constrained Linux boards*
 
-[![CI](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml/badge.svg)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](LICENSE)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)](xmake.lua)
-[![Platform](https://img.shields.io/badge/Platform-aarch64%20%7C%20x86__64%20Linux-green.svg)](docs/DEV_SETUP.md)
-[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-orange.svg)](https://wiki.linuxfoundation.org/realtime/start)
-[![Build](https://img.shields.io/badge/Build-xmake%20%3E%3D%202.9.8-22b573.svg)](xmake.lua)
+[![CI](https://img.shields.io/github/actions/workflow/status/AwakeLion-Robot-Lab/miniAWARCH/ci.yml?branch=main&style=flat-square&label=CI&labelColor=2B2B2B)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/License-Apache%202.0-0078D4?style=flat-square&labelColor=2B2B2B)](LICENSE)
+[![C++20](https://img.shields.io/badge/C%2B%2B-20-005A9E?style=flat-square&labelColor=2B2B2B)](xmake.lua)
+[![Platform](https://img.shields.io/badge/Platform-aarch64%20%7C%20x86__64%20Linux-107C10?style=flat-square&labelColor=2B2B2B)](docs/DEV_SETUP.md)
+[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-D83B01?style=flat-square&labelColor=2B2B2B)](https://wiki.linuxfoundation.org/realtime/start)
+[![Build](https://img.shields.io/badge/Build-xmake%20%3E%3D%202.9.8-0078D4?style=flat-square&labelColor=2B2B2B)](xmake.lua)
 
 English | [简体中文](docs/README.zh_CN.md)
 
 </div>
 
 > [!NOTE]
-> `miniAWARCH` is currently at version `0.0.1-alpha`, please just stay tuned.
+> `miniAWARCH` is at version `0.0.1-alpha`; modules outside the implemented set remain under development.
 
 ## Target users and scenarios
 
@@ -62,7 +62,7 @@ flowchart TB
 | `miniawarch-al`        | Header-only              | `include/miniawarch/osal/`, `include/miniawarch/hal/` | POSIX shared memory, threads and real-time threads, clocks, events, and generic Linux GPIO, PWM, SPI, and UART interfaces.                   |
 | `miniawarch-utils`     | Header-only              | `include/miniawarch/utils/`                           | Alignment helpers, lock-free `SpscQueue`, `MpmcQueue`, `Seqlock`, `MemPool`, `PacketBuffer`, CRC utilities, logger, YAML parser, and math utilities. |
 | `miniawarch-comm`      | Header-only              | `include/miniawarch/comm/`                            | Shared-memory `Publisher`, `Subscriber`, wire layout, FlatBuffers `Serializer`, multi-channel synchronizers, and planned `zenoh-pico` C++ remote wrappers. |
-| `miniawarch-comm-msgs` | Header-only              | `include/miniawarch/comm/msg/`                        | Built-in standard FlatBuffers `.fbs` schemas (`imu.fbs`, `servo.fbs`) compiled into `miniawarch/comm/msg/*_generated.h` and `*_traits.hpp` via `rule("miniawarch.flatbuffers")`. |
+| `miniawarch-comm-msgs` | Header-only              | `include/miniawarch/comm/msg/`                        | Built-in standard FlatBuffers `.fbs` schemas (`header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs`) compiled into `miniawarch/comm/msg/*_generated.h` and `*_traits.hpp` via `rule("miniawarch.flatbuffers")` and exported by `xmake install`. |
 | `miniawarch-core`      | Header-only              | `include/miniawarch/core/`                            | Node lifecycle management, regular and real-time node abstractions, and executors.                                                           |
 
 ## Hardware platforms and software dependencies
@@ -176,7 +176,7 @@ For fixed POD payloads larger than 64 bytes, `Publisher` switches at compile tim
 | ---------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
 | `include/miniawarch/<layer>/`      | Public headers (`osal`, `hal`, `utils`, `comm`, `core`).                                                         |
 | `include/miniawarch/impl/<layer>/` | Template and inline implementation headers paired with public headers.                                           |
-| `include/miniawarch/comm/msg/`     | Built-in standard FlatBuffers message schemas (`imu.fbs`, `servo.fbs`) compiled by `miniawarch-comm-msgs`.        |
+| `include/miniawarch/comm/msg/`     | Built-in standard FlatBuffers message schemas (`header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs`) compiled and exported by `miniawarch-comm-msgs`. |
 | `tools/`                           | Host build-time code generators (`fbs_traits_gen.cpp` emits `*_traits.hpp` from FlatBuffers `.bfbs` schemas).    |
 | `docs/`                            | Bilingual documentation and visual assets.                                                                       |
 | `examples/`                        | Runnable example programs (added in Phase 1, built via explicit `xmake` targets).                                |
@@ -203,7 +203,7 @@ Downstream projects can consume `miniAWARCH` through three paths:
 
 - **`xmake` package repository**: Declare `awakelion-xmake-repo` and `add_requires("miniawarch")` to link only the required module targets.
 - **`xrepo-cmake` in CMake projects**: Include `xrepo.cmake` and call `xrepo_package("miniawarch")` to inherit the package definition and transitive dependencies directly from `awakelion-xmake-repo`.
-- **Installed prefix for CMake and `pkg-config`**: Run `xmake install -o <prefix>` with `utils.install.cmake_importfiles` and `utils.install.pkgconfig_importfiles` enabled on library targets to export public headers, `*Config.cmake`, and `.pc` files for standard `find_package` discovery.
+- **Installed prefix for CMake and `pkg-config`**: Run `xmake install -o <prefix>` to install all public and generated message headers (`miniawarch/comm/msg/*_generated.h`, `*_traits.hpp`), an aggregated component-aware `miniAWARCHConfig.cmake`, an architecture-independent `miniAWARCHConfigVersion.cmake`, per-target `*Targets.cmake` files (`cxx_std_20` and inter-target links), and `.pc` files via `rule("miniawarch.install_export")`.
 
 ## Project status, roadmap, and contributing
 
@@ -213,21 +213,21 @@ Downstream projects can consume `miniAWARCH` through three paths:
 | --------------------------- | -------------------------------------------------------------------------------------------------------- | ------------------------------------------- |
 | `osal/shm`                  | `shm.hpp`, `shm_impl.hpp`                                                                                | Implemented                                 |
 | `osal/time`                 | `time.hpp`, `time_impl.hpp`                                                                              | Implemented                                 |
-| `utils` alignment and lock-free queues | `align.hpp`, `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`                                     | Implemented                                 |
+| `utils` alignment, CRC, and lock-free queues | `align.hpp`, `crc.hpp`, `seqlock.hpp`, `spsc_queue.hpp`, `mpmc_queue.hpp`                      | Implemented                                 |
 | `utils/logger`              | `logger.hpp`, `logger_impl.hpp`                                                                          | Implemented                                 |
 | `utils/yaml_parser`         | `yaml_parser.hpp`, `yaml_parser_impl.hpp`                                                                | Implemented                                 |
 | `utils/mempool` and `packet_buffer` | `mempool.hpp`, `packet_buffer.hpp` | Implemented |
 | `comm` local IPC, serialization, and sync | `layout.hpp`, `serializer.hpp`, `base_publisher.hpp`, `base_subscriber.hpp`, `base_synchronizer.hpp`, `publisher.hpp`, `subscriber.hpp`, `seam_synchronizer.hpp`, `latest_time_synchronizer.hpp` | Implemented |
 | `tools/fbs_traits_gen`      | `tools/fbs_traits_gen.cpp`, `rule("miniawarch.flatbuffers")` in `xmake.lua`                              | Implemented                                 |
-| `comm/msg` standard schemas | `imu.fbs`, `servo.fbs` (`miniawarch-comm-msgs`)                                                          | Implemented (`Header`, `Log` in Phase 1)    |
-| `osal` runtime primitives   | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                     |
+| `comm/msg` standard schemas and install | `header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs` (`miniawarch-comm-msgs`), `rule("miniawarch.install_export")` | Implemented                                 |
+| `osal` threads and events   | `event.hpp`, `rt_thread.hpp`                                                                             | Planned                                     |
 | `comm` remote and real-time | `bridge.hpp`, `zenoh_*.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`                                     | Planned                                     |
 | `core` runtime              | `node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`                                               | Planned                                     |
-| `hal` and `utils` extras    | `gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`, `crc.hpp`, `eigen.hpp`, `tf.hpp`                           | Planned                                     |
+| `hal` and `utils` math      | `gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`, `eigen.hpp`, `tf.hpp`                                      | Planned                                     |
 
 ### Roadmap
 
-1. **Phase 1: Communication and infrastructure**: Complete remaining `osal` primitives (regular threads, `rt_thread`, and `event`) and `utils/crc`; extend `miniawarch-comm-msgs` with `Header` and structured `Log` FlatBuffers schemas plus header installation export; integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
+1. **Phase 1: Communication and infrastructure**: Implement remaining `osal` modules (regular threads, `rt_thread`, and `event`); integrate `zenoh-pico` C++ wrappers with shared-memory zero-copy topic bridging and `IpcLogAppender`; add `rt_publisher`/`rt_subscriber`; and add runnable `examples/` targets.
 2. **Phase 2: Host framework, math, and ReadTheDocs**: Implement `utils/eigen` and `utils/tf` to support perception and VIO communication workloads, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), and a lock-free double-buffered atomic parameter reconfigure channel for real-time loops; close the phase with ReadTheDocs documentation covering both the API reference and a practical cookbook built around runnable examples (starting with an accessible `comm` pipeline walkthrough).
 3. **Phase 3: Generic Linux HAL and target board validation**: Implement generic Linux `hal` drivers (GPIO, PWM, SPI, UART) and complete full-system validation on ARM64 Cortex-A boards, including the SG2002-based LicheeRV Nano and Galaxy-Pi.
 4. **Phase 4: Architecture expansion**: Extend platform support to 32-bit ARM and RISC-V Linux targets.
@@ -246,7 +246,7 @@ Downstream projects can consume `miniAWARCH` through three paths:
 | [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause | Fixed-size pre-allocated memory pool (`MemPool`), embedded lock-free `FreeSlotRing`, 64-byte cache-line isolation, and reference-counted zero-copy packet handles (`PacketBuffer`, `WriteHandle`, and `ReadHandle`) inspired by `rte_mempool`, `rte_ring`, and `rte_mbuf`. |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | Compile-time log level stripping, per-tag/substring/keyword filtering, bitmask metadata formatting, ANSI level coloring, `hexdump`, and size-based rotating file naming in `utils/logger`.                                                                        |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0   | Zero-copy cross-language binary serialization format, custom `Allocator` in-slot tail-aligned construction, and runtime `Verifier` backing `ChannelMode::SerializedPool` in `comm/serializer.hpp`.                                                                 |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing primitives and upper-layer scheduling policies in `osal/time`.                                                                  |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `CLOCK_MONOTONIC` + `TIMER_ABSTIME` phase-locked periodic waiting, O(1) missed-tick advancement, and separation between OS timing helpers and upper-layer scheduling policies in `osal/time`.                                                                  |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause | `LatestTime` online EMA arrival-rate estimation, automatic late-pivot failover, and zero-order hold upsampling ported to zero-allocation C++20 on top of `BaseSynchronizer` in `comm/ipc/latest_time_synchronizer.hpp`.                                           |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | Loaned-message zero-copy publishing workflow (`tryLoan()` and `publish(std::move(handle))`), hierarchical `<namespace>/<topic>` topic addressing in `comm`, and the `Node`/`Executor`/`Lifecycle` runtime model planned for `miniawarch-core`.                    |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0   | Build-time schema-to-traits header generation pattern (`rosidl_generator_traits`) adapted in `tools/fbs_traits_gen.cpp` and `rule("miniawarch.flatbuffers")` to emit compile-time `channel_mode_v`, `is_raw_variable_v`, and `FlatBuffersTableMeta` traits from `.bfbs` schemas. |

@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
-  <title id="title">miniAWARCH Lock-Free Concurrency Primitives</title>
-  <desc id="desc">Memory layout and synchronization workflows for miniawarch-utils lock-free primitives: bounded MpmcQueue, single-producer single-consumer SpscQueue, and single-writer multi-reader Seqlock helpers.</desc>
+  <title id="title">miniAWARCH Lock-Free Queues and Seqlock</title>
+  <desc id="desc">Memory layout and synchronization workflows for miniawarch-utils lock-free data structures: bounded MpmcQueue, single-producer single-consumer SpscQueue, and single-writer multi-reader Seqlock helpers.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
@@ -35,7 +35,7 @@
   <rect x="0" y="0" width="1440" height="760" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header -->
-  <text x="28" y="42" class="sans title">miniAWARCH Lock-Free Concurrency Primitives</text>
+  <text x="28" y="42" class="sans title">miniAWARCH Lock-Free Queues and Seqlock</text>
   <text x="28" y="66" class="sans subtitle">Power-of-2 bitmask indexing · 64-byte isolated cursors · Lock-free real-time hot paths</text>
 
   <!-- Legend -->
