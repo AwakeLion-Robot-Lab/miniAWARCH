@@ -84,7 +84,7 @@
 | `utils/mempool` | 已实现 | 提供定长跨进程引用计数共享内存池，在 64 字节对齐共享内存中排布 `PoolHeader`、`FreeSlotRing`、`SlotMetaTable` 与 `SlotData`，提供自动回收句柄 `WriteHandle` 与携带 `(offset, size)` 切片坐标的 32 字节 `ReadHandle`，并配套单元与跨进程测试。 |
 | `utils/logger` | 已实现 | 提供零堆内存分配双优先级队列异步日志器、定长内联 `LogEvent`、按页对齐的受限 POSIX 工作线程内存上限（`pthread_attr_setstacksize`，兼容 `mlockall`）、同步模式跳过 `MpmcQueue` 环形队列分配、紧凑内联对象尺寸（`sizeof(Logger) <= 512`）、结构化 `Logger::Stats` 丢弃与完成诊断计数、无锁双缓冲动态过滤配置、编译期级别裁剪、`ConsoleAppender`、按体积轮转并支持 `fsync()` 的 `FileAppender`、`hexdump()` 与 `AssertHook`。 |
 | `utils/yaml_parser` | 已实现（阶段二扩展） | 基于 `rapidyaml 0.16.0` 提供线程安全 `YamlConfig`，支持读写并发、点分路径遍历、严格标量与容器类型转换、强异常安全热重载、防止断电损坏的原子保存以及锁外重入安全变更回调。阶段二配套双原子缓冲无锁快照结构桥接实时控制循环。 |
-| `utils/crc` | 已实现 | 提供纯头文件编译期 `constexpr` 查表循环冗余校验模板 `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>`，覆盖 8/16/32 位标准预设（`Crc8`、`Crc8Maxim`、`Crc16Ccitt`、`Crc16Modbus`、`Crc32`、`Crc32c`）、单次便捷函数以及流式 `init()`/`update()`/`finalize()` 接口。 |
+| `utils/crc` | 已实现 | 提供纯头文件运行期硬件加速与编译期 `constexpr` 循环冗余校验模板 `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>`，覆盖 8/16/32 位标准预设（`Crc8`、`Crc8Maxim`、`Crc16Ccitt`、`Crc16Modbus`、`Crc32`、`Crc32c`）、免全局指令集参数的 x86_64（`AVX-512` `VPCLMULQDQ`、`PCLMULQDQ`、`SSE4.2`）与 AArch64（`ARMv8 +crc`）运行期分派、`Slicing-by-8` 软件路径、单次便捷函数、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine`、`crc32cCombine`）接口。 |
 | `utils/eigen`、`utils/tf` | 规划中（阶段二） | 基于 `eigen 5.0.0` 提供固定维度 SIMD 矩阵运算辅助与刚体坐标变换工具。 |
 
 ### 通信层 `miniawarch-comm`
