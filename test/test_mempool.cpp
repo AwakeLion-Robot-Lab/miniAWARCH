@@ -189,24 +189,55 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
     EXPECT_EQ(misaligned_slice->offset(), 1U);
     EXPECT_EQ(misaligned_slice->as<std::uint64_t>(), nullptr);
 
-    EXPECT_FALSE(
-        reader.tryAcquire(recycled->slot(), recycled->generation(), 1, sizeof(FramePayload))
-            .has_value()
-    );
+    EXPECT_FALSE(reader
+                     .tryAcquire(recycled->slot(), recycled->generation(), 1, sizeof(FramePayload))
+                     .has_value());
     EXPECT_FALSE(
         reader.tryAcquire(recycled->slot(), recycled->generation(), 17, sizeof(FramePayload) - 16)
             .has_value()
     );
-    EXPECT_FALSE(
-        reader
-            .tryAcquire(
-                recycled->slot(),
-                recycled->generation(),
-                1,
-                std::numeric_limits<std::size_t>::max()
-            )
-            .has_value()
-    );
+    EXPECT_FALSE(reader
+                     .tryAcquire(
+                         recycled->slot(),
+                         recycled->generation(),
+                         1,
+                         std::numeric_limits<std::size_t>::max()
+                     )
+                     .has_value());
+}
+
+TEST(MemPoolTest, LocalHandleLimitPreservesOtherReadersAndAllowsReuse)
+{
+    const auto bytes = MemPool::totalSize(2, sizeof(FramePayload));
+    AlignedBuffer buf(bytes);
+    MemPool owner(buf.data(), bytes, 2, sizeof(FramePayload));
+    MemPool peer(buf.data(), bytes, 2, sizeof(FramePayload), false);
+    auto frame = owner.tryAlloc();
+    auto other = owner.tryAlloc();
+    ASSERT_TRUE(frame && other);
+    const auto slot = frame->slot();
+    const auto generation = frame->generation();
+    auto peer_handle = peer.tryAcquire(slot, generation, sizeof(FramePayload));
+    ASSERT_TRUE(peer_handle);
+
+    std::vector<MemPool::ReadHandle> held;
+    held.reserve(MemPool::kMaxRefCount);
+    for (std::size_t i = 0; i < MemPool::kMaxRefCount; ++i)
+    {
+        auto handle = owner.tryAcquire(slot, generation, sizeof(FramePayload));
+        ASSERT_TRUE(handle);
+        held.push_back(std::move(*handle));
+    }
+    EXPECT_FALSE(owner.tryAcquire(slot, generation, sizeof(FramePayload)));
+    frame.reset();
+    held.clear();
+    EXPECT_FALSE(owner.tryAlloc());
+    peer_handle.reset();
+    auto recycled = owner.tryAlloc();
+    ASSERT_TRUE(recycled);
+    EXPECT_EQ(recycled->slot(), slot);
+    EXPECT_NE(recycled->generation(), generation);
+    EXPECT_FALSE(owner.tryAcquire(slot, generation, sizeof(FramePayload)));
 }
 
 TEST(MemPoolTest, UncommittedDropAutoReclaims)

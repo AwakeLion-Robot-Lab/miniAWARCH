@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 
 // miniAWARCH library
@@ -34,12 +35,14 @@ namespace miniawarch {
  */
 namespace utils {
     /***
-     * @brief fixed-layout cross-process reference-counted shared-memory pool view
+     * @brief fixed-layout cross-process owner-tracked shared-memory pool view
      * @details lays out four contiguous 64-byte-aligned sections inside caller-provided
-     *          memory: `PoolHeader`, embedded lock-free `FreeSlotRing`, cache-line-isolated
-     *          `SlotMetaTable` (packing 48-bit generation and 16-bit refcount into one 64-bit
-     *          atomic word), and 64-byte-strided `SlotData`. All `WriteHandle` and `ReadHandle`
-     *          objects must be destroyed before the `MemPool` view and its backing mapping.
+     *          memory: `PoolHeader`, cache-line-isolated `AllocState`, cache-line-isolated
+     *          `SlotMetaTable` (each storing a monotonic 48-bit `generation` and a single
+     *          64-bit `owners` bitmask covering the writer plus up to 62 reader owners), and
+     *          64-byte-strided `SlotData`. Reader release and dead-owner reclamation operate on
+     *          one atomic ownership bitmask. Optional lifetime hooks allow callers (such as reconnecting
+     *          subscribers) to keep backing mappings alive until the final `ReadHandle` drops.
      */
     class MemPool {
     public:
@@ -61,12 +64,42 @@ namespace utils {
         /***
          * @brief binary wire layout version for `MemPool`
          */
-        static constexpr std::uint32_t kVersion = 2;
+        static constexpr std::uint32_t kVersion = 3;
 
         /***
-         * @brief maximum concurrent reference count representable per slot
+         * @brief maximum concurrent registered reader owners tracked per pool (`0..61`)
+         */
+        static constexpr std::uint32_t kMaxReaderOwners = 62;
+
+        /***
+         * @brief sentinel indicating automatic or unassigned reader owner slot
+         */
+        static constexpr std::uint32_t kInvalidOwnerId = ~0U;
+
+        /***
+         * @brief maximum local in-process handles pinning the same slot simultaneously
          */
         static constexpr std::uint32_t kMaxRefCount = 0xFFFFU;
+
+        /***
+         * @brief callback type for optional external backing-lifetime tracking on `ReadHandle`
+         */
+        using LifetimeHookFn = void (*)(void*) noexcept;
+
+        /***
+         * @brief telemetry returned by idempotent `reclaimOwner()`
+         */
+        struct ReclaimOwnerResult {
+            /***
+             * @brief number of slots from which the target owner's pin bit was cleared
+             */
+            std::size_t cleared_pins { 0 };
+
+            /***
+             * @brief number of slots that transitioned to completely free (`owners == 0`)
+             */
+            std::size_t freed_slots { 0 };
+        };
 
         /***
          * @brief process-local RAII writable view of an allocated pool slot
@@ -286,6 +319,12 @@ namespace utils {
              */
             [[nodiscard]] std::uint64_t generation() const noexcept;
 
+            /***
+             * @brief get total slot count of the originating memory pool
+             * @return pool slot count, or `0` if empty
+             */
+            [[nodiscard]] std::uint32_t poolSlotCount() const noexcept;
+
         private:
             /***
              * @brief construct a live read handle (called by `MemPool::tryAcquire`)
@@ -332,24 +371,28 @@ namespace utils {
          * @param region_size available byte length of the region
          * @param slot_count number of slots (power of 2 and `>= 2`)
          * @param slot_size maximum payload bytes per slot (`> 0`)
-         * @param initialize `true` initializes header, free ring, and slot table and publishes
-         *                   `kMagic`; `false` validates `kMagic` and layout fields
-         * @throw std::invalid_argument null or misaligned base, invalid counts, or insufficient
-         *                              region size
-         * @throw std::runtime_error uninitialized or layout-mismatched region when attaching
+         * @param initialize `true` initializes header and slot table and publishes `kMagic`;
+         *                   `false` validates `kMagic` and layout fields
+         * @param reader_owner_id explicit reader owner index in `[0, kMaxReaderOwners)`, or
+         *                        `kInvalidOwnerId` to auto-claim from `PoolHeader::owner_mask`
+         * @throw std::invalid_argument null or misaligned base, invalid counts, invalid owner id,
+         *                              or insufficient region size
+         * @throw std::runtime_error uninitialized/mismatched region or exhausted reader owner
+         *                           slots when attaching
          */
         MemPool(
             void* base,
             std::size_t region_size,
             std::uint32_t slot_count,
             std::uint32_t slot_size,
-            bool initialize = true
+            bool initialize = true,
+            std::uint32_t reader_owner_id = kInvalidOwnerId
         );
 
         /***
-         * @brief destructor (backing memory lifecycle is managed by the caller)
+         * @brief destructor releasing any auto-claimed reader owner bit
          */
-        ~MemPool() = default;
+        ~MemPool();
 
         /***
          * @brief disable copying
@@ -363,7 +406,7 @@ namespace utils {
 
         /***
          * @brief allocate one free slot and return its writable RAII handle
-         * @return `WriteHandle` pinning the slot with refcount `1`, or `std::nullopt` when full
+         * @return an exclusive writer handle, or `std::nullopt` when no slot is available
          */
         [[nodiscard]] std::optional<WriteHandle> tryAlloc() noexcept;
 
@@ -373,7 +416,7 @@ namespace utils {
          * @param generation expected generation from descriptor
          * @param size valid payload byte length (`> 0`)
          * @param offset byte offset from slot start (`offset + size <= slotSize()`)
-         * @return `ReadHandle` on generation match and active refcount, or `std::nullopt`
+         * @return a pinned slice, or `std::nullopt` on a stale descriptor or contention
          */
         [[nodiscard]] std::optional<ReadHandle> tryAcquire(
             std::uint64_t slot,
@@ -381,6 +424,23 @@ namespace utils {
             std::size_t size,
             std::size_t offset = 0
         ) noexcept;
+
+        /***
+         * @brief install optional process-local lifetime hooks invoked when `ReadHandle`s are
+         *        created and destroyed (must be installed before issuing any `ReadHandle`)
+         * @param ctx opaque caller context passed to `retain_fn` and `release_fn`
+         * @param retain_fn callback invoked on successful `tryAcquire()`
+         * @param release_fn callback invoked after `ReadHandle` finishes releasing its slot pin
+         */
+        void
+        setLifetimeHooks(void* ctx, LifetimeHookFn retain_fn, LifetimeHookFn release_fn) noexcept;
+
+        /***
+         * @brief idempotently clear all slot pins held by a terminated reader `owner_id`
+         * @param owner_id reader owner index in `[0, kMaxReaderOwners)`
+         * @return count of pin bits cleared and slots freed (`owners == 0`)
+         */
+        ReclaimOwnerResult reclaimOwner(std::uint32_t owner_id) noexcept;
 
         /***
          * @brief get configured slot count
@@ -414,15 +474,21 @@ namespace utils {
          * @param slot_size payload size in bytes
          * @return aligned stride, or `0` on zero input or overflow
          */
-        [[nodiscard]] static constexpr std::uint32_t
-        alignedSlotStride(std::uint32_t slot_size) noexcept;
+        [[nodiscard]] static constexpr std::uint32_t alignedSlotStride(
+            std::uint32_t slot_size
+        ) noexcept;
 
     private:
+        friend class PacketBuffer;
+
+        [[nodiscard]] std::optional<WriteHandle> tryAllocSlot(std::uint64_t slot) noexcept;
+        [[nodiscard]] bool isRetained(std::uint64_t slot, std::uint64_t generation) const noexcept;
+
         /***
-         * @brief bit width and masks for packed `[48-bit generation | 16-bit refcount]` state
+         * @brief ownership bit constants inside 64-bit `slot_meta_t::owners`
          */
-        static constexpr unsigned int kRefCountBits = 16;
-        static constexpr std::uint64_t kRefCountMask = (1ULL << kRefCountBits) - 1ULL;
+        static constexpr std::uint64_t kWriterOwnerBit = 1ULL << 0;
+        static constexpr std::uint64_t kAllocatingBit = 1ULL << 63;
         static constexpr std::uint64_t kGenerationMask = (1ULL << 48) - 1ULL;
 
         /***
@@ -435,47 +501,34 @@ namespace utils {
             std::uint32_t slot_size;
             std::uint32_t slot_stride;
             std::uint64_t total_bytes;
-            std::uint8_t reserved[32];
+            std::atomic<std::uint64_t> owner_mask;
+            std::uint8_t reserved[24];
         };
 
         /***
-         * @brief embedded lock-free `FreeSlotRing` cache-line-isolated cursors
+         * @brief cache-line-isolated allocator scan cursor
          */
-        struct alignas(kCacheLineSize) free_ring_header_t {
-            alignas(kCacheLineSize) std::atomic<std::uint64_t> enqueue_pos;
-            alignas(kCacheLineSize) std::atomic<std::uint64_t> dequeue_pos;
+        struct alignas(kCacheLineSize) alloc_state_t {
+            std::atomic<std::uint64_t> cursor;
+            std::uint8_t reserved[56];
         };
 
         /***
-         * @brief single Vyukov sequence-tagged cell inside `FreeSlotRing`
-         */
-        struct free_ring_cell_t {
-            std::atomic<std::uint64_t> sequence;
-            std::uint64_t slot;
-        };
-
-        /***
-         * @brief cache-line-isolated per-slot metadata inside `SlotMetaTable`
+         * @brief cache-line-isolated per-slot generation and single-word atomic owner bitmask
          */
         struct alignas(kCacheLineSize) slot_meta_t {
-            std::atomic<std::uint64_t> state;
+            std::atomic<std::uint64_t> generation;
+            std::atomic<std::uint64_t> owners;
+            std::uint8_t reserved[48];
         };
 
-        /***
-         * @brief pack 48-bit generation and 16-bit refcount into one 64-bit word
-         */
-        static constexpr std::uint64_t
-        packState(std::uint64_t generation, std::uint16_t refcount) noexcept;
+        // A nonzero generation with count zero marks a first pin or last release in progress.
+        static constexpr unsigned kLocalCountBits = 16;
 
         /***
-         * @brief extract 48-bit generation from packed slot state
+         * @brief map reader owner index `owner_id` (`0..61`) to its unique bit in `owners`
          */
-        static constexpr std::uint64_t unpackGeneration(std::uint64_t state) noexcept;
-
-        /***
-         * @brief extract 16-bit refcount from packed slot state
-         */
-        static constexpr std::uint32_t unpackRefCount(std::uint64_t state) noexcept;
+        static constexpr std::uint64_t ownerBit(std::uint32_t owner_id) noexcept;
 
         /***
          * @brief advance 48-bit generation while skipping sentinel value `0`
@@ -483,20 +536,14 @@ namespace utils {
         static constexpr std::uint64_t nextGeneration(std::uint64_t generation) noexcept;
 
         /***
-         * @brief byte offset of `FreeSlotRing` header
+         * @brief byte offset of `AllocState`
          */
-        static constexpr std::size_t kFreeRingHeaderOffset = sizeof(pool_header_t);
-
-        /***
-         * @brief byte offset of `FreeSlotRing` cells
-         */
-        static constexpr std::size_t kFreeRingCellsOffset =
-            kFreeRingHeaderOffset + sizeof(free_ring_header_t);
+        static constexpr std::size_t kAllocStateOffset = sizeof(pool_header_t);
 
         /***
          * @brief byte offset of 64-byte-aligned `SlotMetaTable`
          */
-        static constexpr std::size_t slotMetaOffset(std::uint32_t slot_count) noexcept;
+        static constexpr std::size_t kSlotMetaOffset = kAllocStateOffset + sizeof(alloc_state_t);
 
         /***
          * @brief byte offset of 64-byte-aligned `SlotData`
@@ -504,19 +551,24 @@ namespace utils {
         static constexpr std::size_t slotDataOffset(std::uint32_t slot_count) noexcept;
 
         /***
-         * @brief push a reclaimed slot index back into `FreeSlotRing`
+         * @brief claim an unused standalone reader owner bit from `PoolHeader::owner_mask`
          */
-        void enqueueFreeSlot(std::uint64_t slot) noexcept;
+        [[nodiscard]] std::uint32_t claimAutoOwnerId() noexcept;
 
         /***
-         * @brief pop a free slot index from `FreeSlotRing`
+         * @brief ensure this local view has an assigned reader owner bit before `tryAcquire()`
          */
-        bool dequeueFreeSlot(std::uint64_t& slot) noexcept;
+        [[nodiscard]] std::uint32_t ensureReaderOwnerId() noexcept;
 
         /***
-         * @brief decrement refcount for `(slot, generation)` and recycle on `1 -> 0`
+         * @brief clear writer ownership bit on `(slot, generation)`
          */
-        void releaseSlot(std::uint64_t slot, std::uint64_t generation) noexcept;
+        void releaseWriteSlot(std::uint64_t slot, std::uint64_t generation) noexcept;
+
+        /***
+         * @brief decrement local pin count, clear reader bit on `1 -> 0`, then invoke release hook
+         */
+        void releaseReadSlot(std::uint64_t slot, std::uint64_t generation) noexcept;
 
         /***
          * @brief resolve local process virtual pointer for `slot` inside `SlotData`
@@ -529,24 +581,14 @@ namespace utils {
         const std::byte* slotDataPtr(std::uint64_t slot) const noexcept;
 
         /***
-         * @brief mapped base byte pointer of this `MemPool` region
-         */
-        std::byte* base_ { nullptr };
-
-        /***
          * @brief pointer to `PoolHeader`
          */
         pool_header_t* header_ { nullptr };
 
         /***
-         * @brief pointer to `FreeSlotRing` producer/consumer cursors
+         * @brief pointer to `AllocState`
          */
-        free_ring_header_t* ring_header_ { nullptr };
-
-        /***
-         * @brief pointer to `FreeSlotRing` cell array
-         */
-        free_ring_cell_t* ring_cells_ { nullptr };
+        alloc_state_t* alloc_state_ { nullptr };
 
         /***
          * @brief pointer to `SlotMetaTable` array
@@ -557,6 +599,11 @@ namespace utils {
          * @brief pointer to `SlotData` storage base
          */
         std::byte* slot_data_ { nullptr };
+
+        /***
+         * @brief per-view pins packed as 48-bit generation and 16-bit local handle count
+         */
+        std::unique_ptr<std::atomic<std::uint64_t>[]> local_pins_ {};
 
         /***
          * @brief power-of-2 slot count
@@ -577,6 +624,31 @@ namespace utils {
          * @brief 64-byte-aligned byte stride between adjacent `SlotData` entries
          */
         std::uint32_t slot_stride_ { 0 };
+
+        /***
+         * @brief assigned reader owner index in `[0, kMaxReaderOwners)`, or `kInvalidOwnerId`
+         */
+        std::atomic<std::uint32_t> reader_owner_id_ { kInvalidOwnerId };
+
+        /***
+         * @brief whether destructor must release `reader_owner_id_` back to `PoolHeader::owner_mask`
+         */
+        bool auto_claimed_owner_ { false };
+
+        /***
+         * @brief opaque context for optional `ReadHandle` backing-lifetime callbacks
+         */
+        void* lifetime_ctx_ { nullptr };
+
+        /***
+         * @brief optional callback invoked when a `ReadHandle` is acquired
+         */
+        LifetimeHookFn retain_hook_ { nullptr };
+
+        /***
+         * @brief optional callback invoked after a `ReadHandle` releases its slot pin
+         */
+        LifetimeHookFn release_hook_ { nullptr };
     };
 
 } // namespace utils

@@ -34,23 +34,31 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Use `<LAYER>__<FILE>_HPP` and `IMPL__<LAYER>__<FILE>_IMPL_HPP` include guards with `//! <GUARD>` closing comments.
 - Group `#include` directives by origin (`// C++ standard library`, `// POSIX headers`, `// Third-party libraries`, `// miniAWARCH library`).
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
-- Explain memory-ordering pairings and boundary conditions directly above implementation lines with `/* ... */` comments.
+- Use `/* ... */` for invariants a reader needs to verify, such as which release store a load observes or when a slot can be reused. Omit comments that repeat an assignment, loop, or function name.
 - Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
 - Follow the existing naming conventions: `PascalCase` classes, `camelCase` methods, `snake_case_` private members, and `snake_case_t` internal types.
 
 ### Real-time and build constraints
 
-- Keep publish, subscribe, and periodic control hot paths lock-free, free of heap allocation, `noexcept`, and isolated on 64-byte cache lines where atomic counters are shared.
+- Keep real-time operations lock-free, free of heap allocation, and `noexcept`. Isolate independently updated counters on 64-byte cache lines. Document any allocation or exception behavior introduced by message construction, unpacking, or user callbacks.
 - Fail fast on invalid configuration, system call errors, or protocol mismatches during initialization.
-- Keep [xmake.lua](xmake.lua) command-line options scoped to `--target_cpu`, `--sysroot`, and `--static_link`, select standard messages, examples, and tests through `xmake` targets, and compile debug mode with `-g` and `-O0`.
+- Keep project options in [xmake.lua](xmake.lua) scoped to `--target_cpu`, `--sysroot`, and `--static_link`. Use targets to select standard messages, tests, and any examples you add. Compile debug builds with `-g` and `-O0`.
 - Write documentation in clear, direct prose following Microsoft Learn / Azure Markdown conventions, and accurately distinguish implemented capabilities from planned roadmap items.
 
 ## Testing requirements
 
-- Add GoogleTest suites under `test/*.cpp` (and test FlatBuffers schemas under `test/fbs/*.fbs` compiled via `rule("miniawarch.flatbuffers")`) for new or modified modules (`xmake.lua` links `gtest 1.17.0` with `gtest_main`, registers each file as `miniawarch-test-<name>` in group `tests`, builds them via `xmake build -g tests`, and executes all suites via `xmake test -g tests -v`).
+- Write GoogleTest cases in `test/*.cpp`. [xmake.lua](xmake.lua) registers each source as `miniawarch-test-<name>` in the `tests` group and links `gtest 1.17.0` with `gtest_main`. Place integration schemas in `test/fbs/*.fbs` so `rule("miniawarch.flatbuffers")` generates the message types and traits for the tests.
 - Reuse shared timing, redirection, and temporary directory helpers in [test/utils.hpp](test/utils.hpp).
-- Cover both single-threaded edge cases and multi-threaded or multi-process concurrency for lock-free data structures and IPC components.
+- Exercise single-threaded boundary conditions and concurrent updates from multiple threads or processes through the public interface. Check the sequence numbers each subscriber actually receives and the counters it reports. For synchronization, stop one input and verify that the other publishers can still acquire slots.
+- In tests for process recovery, distinguish a newly attached reader from an existing subscriber. Test reader termination while a handle is outstanding and keep a live reader on the same frame to check its lifetime.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.
+
+Run the tests in a native Linux build:
+
+```bash
+xmake build -g tests
+xmake test -g tests -v
+```
 
 ## Next steps
 

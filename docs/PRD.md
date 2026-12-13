@@ -1,6 +1,6 @@
 # miniAWARCH product requirements document
 
-`miniAWARCH` is a lightweight C++20 real-time robotics framework for resource-constrained embedded Linux boards, providing zero-copy inter-process communication, deterministic real-time runtime building blocks, and generic peripheral hardware abstractions. This document defines product positioning, target platforms and dependencies, system-wide engineering requirements, layered functional requirements and acceptance criteria, and release milestones. For internal module pipelines and memory layouts, see [Layered architecture and design](ARCHITECTURE.md).
+On a resource-constrained Linux board, acquisition, estimation, control, and recording can run in separate processes and share the same frames. The [architecture guide](ARCHITECTURE.md) explains how each process accesses the data and how long the frames remain available.
 
 > [!NOTE]
 > `miniAWARCH` is at version `0.0.1-alpha`. Implementation statuses in this document reflect the current repository state and planned release phases.
@@ -12,8 +12,8 @@
 `miniAWARCH` serves embedded C++ developers and robotics engineering teams building applications on resource-constrained Linux single-board computers. Primary workloads include:
 
 - **On-board multi-process data exchange**: Low-latency, zero-copy publishing and subscribing of sensor streams, state estimates, and actuator commands across independent Linux processes.
-- **High-frequency sensing and closed-loop control**: Deterministic periodic control loops with bounded scheduling jitter and explicit overrun reporting.
-- **Headless field recording and remote telemetry**: Local log recording to SD cards or eMMC storage with controlled write amplification, serial console diagnostics, and network telemetry through `zenoh-pico` for external visualization tools such as `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`.
+- **High-frequency sensing and closed-loop control**: An estimator integrates successive samples. A periodic controller reads the latest state. Applications track skipped samples, sample age, scheduling jitter, and missed periods separately.
+- **Headless field recording and remote telemetry**: Batch and rotate logs on SD cards or eMMC storage and send diagnostics to a serial console. Phase 1 includes a `zenoh-pico` bridge that borrows local frames and forwards topics and logs to `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`.
 - **Multi-device batch testing**: Concurrent observation of topics and structured logs from multiple boards connected to one workstation using hierarchical `<namespace>/<topic>` and `<hostname>/<topic>` paths.
 - **Peripheral driver integration**: Portable access to standard Linux peripheral buses for downstream sensor and actuator adapters.
 
@@ -21,9 +21,16 @@
 
 Core headers under `include/miniawarch/` contain generic Linux mechanisms and runtime abstractions. Hardware pinouts, board vendor SDK symbols, sensor part numbers, robot morphologies, control laws, and third-party visualization plugins live in external board adapters or downstream application repositories.
 
-Any proposal to add or modify core APIs under `include/miniawarch/` in response to an application scenario passes four design checks defined in [AGENTS.md](../AGENTS.md):
+| Framework responsibility | Application or board adapter responsibility |
+| --- | --- |
+| Manage mappings, slots, and handles. Report publish results and skipped commits. | Size buffers using peak rates, the longest read interval, frame sizes, and the memory budget. Decide how to handle missing samples. |
+| Group samples by timestamp or arrival time and enforce configured limits. | Select clocks, allowed timestamp spread, timeouts, maximum age, and expiry policies. |
+| Check publisher status, reconnect to a named topic, and reclaim abandoned references. | Schedule maintenance and decide when to pause, resume, or reinitialize processing. |
+| Wrap Linux calls and report timing deviations and runtime errors. | Configure pins, use vendor SDKs, and own device selection, control laws, and visualization plugins. |
 
-1. Two-column decomposition separating generic framework mechanisms from scenario-specific logic.
+Proposals for application-driven changes to `include/miniawarch/` pass four checks defined in [AGENTS.md](../AGENTS.md):
+
+1. List framework mechanisms and application-specific logic in two columns and obtain user confirmation before coding.
 2. Interface simplicity, cross-scenario reuse, and ergonomics review.
 3. Cross-checking against three structurally distinct embedded scenarios.
 4. Core boundary enforcement keeping core headers free of domain nouns, vendor SDK symbols, and fixed topologies.
@@ -50,12 +57,13 @@ Any proposal to add or modify core APIs under `include/miniawarch/` in response 
 
 ## Real-time and engineering requirements
 
-Every module in `miniAWARCH` satisfies the following system-wide requirements:
+Under the expected load on the target board, record scheduled wakeup, actual wakeup, capture, and consumption times. Use a common time base and unit to measure scheduling jitter, sample age, and communication latency separately. Check tail latency and missed deadlines against application requirements.
 
 | Requirement area | Engineering requirement |
 | --- | --- |
-| Real-time hot paths | Publishing, subscribing, log submission, and periodic waiting stay lock-free, free of heap allocation, `noexcept`, and separated onto 64-byte cache lines wherever atomic counters are shared across threads or processes. |
-| Latest-wins broadcast semantics | Local IPC topics deliver the newest committed frame to independent subscribers, letting each reader run at its own pace. |
+| Periodic operations | For each message type and operation used in a real-time loop, verify that publishing, subscribing, log submission, and periodic waits are lock-free, free of heap allocation, and `noexcept`. Isolate independently updated counters on 64-byte cache lines. Unpacking a FlatBuffers object with dynamic fields can allocate. A reader can inspect a verified table view in place. |
+| Delivery order | Each subscriber tracks its own position. `Latest` reads the newest commit. `Sequential` reads retained messages in order. Count skipped commits at the subscriber and failed publications at the publisher. |
+| Recovery time | Schedule reconnection, reader reclamation, and final release of detached mappings outside periodic operations. Budget for detection, publisher initialization, the next maintenance check, remapping, and the first successful read. |
 | Cold-path fail-fast validation | Configuration parsing, system calls, and protocol consistency checks fail immediately during initialization with typed exceptions. |
 | Power-loss-safe persistence | Configuration saving writes a sibling temporary file, flushes with `fsync()`, replaces the target atomically with `rename()`, and calls `fsync()` on the parent directory. Critical log events (`ERROR` and above) flush to storage with `fsync()`. |
 | Explicit drop and overrun visibility | Saturated memory pools, full logger rings, and periodic deadline overruns report losses explicitly through return values, structured `TickInfo` values, and monotonic atomic counters. |
@@ -64,7 +72,7 @@ Every module in `miniAWARCH` satisfies the following system-wide requirements:
 
 ## Functional requirements by layer
 
-Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-utils` -> `miniawarch-comm` -> `miniawarch-core`. Detailed module pipelines and internal layouts are documented in [Layered architecture and design](ARCHITECTURE.md).
+`miniawarch-comm` depends on `miniawarch-al` and `miniawarch-utils`. The planned `miniawarch-core` runtime will combine the three layers for scheduling, node lifecycles, and periodic execution. Independent Linux processes can use IPC directly. See [layer boundaries and dependencies](ARCHITECTURE.md#layer-boundaries-and-dependencies).
 
 ### OSAL and HAL layer `miniawarch-al`
 
@@ -81,7 +89,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
 | `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide unified 64-byte cache-line and overflow-checked power-of-2 alignment helpers (`utils/align.hpp`), lock-free `MpmcQueue` and `SpscQueue`, and single-writer multi-reader `Seqlock` synchronization mechanisms. |
-| `utils/mempool` | Implemented | Provide a fixed-size cross-process reference-counted shared-memory pool over 64-byte-aligned memory with `PoolHeader`, `FreeSlotRing`, `SlotMetaTable`, `SlotData`, RAII `WriteHandle` and 32-byte slice-aware `ReadHandle` (`(offset, size)`), and unit plus multi-process tests. |
+| `utils/mempool` | Implemented | Version 3 lays out `PoolHeader`, `AllocState`, `SlotMetaTable`, and `SlotData` in 64-byte-aligned memory. Allocation starts at a rotating cursor. Each slot records its generation and owners. Each mapping counts its own borrows. `WriteHandle` and the 32-byte `ReadHandle` with `(offset, size)` release references on destruction. Unit and multi-process tests check concurrent borrows, generations, and recovered capacity. |
 | `utils/logger` | Implemented | Provide zero-heap dual-queue asynchronous logging with fixed-capacity inline `LogEvent`, bounded page-aligned POSIX worker stack reservation (`pthread_attr_setstacksize`, `mlockall`-compatible), skipped `MpmcQueue` ring allocation in synchronous mode, compact inline `sizeof(Logger) <= 512` footprint, structured `Logger::Stats` drop/completion diagnostics, lock-free double-buffered runtime filters, compile-time level stripping, `ConsoleAppender`, buffered rotating `FileAppender` with `fsync()`, `hexdump()`, and `AssertHook`. |
 | `utils/yaml_parser` | Implemented (Phase 2 extension) | Provide thread-safe `YamlConfig` over `rapidyaml 0.16.0` supporting concurrent reads, exclusive writes, dot-path traversal, strict typed conversions, strong-exception-safe hot reload, power-loss-safe atomic saving, and unlocked re-entrant `onChange()` callbacks. Phase 2 adds a lock-free double-buffered atomic snapshot structure for real-time loops. |
 | `utils/crc` | Implemented | Provide header-only hardware-accelerated and compile-time `constexpr` `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>` covering 8-, 16-, and 32-bit standard algorithms (`Crc8`, `Crc8Maxim`, `Crc16Ccitt`, `Crc16Modbus`, `Crc32`, `Crc32c`), runtime CPU dispatch across x86_64 (`AVX-512` `VPCLMULQDQ`, `PCLMULQDQ`, `SSE4.2`) and AArch64 (`ARMv8 +crc`) without global ISA flags, Slicing-by-8 fallback, one-shot helpers, streaming `init()`/`update()`/`finalize()`, and `combine()` (`crc32Combine`, `crc32cCombine`). |
@@ -91,12 +99,26 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 
 | Module | Status | Functional requirements and acceptance criteria |
 | --- | --- | --- |
-| `comm/layout`, `comm/serializer`, `tools/fbs_traits_gen`, and `utils/packet_buffer` | Implemented | Define the 256-byte `TopicHeader` (`kVersion = 3`, `ChannelMode`, `serializer_id`, `capacity`), `RawPodMessage`/`RawVariable`/`is_raw_variable_v`, `channel_mode_v`/`getChannelMode`, `GetFullyQualifiedName()`-aware `TypeTag`, and `<namespace>/<topic>` encoding in `comm/layout.hpp`. Implement zero-heap FlatBuffers (`v25.12.19`) in-slot serialization (`FixedSlotAllocator`, `SerializerTraits<MsgT>`, `FlatBuffersNativeTable` automatic specialization, `FlatBuffersTableMeta`, `Serializer<MsgT>`, `tryView`) in `comm/serializer.hpp`. Provide `tools/fbs_traits_gen.cpp` and `rule("miniawarch.flatbuffers")` to generate `*_traits.hpp` from `.bfbs` schemas. Implement `PacketBuffer` (`kVersion = 3`) with a three-cache-line control block packing `(offset, size)` slices, `commit()`, `discard()`, and drop counts using `MemPool::WriteHandle` and `MemPool::ReadHandle`. |
+| `comm/layout` | Implemented | The 256-byte `TopicHeader` (`kVersion = 4`) records `ChannelMode`, `serializer_id`, `capacity`, lifecycle state, and reader registrations. Provide `RawPodMessage`, `RawVariable`, `is_raw_variable_v`, `channel_mode_v`, `getChannelMode`, `TypeTag` with `GetFullyQualifiedName()` support, and `<namespace>/<topic>` encoding. |
+| `comm/serializer` and `tools/fbs_traits_gen` | Implemented | Encode `FlatBuffers v25.12.19` messages in preallocated slots with `FixedSlotAllocator`, `SerializerTraits<MsgT>`, automatic `FlatBuffersNativeTable` specialization, `FlatBuffersTableMeta`, `Serializer<MsgT>`, and `tryView`. `tools/fbs_traits_gen.cpp` and `rule("miniawarch.flatbuffers")` generate `*_traits.hpp` from `.bfbs` schemas. |
+| `utils/packet_buffer` | Implemented | `PacketBuffer` version 4 isolates configuration, publish progress, and drops on three 64-byte lines. A ring after the pool stores sequence numbers and 24-byte descriptors. `commit()` records the slot, generation, and `(offset, size)`. `discard()` releases abandoned writes. Both endpoints reuse `MemPool::WriteHandle` and `MemPool::ReadHandle`. |
 | `comm/ipc` | Implemented | Built on CRTP bases `BasePublisher` and `BaseSubscriber`, provide compile-time tri-channel POSIX shared-memory pub/sub routed via `layout::getChannelMode<MsgT>()`: inline `/dev/shm` seqlock ring (`Inline`) for small fixed POD (`<= 64` bytes), `PacketBuffer` plus `MemPool` (`RawPool`) for large fixed and variable-length POD, and `SerializedPool` for FlatBuffers-serialized non-POD C++ messages. Expose `publish()`, `subscribe()`, `tryLoan()`, `tryBorrow()`, and error counters with compile-time API pruning, protocol validation, stale recovery, O(1) late joining, and multi-process tests. |
-| `comm/base_synchronizer` and `comm/ipc` synchronizers | Implemented | Provide CRTP `BaseSynchronizer` with `TimestampTraits` (supporting public fields and `const` `timestamp_ns()`/`timestamp_us()`/`timestamp()` accessor methods), `SynchronizerLike`/`TrySyncSynchronizerLike` concepts, and `SubscriberLike` `poll()`/`pollAndSync()` integration, backed by zero-allocation `SeamSynchronizer` (IEEE RTSS 2023 optimal bounded-disparity SEAM) and `LatestTimeSynchronizer` (ROS 2 `LatestTime` online EMA rate tracking, late-pivot failover, and zero-order hold). |
+| `comm/base_synchronizer` and `comm/ipc` synchronizers | Implemented | CRTP `BaseSynchronizer` provides `TimestampTraits` for fields and `const` accessors (`timestamp_ns()`, `timestamp_us()`, `timestamp()`), `SynchronizerLike` and `TrySyncSynchronizerLike` concepts, and `SubscriberLike` polling via `poll()` and `pollAndSync()`. `SEAMSynchronizer` implements the IEEE RTSS 2023 optimal bounded-disparity SEAM algorithm. `LatestTimeSynchronizer` uses ROS 2 `LatestTime` online EMA rate estimation, trigger failover, and zero-order hold. Both algorithms use fixed storage. |
 | `comm/msg` | Implemented | Provide built-in FlatBuffers schemas (`header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs`) under `include/miniawarch/comm/msg/` compiled by `miniawarch-comm-msgs` into `miniawarch/comm/msg/*_generated.h` and `*_traits.hpp`, with full header, CMake (`miniAWARCHConfig.cmake`, `*Targets.cmake`), and `pkg-config` (`.pc`) export during `xmake install`. |
 | `comm/web` | Planned (Phase 1) | Wrap `zenoh-pico` C++ clients and bridges reusing local shared-memory topic names and payload paths for external visualization tools, and provide `IpcLogAppender` forwarding structured `LogEvent` records with namespace or hostname prefixes. |
 | `comm` real-time extensions | Planned (Phase 1) | Provide `rt_publisher.hpp` and `rt_subscriber.hpp`. |
+
+#### Acceptance criteria for process failures and consecutive sampling
+
+| Priority | Exercise | Expected result |
+| --- | --- | --- |
+| P0 | Keep the same subscriber process and object alive through repeated publisher restarts. | After each successful `tryReconnect()`, the subscriber receives new frames. Existing handles still read the original frames. An incompatible type or protocol returns `ContractMismatch`. |
+| P0 | Have several processes borrow one frame. Terminate one and suspend another. Then terminate seven processes holding distinct older frames in an eight-slot pool. | `reclaimDeadReaders()` preserves the suspended reader's reference. In the second case, once the publisher releases history references, all seven reclaimed slots can be loaned simultaneously. |
+| P0 | Stop one input with pools of depth 2, 4, and 8. Keep publishing on the remaining topics. | Call SEAM `trySync()` or LatestTime `syncAll()` each round and release application results promptly. Other publishers continue while matching waits. SEAM queues at most six handles per eight-slot input. |
+| P1 | Interrupt an input after its first sample, change rates, and then stop all inputs. | `setPivotTimeout<I>()` limits trigger eligibility and `setMaxAge<I>()` limits reuse. A sample is valid at the age boundary. Later input or `pruneExpired(now)` removes it beyond that boundary. Missing samples pause output. |
+| P1 | Attach two subscribers before sampling. After both read sequence 9, publish 10 through 14. Then exceed retention. | While retained, `Sequential` reads 10 through 14 in order. `Latest` reads 14 with `missed = 4`. Check `missedCount()` against actual gaps after overwrite. The first delivery after reconnection sets `reconnected`. |
+
+Applications that need every sample size buffers for the peak rate and longest read interval and check [delivery gaps](ARCHITECTURE.md#read-successive-samples-and-identify-gaps). One inline slot is in use during a concurrent write. Pools retain at most `depth - 1` frames. Other readers can force early eviction. Use capture timestamps to detect gaps across publisher restarts.
 
 ### Core runtime layer `miniawarch-core`
 
@@ -119,7 +141,7 @@ Dependencies flow upward through four layers: `miniawarch-al` -> `miniawarch-uti
 
 - **Header self-containment**: Every public and implementation header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 - **Automated GoogleTest suites**: Test sources under `test/*.cpp` share [test/utils.hpp](../test/utils.hpp), register automatically as `miniawarch-test-*` targets in group `tests`, build with `xmake build -g tests`, and execute with `xmake test -g tests -v`.
-- **Sanitizer and concurrency matrix**: GitHub Actions ([ci.yml](../.github/workflows/ci.yml)) builds and runs all test targets on `ubuntu-22.04` and `ubuntu-24.04` in `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer modes on every push and pull request to `main`. Concurrency-sensitive modules are also verified under ThreadSanitizer and multi-process test scenarios.
+- **Sanitizers and concurrency**: [GitHub Actions](../.github/workflows/ci.yml) builds and runs all test targets on Ubuntu 22.04 and 24.04 in `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer modes on every push and pull request targeting `main`. Run ThreadSanitizer separately in a supported environment and exercise concurrent modules in multiple processes.
 - **Runnable examples and ReadTheDocs**: Provide two-process `Imu` shared-memory publish and subscribe binaries under `examples/` in Phase 1, followed by periodic `Node` execution and `zenoh-pico` telemetry bridge examples. Close Phase 2 with ReadTheDocs hosting both the generated API reference and a practical cookbook featuring an accessible `comm` pipeline walkthrough.
 
 ## Release roadmap and milestones

@@ -16,13 +16,14 @@
 #define IMPL__COMM__IPC__LATEST_TIME_SYNCHRONIZER_IMPL_HPP
 
 // C++ standard library
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
-#include <numeric>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <tuple>
@@ -41,9 +42,28 @@ namespace comm {
         inline void LatestTimeSynchronizer<MsgTs...>::channel_slot_t<MsgT>::clear() noexcept
         {
             msg.reset();
+            timestamp_ns = 0;
             consumed = false;
             dropped = 0;
             out_of_order = 0;
+            expired = 0;
+        }
+
+        template<typename... MsgTs>
+        template<typename MsgT>
+        inline void LatestTimeSynchronizer<MsgTs...>::channel_slot_t<MsgT>::finishBatch() noexcept
+        {
+            if constexpr (comm::details::HasPoolSlotCount<MsgT>)
+            {
+                if (msg && msg->poolSlotCount() <= 2U)
+                {
+                    if (!consumed)
+                    {
+                        ++dropped;
+                    }
+                    msg.reset();
+                }
+            }
         }
 
         template<typename... MsgTs>
@@ -60,39 +80,23 @@ namespace comm {
             const std::uint64_t diff_ns = Base::nonNegativeDiffNs(now_ns, prev_ns);
             const double period = static_cast<double>(diff_ns) * 1e-9;
             const double inst_hz = 1.0 / period;
-            bool step_change_detected = false;
-            do
+            const double delta = std::abs(hz - inst_hz);
+            const double margin =
+                cfg.rate_step_change_margin_factor * std::max(error, cfg.min_rate_error_ratio * hz);
+            if (hz == 0.0 || (has_error && delta > margin))
             {
-                if (do_hz_init)
-                {
-                    hz = inst_hz;
-                    do_hz_init = false;
-                    step_change_detected = false;
-                }
-                else
-                {
-                    const double delta = std::abs(hz - inst_hz);
-                    if (do_error_init)
-                    {
-                        error = delta;
-                        do_error_init = false;
-                    }
-                    else
-                    {
-                        if (delta > cfg.rate_step_change_margin_factor * error)
-                        {
-                            /* step change in channel rate: reset estimator and reinitialize */
-                            error = 0.0;
-                            do_hz_init = true;
-                            do_error_init = true;
-                            step_change_detected = true;
-                            continue;
-                        }
-                        error = cfg.error_ema_alpha * delta + (1.0 - cfg.error_ema_alpha) * error;
-                    }
-                    hz = cfg.rate_ema_alpha * inst_hz + (1.0 - cfg.rate_ema_alpha) * hz;
-                }
-            } while (step_change_detected);
+                hz = inst_hz;
+                error = 0.0;
+                has_error = false;
+            }
+            else
+            {
+                error = has_error
+                    ? cfg.error_ema_alpha * delta + (1.0 - cfg.error_ema_alpha) * error
+                    : delta;
+                has_error = true;
+                hz = cfg.rate_ema_alpha * inst_hz + (1.0 - cfg.rate_ema_alpha) * hz;
+            }
 
             prev_ns = now_ns;
             return true;
@@ -104,26 +108,43 @@ namespace comm {
             const RateConfig& cfg
         ) const noexcept
         {
-            /* channel at or ahead of now_ns (just updated or faster clock) is not late */
-            if (now_ns <= prev_ns || do_error_init)
+            if (!initialized || now_ns <= prev_ns)
             {
                 return false;
             }
-            const std::uint64_t diff_ns = Base::nonNegativeDiffNs(now_ns, prev_ns);
-            const double period = static_cast<double>(diff_ns) * 1e-9;
-            const double rate_delta = hz - (1.0 / period);
-            return rate_delta > cfg.rate_step_change_margin_factor * error;
-        }
 
-        template<typename... MsgTs>
-        inline void LatestTimeSynchronizer<MsgTs...>::rate_state_t::reset() noexcept
-        {
-            prev_ns = 0;
-            hz = 0.0;
-            error = 0.0;
-            initialized = false;
-            do_hz_init = true;
-            do_error_init = true;
+            const std::uint64_t elapsed_ns = Base::nonNegativeDiffNs(now_ns, prev_ns);
+            if (cfg.pivot_timeout < osal::Duration::max()
+                && elapsed_ns > static_cast<std::uint64_t>(cfg.pivot_timeout.nanoseconds()))
+            {
+                return true;
+            }
+
+            if (hz <= 0.0)
+            {
+                return false;
+            }
+
+            double period_mult = cfg.min_late_period_factor;
+            if (error > 0.0)
+            {
+                const double margin_hz = cfg.rate_step_change_margin_factor * error;
+                if (margin_hz < hz)
+                {
+                    period_mult = std::clamp(
+                        hz / (hz - margin_hz),
+                        cfg.min_late_period_factor,
+                        cfg.max_late_period_factor
+                    );
+                }
+                else
+                {
+                    period_mult = cfg.max_late_period_factor;
+                }
+            }
+
+            const double elapsed_s = static_cast<double>(elapsed_ns) * 1e-9;
+            return elapsed_s > (period_mult / hz);
         }
 
         template<typename... MsgTs>
@@ -150,6 +171,34 @@ namespace comm {
                     "LatestTimeSynchronizer: rate_step_change_margin_factor must be > 0.0"
                 );
             }
+            if (!std::isfinite(config.min_late_period_factor)
+                || config.min_late_period_factor <= 1.0)
+            {
+                throw std::invalid_argument(
+                    "LatestTimeSynchronizer: min_late_period_factor must be > 1.0"
+                );
+            }
+            if (!std::isfinite(config.max_late_period_factor)
+                || config.max_late_period_factor < config.min_late_period_factor)
+            {
+                throw std::invalid_argument(
+                    "LatestTimeSynchronizer: max_late_period_factor must be >= min_late_period_factor"
+                );
+            }
+            if (!std::isfinite(config.min_rate_error_ratio) || config.min_rate_error_ratio < 0.0)
+            {
+                throw std::invalid_argument(
+                    "LatestTimeSynchronizer: min_rate_error_ratio must be >= 0.0"
+                );
+            }
+            if (config.pivot_timeout <= osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: pivot_timeout must be > 0");
+            }
+            if (config.max_age < osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: max_age must be >= 0");
+            }
         }
 
         template<typename... MsgTs>
@@ -171,6 +220,7 @@ namespace comm {
         {
             validateRateConfig(config);
             rate_configs_.fill(config);
+            (void)pruneExpired(max_seen_ts_ns_);
         }
 
         template<typename... MsgTs>
@@ -180,6 +230,7 @@ namespace comm {
         {
             validateRateConfig(config);
             rate_configs_[I] = config;
+            (void)pruneExpired(max_seen_ts_ns_);
         }
 
         template<typename... MsgTs>
@@ -193,6 +244,7 @@ namespace comm {
                 validateRateConfig(cfg);
             }
             rate_configs_ = configs;
+            (void)pruneExpired(max_seen_ts_ns_);
         }
 
         template<typename... MsgTs>
@@ -202,6 +254,110 @@ namespace comm {
         LatestTimeSynchronizer<MsgTs...>::rateConfig() const noexcept
         {
             return rate_configs_[I];
+        }
+
+        template<typename... MsgTs>
+        inline void LatestTimeSynchronizer<MsgTs...>::setPivotTimeout(osal::Duration timeout)
+        {
+            if (timeout <= osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: pivot_timeout must be > 0");
+            }
+            for (auto& cfg: rate_configs_)
+            {
+                cfg.pivot_timeout = timeout;
+            }
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline void LatestTimeSynchronizer<MsgTs...>::setPivotTimeout(osal::Duration timeout)
+        {
+            if (timeout <= osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: pivot_timeout must be > 0");
+            }
+            rate_configs_[I].pivot_timeout = timeout;
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::pivotTimeout() const noexcept
+        {
+            return rate_configs_[I].pivot_timeout;
+        }
+
+        template<typename... MsgTs>
+        inline void LatestTimeSynchronizer<MsgTs...>::setMaxAge(osal::Duration max_age)
+        {
+            if (max_age < osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: max_age must be >= 0");
+            }
+            for (auto& cfg: rate_configs_)
+            {
+                cfg.max_age = max_age;
+            }
+            (void)pruneExpired(max_seen_ts_ns_);
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline void LatestTimeSynchronizer<MsgTs...>::setMaxAge(osal::Duration max_age)
+        {
+            if (max_age < osal::Duration::zero())
+            {
+                throw std::invalid_argument("LatestTimeSynchronizer: max_age must be >= 0");
+            }
+            rate_configs_[I].max_age = max_age;
+            (void)pruneExpired(max_seen_ts_ns_);
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::maxAge() const noexcept
+        {
+            return rate_configs_[I].max_age;
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline std::uint64_t LatestTimeSynchronizer<MsgTs...>::expiredCount() const noexcept
+        {
+            return std::get<I>(slots_).expired;
+        }
+
+        template<typename... MsgTs>
+        inline std::size_t LatestTimeSynchronizer<MsgTs...>::pruneExpired(
+            std::int64_t now_ns
+        ) noexcept
+        {
+            max_seen_ts_ns_ = std::max(max_seen_ts_ns_, now_ns);
+            return pruneExpiredSlots(
+                max_seen_ts_ns_,
+                std::make_index_sequence<Base::kChannelCount> {}
+            );
+        }
+
+        template<typename... MsgTs>
+        inline std::size_t LatestTimeSynchronizer<MsgTs...>::pruneExpired(
+            osal::MonotonicTimePoint now
+        ) noexcept
+        {
+            return pruneExpired(now.nanoseconds());
+        }
+
+        template<typename... MsgTs>
+        inline std::size_t LatestTimeSynchronizer<MsgTs...>::pruneExpired(
+            osal::RealtimeTimePoint now
+        ) noexcept
+        {
+            return pruneExpired(now.nanoseconds());
         }
 
         template<typename... MsgTs>
@@ -261,11 +417,24 @@ namespace comm {
 
             /* materialize first so throwing construction leaves slot state intact */
             ChannelMsg<I> value(std::forward<U>(msg));
+            (void)pruneExpired(timestamp_ns);
+
+            const osal::Duration channel_max_age = rate_configs_[I].max_age;
+            const bool arrived_expired = channel_max_age < osal::Duration::max()
+                && Base::nonNegativeDiffNs(max_seen_ts_ns_, timestamp_ns)
+                    > static_cast<std::uint64_t>(channel_max_age.nanoseconds());
+
+            if (arrived_expired)
+            {
+                ++slot.expired;
+                return true;
+            }
             if (slot.msg.has_value() && !slot.consumed)
             {
                 ++slot.dropped;
             }
             slot.msg.emplace(std::move(value));
+            slot.timestamp_ns = timestamp_ns;
             slot.consumed = false;
 
             if (!rate.initialized)
@@ -276,24 +445,20 @@ namespace comm {
                 return true;
             }
 
-            const bool valid_rate = rate.computeHz(timestamp_ns, rate_configs_[I]);
-            if (valid_rate)
+            if (rate.computeHz(timestamp_ns, rate_configs_[I]) && isFull()
+                && findPivot(max_seen_ts_ns_) == I)
             {
-                const std::size_t pivot = findPivot(timestamp_ns);
-                if (pivot == I && isFull())
-                {
-                    last_pivot_ = pivot;
-                    pending_sync_ = true;
-                }
+                last_pivot_ = I;
+                pending_sync_ = true;
             }
             return true;
         }
 
         template<typename... MsgTs>
         template<std::size_t I, typename U>
-        inline bool LatestTimeSynchronizer<MsgTs...>::pushDefaultImpl(U&& msg) noexcept(
-            std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-        )
+        inline bool LatestTimeSynchronizer<MsgTs...>::pushDefaultImpl(
+            U&& msg
+        ) noexcept(std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>)
         {
             return pushImpl<I>(std::forward<U>(msg), osal::MonotonicTimePoint::now().nanoseconds());
         }
@@ -318,9 +483,11 @@ namespace comm {
 
         template<typename... MsgTs>
         template<typename Callback>
-            requires(std::invocable<Callback&, const MsgTs&...>
-                     || (std::invocable<Callback&, std::tuple<MsgTs...>&&>
-                         && (std::copy_constructible<MsgTs> && ...)))
+            requires(
+                std::invocable<Callback&, const MsgTs&...>
+                || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
+                    && (std::copy_constructible<MsgTs> && ...))
+            )
         inline bool LatestTimeSynchronizer<MsgTs...>::dispatchNextImpl(Callback& on_sync) noexcept(
             std::invocable<Callback&, const MsgTs&...>
                 ? std::is_nothrow_invocable_v<Callback&, const MsgTs&...>
@@ -331,6 +498,7 @@ namespace comm {
             constexpr auto kIndices = std::make_index_sequence<Base::kChannelCount> {};
             if (!pending_sync_ || !allPresent(kIndices))
             {
+                std::apply([](auto&... slot) { (slot.finishBatch(), ...); }, slots_);
                 return false;
             }
 
@@ -353,12 +521,10 @@ namespace comm {
         inline void LatestTimeSynchronizer<MsgTs...>::resetImpl() noexcept
         {
             std::apply([](auto&... slot) noexcept { (slot.clear(), ...); }, slots_);
-            for (auto& rate: rates_)
-            {
-                rate.reset();
-            }
+            rates_ = {};
             pending_sync_ = false;
             last_pivot_ = kNoPivot;
+            max_seen_ts_ns_ = std::numeric_limits<std::int64_t>::min();
         }
 
         template<typename... MsgTs>
@@ -383,37 +549,22 @@ namespace comm {
         }
 
         template<typename... MsgTs>
-        inline std::size_t
-        LatestTimeSynchronizer<MsgTs...>::findPivot(std::int64_t now_ns) const noexcept
+        inline std::size_t LatestTimeSynchronizer<MsgTs...>::findPivot(
+            std::int64_t now_ns
+        ) const noexcept
         {
-            std::array<std::size_t, Base::kChannelCount> sorted_idx {};
-            std::iota(sorted_idx.begin(), sorted_idx.end(), std::size_t { 0 });
-
-            /* in-place stable insertion sort: zero heap allocation, preserves tie order */
-            for (std::size_t i = 1; i < Base::kChannelCount; ++i)
+            std::size_t pivot = kNoPivot;
+            double fastest_hz = 0.0;
+            for (std::size_t i = 0; i < Base::kChannelCount; ++i)
             {
-                const std::size_t key = sorted_idx[i];
-                const double key_hz = rates_[key].hz;
-                std::size_t j = i;
-                while (j > 0 && key_hz > rates_[sorted_idx[j - 1U]].hz)
+                const auto& rate = rates_[i];
+                if (rate.hz > fastest_hz && !rate.isLate(now_ns, rate_configs_[i]))
                 {
-                    sorted_idx[j] = sorted_idx[j - 1U];
-                    --j;
+                    fastest_hz = rate.hz;
+                    pivot = i;
                 }
-                sorted_idx[j] = key;
             }
-
-            for (const std::size_t pivot: sorted_idx)
-            {
-                const auto& rate = rates_[pivot];
-                if (!rate.initialized || rate.hz <= 0.0
-                    || rate.isLate(now_ns, rate_configs_[pivot]))
-                {
-                    continue;
-                }
-                return pivot;
-            }
-            return kNoPivot;
+            return pivot;
         }
 
         template<typename... MsgTs>
@@ -423,6 +574,37 @@ namespace comm {
         ) const noexcept
         {
             return (std::get<Is>(slots_).msg.has_value() && ...);
+        }
+
+        template<typename... MsgTs>
+        template<std::size_t... Is>
+        inline std::size_t LatestTimeSynchronizer<MsgTs...>::pruneExpiredSlots(
+            std::int64_t now_ns,
+            std::index_sequence<Is...>
+        ) noexcept
+        {
+            std::size_t cleared = 0;
+            (
+                [&]() noexcept {
+                    auto& slot = std::get<Is>(slots_);
+                    const osal::Duration max_age = rate_configs_[Is].max_age;
+                    if (slot.msg.has_value() && max_age < osal::Duration::max()
+                        && Base::nonNegativeDiffNs(now_ns, slot.timestamp_ns)
+                            > static_cast<std::uint64_t>(max_age.nanoseconds()))
+                    {
+                        slot.msg.reset();
+                        slot.consumed = false;
+                        ++slot.expired;
+                        ++cleared;
+                    }
+                }(),
+                ...
+            );
+            if (cleared > 0U)
+            {
+                pending_sync_ = false;
+            }
+            return cleared;
         }
 
         template<typename... MsgTs>

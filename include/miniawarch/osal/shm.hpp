@@ -17,6 +17,8 @@
 
 // C++ standard library
 #include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -68,6 +70,36 @@ namespace osal {
          * @brief attach to an existing segment without creating or taking ownership
          */
         OpenExisting,
+    };
+
+    /***
+     * @brief kernel-level identity `(st_dev, st_ino)` uniquely identifying a mapped shared object
+     */
+    struct SharedObjectIdentity {
+        /***
+         * @brief backing filesystem device identifier (`st_dev`)
+         */
+        std::uint64_t device { 0 };
+
+        /***
+         * @brief backing inode number (`st_ino`)
+         */
+        std::uint64_t inode { 0 };
+
+        /***
+         * @brief check whether this identity refers to a mapped backing object
+         * @return `true` when `inode != 0`
+         */
+        [[nodiscard]] constexpr bool valid() const noexcept
+        {
+            return inode != 0ULL;
+        }
+
+        /***
+         * @brief compare two shared object identities for equality
+         */
+        [[nodiscard]] constexpr bool operator==(const SharedObjectIdentity&) const noexcept =
+            default;
     };
 
     /***
@@ -171,7 +203,89 @@ namespace osal {
          */
         [[nodiscard]] int fd() const noexcept;
 
+        /***
+         * @brief get `(st_dev, st_ino)` kernel identity captured when this segment was mapped
+         * @return shared object identity, or invalid identity if moved-from
+         */
+        [[nodiscard]] SharedObjectIdentity identity() const noexcept;
+
+        /***
+         * @brief check whether this named backing inode has been unlinked (`st_nlink == 0`)
+         * @return `true` when named segment has zero directory links; `false` otherwise
+         */
+        [[nodiscard]] bool isBackingUnlinked() const noexcept;
+
+        /***
+         * @brief check whether the named backing path is missing, unlinked, or bound to a
+         *        different inode than this mapping
+         * @return `true` when backing object has been unlinked or replaced; `false` otherwise
+         */
+        [[nodiscard]] bool isBackingReplaced() const noexcept;
+
+        /***
+         * @brief acquire a non-blocking exclusive Open File Description byte-range lock
+         *        (`F_OFD_SETLK`, `F_WRLCK`) on `[offset, offset + length)`
+         * @param offset starting byte offset within the backing shared object
+         * @param length non-zero byte range length
+         * @return `true` if the lock was acquired; `false` if held by another open file
+         *         description or on invalid arguments
+         * @details lock ownership is bound to this mapping's open file description (`fd_`) and
+         *          conflicts with every other independent `SHM` mapping in the same process or
+         *          across processes and PID namespaces. The kernel automatically releases the lock
+         *          when the last descriptor referring to this open file description closes on exit
+         *          or termination. Do not share active mappings across `fork()` without `exec()`:
+         *          a duplicated descriptor inherited by a child shares the same open file
+         *          description and keeps the lock held until every sharing process exits or closes
+         *          its copy.
+         */
+        [[nodiscard]] bool tryLockRange(std::size_t offset, std::size_t length) noexcept;
+
+        /***
+         * @brief release a previously acquired Open File Description byte-range lock
+         *        (`F_OFD_SETLK`, `F_UNLCK`) on `[offset, offset + length)`
+         * @param offset starting byte offset within the backing shared object
+         * @param length non-zero byte range length
+         * @return `true` on success; `false` on invalid descriptor or arguments
+         */
+        bool unlockRange(std::size_t offset, std::size_t length) noexcept;
+
+        /***
+         * @brief non-mutating probe (`F_OFD_GETLK`) testing whether another open file description
+         *        holds a conflicting lock on `[offset, offset + length)`
+         * @param offset starting byte offset within the backing shared object
+         * @param length non-zero byte range length
+         * @return `true` when another open file description currently locks any byte in the range;
+         *         `false` otherwise
+         */
+        [[nodiscard]] bool isRangeLocked(std::size_t offset, std::size_t length) const noexcept;
+
+        /***
+         * @brief non-blocking probe of the current `(st_dev, st_ino)` at named segment `name`
+         * @param name segment name (or absolute path for `SHMType::Persistent`)
+         * @return identity when an existing non-empty backing segment is present, or `std::nullopt`
+         * @throw std::invalid_argument malformed segment name
+         */
+        [[nodiscard]] static std::optional<SharedObjectIdentity> probeIdentity(
+            std::string_view name
+        );
+
+        /***
+         * @brief non-blocking attach to an existing named segment without sleeping
+         * @param name segment name (or absolute path for `SHMType::Persistent`)
+         * @param min_size minimum expected byte size (`0` accepts any non-empty segment)
+         * @return mapped `SHM` instance on success, or `std::nullopt` when absent, unsized,
+         *         unlinked, or smaller than `min_size`
+         * @throw std::invalid_argument malformed segment name
+         */
+        [[nodiscard]] static std::optional<SHM<Type>>
+        tryOpenExisting(std::string_view name, std::size_t min_size = 0);
+
     private:
+        /***
+         * @brief internal default constructor for non-blocking `tryOpenExisting()`
+         */
+        SHM() noexcept = default;
+
         /***
          * @brief resolved segment path or label
          */
@@ -191,6 +305,11 @@ namespace osal {
          * @brief process-local virtual base address returned by `mmap()`
          */
         void* ptr_ { nullptr };
+
+        /***
+         * @brief kernel `(st_dev, st_ino)` identity of the mapped backing object
+         */
+        SharedObjectIdentity identity_ {};
 
         /***
          * @brief whether this instance holds exclusive owner lifecycle responsibility

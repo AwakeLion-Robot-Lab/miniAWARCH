@@ -1,13 +1,13 @@
 # Set up the miniAWARCH development environment
 
-This guide explains how to prepare a build environment for `miniAWARCH` on `amd64` (`x86_64`) Linux, native `arm64` (`aarch64`) Linux, and `aarch64` cross-compilation hosts.
+Build and run the tests on `x86_64` or `aarch64` Linux. To build for an ARM board from an `x86_64` host, install the cross-compiler and use the target sysroot.
 
 ## Prerequisites
 
 - Linux (`x86_64` or `aarch64`). On Windows hosts, run inside WSL2 or a Linux container.
 - GCC or Clang supporting `C17` (`gnu17`) and `C++20` (`gnuxx20`).
 - `xmake >= 2.9.8`.
-- `git` and network access to pull pinned packages (`eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19` including `flatc`, and `gtest 1.17.0`) from `awakelion-xmake-repo` and `xmake-repo`. When targets attach `rule("miniawarch.flatbuffers")`, `xmake` automatically compiles `tools/fbs_traits_gen.cpp` on the host and generates `*_generated.h` and `*_traits.hpp` from `.fbs` files (including host `flatbuffers` resolution during `aarch64` cross-compilation).
+- Git and network access to `awakelion-xmake-repo` and `xmake-repo`. [xmake.lua](../xmake.lua) pins `eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19` and `gtest 1.17.0`.
 - `clang-format` and `pre-commit` for formatting and pre-commit verification.
 
 ## Install build tools on amd64 (x86_64) Linux
@@ -52,7 +52,7 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
 
 2. If your target board ships a custom root filesystem or libc version, extract its sysroot directory onto the host (for example, `/opt/sysroot/aarch64`) so you can pass `--sysroot` to `xmake`.
 
-## Configure and build the repository
+## Build and test on the host
 
 1. Clone the repository:
 
@@ -73,7 +73,18 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
    xmake
    ```
 
-3. Configure and build for `aarch64` cross-compilation:
+3. Build and run the native tests:
+
+   ```bash
+   xmake build -g tests
+   xmake test -g tests -v
+   ```
+
+   The `miniawarch.flatbuffers` rule runs `flatc` and [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) on the host to generate `*_generated.h` and `*_traits.hpp` from each `.fbs` schema. Cross-compilation also uses the host package for these tools.
+
+## Cross-compile for aarch64
+
+1. Set the target CPU and sysroot to match the board. For example:
 
    ```bash
    xmake f -p linux -a arm64 -m release \
@@ -86,26 +97,29 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
 
    Pass `--static_link=y` if you need statically linked executables. Leave `--target_cpu` empty to compile with generic `-march=armv8-a`.
 
-4. Build and run test targets under `test/` (group `tests`):
+2. Build the tests for the board:
 
    ```bash
    xmake build -g tests
-   xmake test -g tests -v
    ```
 
-5. Install public headers, generated built-in message headers (`miniawarch/comm/msg/*_generated.h` and `*_traits.hpp`), CMake config and target import files (`miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`), and `pkg-config` `.pc` files to a custom prefix or target sysroot:
+   Copy the test binaries and their runtime dependencies to the board. Run them there with a writable working directory and access to `/dev/shm`.
 
-   ```bash
-   xmake install -o /path/to/prefix
-   ```
+## Install the configured build
 
-   Use `--libdir=lib64` or `--libdir=lib/aarch64-linux-gnu` when installing into multiarch library directories.
+Run the following command for the active target architecture:
+
+```bash
+xmake install -o /path/to/prefix
+```
+
+The installation includes public headers, generated message headers under `miniawarch/comm/msg/`, CMake package files (`miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`), and `pkg-config` files. Set `--libdir=lib64` or `--libdir=lib/aarch64-linux-gnu` for a multiarch layout.
 
 ## Real-time kernel and runtime permissions
 
-`miniAWARCH` runs on standard Linux kernels for both regular threads and shared-memory IPC. When deploying `rt_thread` real-time tasks on a target board:
+Shared-memory IPC runs on a standard Linux kernel. Check these settings on the target board:
 
-- Use a `PREEMPT_RT` Linux kernel to bound scheduling latency.
+- For time-sensitive applications, evaluate `PREEMPT_RT` under the expected workload. Record `TickInfo::jitter()` and `missed_ticks` alongside message age at the point of use.
 - Verify that `/dev/shm` is mounted as `tmpfs` and writable by the runtime user for `osal::SHM<SHMType::Normal>`.
 - Grant real-time priority and memory-lock limits in `/etc/security/limits.conf` if running without root privileges:
 

@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <cstring>
 #include <limits>
+#include <memory>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -33,7 +34,7 @@
 
 namespace miniawarch {
 namespace utils {
-    inline PacketBuffer::PacketBuffer(
+    inline std::byte* PacketBuffer::prepareRegion(
         void* base,
         std::size_t region_bytes,
         std::uint32_t slot_count,
@@ -46,12 +47,16 @@ namespace utils {
             "PacketBuffer::Descriptor must stay 24 bytes on the wire"
         );
         static_assert(
+            sizeof(atomic_descriptor_t) == 24 && alignof(atomic_descriptor_t) == 8,
+            "PacketBuffer::atomic_descriptor_t must stay 24 bytes and 8-byte aligned"
+        );
+        static_assert(
             sizeof(control_block_t) == kControlSize && alignof(control_block_t) == kCacheLineSize,
             "PacketBuffer::control_block_t must occupy three 64-byte cache lines"
         );
         static_assert(
-            offsetof(control_block_t, seq) == kCacheLineSize,
-            "PacketBuffer seqlock fields must start on cache line 1"
+            offsetof(control_block_t, head) == kCacheLineSize,
+            "PacketBuffer::head must reside on cache line 1"
         );
         static_assert(
             offsetof(control_block_t, dropped) == 2 * kCacheLineSize,
@@ -78,44 +83,83 @@ namespace utils {
         }
 
         auto* base_bytes = static_cast<std::byte*>(base);
-        const std::size_t pool_bytes = region_bytes - kControlSize;
-
+        const std::size_t seq_off = descSeqOffset(slot_count, slot_size);
+        const std::size_t data_off = descDataOffset(slot_count, slot_size);
         if (initialize)
         {
-            std::memset(base_bytes, 0, kControlSize);
-            ctrl_ = ::new (base_bytes) control_block_t {};
-            ctrl_->version = kVersion;
-            ctrl_->slot_count = slot_count;
-            ctrl_->slot_size = slot_size;
-            ctrl_->slot_stride = MemPool::alignedSlotStride(slot_size);
-            ctrl_->region_bytes = static_cast<std::uint64_t>(required);
-            ctrl_->seq.store(0, std::memory_order_relaxed);
-            ctrl_->head.store(0, std::memory_order_relaxed);
-            ctrl_->desc_slot.store(0, std::memory_order_relaxed);
-            ctrl_->desc_generation.store(0, std::memory_order_relaxed);
-            ctrl_->desc_slice.store(0, std::memory_order_relaxed);
-            ctrl_->dropped.store(0, std::memory_order_relaxed);
-
-            /* MemPool::magic release store publishes ControlBlock fields written above */
-            pool_.emplace(base_bytes + kControlSize, pool_bytes, slot_count, slot_size, true);
-        }
-        else
-        {
-            ctrl_ = std::launder(reinterpret_cast<control_block_t*>(base_bytes));
-            /* MemPool::magic acquire load synchronizes with owner's ControlBlock writes */
-            pool_.emplace(base_bytes + kControlSize, pool_bytes, slot_count, slot_size, false);
-            if (ctrl_->version != kVersion || ctrl_->slot_count != slot_count
-                || ctrl_->slot_size != slot_size || ctrl_->slot_stride != pool_->slotStride()
-                || ctrl_->region_bytes != static_cast<std::uint64_t>(required))
+            auto* ctrl = ::new (base_bytes) control_block_t {};
+            ctrl->version = kVersion;
+            ctrl->slot_count = slot_count;
+            ctrl->slot_size = slot_size;
+            ctrl->slot_stride = MemPool::alignedSlotStride(slot_size);
+            ctrl->region_bytes = required;
+            for (std::uint32_t i = 0; i < slot_count; ++i)
             {
-                throw std::runtime_error("PacketBuffer: region control block mismatch");
+                (void)::new (
+                    base_bytes + seq_off
+                    + static_cast<std::size_t>(i) * sizeof(std::atomic<std::uint64_t>)
+                ) std::atomic<std::uint64_t> { 0 };
+                (void)::new (
+                    base_bytes + data_off
+                    + static_cast<std::size_t>(i) * sizeof(atomic_descriptor_t)
+                ) atomic_descriptor_t {};
             }
+        }
+        // MemPool publishes the initialized control block and ring with its ready marker.
+        return base_bytes + kControlSize;
+    }
+
+    inline PacketBuffer::PacketBuffer(
+        void* base,
+        std::size_t region_bytes,
+        std::uint32_t slot_count,
+        std::uint32_t slot_size,
+        bool initialize,
+        std::uint32_t reader_owner_id
+    ):
+        mask_(slot_count - 1U),
+        pool_(
+            prepareRegion(base, region_bytes, slot_count, slot_size, initialize),
+            MemPool::totalSize(slot_count, slot_size),
+            slot_count,
+            slot_size,
+            initialize,
+            reader_owner_id
+        )
+    {
+        auto* bytes = static_cast<std::byte*>(base);
+        ctrl_ = std::launder(reinterpret_cast<control_block_t*>(bytes));
+        if (ctrl_->version != kVersion || ctrl_->slot_count != slot_count
+            || ctrl_->slot_size != slot_size || ctrl_->slot_stride != pool_.slotStride()
+            || ctrl_->region_bytes != regionSize(slot_count, slot_size))
+        {
+            throw std::runtime_error("PacketBuffer: region control block mismatch");
+        }
+        ring_seq_ = std::launder(
+            reinterpret_cast<std::atomic<std::uint64_t>*>(
+                bytes + descSeqOffset(slot_count, slot_size)
+            )
+        );
+        ring_desc_ = std::launder(
+            reinterpret_cast<atomic_descriptor_t*>(bytes + descDataOffset(slot_count, slot_size))
+        );
+        if (initialize)
+        {
+            max_retained_ = maxRetainedCount();
+            retained_ = std::make_unique<WriteHandle[]>(max_retained_);
         }
     }
 
     inline std::optional<PacketBuffer::WriteHandle> PacketBuffer::tryReserve() noexcept
     {
-        auto handle = pool_->tryAlloc();
+        auto handle = pool_.tryAlloc();
+        // After a full scan, each history release can make just one more slot available.
+        while (!handle && retained_count_ > 1U)
+        {
+            const auto slot = retained_[retained_head_].slot();
+            popOldestRetained();
+            handle = pool_.tryAllocSlot(slot);
+        }
         if (!handle)
         {
             ctrl_->dropped.fetch_add(1, std::memory_order_relaxed);
@@ -132,9 +176,8 @@ namespace utils {
     inline bool
     PacketBuffer::commit(WriteHandle&& handle, std::size_t size, std::size_t offset) noexcept
     {
-        const std::size_t slot_cap = static_cast<std::size_t>(pool_->slotSize());
-        if (!handle.belongsTo(&(*pool_)) || size == 0 || offset > slot_cap
-            || size > slot_cap - offset)
+        const std::size_t slot_cap = pool_.slotSize();
+        if (!handle.belongsTo(&pool_) || size == 0 || offset > slot_cap || size > slot_cap - offset)
         {
             discard(std::move(handle));
             return false;
@@ -145,59 +188,108 @@ namespace utils {
         const std::uint64_t packed_slice =
             packSlice(static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(size));
 
-        /* single-slot seqlock (mask = 0) publishes relaxed atomic descriptor words */
         seqlock_write(
-            &ctrl_->seq,
+            ring_seq_,
             pos_,
-            /*mask=*/0,
+            mask_,
             &ctrl_->head,
-            [this, slot, generation, packed_slice](std::size_t) noexcept {
-                ctrl_->desc_slot.store(slot, std::memory_order_relaxed);
-                ctrl_->desc_generation.store(generation, std::memory_order_relaxed);
-                ctrl_->desc_slice.store(packed_slice, std::memory_order_relaxed);
+            [this, slot, generation, packed_slice](std::size_t idx) noexcept {
+                ring_desc_[idx].slot.store(slot, std::memory_order_relaxed);
+                ring_desc_[idx].generation.store(generation, std::memory_order_relaxed);
+                ring_desc_[idx].slice.store(packed_slice, std::memory_order_relaxed);
             }
         );
         ++pos_;
-        prev_ = std::move(handle);
+        pushRetained(std::move(handle));
         return true;
     }
 
-    inline std::optional<PacketBuffer::ReadHandle>
-    PacketBuffer::tryAcquire(std::uint64_t* out_position) noexcept
+    inline std::optional<PacketBuffer::ReadHandle> PacketBuffer::tryAcquire(
+        std::uint64_t* out_position
+    ) noexcept
     {
-        std::atomic<std::uint64_t> local_rIdx { 0 };
-        const auto desc = seqlock_read<Descriptor>(
-            &ctrl_->seq,
-            /*mask=*/0,
-            &ctrl_->head,
-            &local_rIdx,
-            [this](std::size_t) noexcept {
-                const std::uint64_t slice = ctrl_->desc_slice.load(std::memory_order_relaxed);
-                return Descriptor {
-                    ctrl_->desc_slot.load(std::memory_order_relaxed),
-                    ctrl_->desc_generation.load(std::memory_order_relaxed),
-                    unpackSize(slice),
-                    unpackOffset(slice),
-                };
-            },
-            [](Descriptor&&) noexcept {}
-        );
-        if (!desc)
-        {
-            return std::nullopt;
-        }
-
-        auto handle = pool_->tryAcquire(
-            desc->slot,
-            desc->generation,
-            static_cast<std::size_t>(desc->size),
-            static_cast<std::size_t>(desc->offset)
-        );
+        std::uint64_t cursor = 0;
+        auto handle = tryAcquireLatest(cursor, nullptr);
         if (handle && out_position != nullptr)
         {
-            *out_position = local_rIdx.load(std::memory_order_relaxed);
+            *out_position = cursor;
         }
         return handle;
+    }
+
+    inline std::optional<PacketBuffer::ReadHandle>
+    PacketBuffer::tryAcquireLatest(std::uint64_t& cursor, std::uint64_t* out_missed) noexcept
+    {
+        return acquireFrame(true, cursor, out_missed);
+    }
+
+    inline std::optional<PacketBuffer::ReadHandle>
+    PacketBuffer::tryAcquireSequential(std::uint64_t& cursor, std::uint64_t* out_missed) noexcept
+    {
+        return acquireFrame(false, cursor, out_missed);
+    }
+
+    inline std::optional<PacketBuffer::ReadHandle> PacketBuffer::acquireFrame(
+        bool latest,
+        std::uint64_t& cursor,
+        std::uint64_t* out_missed
+    ) noexcept
+    {
+        std::atomic<std::uint64_t> scan { cursor };
+        const auto max_steps = details::seqlock_max_attempts + (latest ? 0U : pool_.slotCount());
+        for (std::size_t step = 0; step < max_steps; ++step)
+        {
+            const auto desc = details::seqlockRead<Descriptor>(
+                latest,
+                ring_seq_,
+                mask_,
+                &ctrl_->head,
+                &scan,
+                [this](std::size_t idx) noexcept { return loadDescriptor(idx); },
+                [](Descriptor&&) noexcept {}
+            );
+            if (!desc)
+            {
+                return std::nullopt;
+            }
+
+            auto handle = pool_.tryAcquire(desc->slot, desc->generation, desc->size, desc->offset);
+            if (handle)
+            {
+                const auto next_pos = scan.load(std::memory_order_relaxed);
+                if (out_missed != nullptr)
+                {
+                    *out_missed = next_pos - 1 - cursor;
+                }
+                cursor = next_pos;
+                return handle;
+            }
+            // Retry the same commit on the next call if acquisition only failed temporarily.
+            if (pool_.isRetained(desc->slot, desc->generation))
+            {
+                return std::nullopt;
+            }
+        }
+        return std::nullopt;
+    }
+
+    inline std::uint32_t PacketBuffer::maxRetainedCount() const noexcept
+    {
+        return pool_.slotCount() - 1U;
+    }
+
+    inline void PacketBuffer::setLifetimeHooks(
+        void* ctx,
+        MemPool::LifetimeHookFn retain_fn,
+        MemPool::LifetimeHookFn release_fn
+    ) noexcept
+    {
+        pool_.setLifetimeHooks(ctx, retain_fn, release_fn);
+    }
+
+    inline MemPool::ReclaimOwnerResult PacketBuffer::reclaimOwner(std::uint32_t owner_id) noexcept
+    {
+        return pool_.reclaimOwner(owner_id);
     }
 
     inline std::uint64_t PacketBuffer::droppedCount() const noexcept
@@ -212,28 +304,56 @@ namespace utils {
 
     inline std::uint32_t PacketBuffer::slotSize() const noexcept
     {
-        return pool_->slotSize();
+        return pool_.slotSize();
     }
 
     inline std::uint32_t PacketBuffer::slotCount() const noexcept
     {
-        return pool_->slotCount();
+        return pool_.slotCount();
     }
 
     inline std::uint32_t PacketBuffer::slotStride() const noexcept
     {
-        return pool_->slotStride();
+        return pool_.slotStride();
     }
 
     inline constexpr std::size_t
-    PacketBuffer::regionSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
+    PacketBuffer::descSeqOffset(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
     {
         const std::size_t pool_bytes = MemPool::totalSize(slot_count, slot_size);
         if (pool_bytes == 0 || pool_bytes > std::numeric_limits<std::size_t>::max() - kControlSize)
         {
             return 0;
         }
-        return kControlSize + pool_bytes;
+        return alignUp(kControlSize + pool_bytes, kCacheLineSize);
+    }
+
+    inline constexpr std::size_t
+    PacketBuffer::descDataOffset(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
+    {
+        const std::size_t seq_off = descSeqOffset(slot_count, slot_size);
+        const std::size_t count = static_cast<std::size_t>(slot_count);
+        if (seq_off == 0
+            || count > (std::numeric_limits<std::size_t>::max() - seq_off)
+                    / sizeof(std::atomic<std::uint64_t>))
+        {
+            return 0;
+        }
+        return seq_off + count * sizeof(std::atomic<std::uint64_t>);
+    }
+
+    inline constexpr std::size_t
+    PacketBuffer::regionSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
+    {
+        const std::size_t data_off = descDataOffset(slot_count, slot_size);
+        const std::size_t count = static_cast<std::size_t>(slot_count);
+        if (data_off == 0
+            || count > (std::numeric_limits<std::size_t>::max() - data_off)
+                    / sizeof(atomic_descriptor_t))
+        {
+            return 0;
+        }
+        return data_off + count * sizeof(atomic_descriptor_t);
     }
 
     inline constexpr std::uint64_t
@@ -250,6 +370,35 @@ namespace utils {
     inline constexpr std::uint32_t PacketBuffer::unpackSize(std::uint64_t slice) noexcept
     {
         return static_cast<std::uint32_t>(slice & 0xFFFFFFFFULL);
+    }
+
+    inline PacketBuffer::Descriptor PacketBuffer::loadDescriptor(std::size_t idx) const noexcept
+    {
+        const std::uint64_t slice = ring_desc_[idx].slice.load(std::memory_order_relaxed);
+        return Descriptor {
+            ring_desc_[idx].slot.load(std::memory_order_relaxed),
+            ring_desc_[idx].generation.load(std::memory_order_relaxed),
+            unpackSize(slice),
+            unpackOffset(slice),
+        };
+    }
+
+    inline void PacketBuffer::popOldestRetained() noexcept
+    {
+        retained_[retained_head_].reset();
+        retained_head_ = (retained_head_ + 1U) % max_retained_;
+        --retained_count_;
+    }
+
+    inline void PacketBuffer::pushRetained(WriteHandle&& handle) noexcept
+    {
+        if (retained_count_ == max_retained_)
+        {
+            popOldestRetained();
+        }
+        const std::size_t tail = (retained_head_ + retained_count_) % max_retained_;
+        retained_[tail] = std::move(handle);
+        ++retained_count_;
     }
 
 } // namespace utils

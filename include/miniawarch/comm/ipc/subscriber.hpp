@@ -19,9 +19,12 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
+#include <type_traits>
 #include <utility>
 
 // miniAWARCH library
@@ -53,9 +56,12 @@ namespace comm {
          *          `TopicHeader` metadata (including `channel_mode`, `serializer_id`, and
          *          `capacity`), positions its cursor in O(1) at the latest committed frame, and
          *          exposes `tryBorrow()` returning a zero-copy `ReadHandle` pointing to the exact
-         *          valid payload slice in all pool modes. Each `Subscriber` instance is intended
-         *          for single-reader-thread use; all borrowed `ReadHandle` objects must be
-         *          destroyed before the `Subscriber` is destroyed.
+         *          valid payload slice in all pool modes. Backing mappings and local pool views are
+         *          reference-counted so previously borrowed `ReadHandle` objects stay valid across
+         *          explicit `tryReconnect()` calls and even after the `Subscriber` is destroyed.
+         *          Each `Subscriber` instance is intended for single-reader-thread use within the
+         *          process that constructed it and must not be shared across `fork()` without
+         *          `exec()` because inherited descriptors share the same Linux OFD lock.
          */
         template<typename MsgT>
         class Subscriber final: public BaseSubscriber<Subscriber<MsgT>, MsgT> {
@@ -122,16 +128,22 @@ namespace comm {
             /***
              * @brief attach to an existing shared-memory topic and validate its wire contract
              * @param topic hierarchical topic name matching the publisher
-             * @throw std::invalid_argument invalid topic name
+             * @param policy delivery policy (`ReceivePolicy::Latest` by default;
+             *               `ReceivePolicy::Sequential` for FIFO reading within finite retention)
+             * @throw std::invalid_argument invalid topic name or invalid `policy`
              * @throw std::runtime_error uninitialized segment or `TopicHeader` contract mismatch
              * @throw std::system_error POSIX failure or missing topic segment
              */
-            explicit Subscriber(std::string_view topic);
+            explicit Subscriber(
+                std::string_view topic,
+                ReceivePolicy policy = ReceivePolicy::Latest
+            );
 
             /***
-             * @brief unmap the attached shared-memory segment
+             * @brief release subscriber's session reference; surviving `ReadHandle`s keep old
+             *        sessions mapped until the final handle drops
              */
-            ~Subscriber() = default;
+            ~Subscriber();
 
             /***
              * @brief disable copying and moving
@@ -178,29 +190,93 @@ namespace comm {
             /***
              * @brief CRTP value receive (`Inline`, fixed `RawPool`, and `SerializedPool`)
              */
-            bool subscribeImpl(MsgT& out) noexcept(subscribeIsNoexcept())
+            bool subscribeImpl(MsgT& out, ReceiveInfo* info = nullptr) noexcept(
+                subscribeIsNoexcept()
+            )
                 requires(!kRawVariable);
 
             /***
              * @brief CRTP zero-copy slice borrow implementation (all pool modes)
              */
-            [[nodiscard]] std::optional<ReadHandle> tryBorrowImpl() noexcept
+            [[nodiscard]] std::optional<ReadHandle> tryBorrowImpl(
+                ReceiveInfo* info = nullptr
+            ) noexcept
                 requires(kPoolMode);
 
-            /***
-             * @brief attached POSIX shared-memory segment
-             */
-            osal::SHM<osal::SHMType::Normal> region_;
+            [[nodiscard]] std::optional<ReadHandle> acquireFrame(std::uint64_t& missed) noexcept
+                requires(kPoolMode);
+
+            void recordDelivery(ReceiveInfo* info, std::uint64_t missed) noexcept;
+
+            [[nodiscard]] ReceivePolicy receivePolicyImpl() const noexcept;
+            [[nodiscard]] std::uint64_t missedCountImpl() const noexcept;
+            [[nodiscard]] std::size_t retentionCapacityImpl() const noexcept;
+
+            [[nodiscard]] bool isPublisherReplacedImpl() const noexcept;
+            [[nodiscard]] ReconnectStatus tryReconnectImpl();
+            [[nodiscard]] bool isConnectedImpl() const noexcept;
+            [[nodiscard]] std::uint64_t reconnectCountImpl() const noexcept;
+            [[nodiscard]] std::uint64_t contractErrorCountImpl() const noexcept;
+
+            struct PoolView {
+                std::optional<utils::PacketBuffer> pkt {};
+                std::uint32_t reader_id { utils::MemPool::kInvalidOwnerId };
+            };
+
+            struct InlineView {
+                std::atomic<std::uint64_t>* seq_array { nullptr };
+                std::byte* data { nullptr };
+                std::uint64_t mask { 0 };
+                std::size_t stride { 0 };
+            };
+
+            // The subscriber and each borrowed frame hold one reference to the mapping.
+            struct Session: std::conditional_t<kPoolMode, PoolView, InlineView> {
+                osal::SHM<osal::SHMType::Normal> region;
+                layout::TopicHeader* header { nullptr };
+                std::atomic<std::uint64_t> refcount { 1 };
+
+                explicit Session(osal::SHM<osal::SHMType::Normal>&& shm) noexcept;
+                ~Session();
+
+                Session(const Session&) = delete;
+                Session& operator=(const Session&) = delete;
+
+                static void retain(void* raw) noexcept;
+                static void release(void* raw) noexcept;
+            };
 
             /***
-             * @brief mapped pointer to `TopicHeader`
+             * @brief validate all immutable `TopicHeader` wire contract fields against `MsgT`
              */
-            layout::TopicHeader* header_ { nullptr };
+            [[nodiscard]] static const char*
+            headerError(const layout::TopicHeader* header, std::size_t mapped_size) noexcept;
+
+            [[nodiscard]] bool attachSession(
+                osal::SHM<osal::SHMType::Normal>&& region,
+                layout::TopicHeader* header,
+                bool replay
+            );
 
             /***
-             * @brief attached packet buffer plane in pool modes
+             * @brief release subscriber's reference to `session_` without invalidating live handles
              */
-            std::optional<utils::PacketBuffer> pkt_;
+            void detachSession() noexcept;
+
+            /***
+             * @brief configured delivery policy (`Latest` or `Sequential`)
+             */
+            ReceivePolicy policy_ { ReceivePolicy::Latest };
+
+            /***
+             * @brief deterministic encoded POSIX shared-memory name for this topic
+             */
+            std::string encoded_shm_name_ {};
+
+            /***
+             * @brief currently active reference-counted topic session (`nullptr` when detached)
+             */
+            Session* session_ { nullptr };
 
             /***
              * @brief local consumer sequence cursor for `Inline` mode
@@ -213,39 +289,29 @@ namespace comm {
             std::uint64_t last_pos_ { 0 };
 
             /***
-             * @brief inline per-slot seqlock sequence array
-             */
-            std::atomic<std::uint64_t>* seq_array_ { nullptr };
-
-            /***
-             * @brief inline aligned payload storage base
-             */
-            std::byte* data_ { nullptr };
-
-            /***
-             * @brief ring or pool slot count from `TopicHeader`
-             */
-            std::size_t depth_ { 0 };
-
-            /***
-             * @brief single-slot maximum payload byte capacity from `TopicHeader`
-             */
-            std::size_t capacity_ { 0 };
-
-            /***
-             * @brief inline ring index bitmask (`depth_ - 1`)
-             */
-            std::uint64_t mask_ { 0 };
-
-            /***
-             * @brief inline slot stride in bytes
-             */
-            std::size_t stride_ { 0 };
-
-            /***
              * @brief monotonic deserialization error counter (`SerializedPool` mode)
              */
             std::uint64_t deserialize_errors_ { 0 };
+
+            /***
+             * @brief monotonic count of unread frames skipped or overwritten since attach
+             */
+            std::uint64_t missed_count_ { 0 };
+
+            /***
+             * @brief monotonic count of successful reconnects to replacement publisher epochs
+             */
+            std::uint64_t reconnect_count_ { 0 };
+
+            /***
+             * @brief monotonic count of contract mismatches rejected during `tryReconnect()`
+             */
+            std::uint64_t contract_errors_ { 0 };
+
+            /***
+             * @brief latch reporting `ReceiveInfo::reconnected = true` on next delivered frame
+             */
+            bool pending_reconnected_ { false };
         };
 
     } // namespace ipc

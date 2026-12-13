@@ -1,13 +1,13 @@
 # 配置 miniAWARCH 开发环境
 
-本文档说明如何在 `amd64`（`x86_64`）Linux、原生 `arm64`（`aarch64`）Linux 以及 `aarch64` 交叉编译主机上配置 `miniAWARCH` 的开发与构建环境。
+在 `x86_64` 或 `aarch64` Linux 上可以直接编译并运行测试。从 `x86_64` 主机为 ARM 开发板构建程序时，请安装交叉编译器并指定目标系统的 `sysroot`。
 
 ## 前置条件
 
 - Linux 操作系统（`x86_64` 或 `aarch64`）。在 Windows 主机上请使用 WSL2 或 Linux 容器。
 - 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang 编译器。
 - `xmake >= 2.9.8`。
-- `git` 以及可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境，用于下载固定版本的第三方依赖包（`eigen 5.0.0`、`rapidyaml 0.16.0`、包含 `flatc` 的 `flatbuffers v25.12.19` 与 `gtest 1.17.0`）。当构建目标启用 `rule("miniawarch.flatbuffers")` 时，`xmake` 自动在主机端编译运行 `tools/fbs_traits_gen.cpp`，由 `.fbs` 生成 `*_generated.h` 与 `*_traits.hpp`（`aarch64` 交叉编译时自动下载主机端 `flatbuffers` 包）。
+- Git 和可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境。[xmake.lua](../xmake.lua) 指定了依赖版本：`eigen 5.0.0`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19` 和 `gtest 1.17.0`。
 - 用于代码格式校验的 `clang-format` 与 `pre-commit`。
 
 ## 在 amd64（x86_64）Linux 上安装构建工具
@@ -52,7 +52,7 @@
 
 2. 若目标开发板使用定制根文件系统或特定版本的 `glibc`，请将其 `sysroot` 目录解压至开发主机（例如 `/opt/sysroot/aarch64`），并在配置时通过 `--sysroot` 参数传入。
 
-## 配置与编译仓库
+## 在本机编译并运行测试
 
 1. 克隆仓库：
 
@@ -73,7 +73,18 @@
    xmake
    ```
 
-3. 配置并执行 `aarch64` 交叉编译：
+3. 编译并运行本机测试：
+
+   ```bash
+   xmake build -g tests
+   xmake test -g tests -v
+   ```
+
+   `miniawarch.flatbuffers` 构建规则在主机上运行 `flatc` 和 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp)，为每个 `.fbs` 文件生成 `*_generated.h` 和 `*_traits.hpp`。交叉编译时，`xmake` 也会安装主机所需的 FlatBuffers 工具。
+
+## 为 aarch64 开发板交叉编译
+
+1. 根据开发板设置目标处理器和 `sysroot` 路径。例如：
 
    ```bash
    xmake f -p linux -a arm64 -m release \
@@ -86,26 +97,29 @@
 
    需要静态链接可执行文件时附加 `--static_link=y`；留空 `--target_cpu` 时默认使用通用 `-march=armv8-a`。
 
-4. 编译并运行 `test/` 目录下的测试目标（`tests` 分组）：
+2. 为开发板编译测试程序：
 
    ```bash
    xmake build -g tests
-   xmake test -g tests -v
    ```
 
-5. 将公共头文件、自动生成的内置标准消息头文件（`miniawarch/comm/msg/*_generated.h` 与 `*_traits.hpp`）、CMake 配置与目标导入文件（`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake`）以及 `pkg-config` `.pc` 文件安装至指定前缀目录或目标 `sysroot`：
+   将测试程序和运行时依赖复制到开发板。运行测试时，确保当前用户有权写入工作目录和 `/dev/shm`。
 
-   ```bash
-   xmake install -o /path/to/prefix
-   ```
+## 安装当前构建目标
 
-   若需安装到多架构库目录，可附加 `--libdir=lib64` 或 `--libdir=lib/aarch64-linux-gnu`。
+确认当前配置的目标架构后，指定安装目录：
+
+```bash
+xmake install -o /path/to/prefix
+```
+
+安装内容包括公共头文件、`miniawarch/comm/msg/` 下生成的消息头文件、CMake 配置文件（`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake`）和 `pkg-config` 的 `.pc` 文件。多架构系统可指定 `--libdir=lib64` 或 `--libdir=lib/aarch64-linux-gnu`。
 
 ## 实时内核与运行权限说明
 
-`miniAWARCH` 在标准 Linux 内核下即可运行普通线程与共享内存进程间通信。在目标开发板上部署 `rt_thread` 实时任务时建议完成以下配置：
+共享内存通信可以在标准 Linux 内核上运行。部署到开发板时，请检查以下设置：
 
-- 推荐搭配 `PREEMPT_RT` 实时 Linux 内核以控制调度延迟上界。
+- 对有时限要求的任务，在预期负载下评估 `PREEMPT_RT`。同时记录 `TickInfo::jitter()`、`missed_ticks` 和应用使用消息时距采样的时间。
 - 确认 `/dev/shm` 已挂载为 `tmpfs` 且运行用户具备读取与写入权限，供 `osal::SHM<SHMType::Normal>` 使用。
 - 若以非 `root` 用户运行实时线程，请在 `/etc/security/limits.conf` 中配置实时优先级与锁定内存上限：
 

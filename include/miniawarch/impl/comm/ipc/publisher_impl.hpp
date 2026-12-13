@@ -17,6 +17,7 @@
 
 // C++ standard library
 #include <atomic>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -32,6 +33,7 @@
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
+#include "miniawarch/impl/comm/ipc/reader_registry_impl.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
@@ -100,6 +102,10 @@ namespace comm {
             {
                 throw std::runtime_error("Publisher: failed to acquire exclusive topic ownership");
             }
+            if (!region_.tryLockRange(layout::kPublisherLockOffset, 1U))
+            {
+                throw std::runtime_error("Publisher: failed to acquire publisher liveness lock");
+            }
 
             std::byte* base = region_.data();
             const std::size_t total_bytes = region_.size();
@@ -116,6 +122,8 @@ namespace comm {
             header_->serializer_id = Contract::serializerId();
             header_->capacity = static_cast<std::uint32_t>(capacity_);
             header_->head.store(0, std::memory_order_relaxed);
+            header_->lifecycle_state.store(layout::kLifecycleActive, std::memory_order_relaxed);
+            header_->active_readers_mask.store(0ULL, std::memory_order_relaxed);
 
             if constexpr (kPoolMode)
             {
@@ -166,8 +174,29 @@ namespace comm {
         {}
 
         template<typename MsgT>
+        inline Publisher<MsgT>::~Publisher()
+        {
+            if (header_ != nullptr)
+            {
+                header_->lifecycle_state.store(layout::kLifecycleClosed, std::memory_order_release);
+            }
+            pkt_.reset();
+            (void)region_.unlockRange(layout::kPublisherLockOffset, 1U);
+        }
+
+        template<typename MsgT>
         inline std::size_t Publisher<MsgT>::depth() const noexcept
         {
+            return depth_;
+        }
+
+        template<typename MsgT>
+        inline std::size_t Publisher<MsgT>::retentionCapacity() const noexcept
+        {
+            if constexpr (kPoolMode)
+            {
+                return static_cast<std::size_t>(pkt_->maxRetainedCount());
+            }
             return depth_;
         }
 
@@ -193,6 +222,36 @@ namespace comm {
         inline std::uint64_t Publisher<MsgT>::serializeErrorCount() const noexcept
         {
             return serialize_errors_;
+        }
+
+        template<typename MsgT>
+        inline ReclaimResult Publisher<MsgT>::reclaimDeadReaders() noexcept
+        {
+            ReclaimResult result;
+            if constexpr (kPoolMode)
+            {
+                auto& readers = header_->active_readers_mask;
+                auto active = readers.load(std::memory_order_acquire);
+                while (active != 0)
+                {
+                    const auto id = static_cast<std::uint32_t>(std::countr_zero(active));
+                    active &= active - 1;
+                    if (!region_.tryLockRange(layout::readerLockOffset(id), 1U))
+                    {
+                        continue;
+                    }
+                    // A clean detach can finish between the snapshot and lock acquisition.
+                    if (readers.load(std::memory_order_acquire) & (1ULL << id))
+                    {
+                        const auto pins = pkt_->reclaimOwner(id);
+                        ++result.readers;
+                        result.cleared_pins += pins.cleared_pins;
+                        result.freed_slots += pins.freed_slots;
+                    }
+                    details::releasePoolReaderSlot(region_, *header_, id);
+                }
+            }
+            return result;
         }
 
         template<typename MsgT>

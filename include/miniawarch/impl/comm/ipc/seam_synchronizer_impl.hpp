@@ -35,56 +35,51 @@ namespace comm {
     namespace ipc {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
-        inline bool SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::empty()
-            const noexcept
+        inline bool
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::empty() const noexcept
         {
             return count == 0;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
-        inline typename SeamSynchronizer<QueueCapacity, MsgTs...>::template entry_t<MsgT>&
-        SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::front() noexcept
+        inline typename SEAMSynchronizer<QueueCapacity, MsgTs...>::template entry_t<MsgT>&
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::front() noexcept
         {
             return storage[head];
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
-        inline const typename SeamSynchronizer<QueueCapacity, MsgTs...>::template entry_t<MsgT>&
-        SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::front() const noexcept
+        inline const typename SEAMSynchronizer<QueueCapacity, MsgTs...>::template entry_t<MsgT>&
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::front() const noexcept
         {
             return storage[head];
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
-        inline void
-        SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::pushOverwriteOldest(
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::pushBounded(
             MsgT&& msg,
-            std::int64_t ts_ns
+            std::int64_t ts_ns,
+            std::size_t limit
         ) noexcept
         {
-            if (count == QueueCapacity)
+            while (count >= limit)
             {
-                storage[head].timestamp_ns = ts_ns;
-                storage[head].msg.emplace(std::move(msg));
-                head = (head + 1U) % QueueCapacity;
+                popFront();
                 ++dropped;
             }
-            else
-            {
-                const std::size_t tail = (head + count) % QueueCapacity;
-                storage[tail].timestamp_ns = ts_ns;
-                storage[tail].msg.emplace(std::move(msg));
-                ++count;
-            }
+            const std::size_t tail = (head + count) % QueueCapacity;
+            storage[tail].timestamp_ns = ts_ns;
+            storage[tail].msg.emplace(std::move(msg));
+            ++count;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
         inline void
-        SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::popFront() noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::popFront() noexcept
         {
             /* destroy entry immediately so pinned handles are released on prune/pop */
             storage[head].msg.reset();
@@ -95,7 +90,7 @@ namespace comm {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
         inline void
-        SeamSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::clear() noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::clear() noexcept
         {
             for (std::size_t i = 0; i < count; ++i)
             {
@@ -111,43 +106,133 @@ namespace comm {
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline SeamSynchronizer<QueueCapacity, MsgTs...>::SeamSynchronizer(
-            osal::Duration max_disparity
+        inline SEAMSynchronizer<QueueCapacity, MsgTs...>::SEAMSynchronizer(
+            osal::Duration max_disparity,
+            osal::Duration max_pending_span
         )
         {
             setBound(max_disparity);
+            setMaxPendingSpan(max_pending_span);
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline void SeamSynchronizer<QueueCapacity, MsgTs...>::setBound(
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setBound(
             osal::Duration max_disparity
         )
         {
             if (max_disparity < osal::Duration::zero())
             {
-                throw std::invalid_argument("SeamSynchronizer: max_disparity must be >= 0");
+                throw std::invalid_argument("SEAMSynchronizer: max_disparity must be >= 0");
             }
             bound_ = max_disparity;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline osal::Duration SeamSynchronizer<QueueCapacity, MsgTs...>::bound() const noexcept
+        inline osal::Duration SEAMSynchronizer<QueueCapacity, MsgTs...>::bound() const noexcept
         {
             return bound_;
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setMaxPendingSpan(
+            osal::Duration max_span
+        )
+        {
+            if (max_span < osal::Duration::zero())
+            {
+                throw std::invalid_argument("SEAMSynchronizer: max_pending_span must be >= 0");
+            }
+            max_pending_span_ = max_span;
+            if (max_pending_span_ < osal::Duration::max() && has_max_seen_ts_)
+            {
+                (void)pruneStale(max_seen_ts_ns_);
+            }
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        inline osal::Duration
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::maxPendingSpan() const noexcept
+        {
+            return max_pending_span_;
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setMaxBuffered(std::size_t limit)
+        {
+            if (limit == 0U || limit > QueueCapacity)
+            {
+                throw std::invalid_argument(
+                    "SEAMSynchronizer: max_buffered must be in [1, QueueCapacity]"
+                );
+            }
+            auto& q = std::get<I>(queues_);
+            q.max_buffered = limit;
+            while (q.count > limit)
+            {
+                q.popFront();
+                ++q.dropped;
+            }
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        template<std::size_t I>
+            requires(I < sizeof...(MsgTs))
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::maxBuffered() const noexcept
+        {
+            return std::get<I>(queues_).max_buffered;
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::pruneStale(
+            std::int64_t now_ns
+        ) noexcept
+        {
+            if (!has_max_seen_ts_ || now_ns > max_seen_ts_ns_)
+            {
+                max_seen_ts_ns_ = now_ns;
+                has_max_seen_ts_ = true;
+            }
+            if (max_pending_span_ == osal::Duration::max())
+            {
+                return 0U;
+            }
+            return pruneLaggingFronts(
+                max_seen_ts_ns_,
+                static_cast<std::uint64_t>(max_pending_span_.nanoseconds()),
+                std::make_index_sequence<Base::kChannelCount> {}
+            );
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::pruneStale(
+            osal::MonotonicTimePoint now
+        ) noexcept
+        {
+            return pruneStale(now.nanoseconds());
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::pruneStale(
+            osal::RealtimeTimePoint now
+        ) noexcept
+        {
+            return pruneStale(now.nanoseconds());
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
         inline std::uint64_t
-        SeamSynchronizer<QueueCapacity, MsgTs...>::discardedCount() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::discardedCount() const noexcept
         {
             return std::get<I>(queues_).discarded;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I, typename U>
-        inline bool SeamSynchronizer<QueueCapacity, MsgTs...>::pushImpl(
+        inline bool SEAMSynchronizer<QueueCapacity, MsgTs...>::pushImpl(
             U&& msg,
             std::int64_t timestamp_ns
         ) noexcept(std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>)
@@ -160,15 +245,34 @@ namespace comm {
             }
             /* materialize first so throwing construction leaves channel queue intact */
             ChannelMsg<I> value(std::forward<U>(msg));
+            std::size_t limit = q.max_buffered;
+            if constexpr (comm::details::HasPoolSlotCount<ChannelMsg<I>>)
+            {
+                const std::size_t pool_slots = static_cast<std::size_t>(value.poolSlotCount());
+                if (pool_slots >= 2U)
+                {
+                    limit = std::min(limit, std::max<std::size_t>(1, pool_slots - 2));
+                }
+            }
+
             q.last_ts_ns = timestamp_ns;
             q.has_last_ts = true;
-            q.pushOverwriteOldest(std::move(value), timestamp_ns);
+            pruneStale(timestamp_ns);
+            if (max_pending_span_ < osal::Duration::max()
+                && Base::nonNegativeDiffNs(max_seen_ts_ns_, timestamp_ns)
+                    > static_cast<std::uint64_t>(max_pending_span_.nanoseconds()))
+            {
+                ++q.discarded;
+                return true;
+            }
+
+            q.pushBounded(std::move(value), timestamp_ns, limit);
             return true;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline std::optional<typename SeamSynchronizer<QueueCapacity, MsgTs...>::Tuple>
-        SeamSynchronizer<QueueCapacity, MsgTs...>::trySyncImpl() noexcept
+        inline std::optional<typename SEAMSynchronizer<QueueCapacity, MsgTs...>::Tuple>
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::trySyncImpl() noexcept
         {
             constexpr auto kIndices = std::make_index_sequence<Base::kChannelCount> {};
             const auto bound_ns = static_cast<std::uint64_t>(bound_.nanoseconds());
@@ -182,20 +286,24 @@ namespace comm {
                 }
 
                 /* every front lagging behind max_ts by > bound_ can never join any valid tuple */
-                pruneExpiredFronts(max_ts, kIndices);
+                (void)pruneLaggingFronts(max_ts, bound_ns, kIndices);
             }
+            // Two-slot pools need both slots between matching attempts.
+            releaseZeroHeadroomEntries(kIndices);
             return std::nullopt;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline void SeamSynchronizer<QueueCapacity, MsgTs...>::resetImpl() noexcept
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::resetImpl() noexcept
         {
             std::apply([](auto&... q) noexcept { (q.clear(), ...); }, queues_);
+            max_seen_ts_ns_ = 0;
+            has_max_seen_ts_ = false;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
-        inline std::size_t SeamSynchronizer<QueueCapacity, MsgTs...>::sizeImpl() const noexcept
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::sizeImpl() const noexcept
         {
             return std::get<I>(queues_).count;
         }
@@ -203,7 +311,7 @@ namespace comm {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
         inline std::uint64_t
-        SeamSynchronizer<QueueCapacity, MsgTs...>::droppedCountImpl() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::droppedCountImpl() const noexcept
         {
             return std::get<I>(queues_).dropped;
         }
@@ -211,14 +319,14 @@ namespace comm {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
         inline std::uint64_t
-        SeamSynchronizer<QueueCapacity, MsgTs...>::outOfOrderCountImpl() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::outOfOrderCountImpl() const noexcept
         {
             return std::get<I>(queues_).out_of_order;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t... Is>
-        inline bool SeamSynchronizer<QueueCapacity, MsgTs...>::allNonEmpty(
+        inline bool SEAMSynchronizer<QueueCapacity, MsgTs...>::allNonEmpty(
             std::index_sequence<Is...>
         ) const noexcept
         {
@@ -228,7 +336,7 @@ namespace comm {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t... Is>
         inline std::pair<std::int64_t, std::int64_t>
-        SeamSynchronizer<QueueCapacity, MsgTs...>::frontTimeRange(
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::frontTimeRange(
             std::index_sequence<Is...>
         ) const noexcept
         {
@@ -247,20 +355,45 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t... Is>
-        inline void SeamSynchronizer<QueueCapacity, MsgTs...>::pruneExpiredFronts(
-            std::int64_t max_ts,
+        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::pruneLaggingFronts(
+            std::int64_t ref_ts,
+            std::uint64_t span_ns,
             std::index_sequence<Is...>
         ) noexcept
         {
-            const auto bound_ns = static_cast<std::uint64_t>(bound_.nanoseconds());
+            std::size_t removed = 0;
             (
                 [&]() noexcept {
                     auto& q = std::get<Is>(queues_);
                     while (!q.empty()
-                           && Base::nonNegativeDiffNs(max_ts, q.front().timestamp_ns) > bound_ns)
+                           && Base::nonNegativeDiffNs(ref_ts, q.front().timestamp_ns) > span_ns)
                     {
                         q.popFront();
                         ++q.discarded;
+                        ++removed;
+                    }
+                }(),
+                ...
+            );
+            return removed;
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        template<std::size_t... Is>
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::releaseZeroHeadroomEntries(
+            std::index_sequence<Is...>
+        ) noexcept
+        {
+            (
+                [&]() noexcept {
+                    if constexpr (comm::details::HasPoolSlotCount<ChannelMsg<Is>>)
+                    {
+                        auto& q = std::get<Is>(queues_);
+                        while (!q.empty() && q.front().msg->poolSlotCount() <= 2U)
+                        {
+                            q.popFront();
+                            ++q.discarded;
+                        }
                     }
                 }(),
                 ...
@@ -269,8 +402,8 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t... Is>
-        inline typename SeamSynchronizer<QueueCapacity, MsgTs...>::Tuple
-        SeamSynchronizer<QueueCapacity, MsgTs...>::popSyncedTuple(
+        inline typename SEAMSynchronizer<QueueCapacity, MsgTs...>::Tuple
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::popSyncedTuple(
             std::index_sequence<Is...>
         ) noexcept
         {

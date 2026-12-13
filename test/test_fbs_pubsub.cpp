@@ -50,18 +50,20 @@ namespace {
 using miniawarch::comm::HasSerializerTraits;
 using miniawarch::comm::HasTimestampTraits;
 using miniawarch::comm::HasZeroCopyViewTraits;
+using miniawarch::comm::ReceiveInfo;
+using miniawarch::comm::ReceivePolicy;
 using miniawarch::comm::Serializer;
 using miniawarch::comm::TimestampTraits;
 using miniawarch::comm::details::IsFlatBuffersTableView;
 using miniawarch::comm::ipc::LatestTimeSynchronizer;
 using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SeamSynchronizer;
+using miniawarch::comm::ipc::SEAMSynchronizer;
 using miniawarch::comm::ipc::Subscriber;
 using miniawarch::comm::layout::ChannelMode;
-using miniawarch::comm::layout::RawPodMessage;
-using miniawarch::comm::layout::TypeTag;
 using miniawarch::comm::layout::getChannelMode;
 using miniawarch::comm::layout::is_raw_variable_v;
+using miniawarch::comm::layout::RawPodMessage;
+using miniawarch::comm::layout::TypeTag;
 using miniawarch::msg::Header;
 using miniawarch::msg::Imu;
 using miniawarch::msg::Log;
@@ -86,9 +88,8 @@ template<typename PubT, typename MsgT>
 concept HasValuePublish = requires(PubT& p, const MsgT& m) { p.publish(m); };
 
 template<typename PubT>
-concept HasFixedHandlePublish = requires(PubT& p, typename PubT::WriteHandle&& h) {
-    p.publish(std::move(h));
-};
+concept HasFixedHandlePublish =
+    requires(PubT& p, typename PubT::WriteHandle&& h) { p.publish(std::move(h)); };
 
 template<typename PubT>
 concept HasSizedHandlePublish = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
@@ -330,10 +331,7 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
     const std::string topic = "fbs/" + uniqueTestName("serialized_root");
 
     /* recursive force_align: 16 demands 16-byte multiple slot capacity */
-    EXPECT_THROW(
-        (Publisher<DynamicEnvelopeT>(topic + "_bad", 24U, 4U)),
-        std::invalid_argument
-    );
+    EXPECT_THROW((Publisher<DynamicEnvelopeT>(topic + "_bad", 24U, 4U)), std::invalid_argument);
 
     Publisher<DynamicEnvelopeT> pub(topic, 1024U, 8U);
     Subscriber<DynamicEnvelopeT> sub(topic);
@@ -347,10 +345,8 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
     msg.points.emplace_back(1.0F, 2.0F, 3.0F);
     msg.points.emplace_back(-4.0F, 5.5F, -6.25F);
     msg.nested = std::make_unique<NestedAlignedPayloadT>();
-    msg.nested->block = std::make_unique<AlignedBlock16>(
-        0x1122334455667788ULL,
-        0x99AABBCCDDEEFF00ULL
-    );
+    msg.nested->block =
+        std::make_unique<AlignedBlock16>(0x1122334455667788ULL, 0x99AABBCCDDEEFF00ULL);
     msg.nested->note = "aligned_leaf";
 
     ASSERT_TRUE(pub.publish(msg));
@@ -361,10 +357,7 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
         ASSERT_TRUE(rh.has_value());
         const std::byte* raw_ptr = rh->data();
         ASSERT_NE(raw_ptr, nullptr);
-        ASSERT_GE(
-            rh->size(),
-            sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength
-        );
+        ASSERT_GE(rh->size(), sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength);
         EXPECT_TRUE(flatbuffers::BufferHasIdentifier(raw_ptr, "FENV"));
         const auto* view = Serializer<DynamicEnvelopeT>::tryView(*rh);
         ASSERT_NE(view, nullptr);
@@ -439,7 +432,7 @@ TEST(FbsPubSubTest, SynchronizerAutoTimestampWithFbsStructAndTable)
     Subscriber<SmallScalarFrame> sub_s(t_scalar);
     Subscriber<DynamicEnvelopeT> sub_e(t_env);
 
-    SeamSynchronizer<8, SmallScalarFrame, DynamicEnvelopeT> seam(Duration::fromMilliseconds(5));
+    SEAMSynchronizer<8, SmallScalarFrame, DynamicEnvelopeT> seam(Duration::fromMilliseconds(5));
     const std::array<float, 4> vals { 0.5F, 1.5F, 2.5F, 3.5F };
     ASSERT_TRUE(pub_s.publish(SmallScalarFrame(
         10'000'000ULL,
@@ -507,10 +500,9 @@ TEST(FbsPubSubTest, CrossProcessSerializedFbsRoundTrip)
         Subscriber<DynamicEnvelopeT> sub(topic);
         DynamicEnvelopeT rx;
         const bool ok = sub.subscribe(rx) && rx.timestamp_ns == 777'000LL
-            && rx.label == "cross_proc" && rx.points.size() == 1U
-            && rx.nested != nullptr && rx.nested->block != nullptr
-            && rx.nested->block->lo() == 42ULL && rx.nested->block->hi() == 84ULL
-            && rx.nested->note == "ok";
+            && rx.label == "cross_proc" && rx.points.size() == 1U && rx.nested != nullptr
+            && rx.nested->block != nullptr && rx.nested->block->lo() == 42ULL
+            && rx.nested->block->hi() == 84ULL && rx.nested->note == "ok";
         ::_exit(ok ? 0 : 1);
     }
 
@@ -534,7 +526,7 @@ TEST(FbsPubSubTest, BuiltInImuAndServoInlineAndSync)
     ASSERT_TRUE(pub_imu.publish(tx_imu));
     ASSERT_TRUE(pub_servo.publish(tx_servo));
 
-    SeamSynchronizer<8, Imu, Servo> sync(Duration::fromMicroseconds(100));
+    SEAMSynchronizer<8, Imu, Servo> sync(Duration::fromMicroseconds(100));
     int synced = 0;
     const std::size_t emitted = sync.pollAndSync(
         [&](const Imu& rx_imu, const Servo& rx_servo) {
@@ -634,6 +626,74 @@ TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
     EXPECT_TRUE(rx_log.hostname.empty());
     EXPECT_TRUE(rx_log.tag.empty());
     EXPECT_EQ(rx_log.message, "recovered");
+}
+
+TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
+{
+    const std::string imu_topic = "fbs/" + uniqueTestName("seq_imu");
+    Publisher<Imu> imu_pub(imu_topic);
+    Subscriber<Imu> imu_latest(imu_topic);
+    Subscriber<Imu> imu_seq(imu_topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(imu_seq.retentionCapacity(), imu_pub.depth());
+
+    for (std::uint32_t i = 1; i <= 10U; ++i)
+    {
+        ASSERT_TRUE(imu_pub.publish(Imu(i * 1000ULL, i, 0, 0, 0, 0, 0, 9.81F)));
+    }
+
+    Imu rx_imu;
+    ReceiveInfo info {};
+    ASSERT_TRUE(imu_latest.subscribe(rx_imu, info));
+    EXPECT_EQ(rx_imu.seq(), 10U);
+    EXPECT_EQ(info.missed, 9U);
+    EXPECT_FALSE(imu_latest.subscribe(rx_imu, info));
+
+    for (std::uint32_t expected = 1; expected <= 10U; ++expected)
+    {
+        ASSERT_TRUE(imu_seq.subscribe(rx_imu, info));
+        EXPECT_EQ(rx_imu.seq(), expected);
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(imu_seq.missedCount(), 0U);
+    EXPECT_FALSE(imu_seq.subscribe(rx_imu, info));
+
+    const std::string log_topic = "fbs/" + uniqueTestName("seq_log");
+    Publisher<LogT> log_pub(log_topic, 4096U, 8U);
+    Subscriber<LogT> log_seq(log_topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(log_seq.retentionCapacity(), 7U);
+
+    for (std::uint64_t i = 1; i <= 7U; ++i)
+    {
+        LogT rec;
+        rec.seq = i;
+        rec.level = miniawarch::msg::LogSeverity_Info;
+        rec.message = "entry_" + std::to_string(i);
+        ASSERT_TRUE(log_pub.publish(rec));
+    }
+
+    LogT out_log;
+    for (std::uint64_t expected = 1; expected <= 7U; ++expected)
+    {
+        ASSERT_TRUE(log_seq.subscribe(out_log, info));
+        EXPECT_EQ(out_log.seq, expected);
+        EXPECT_EQ(out_log.message, "entry_" + std::to_string(expected));
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(log_seq.missedCount(), 0U);
+
+    /* overflow past depth-1=7 retained records reports exact missed count */
+    for (std::uint64_t i = 8; i <= 17U; ++i)
+    {
+        LogT rec;
+        rec.seq = i;
+        rec.level = miniawarch::msg::LogSeverity_Warn;
+        rec.message = "burst_" + std::to_string(i);
+        ASSERT_TRUE(log_pub.publish(rec));
+    }
+    ASSERT_TRUE(log_seq.subscribe(out_log, info));
+    EXPECT_EQ(out_log.seq, 11U);
+    EXPECT_EQ(info.missed, 3U);
+    EXPECT_EQ(log_seq.missedCount(), 3U);
 }
 
 } // namespace

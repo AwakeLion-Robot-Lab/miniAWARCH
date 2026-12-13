@@ -17,6 +17,7 @@
 
 // C++ standard library
 #include <array>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -49,23 +50,22 @@ namespace comm {
          *          [seam_synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer))
          *          for arbitrary `N >= 2` channels on top of CRTP `BaseSynchronizer`, using
          *          fixed inline storage, nanosecond `osal::Duration` disparity bounds,
-         *          non-decreasing per-channel monotonicity checks, and exact unsigned front
-         *          pruning across skewed arrivals. Supports both copyable and move-only
-         *          message/handle types.
+         *          non-decreasing per-channel monotonicity checks, exact unsigned front
+         *          pruning across skewed arrivals, and a configurable pending time span.
+         *          Pool handles leave two slots for the latest frame and next write. For a
+         *          two-slot pool, push all available inputs and call `trySync()` each round
+         *          to release unmatched handles before the next publication burst.
          */
         template<std::size_t QueueCapacity, typename... MsgTs>
-        class SeamSynchronizer final:
-            public BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...> {
+        class SEAMSynchronizer final:
+            public BaseSynchronizer<SEAMSynchronizer<QueueCapacity, MsgTs...>, MsgTs...> {
         public:
-            static_assert(
-                QueueCapacity >= 1,
-                "SeamSynchronizer requires QueueCapacity >= 1"
-            );
+            static_assert(QueueCapacity >= 1, "SEAMSynchronizer requires QueueCapacity >= 1");
 
             /***
              * @brief CRTP base class alias
              */
-            using Base = BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
+            using Base = BaseSynchronizer<SEAMSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
 
             /***
              * @brief synchronized output tuple holding one message per channel
@@ -90,32 +90,37 @@ namespace comm {
             static constexpr std::size_t kMaxPollBatch = QueueCapacity;
 
             /***
-             * @brief construct a SEAM synchronizer with a non-negative disparity bound
+             * @brief construct a SEAM synchronizer with disparity bound and optional retention span
              * @param max_disparity maximum allowed `max(ts) - min(ts)` across channels
-             * @throw std::invalid_argument when `max_disparity < Duration::zero()`
+             * @param max_pending_span optional maximum unmatched age before stale fronts are
+             *                         pruned (`Duration::max()` disables age pruning)
+             * @throw std::invalid_argument when `max_disparity < 0` or `max_pending_span < 0`
              */
-            explicit SeamSynchronizer(osal::Duration max_disparity);
+            explicit SEAMSynchronizer(
+                osal::Duration max_disparity,
+                osal::Duration max_pending_span = osal::Duration::max()
+            );
 
             /***
              * @brief destructor releasing any buffered entries immediately
              */
-            ~SeamSynchronizer() = default;
+            ~SEAMSynchronizer() = default;
 
             /***
              * @brief move constructor transferring channel rings and bound
              */
-            SeamSynchronizer(SeamSynchronizer&&) noexcept = default;
+            SEAMSynchronizer(SEAMSynchronizer&&) noexcept = default;
 
             /***
              * @brief move assignment transferring channel rings and bound
              */
-            SeamSynchronizer& operator=(SeamSynchronizer&&) noexcept = default;
+            SEAMSynchronizer& operator=(SEAMSynchronizer&&) noexcept = default;
 
             /***
              * @brief disable copying
              */
-            SeamSynchronizer(const SeamSynchronizer&) = delete;
-            SeamSynchronizer& operator=(const SeamSynchronizer&) = delete;
+            SEAMSynchronizer(const SEAMSynchronizer&) = delete;
+            SEAMSynchronizer& operator=(const SEAMSynchronizer&) = delete;
 
             /***
              * @brief update the maximum allowed time disparity bound
@@ -131,16 +136,70 @@ namespace comm {
             [[nodiscard]] osal::Duration bound() const noexcept;
 
             /***
+             * @brief update the maximum unmatched retention span across all channels
+             * @param max_span non-negative span (`Duration::max()` disables age pruning)
+             * @throw std::invalid_argument when `max_span < Duration::zero()`
+             */
+            void setMaxPendingSpan(osal::Duration max_span);
+
+            /***
+             * @brief get current maximum unmatched retention span
+             * @return retention span (`Duration::max()` when disabled)
+             */
+            [[nodiscard]] osal::Duration maxPendingSpan() const noexcept;
+
+            /***
+             * @brief set an application occupancy cap for channel `I` within `[1, QueueCapacity]`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @param limit maximum buffered entries retained in channel `I`
+             * @throw std::invalid_argument when `limit == 0` or `limit > QueueCapacity`
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            void setMaxBuffered(std::size_t limit);
+
+            /***
+             * @brief get configured application occupancy cap for channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @return occupancy cap in `[1, QueueCapacity]`
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            [[nodiscard]] std::size_t maxBuffered() const noexcept;
+
+            /***
+             * @brief prune buffered fronts across all channels older than `now_ns - maxPendingSpan()`
+             * @param now_ns reference timestamp in signed nanoseconds. The latest reference
+             *               also applies to delayed arrivals until `reset()`.
+             * @return total number of stale entries discarded across all channels
+             */
+            std::size_t pruneStale(std::int64_t now_ns) noexcept;
+
+            /***
+             * @brief prune buffered fronts older than `now - maxPendingSpan()`
+             * @param now monotonic reference time point
+             * @return total number of stale entries discarded across all channels
+             */
+            std::size_t pruneStale(osal::MonotonicTimePoint now) noexcept;
+
+            /***
+             * @brief prune buffered fronts older than `now - maxPendingSpan()`
+             * @param now realtime reference time point
+             * @return total number of stale entries discarded across all channels
+             */
+            std::size_t pruneStale(osal::RealtimeTimePoint now) noexcept;
+
+            /***
              * @brief get SEAM disparity-pruned message count for channel `I`
              * @tparam I zero-based channel index (`I < kChannelCount`)
-             * @return total messages discarded because `t_max - t_front > bound()`
+             * @return unmatched messages removed by disparity, age, or two-slot pool limits
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
             [[nodiscard]] std::uint64_t discardedCount() const noexcept;
 
         private:
-            friend class BaseSynchronizer<SeamSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
+            friend class BaseSynchronizer<SEAMSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
 
             /***
              * @brief timestamped queue element stored inline inside a channel ring
@@ -159,6 +218,7 @@ namespace comm {
                 std::array<entry_t<MsgT>, QueueCapacity> storage {};
                 std::size_t head { 0 };
                 std::size_t count { 0 };
+                std::size_t max_buffered { QueueCapacity };
                 std::int64_t last_ts_ns { 0 };
                 bool has_last_ts { false };
                 std::uint64_t dropped { 0 };
@@ -181,9 +241,9 @@ namespace comm {
                 [[nodiscard]] const entry_t<MsgT>& front() const noexcept;
 
                 /***
-                 * @brief append an entry, overwriting the oldest entry when full
+                 * @brief append an entry while enforcing `limit` (`1 <= limit <= QueueCapacity`)
                  */
-                void pushOverwriteOldest(MsgT&& msg, std::int64_t ts_ns) noexcept;
+                void pushBounded(MsgT&& msg, std::int64_t ts_ns, std::size_t limit) noexcept;
 
                 /***
                  * @brief destroy and remove the oldest buffered entry
@@ -242,14 +302,26 @@ namespace comm {
              * @brief compute `(min_ts, max_ts)` across all channel fronts
              */
             template<std::size_t... Is>
-            [[nodiscard]] std::pair<std::int64_t, std::int64_t>
-            frontTimeRange(std::index_sequence<Is...>) const noexcept;
+            [[nodiscard]] std::pair<std::int64_t, std::int64_t> frontTimeRange(
+                std::index_sequence<Is...>
+            ) const noexcept;
 
             /***
-             * @brief discard every channel front whose lag from `max_ts` exceeds `bound_`
+             * @brief discard every channel front whose lag from `ref_ts` exceeds `span_ns`
              */
             template<std::size_t... Is>
-            void pruneExpiredFronts(std::int64_t max_ts, std::index_sequence<Is...>) noexcept;
+            std::size_t pruneLaggingFronts(
+                std::int64_t ref_ts,
+                std::uint64_t span_ns,
+                std::index_sequence<Is...>
+            ) noexcept;
+
+            /***
+             * @brief release unmatched entries backed by 2-slot pools (`poolSlotCount() <= 2`)
+             *        so active publishers retain both slots between intermittent polls
+             */
+            template<std::size_t... Is>
+            void releaseZeroHeadroomEntries(std::index_sequence<Is...>) noexcept;
 
             /***
              * @brief pop one message from every channel front into a synchronized tuple
@@ -261,6 +333,21 @@ namespace comm {
              * @brief maximum allowed inter-channel disparity
              */
             osal::Duration bound_ { osal::Duration::zero() };
+
+            /***
+             * @brief optional maximum unmatched retention span (`Duration::max()` disables)
+             */
+            osal::Duration max_pending_span_ { osal::Duration::max() };
+
+            /***
+             * @brief highest timestamp observed across all channels since construction or reset
+             */
+            std::int64_t max_seen_ts_ns_ { 0 };
+
+            /***
+             * @brief whether any channel has received at least one message
+             */
+            bool has_max_seen_ts_ { false };
 
             /***
              * @brief fixed-capacity inline ring queues for all `N` channels

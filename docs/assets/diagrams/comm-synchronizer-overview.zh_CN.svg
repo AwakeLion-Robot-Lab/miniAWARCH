@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 960" width="1520" height="960" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH 多通道消息同步器原理总览（SEAM 与 Latest Time）</title>
-  <desc id="desc">对比展示基于 CRTP BaseSynchronizer 构建的两类零堆内存多通道同步器工作原理与适用场景：左侧为 SeamSynchronizer 有界时间差最优同步（定长环形队列、队首窗口核验与乱序裁剪），右侧为 LatestTimeSynchronizer 速率驱动零阶保持同步（在线 EMA 频率估计、超时主轴自动切换与零阶保持上采样）。</desc>
+  <desc id="desc">SEAMSynchronizer 按采集时间配对并限制缓存数量。LatestTimeSynchronizer 根据到达频率选择触发通道，按最大数据年龄检查各路样本。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -56,10 +56,10 @@
       <text x="168" y="24" class="sans muted" font-weight="600">超时裁剪 / 停止发送</text>
 
       <circle cx="288" cy="20" r="6" fill="#0078D4"/>
-      <text x="302" y="24" class="sans muted" font-weight="600">主轴通道节拍</text>
+      <text x="302" y="24" class="sans muted" font-weight="600">触发通道节拍</text>
 
       <circle cx="412" cy="20" r="6" fill="#D97706"/>
-      <text x="426" y="24" class="sans muted" font-weight="600">零阶保持 / 主轴切换</text>
+      <text x="426" y="24" class="sans muted" font-weight="600">零阶保持 / 通道切换</text>
 
       <text x="16" y="46" class="mono muted">统一 CRTP 接口: push&lt;I&gt;() | poll() | pollAndSync() | trySync() | syncAll() | reset()</text>
     </g>
@@ -79,7 +79,7 @@
     <rect x="24" y="170" width="724" height="766" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
     <text x="42" y="198" class="sans zone-title" fill="#005A9E">1. SEAM · 有界时间差最优同步</text>
     <rect x="462" y="180" width="268" height="24" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.2"/>
-    <text x="596" y="196" text-anchor="middle" class="mono pill" fill="#1E3A8A">SeamSynchronizer&lt;Cap, MsgTs...&gt;</text>
+    <text x="596" y="196" text-anchor="middle" class="mono pill" fill="#1E3A8A">SEAMSynchronizer&lt;Cap, MsgTs...&gt;</text>
 
     <!-- Principle Diagram Box -->
     <rect x="42" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
@@ -181,7 +181,7 @@
 
     <!-- Principle Diagram Box -->
     <rect x="790" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.5"/>
-    <text x="806" y="238" class="sans card-title" fill="#0F766E">原理示意：每路单个槽位最新缓存 + 在线 EMA 主轴选择 + 零阶保持上采样</text>
+    <text x="806" y="238" class="sans card-title" fill="#0F766E">每路缓存一个样本，按到达频率选择触发通道</text>
 
     <!-- Timeline axes -->
     <line x1="896" y1="286" x2="1442" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
@@ -195,7 +195,7 @@
 
     <!-- Phase 1: Ch 0 Pivot -->
     <rect x="912" y="252" width="320" height="196" rx="8" fill="#F0FDFA" stroke="#0F766E" stroke-width="1.5" stroke-dasharray="5 3"/>
-    <text x="1072" y="268" text-anchor="middle" class="sans pill" fill="#065F46">阶段 A：通道 0 频率最快，当选主轴（50 Hz）</text>
+    <text x="1072" y="268" text-anchor="middle" class="sans pill" fill="#065F46">阶段 A：通道 0 触发输出（50 Hz）</text>
 
     <circle cx="944" cy="286" r="9" fill="#0078D4"/>
     <text x="944" y="290" text-anchor="middle" class="mono badge-text">a1</text>
@@ -226,7 +226,7 @@
 
     <!-- Phase 2: Ch 0 stalls -> Failover to Ch 1 -->
     <rect x="1244" y="252" width="218" height="196" rx="8" fill="#FFFBEB" stroke="#D97706" stroke-width="1.8"/>
-    <text x="1353" y="268" text-anchor="middle" class="sans pill" fill="#92400E">阶段 B：主轴超时自动切换</text>
+    <text x="1353" y="268" text-anchor="middle" class="sans pill" fill="#92400E">阶段 B：触发通道超时</text>
 
     <line x1="1264" y1="286" x2="1426" y2="286" stroke="#DC2626" stroke-width="2" stroke-dasharray="4 3"/>
     <text x="1345" y="281" text-anchor="middle" class="sans pill" fill="#991B1B">通道 0 停止超容忍阈值</text>
@@ -245,14 +245,14 @@
     <text x="1406" y="426" text-anchor="middle" class="mono badge-text">(a4,b4)</text>
 
     <text x="1072" y="468" text-anchor="middle" class="sans muted" fill="#065F46">b1 / b2 通过零阶保持随快通道节拍输出</text>
-    <text x="1353" y="468" text-anchor="middle" class="sans muted" fill="#92400E">通道 1 自动接管主轴，持续输出</text>
+    <text x="1353" y="468" text-anchor="middle" class="sans muted" fill="#92400E">各路样本有效时由通道 1 触发</text>
 
     <!-- Algorithm loop -->
     <rect x="806" y="492" width="656" height="98" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="820" y="513" class="sans card-title" fill="#0F766E">核心步骤（ROS 2 message_filters::LatestTime 零堆移植）</text>
+    <text x="820" y="513" class="sans card-title" fill="#0F766E">触发条件（源自 ROS 2 message_filters::LatestTime）</text>
     <text x="820" y="534" class="sans body">① 每路通道仅保留 1 帧最新缓存，结合 RateConfig 通过指数移动平均在线估计到达频率与平均绝对误差。</text>
-    <text x="820" y="554" class="sans body">② 经零堆内存原地稳定插入排序选出最快且未超时的活跃通道作为主轴，检测频率阶跃时立即重估。</text>
-    <text x="820" y="574" class="sans body">③ 主轴每到达新帧即搭配其余通道最新缓存（零阶保持）触发输出；主轴停止发送超阈值时自动切换至次快通道。</text>
+    <text x="820" y="554" class="sans body">② 检查到达间隔和超时时限，从有效通道中选择到达频率最高的一路。</text>
+    <text x="820" y="574" class="sans body">③ 触发通道收到新帧时，检查各路样本的年龄。全部样本有效时才输出。</text>
 
     <!-- Characteristics & Applicable Scenarios -->
     <rect x="790" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#10B981" stroke-width="1.6"/>
@@ -262,7 +262,7 @@
     <text x="806" y="682" class="sans card-title" fill="#065F46">策略约束</text>
     <text x="806" y="702" class="sans body">• 输出节拍跟随最快健康通道，单个槽位覆盖无排队等待延迟。</text>
     <text x="806" y="722" class="sans body">• 低频通道通过零阶保持重复输出最新状态，支持为无时间戳消息记录单调到达时刻。</text>
-    <text x="806" y="742" class="sans body">• 支持主轴降频、升频与掉线自动切换，单路传感器短暂停止发送不会阻塞控制循环。</text>
+    <text x="806" y="742" class="sans body">• setPivotTimeout() 限制触发等待时间，setMaxAge() 限制样本复用时间。</text>
 
     <line x1="806" y1="758" x2="1460" y2="758" stroke="#E2E8F0" stroke-width="1.2"/>
     <text x="806" y="780" class="sans card-title" fill="#005A9E">典型适用场景</text>

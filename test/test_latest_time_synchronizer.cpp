@@ -76,6 +76,11 @@ struct CustomStampMsg {
     std::uint32_t seq { 0 };
 };
 
+struct LargeLatestFrame {
+    std::uint64_t id;
+    std::array<unsigned char, 1024> bytes;
+};
+
 struct ThrowOnCopyMsg {
     int value { 0 };
     bool throw_on_copy { false };
@@ -137,11 +142,9 @@ static_assert(noexcept(std::declval<Latest3&>().push<0>(std::declval<SeqMsg>(), 
 static_assert(noexcept(std::declval<Latest3&>().push<0>(std::declval<SeqMsg>())));
 static_assert(noexcept(std::declval<Latest3&>().trySync()));
 static_assert(noexcept(std::declval<Latest3&>().reset()));
-static_assert(
-    noexcept(std::declval<Latest3&>().syncAll(
-        std::declval<void (*)(const SeqMsg&, const SeqMsg&, const SeqMsg&) noexcept>()
-    ))
-);
+static_assert(noexcept(std::declval<Latest3&>().syncAll(
+    std::declval<void (*)(const SeqMsg&, const SeqMsg&, const SeqMsg&) noexcept>()
+)));
 static_assert(
     noexcept(std::declval<Latest3&>().syncAll(std::declval<void (*)(Latest3::Tuple&&) noexcept>()))
 );
@@ -376,11 +379,13 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
     EXPECT_THROW((Latest3(Config { 0.9, 0.3, 0.0 })), std::invalid_argument);
     EXPECT_THROW((Latest3(Config { 0.9, 0.3, inf })), std::invalid_argument);
 
-    LatestTimeSynchronizer<SeqMsg, SeqMsg> sync(LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig {
-        0.8,
-        0.25,
-        5.0,
-    });
+    LatestTimeSynchronizer<SeqMsg, SeqMsg> sync(
+        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig {
+            0.8,
+            0.25,
+            5.0,
+        }
+    );
     EXPECT_DOUBLE_EQ(sync.rateConfig<0>().rate_ema_alpha, 0.8);
     EXPECT_DOUBLE_EQ(sync.rateConfig<1>().rate_step_change_margin_factor, 5.0);
 
@@ -556,10 +561,12 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
 
     sync.setRateConfig<1>(Config { 0.85, 0.25, 7.0 });
     EXPECT_DOUBLE_EQ(sync.rateConfig<1>().rate_ema_alpha, 0.85);
-    sync.setRateConfigs(std::array<Config, 2> {
-        Config { 0.9, 0.3, 10.0 },
-        Config { 0.9, 0.3, 10.0 },
-    });
+    sync.setRateConfigs(
+        std::array<Config, 2> {
+            Config { 0.9, 0.3, 10.0 },
+            Config { 0.9, 0.3, 10.0 },
+        }
+    );
 
     /* channel 0 starts at 50 Hz (20 ms), channel 1 starts at 25 Hz (40 ms) */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 0 }, 0));
@@ -655,6 +662,256 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     EXPECT_EQ(seen_val, 2);
     EXPECT_FALSE(safe_sync.hasPendingSync());
     EXPECT_EQ(safe_sync.syncedCount(), 1U);
+}
+
+using Sync2 = LatestTimeSynchronizer<int, int>;
+
+TEST(LatestTimeSynchronizerTest, PruneAdvancesTimeEvenWhenAllInputsStop)
+{
+    Sync2 sync;
+    sync.setMaxAge<1>(Duration::fromNanoseconds(30));
+    ASSERT_TRUE(sync.push<1>(1, 100));
+    EXPECT_EQ(sync.pruneExpired(130), 0U);
+    EXPECT_EQ(sync.pruneExpired(131), 1U);
+    EXPECT_EQ(sync.pruneExpired(105), 0U);
+    ASSERT_TRUE(sync.push<1>(2, 100));
+    EXPECT_EQ(sync.size<1>(), 0U);
+    EXPECT_EQ(sync.expiredCount<1>(), 2U);
+    ASSERT_TRUE(sync.push<1>(3, 101));
+    EXPECT_EQ(sync.size<1>(), 1U);
+    sync.reset();
+    ASSERT_TRUE(sync.push<1>(4, 0));
+    EXPECT_EQ(sync.size<1>(), 1U);
+}
+
+TEST(LatestTimeSynchronizerTest, EqualRatesPreferLowerChannelIndex)
+{
+    Sync2 sync;
+    ASSERT_TRUE(sync.push<0>(0, 0));
+    ASSERT_TRUE(sync.push<1>(0, 0));
+    ASSERT_TRUE(sync.push<0>(1, 100));
+    ASSERT_TRUE(sync.trySync());
+    ASSERT_TRUE(sync.push<1>(1, 100));
+    EXPECT_FALSE(sync.trySync());
+    EXPECT_EQ(sync.pivotChannel(), 0U);
+}
+
+TEST(LatestTimeSynchronizerTest, RejectsInvalidTimeoutAndAgeLimits)
+{
+    using Config = Sync2::RateConfig;
+
+    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 1.0, 4.0, 0.01 })), std::invalid_argument);
+    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 3.0, 2.0, 0.01 })), std::invalid_argument);
+    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 2.0, 4.0, -0.1 })), std::invalid_argument);
+    EXPECT_THROW(
+        (Sync2(Config { 0.9, 0.3, 10.0, 2.0, 4.0, 0.01, Duration::zero(), Duration::max() })),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        (Sync2(
+            Config {
+                0.9,
+                0.3,
+                10.0,
+                2.0,
+                4.0,
+                0.01,
+                Duration::max(),
+                Duration::fromNanoseconds(-1),
+            }
+        )),
+        std::invalid_argument
+    );
+
+    Sync2 cfg_sync;
+    EXPECT_THROW(cfg_sync.setPivotTimeout(Duration::zero()), std::invalid_argument);
+    EXPECT_THROW(cfg_sync.setPivotTimeout<0>(Duration::fromNanoseconds(-1)), std::invalid_argument);
+    EXPECT_THROW(cfg_sync.setMaxAge(Duration::fromNanoseconds(-1)), std::invalid_argument);
+    EXPECT_THROW(cfg_sync.setMaxAge<1>(Duration::fromNanoseconds(-1)), std::invalid_argument);
+}
+
+TEST(LatestTimeSynchronizerTest, SilentInputLosesTriggerDuringRateInitializationAndJitter)
+{
+    for (const int third_arrival_ns: { 0, 2000000, 2200000 })
+    {
+        SCOPED_TRACE(third_arrival_ns);
+        Sync2 s;
+        ASSERT_TRUE(s.push<1>(0, 0));
+        ASSERT_TRUE(s.push<0>(0, 0));
+        ASSERT_TRUE(s.push<0>(1, 1'000'000));
+        ASSERT_TRUE(s.trySync().has_value());
+        if (third_arrival_ns != 0)
+        {
+            ASSERT_TRUE(s.push<0>(2, third_arrival_ns));
+            ASSERT_TRUE(s.trySync().has_value());
+        }
+
+        int outputs = 0;
+        for (int i = 1; i <= 100; ++i)
+        {
+            ASSERT_TRUE(s.push<1>(i, static_cast<std::int64_t>(i) * 10'000'000LL));
+            outputs += s.trySync().has_value() ? 1 : 0;
+        }
+        EXPECT_EQ(outputs, 100);
+        EXPECT_EQ(s.pivotChannel(), std::optional<std::size_t>(1U));
+    }
+}
+
+TEST(LatestTimeSynchronizerTest, ExpiresStalledSamplesAndResumesWithFreshData)
+{
+    Sync2 aged;
+    aged.setMaxAge(Duration::fromMilliseconds(50));
+    EXPECT_EQ(aged.maxAge<0>(), Duration::fromMilliseconds(50));
+    EXPECT_EQ(aged.maxAge<1>(), Duration::fromMilliseconds(50));
+
+    ASSERT_TRUE(aged.push<1>(0, 0));
+    int emitted = 0;
+    for (int i = 0; i <= 1000; ++i)
+    {
+        ASSERT_TRUE(aged.push<0>(i, static_cast<std::int64_t>(i) * 1'000'000LL));
+        auto res = aged.trySync();
+        if (res)
+        {
+            EXPECT_LE(std::get<0>(*res) - std::get<1>(*res), 50);
+            ++emitted;
+        }
+    }
+    EXPECT_EQ(emitted, 50);
+    EXPECT_EQ(aged.expiredCount<1>(), 1U);
+    EXPECT_EQ(aged.size<1>(), 0U);
+    EXPECT_FALSE(aged.isFull());
+
+    ASSERT_TRUE(aged.push<1>(10, 100'000'000LL));
+    EXPECT_EQ(aged.size<1>(), 0U);
+    EXPECT_EQ(aged.expiredCount<1>(), 2U);
+
+    ASSERT_TRUE(aged.push<1>(1000, 1'000'000'000LL));
+    EXPECT_TRUE(aged.isFull());
+    ASSERT_TRUE(aged.push<0>(1001, 1'001'000'000LL));
+    auto recovered = aged.trySync();
+    ASSERT_TRUE(recovered.has_value());
+    EXPECT_EQ(std::get<0>(*recovered), 1001);
+    EXPECT_EQ(std::get<1>(*recovered), 1000);
+}
+
+TEST(LatestTimeSynchronizerTest, ExplicitTimeoutCanPrecedeEstimatedDeadline)
+{
+    Sync2 timed;
+    timed.setPivotTimeout<0>(Duration::fromMilliseconds(30));
+    EXPECT_EQ(timed.pivotTimeout<0>(), Duration::fromMilliseconds(30));
+
+    ASSERT_TRUE(timed.push<0>(0, 0));
+    ASSERT_TRUE(timed.push<1>(0, 0));
+    ASSERT_TRUE(timed.push<0>(1, 100'000'000LL)); // 10 Hz (period 100 ms)
+    ASSERT_TRUE(timed.trySync().has_value());
+
+    ASSERT_TRUE(timed.push<1>(1, 140'000'000LL)); // ch0 silent 40 ms > 30 ms pivot_timeout
+    auto failover = timed.trySync();
+    ASSERT_TRUE(failover.has_value());
+    EXPECT_EQ(timed.pivotChannel(), std::optional<std::size_t>(1U));
+}
+
+TEST(LatestTimeSynchronizerTest, DistinguishesJitterFromRateChangeBeforeStall)
+{
+    Sync2 step_sync;
+    ASSERT_TRUE(step_sync.push<1>(0, 0));
+    ASSERT_TRUE(step_sync.push<0>(0, 0));
+    ASSERT_TRUE(step_sync.push<0>(1, 10'000'000LL));
+    ASSERT_TRUE(step_sync.trySync().has_value());
+    ASSERT_TRUE(step_sync.push<0>(2, 20'000'000LL)); // error == 0.0
+    ASSERT_TRUE(step_sync.trySync().has_value());
+    EXPECT_DOUBLE_EQ(step_sync.rateErrorHz<0>(), 0.0);
+
+    /* 0.5% jitter (50 us on 10 ms period) stays within min_rate_error_ratio floor */
+    ASSERT_TRUE(step_sync.push<0>(3, 30'050'000LL));
+    ASSERT_TRUE(step_sync.trySync().has_value());
+    EXPECT_GT(step_sync.rateErrorHz<0>(), 0.0);
+    EXPECT_GT(step_sync.estimatedRateHz<0>(), 95.0);
+
+    /* genuine step jump to 500 Hz (2 ms) resets estimator, then immediate stall fails over */
+    ASSERT_TRUE(step_sync.push<0>(4, 32'050'000LL));
+    ASSERT_TRUE(step_sync.trySync().has_value());
+    EXPECT_DOUBLE_EQ(step_sync.rateErrorHz<0>(), 0.0);
+    EXPECT_NEAR(step_sync.estimatedRateHz<0>(), 500.0, 1e-6);
+
+    ASSERT_TRUE(step_sync.push<1>(1, 50'000'000LL));
+    auto failover = step_sync.trySync();
+    ASSERT_TRUE(failover.has_value());
+    EXPECT_EQ(step_sync.pivotChannel(), std::optional<std::size_t>(1U));
+}
+
+TEST(LatestTimeSynchronizerTest, TwoSlotInputsReleaseAfterDispatchAndResumeTogether)
+{
+    using Handle = Subscriber<LargeLatestFrame>::ReadHandle;
+    const auto left = uniqueLatestTopic("lt_left");
+    const auto right = uniqueLatestTopic("lt_right");
+    Publisher<LargeLatestFrame> active(left, 2);
+    Publisher<LargeLatestFrame> peer(right, 2);
+    Subscriber<LargeLatestFrame> a(left);
+    Subscriber<LargeLatestFrame> b(right);
+    LatestTimeSynchronizer<Handle, Handle> sync;
+    const auto check = [](const Handle& x, const Handle& y) {
+        EXPECT_EQ(x.as<LargeLatestFrame>()->id, 101U);
+        EXPECT_EQ(y.as<LargeLatestFrame>()->id, 42U);
+    };
+    for (std::uint64_t i = 1; i <= 100; ++i)
+    {
+        ASSERT_TRUE(active.publish(LargeLatestFrame { i, {} }));
+        if (i % 5 == 0)
+        {
+            auto h = a.tryBorrow();
+            ASSERT_TRUE(h);
+            ASSERT_TRUE(sync.push<0>(std::move(*h), i));
+            EXPECT_EQ(sync.syncAll(check), 0U);
+        }
+    }
+    EXPECT_EQ(sync.droppedCount<0>(), 20U);
+    ASSERT_TRUE(peer.publish(LargeLatestFrame { 42U, {} }));
+    ASSERT_TRUE(active.publish(LargeLatestFrame { 101U, {} }));
+    auto r = b.tryBorrow();
+    auto l = a.tryBorrow();
+    ASSERT_TRUE(r && l);
+    ASSERT_TRUE(sync.push<1>(std::move(*r), 101));
+    ASSERT_TRUE(sync.push<0>(std::move(*l), 101));
+    EXPECT_EQ(sync.syncAll(check), 1U);
+    EXPECT_EQ(sync.size<0>(), 0U);
+    EXPECT_EQ(sync.size<1>(), 0U);
+    EXPECT_EQ(sync.droppedCount<0>(), 20U);
+    EXPECT_EQ(active.droppedCount(), 0U);
+}
+
+TEST(LatestTimeSynchronizerTest, PruneReleasesBorrowedFramesWhenAllChannelsStop)
+{
+    using Handle = Subscriber<LargeLatestFrame>::ReadHandle;
+    const std::string t0 = uniqueLatestTopic("lt_zc0");
+    const std::string t1 = uniqueLatestTopic("lt_zc1");
+    Publisher<LargeLatestFrame> p0(t0, 2U);
+    Publisher<LargeLatestFrame> p1(t1, 2U);
+    Subscriber<LargeLatestFrame> s0(t0);
+    Subscriber<LargeLatestFrame> s1(t1);
+
+    LatestTimeSynchronizer<Handle, Handle> zc_sync;
+    zc_sync.setMaxAge(Duration::fromMilliseconds(50));
+
+    ASSERT_TRUE(p0.publish(LargeLatestFrame { 1U, {} }));
+    ASSERT_TRUE(p1.publish(LargeLatestFrame { 10U, {} }));
+    auto r0 = s0.tryBorrow();
+    auto r1 = s1.tryBorrow();
+    ASSERT_TRUE(r0.has_value());
+    ASSERT_TRUE(r1.has_value());
+    ASSERT_TRUE(zc_sync.push<0>(std::move(*r0), 0));
+    ASSERT_TRUE(zc_sync.push<1>(std::move(*r1), 0));
+
+    EXPECT_EQ(zc_sync.pruneExpired(100'000'000LL), 2U);
+    EXPECT_EQ(zc_sync.size<0>(), 0U);
+    EXPECT_EQ(zc_sync.size<1>(), 0U);
+    for (std::uint64_t i = 2; i <= 50; ++i)
+    {
+        ASSERT_TRUE(p0.publish(LargeLatestFrame { i, {} }));
+        ASSERT_TRUE(p1.publish(LargeLatestFrame { i, {} }));
+    }
+    EXPECT_EQ(p0.droppedCount(), 0U);
+    EXPECT_EQ(p1.droppedCount(), 0U);
 }
 
 } // namespace

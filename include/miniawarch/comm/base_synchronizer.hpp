@@ -43,15 +43,20 @@ namespace comm {
      * @brief internal implementation details
      */
     namespace details {
+        template<typename T>
+        concept HasPoolSlotCount = requires(const T& value) {
+            { value.poolSlotCount() } noexcept -> std::convertible_to<std::size_t>;
+        };
+
         /***
          * @brief numeric integer type excluding `bool` and character types
          * @tparam T candidate integer type
          */
         template<typename T>
-        concept NumericTimestampInt = std::is_integral_v<T> && !std::same_as<T, bool>
-            && !std::same_as<T, char> && !std::same_as<T, signed char>
-            && !std::same_as<T, unsigned char> && !std::same_as<T, wchar_t>
-            && !std::same_as<T, char8_t> && !std::same_as<T, char16_t>
+        concept NumericTimestampInt =
+            std::is_integral_v<T> && !std::same_as<T, bool> && !std::same_as<T, char>
+            && !std::same_as<T, signed char> && !std::same_as<T, unsigned char>
+            && !std::same_as<T, wchar_t> && !std::same_as<T, char8_t> && !std::same_as<T, char16_t>
             && !std::same_as<T, char32_t>;
 
         /***
@@ -259,9 +264,11 @@ namespace comm {
          * @return signed nanosecond timestamp
          */
         static constexpr std::int64_t nanoseconds(const MsgT& msg) noexcept
-            requires(details::HasTimestampNsField<MsgT> || details::HasTimestampNsMethod<MsgT>
-                     || details::HasTimestampUsField<MsgT> || details::HasTimestampUsMethod<MsgT>
-                     || details::HasTimestampField<MsgT> || details::HasTimestampMethod<MsgT>)
+            requires(
+                details::HasTimestampNsField<MsgT> || details::HasTimestampNsMethod<MsgT>
+                || details::HasTimestampUsField<MsgT> || details::HasTimestampUsMethod<MsgT>
+                || details::HasTimestampField<MsgT> || details::HasTimestampMethod<MsgT>
+            )
         {
             if constexpr (details::HasTimestampNsField<MsgT>)
             {
@@ -314,7 +321,7 @@ namespace comm {
      * @brief CRTP base providing a unified static multi-channel synchronizer interface
      * @tparam Derived concrete synchronization policy implementation
      * @tparam MsgTs synchronized channel message types (`sizeof...(MsgTs) >= 2`)
-     * @details compile-time static dispatch shared across bounded-disparity (`SeamSynchronizer`)
+     * @details compile-time static dispatch shared across bounded-disparity (`SEAMSynchronizer`)
      *          and rate-driven zero-order-hold (`LatestTimeSynchronizer`) policies; owns the
      *          common `synced_count_` telemetry counter, implements `push()` overloads,
      *          `syncAll()`, `poll()` (draining up to `Derived::kMaxPollBatch` per channel in
@@ -360,7 +367,7 @@ namespace comm {
          * @return `true` if accepted; `false` if rejected for timestamp regression
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
-            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U&&>)
+            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U &&>)
         bool push(U&& msg, std::int64_t timestamp_ns) noexcept(
             noexcept(std::declval<Self&>().template pushImpl<I>(std::forward<U>(msg), timestamp_ns))
         )
@@ -381,12 +388,10 @@ namespace comm {
          * @return `true` if accepted; `false` if rejected as out of order
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
-            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U&&>)
+            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U &&>)
         bool push(U&& msg, osal::MonotonicTimePoint timestamp) noexcept(
-            noexcept(std::declval<Self&>().template pushImpl<I>(
-                std::forward<U>(msg),
-                timestamp.nanoseconds()
-            ))
+            noexcept(std::declval<Self&>()
+                         .template pushImpl<I>(std::forward<U>(msg), timestamp.nanoseconds()))
         )
         {
             return static_cast<Derived*>(this)->template pushImpl<I>(
@@ -405,12 +410,10 @@ namespace comm {
          * @return `true` if accepted; `false` if rejected as out of order
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
-            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U&&>)
+            requires(I < kChannelCount && std::constructible_from<ChannelMsg<I>, U &&>)
         bool push(U&& msg, osal::RealtimeTimePoint timestamp) noexcept(
-            noexcept(std::declval<Self&>().template pushImpl<I>(
-                std::forward<U>(msg),
-                timestamp.nanoseconds()
-            ))
+            noexcept(std::declval<Self&>()
+                         .template pushImpl<I>(std::forward<U>(msg), timestamp.nanoseconds()))
         )
         {
             return static_cast<Derived*>(this)->template pushImpl<I>(
@@ -428,15 +431,14 @@ namespace comm {
          * @return `true` if accepted; `false` if rejected as out of order
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
-            requires(I < kChannelCount && HasTimestampTraits<ChannelMsg<I>>
-                     && std::same_as<std::remove_cvref_t<U>, ChannelMsg<I>>
-                     && std::constructible_from<ChannelMsg<I>, U&&>)
-        bool push(U&& msg) noexcept(
-            noexcept(std::declval<Self&>().template pushImpl<I>(
-                std::forward<U>(msg),
-                std::int64_t {}
-            ))
-        )
+            requires(
+                I < kChannelCount && HasTimestampTraits<ChannelMsg<I>>
+                && std::same_as<std::remove_cvref_t<U>, ChannelMsg<I>>
+                && std::constructible_from<ChannelMsg<I>, U &&>
+            )
+        bool push(U&& msg) noexcept(noexcept(
+            std::declval<Self&>().template pushImpl<I>(std::forward<U>(msg), std::int64_t {})
+        ))
         {
             const std::int64_t ts = TimestampTraits<ChannelMsg<I>>::nanoseconds(msg);
             return static_cast<Derived*>(this)->template pushImpl<I>(std::forward<U>(msg), ts);
@@ -487,9 +489,10 @@ namespace comm {
          * @return number of synchronized tuples emitted
          */
         template<typename Callback, typename Self = Derived>
-            requires(SyncCallback<Callback, MsgTs...>
-                     && (details::HasDispatchNext<Self, Callback>
-                         || details::HasTrySync<Self, Tuple>))
+            requires(
+                SyncCallback<Callback, MsgTs...>
+                && (details::HasDispatchNext<Self, Callback> || details::HasTrySync<Self, Tuple>)
+            )
         std::size_t syncAll(Callback&& on_sync) noexcept(
             BaseSynchronizer::template syncAllIsNoexcept<Self, Callback>()
         )
@@ -722,9 +725,9 @@ namespace comm {
         {
             return std::is_nothrow_default_constructible_v<ChannelMsg<I>>
                 && noexcept(std::declval<SubT&>().subscribe(std::declval<ChannelMsg<I>&>()))
-                && noexcept(std::declval<Self&>().template push<I>(
-                    std::declval<ChannelMsg<I>&&>()
-                ));
+                && noexcept(
+                       std::declval<Self&>().template push<I>(std::declval<ChannelMsg<I>&&>())
+                );
         }
 
         /***
@@ -771,10 +774,9 @@ namespace comm {
          * @brief poll all `N` channels in ascending index order and sum accepted messages
          */
         template<typename Self, std::size_t... Is, typename... SubTs>
-        std::size_t pollAllChannels(
-            std::index_sequence<Is...>,
-            SubTs&... subscribers
-        ) noexcept(pollAllIsNoexcept<Self, SubTs...>(std::index_sequence<Is...> {}))
+        std::size_t pollAllChannels(std::index_sequence<Is...>, SubTs&... subscribers) noexcept(
+            pollAllIsNoexcept<Self, SubTs...>(std::index_sequence<Is...> {})
+        )
         {
             std::size_t total = 0;
             ((total += this->template pollChannel<Is, Self>(subscribers)), ...);
@@ -788,16 +790,12 @@ namespace comm {
      * @tparam MsgTs synchronized channel message types (`sizeof...(MsgTs) >= 2`)
      */
     template<typename T, typename... MsgTs>
-    concept SynchronizerLike = (sizeof...(MsgTs) >= 2)
-        && requires(T& sync, const T& csync, void (*cb)(const MsgTs&...)) {
-               { csync.syncedCount() } -> std::convertible_to<std::uint64_t>;
-               { sync.reset() } noexcept;
-               { sync.syncAll(cb) } -> std::convertible_to<std::size_t>;
-           }
-        && details::SatisfiesSyncChannels<
-            T,
-            std::make_index_sequence<sizeof...(MsgTs)>,
-            MsgTs...>::value;
+    concept SynchronizerLike =
+        (sizeof...(MsgTs) >= 2) && requires(T& sync, const T& csync, void (*cb)(const MsgTs&...)) {
+            { csync.syncedCount() } -> std::convertible_to<std::uint64_t>;
+            { sync.reset() } noexcept;
+            { sync.syncAll(cb) } -> std::convertible_to<std::size_t>;
+        } && details::SatisfiesSyncChannels<T, std::make_index_sequence<sizeof...(MsgTs)>, MsgTs...>::value;
 
     /***
      * @brief concept matching a synchronizer with `trySync()` returning `std::optional<Tuple>`

@@ -43,6 +43,26 @@ namespace comm {
      */
     namespace ipc {
         /***
+         * @brief summary returned by `Publisher::reclaimDeadReaders()`
+         */
+        struct ReclaimResult {
+            /***
+             * @brief number of terminated pool reader registrations reclaimed
+             */
+            std::size_t readers { 0 };
+
+            /***
+             * @brief total slot ownership pin bits cleared across reclaimed readers
+             */
+            std::size_t cleared_pins { 0 };
+
+            /***
+             * @brief number of pool slots that transitioned to completely free (`owners == 0`)
+             */
+            std::size_t freed_slots { 0 };
+        };
+
+        /***
          * @brief single-writer shared-memory IPC publisher with compile-time tri-channel dispatch
          * @tparam MsgT message type: fixed raw POD (`Inline` for `<= 64 B`, `RawPool` for
          *              `> 64 B`), variable-length raw POD (`is_raw_variable_v<MsgT>` ->
@@ -51,7 +71,9 @@ namespace comm {
          * @details fixed channels accept `(topic, depth = kDefaultDepth)` with slot capacity equal
          *          to `sizeof(MsgT)`. Explicit-capacity channels (variable-length `RawPool` and
          *          `SerializedPool`) accept `(topic, capacity, depth = kDefaultDepth)`. Each
-         *          `Publisher` instance is intended for single-writer use; all loaned
+         *          `Publisher` instance is intended for single-writer use within the process that
+         *          constructed it and must not be shared across `fork()` without `exec()` because
+         *          inherited descriptors keep open file description locks alive; all loaned
          *          `WriteHandle` objects must be destroyed or published before the `Publisher` is
          *          destroyed.
          */
@@ -140,9 +162,9 @@ namespace comm {
                 requires(kNeedsExplicitCapacity);
 
             /***
-             * @brief unmap and unlink the owned topic segment
+             * @brief mark lifecycle closed, release publisher OFD lock, and unlink the owned segment
              */
-            ~Publisher() = default;
+            ~Publisher();
 
             /***
              * @brief disable copying and moving
@@ -157,6 +179,15 @@ namespace comm {
              * @return slot count
              */
             [[nodiscard]] std::size_t depth() const noexcept;
+
+            /***
+             * @brief get upper bound on historical frames retained by this topic's backing storage
+             * @details returns `depth()` in `Inline` mode (`depth() - 1` under concurrent writing)
+             *          and `depth() - 1` in pool modes (concurrent reader slot pinning may shed
+             *          retained history down to `1` so publishing remains non-blocking)
+             * @return finite retention upper bound in frames
+             */
+            [[nodiscard]] std::size_t retentionCapacity() const noexcept;
 
             /***
              * @brief get configured maximum payload byte capacity per slot
@@ -183,6 +214,17 @@ namespace comm {
              */
             [[nodiscard]] std::uint64_t serializeErrorCount() const noexcept;
 
+            /***
+             * @brief explicitly reclaim pool slots pinned by abnormally terminated readers
+             * @details intended to be called on a caller-controlled maintenance cadence outside the
+             *          `publish()` / `tryLoan()` hot path; probes each registered reader's Linux
+             *          OFD byte lock and idempotently clears slot pins only after acquiring that
+             *          lock exclusively. Live and stopped readers are never affected. Returns zeros
+             *          in `Inline` mode.
+             * @return counts of reclaimed readers, cleared pin bits, and newly freed slots
+             */
+            [[nodiscard]] ReclaimResult reclaimDeadReaders() noexcept;
+
         private:
             friend class BasePublisher<Publisher<MsgT>, MsgT>;
 
@@ -194,12 +236,7 @@ namespace comm {
             /***
              * @brief shared constructor initializing `TopicHeader` and channel storage
              */
-            Publisher(
-                init_tag_t,
-                std::string_view topic,
-                std::size_t capacity,
-                std::size_t depth
-            );
+            Publisher(init_tag_t, std::string_view topic, std::size_t capacity, std::size_t depth);
 
             /***
              * @brief CRTP value publish (`Inline`, fixed `RawPool`, and `SerializedPool`)

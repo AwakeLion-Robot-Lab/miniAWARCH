@@ -37,6 +37,7 @@
 
 namespace {
 
+using miniawarch::osal::SharedObjectIdentity;
 using miniawarch::osal::SHM;
 using miniawarch::osal::SHMOpenMode;
 using miniawarch::osal::SHMType;
@@ -67,10 +68,7 @@ TEST(ShmNormalTest, CreateAttachAndReadWrite)
     std::memcpy(&observed, joiner.data(), sizeof(observed));
     EXPECT_EQ(observed, payload);
 
-    EXPECT_THROW(
-        (SHM<SHMType::Normal>(seg, 8192, SHMOpenMode::OpenExisting)),
-        std::runtime_error
-    );
+    EXPECT_THROW((SHM<SHMType::Normal>(seg, 8192, SHMOpenMode::OpenExisting)), std::runtime_error);
 }
 
 TEST(ShmNormalTest, OpenMissingFailsAndActiveOwnerBlocksSecondOwner)
@@ -287,6 +285,116 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
         (SHM<SHMType::Anonymous>("existing", 4096, SHMOpenMode::OpenExisting)),
         std::invalid_argument
     );
+}
+
+TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
+{
+    const std::string seg = uniqueTestName("identity_ofd");
+    EXPECT_FALSE(SHM<SHMType::Normal>::probeIdentity(seg).has_value());
+    EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 64U).has_value());
+    EXPECT_THROW((void)SHM<SHMType::Normal>::probeIdentity("bad/name"), std::invalid_argument);
+    EXPECT_THROW((void)SHM<SHMType::Normal>::tryOpenExisting("bad/name"), std::invalid_argument);
+
+    SharedObjectIdentity first_id {};
+    {
+        SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
+        first_id = owner.identity();
+        EXPECT_TRUE(first_id.valid());
+        EXPECT_FALSE(owner.isBackingUnlinked());
+        EXPECT_FALSE(owner.isBackingReplaced());
+
+        const auto probed = SHM<SHMType::Normal>::probeIdentity(seg);
+        ASSERT_TRUE(probed.has_value());
+        EXPECT_EQ(*probed, first_id);
+
+        EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 8192U).has_value());
+        auto attached = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
+        ASSERT_TRUE(attached.has_value());
+        EXPECT_EQ(attached->identity(), first_id);
+        EXPECT_FALSE(attached->isOwner());
+
+        /* independent mappings in the same process conflict on OFD byte locks */
+        EXPECT_FALSE(attached->isRangeLocked(191U, 1U));
+        EXPECT_TRUE(owner.tryLockRange(191U, 1U));
+        EXPECT_TRUE(attached->isRangeLocked(191U, 1U));
+        EXPECT_FALSE(attached->tryLockRange(191U, 1U));
+        EXPECT_TRUE(attached->tryLockRange(192U, 1U));
+        EXPECT_TRUE(owner.isRangeLocked(192U, 1U));
+        EXPECT_FALSE(owner.tryLockRange(192U, 1U));
+        EXPECT_FALSE(owner.tryLockRange(0U, 0U));
+        EXPECT_TRUE(attached->unlockRange(192U, 1U));
+        EXPECT_FALSE(owner.isRangeLocked(192U, 1U));
+        EXPECT_TRUE(owner.tryLockRange(192U, 1U));
+        EXPECT_TRUE(owner.unlockRange(192U, 1U));
+        EXPECT_TRUE(owner.unlockRange(191U, 1U));
+
+        /* cross-process OFD lock survives SIGSTOP and releases immediately on SIGKILL before reap */
+        int ready_pipe[2] { -1, -1 };
+        ASSERT_EQ(::pipe(ready_pipe), 0);
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0)
+        {
+            (void)::close(ready_pipe[0]);
+            (void)::close(owner.fd());
+            (void)::close(attached->fd());
+            auto child_shm = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
+            if (!child_shm || !child_shm->tryLockRange(195U, 1U))
+            {
+                ::_exit(2);
+            }
+            const char ok = 'L';
+            (void)::write(ready_pipe[1], &ok, 1);
+            (void)::close(ready_pipe[1]);
+            for (;;)
+            {
+                ::pause();
+            }
+        }
+
+        (void)::close(ready_pipe[1]);
+        char sig = 0;
+        ASSERT_EQ(::read(ready_pipe[0], &sig, 1), 1);
+        (void)::close(ready_pipe[0]);
+        ASSERT_EQ(sig, 'L');
+
+        EXPECT_TRUE(owner.isRangeLocked(195U, 1U));
+        EXPECT_FALSE(owner.tryLockRange(195U, 1U));
+
+        ASSERT_EQ(::kill(child, SIGSTOP), 0);
+        int st = 0;
+        ASSERT_EQ(::waitpid(child, &st, WUNTRACED), child);
+        ASSERT_TRUE(WIFSTOPPED(st));
+        EXPECT_TRUE(owner.isRangeLocked(195U, 1U));
+        EXPECT_FALSE(owner.tryLockRange(195U, 1U));
+
+        ASSERT_EQ(::kill(child, SIGKILL), 0);
+        bool unlocked_before_reap = false;
+        for (int i = 0; i < 200; ++i)
+        {
+            if (owner.tryLockRange(195U, 1U))
+            {
+                unlocked_before_reap = true;
+                EXPECT_TRUE(owner.unlockRange(195U, 1U));
+                break;
+            }
+            ::usleep(1000);
+        }
+        EXPECT_TRUE(unlocked_before_reap);
+        ASSERT_EQ(::waitpid(child, &st, WNOHANG), child);
+        ASSERT_TRUE(WIFSIGNALED(st));
+
+        /* unlink + recreate yields distinct identity and marks old mapping replaced */
+        SHM<SHMType::Normal> old_reader(seg, 0, SHMOpenMode::OpenExisting);
+        owner = SHM<SHMType::Normal>(uniqueTestName("identity_dummy"), 4096);
+        EXPECT_TRUE(old_reader.isBackingUnlinked());
+        EXPECT_TRUE(old_reader.isBackingReplaced());
+
+        SHM<SHMType::Normal> replacement(seg, 4096, SHMOpenMode::CreateExclusive);
+        EXPECT_TRUE(replacement.identity().valid());
+        EXPECT_NE(replacement.identity(), first_id);
+        EXPECT_TRUE(old_reader.isBackingReplaced());
+    }
 }
 
 } // namespace

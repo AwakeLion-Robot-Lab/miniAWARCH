@@ -13,6 +13,7 @@
 // limitations under the License.
 
 // C++ standard library
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <csignal>
@@ -57,17 +58,21 @@ using miniawarch::comm::BaseSubscriber;
 using miniawarch::comm::HasSerializerTraits;
 using miniawarch::comm::HasZeroCopyViewTraits;
 using miniawarch::comm::PublisherLike;
+using miniawarch::comm::ReceiveInfo;
+using miniawarch::comm::ReceivePolicy;
+using miniawarch::comm::ReconnectStatus;
 using miniawarch::comm::Serializer;
 using miniawarch::comm::SubscriberLike;
+using miniawarch::comm::verifyFlatBuffer;
 using miniawarch::comm::ZeroCopyPublisherLike;
 using miniawarch::comm::ZeroCopySubscriberLike;
 using miniawarch::comm::ipc::LatestTimeSynchronizer;
 using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SeamSynchronizer;
+using miniawarch::comm::ipc::ReclaimResult;
+using miniawarch::comm::ipc::SEAMSynchronizer;
 using miniawarch::comm::ipc::Subscriber;
 using miniawarch::comm::layout::ChannelMode;
 using miniawarch::comm::layout::RawVariable;
-using miniawarch::comm::verifyFlatBuffer;
 using miniawarch::osal::Duration;
 using miniawarch::test::uniqueTestName;
 
@@ -157,7 +162,8 @@ struct Aligned16Msg {
     std::string tag {};
 };
 
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) WaypointFbs final {
+FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(4) WaypointFbs final
+{
 private:
     float x_;
     float y_;
@@ -194,7 +200,8 @@ public:
 };
 FLATBUFFERS_STRUCT_END(WaypointFbs, 16);
 
-FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(16) Vec16Fbs final {
+FLATBUFFERS_MANUALLY_ALIGNED_STRUCT(16) Vec16Fbs final
+{
 private:
     std::uint64_t lo_;
     std::uint64_t hi_;
@@ -504,13 +511,13 @@ static_assert(PublisherLike<Publisher<PathPlanMsg>>);
 static_assert(!ZeroCopyPublisherLike<Publisher<PathPlanMsg>>);
 static_assert(SubscriberLike<Subscriber<PathPlanMsg>>);
 static_assert(ZeroCopySubscriberLike<Subscriber<PathPlanMsg>>);
-static_assert(!noexcept(std::declval<Publisher<PathPlanMsg>&>().publish(
-    std::declval<const PathPlanMsg&>()
-)));
+static_assert(
+    !noexcept(std::declval<Publisher<PathPlanMsg>&>().publish(std::declval<const PathPlanMsg&>()))
+);
 static_assert(noexcept(std::declval<Subscriber<PathPlanMsg>&>().tryBorrow()));
-static_assert(!noexcept(std::declval<Subscriber<PathPlanMsg>&>().subscribe(
-    std::declval<PathPlanMsg&>()
-)));
+static_assert(
+    !noexcept(std::declval<Subscriber<PathPlanMsg>&>().subscribe(std::declval<PathPlanMsg&>()))
+);
 
 static_assert(std::is_final_v<Publisher<SmallImuMsg>>);
 static_assert(std::is_final_v<Subscriber<SmallImuMsg>>);
@@ -623,19 +630,19 @@ static_assert(!std::is_copy_assignable_v<DummyNetSub>);
 static_assert(std::is_nothrow_move_constructible_v<DummyNetSub>);
 static_assert(std::is_nothrow_move_assignable_v<DummyNetSub>);
 
-static_assert(noexcept(std::declval<Publisher<SmallImuMsg>&>().publish(
-    std::declval<const SmallImuMsg&>()
-)));
+static_assert(
+    noexcept(std::declval<Publisher<SmallImuMsg>&>().publish(std::declval<const SmallImuMsg&>()))
+);
 static_assert(noexcept(std::declval<const Publisher<SmallImuMsg>&>().droppedCount()));
 static_assert(noexcept(std::declval<Publisher<LargeImageMsg>&>().tryLoan()));
-static_assert(noexcept(std::declval<Subscriber<SmallImuMsg>&>().subscribe(
-    std::declval<SmallImuMsg&>()
-)));
+static_assert(
+    noexcept(std::declval<Subscriber<SmallImuMsg>&>().subscribe(std::declval<SmallImuMsg&>()))
+);
 static_assert(noexcept(std::declval<Subscriber<SmallImuMsg>&>().subscribe()));
 static_assert(noexcept(std::declval<Subscriber<LargeImageMsg>&>().tryBorrow()));
-static_assert(!noexcept(std::declval<ThrowingDummyPub&>().publish(
-    std::declval<const SmallImuMsg&>()
-)));
+static_assert(
+    !noexcept(std::declval<ThrowingDummyPub&>().publish(std::declval<const SmallImuMsg&>()))
+);
 static_assert(!noexcept(std::declval<const ThrowingDummyPub&>().droppedCount()));
 
 std::string uniqueTopic(const char* suffix)
@@ -660,14 +667,7 @@ TEST(IpcPubSubTest, InlineChannelBasicAndLateJoinO1)
     for (std::uint32_t i = 1; i <= 200; ++i)
     {
         SmallImuMsg m {
-            static_cast<std::uint64_t>(i) * 1000ULL,
-            i,
-            1.0F,
-            2.0F,
-            3.0F,
-            0.0F,
-            0.0F,
-            9.81F,
+            static_cast<std::uint64_t>(i) * 1000ULL, i, 1.0F, 2.0F, 3.0F, 0.0F, 0.0F, 9.81F,
         };
         EXPECT_TRUE(pub.publish(m));
     }
@@ -883,14 +883,7 @@ TEST(IpcPubSubTest, ConcurrentInlineMultiReaderStress)
     for (std::uint32_t seq = 1; seq <= 20000; ++seq)
     {
         SmallImuMsg m {
-            static_cast<std::uint64_t>(seq) * 1250ULL,
-            seq,
-            0.1F,
-            0.2F,
-            0.3F,
-            0.0F,
-            0.0F,
-            9.81F,
+            static_cast<std::uint64_t>(seq) * 1250ULL, seq, 0.1F, 0.2F, 0.3F, 0.0F, 0.0F, 9.81F,
         };
         ASSERT_TRUE(pub.publish(m));
     }
@@ -1127,7 +1120,7 @@ TEST(IpcPubSubTest, SerializedPoolFlatBuffersRoundTripViewOverflowAndSync)
     EXPECT_EQ(align_view->vec()->lo(), 0x1111ULL);
     EXPECT_EQ(align_view->vec()->hi(), 0x2222ULL);
 
-    /* 6. non-POD Subscriber integrates directly with SeamSynchronizer and LatestTimeSynchronizer */
+    /* 6. non-POD Subscriber integrates directly with SEAMSynchronizer and LatestTimeSynchronizer */
     const std::string imu_sync_topic = uniqueTopic("sync/imu");
     const std::string plan_sync_topic = uniqueTopic("sync/plan");
     Publisher<SmallImuMsg> imu_pub(imu_sync_topic);
@@ -1135,7 +1128,7 @@ TEST(IpcPubSubTest, SerializedPoolFlatBuffersRoundTripViewOverflowAndSync)
     Subscriber<SmallImuMsg> imu_sub(imu_sync_topic);
     Subscriber<PathPlanMsg> plan_sub(plan_sync_topic);
 
-    SeamSynchronizer<8, SmallImuMsg, PathPlanMsg> seam_sync(Duration::fromMilliseconds(5));
+    SEAMSynchronizer<8, SmallImuMsg, PathPlanMsg> seam_sync(Duration::fromMilliseconds(5));
     ASSERT_TRUE(imu_pub.publish(SmallImuMsg { 50'000'000ULL, 11U, 0, 0, 0, 0, 0, 9.81F }));
     ASSERT_TRUE(
         plan_pub.publish(PathPlanMsg { 52'000'000LL, "base", { Waypoint { 2, 3, 4, 5 } } })
@@ -1160,11 +1153,8 @@ TEST(IpcPubSubTest, SerializedPoolFlatBuffersRoundTripViewOverflowAndSync)
     LatestTimeSynchronizer<SmallImuMsg, PathPlanMsg> lt_sync;
     ASSERT_TRUE(imu_pub.publish(SmallImuMsg { 60'000'000ULL, 12U, 0, 0, 0, 0, 0, 9.81F }));
     ASSERT_TRUE(plan_pub.publish(PathPlanMsg { 60'000'000LL, "lt_a", {} }));
-    const std::size_t lt_init = lt_sync.pollAndSync(
-        [](const SmallImuMsg&, const PathPlanMsg&) {},
-        imu_sub,
-        plan_sub
-    );
+    const std::size_t lt_init =
+        lt_sync.pollAndSync([](const SmallImuMsg&, const PathPlanMsg&) {}, imu_sub, plan_sub);
     EXPECT_EQ(lt_init, 0U);
     ASSERT_TRUE(imu_pub.publish(SmallImuMsg { 70'000'000ULL, 13U, 0, 0, 0, 0, 0, 9.81F }));
     std::string lt_frame;
@@ -1304,6 +1294,657 @@ TEST(IpcPubSubTest, ConcurrentSerializedPoolMultiReaderStress)
     }
     EXPECT_GT(reads.load(std::memory_order_relaxed), 0U);
     EXPECT_EQ(pub.serializeErrorCount(), 0U);
+}
+
+TEST(IpcPubSubTest, ReceivePolicySequentialInlineOverrunAndMultiSubscriber)
+{
+    const std::string topic = uniqueTopic("seq_inline");
+    Publisher<SmallImuMsg> pub(topic, 8U);
+    EXPECT_EQ(pub.retentionCapacity(), 8U);
+
+    EXPECT_THROW(
+        (Subscriber<SmallImuMsg>(topic, static_cast<ReceivePolicy>(99))),
+        std::invalid_argument
+    );
+
+    Subscriber<SmallImuMsg> sub_latest(topic);
+    Subscriber<SmallImuMsg> sub_seq_fast(topic, ReceivePolicy::Sequential);
+    Subscriber<SmallImuMsg> sub_seq_slow(topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(sub_latest.receivePolicy(), ReceivePolicy::Latest);
+    EXPECT_EQ(sub_seq_fast.receivePolicy(), ReceivePolicy::Sequential);
+    EXPECT_EQ(sub_seq_fast.retentionCapacity(), 8U);
+
+    /* within ring capacity (6 <= 8): sequential gets every frame, latest jumps and counts skips */
+    for (std::uint32_t i = 1; i <= 6U; ++i)
+    {
+        ASSERT_TRUE(pub.publish(SmallImuMsg { i * 1000ULL, i, 0, 0, 0, 0, 0, 9.81F }));
+    }
+
+    SmallImuMsg out {};
+    ReceiveInfo info {};
+    ASSERT_TRUE(sub_latest.subscribe(out, info));
+    EXPECT_EQ(out.seq, 6U);
+    EXPECT_EQ(info.sequence, 5U);
+    EXPECT_EQ(info.missed, 5U);
+    EXPECT_EQ(sub_latest.missedCount(), 5U);
+    EXPECT_FALSE(sub_latest.subscribe(out, info));
+
+    for (std::uint32_t expected = 1; expected <= 6U; ++expected)
+    {
+        ASSERT_TRUE(sub_seq_fast.subscribe(out, info));
+        EXPECT_EQ(out.seq, expected);
+        EXPECT_EQ(info.sequence, static_cast<std::uint64_t>(expected - 1U));
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(sub_seq_fast.missedCount(), 0U);
+    EXPECT_FALSE(sub_seq_fast.subscribe(out, info));
+
+    /* overrun slow sequential subscriber (12 total published in depth=8 ring: 4 overwritten) */
+    for (std::uint32_t i = 7; i <= 12U; ++i)
+    {
+        ASSERT_TRUE(pub.publish(SmallImuMsg { i * 1000ULL, i, 0, 0, 0, 0, 0, 9.81F }));
+    }
+    EXPECT_EQ(pub.droppedCount(), 0U);
+
+    ASSERT_TRUE(sub_seq_slow.subscribe(out, info));
+    EXPECT_EQ(out.seq, 5U);
+    EXPECT_EQ(info.sequence, 4U);
+    EXPECT_EQ(info.missed, 4U);
+    EXPECT_EQ(sub_seq_slow.missedCount(), 4U);
+    for (std::uint32_t expected = 6; expected <= 12U; ++expected)
+    {
+        ASSERT_TRUE(sub_seq_slow.subscribe(out, info));
+        EXPECT_EQ(out.seq, expected);
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(sub_seq_slow.missedCount(), 4U);
+    EXPECT_FALSE(sub_seq_slow.subscribe(out, info));
+
+    /* fast sequential subscriber stayed within depth=8 (6 new frames <= 8) with 0 misses */
+    for (std::uint32_t expected = 7; expected <= 12U; ++expected)
+    {
+        ASSERT_TRUE(sub_seq_fast.subscribe(out, info));
+        EXPECT_EQ(out.seq, expected);
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(sub_seq_fast.missedCount(), 0U);
+
+    /* late joiner aligns to latest published frame without counting pre-attach history as missed */
+    Subscriber<SmallImuMsg> late_seq(topic, ReceivePolicy::Sequential);
+    ASSERT_TRUE(late_seq.subscribe(out, info));
+    EXPECT_EQ(out.seq, 12U);
+    EXPECT_EQ(info.missed, 0U);
+    EXPECT_EQ(late_seq.missedCount(), 0U);
+
+    /* concurrent inline writer + latest/sequential readers satisfy exact delivered+missed law */
+    const std::string conc_topic = uniqueTopic("seq_inline_conc");
+    Publisher<SmallImuMsg> conc_pub(conc_topic, 16U);
+    std::atomic<bool> done { false };
+    std::atomic<int> ready { 0 };
+    std::atomic<std::uint64_t> seq_delivered { 0 };
+
+    std::thread reader([&]() {
+        Subscriber<SmallImuMsg> sub(conc_topic, ReceivePolicy::Sequential);
+        ready.fetch_add(1, std::memory_order_release);
+        std::uint64_t count = 0;
+        std::uint32_t last_id = 0;
+        while (!done.load(std::memory_order_acquire))
+        {
+            SmallImuMsg msg {};
+            ReceiveInfo rx {};
+            if (!sub.subscribe(msg, rx))
+            {
+                continue;
+            }
+            EXPECT_GT(msg.seq, last_id);
+            EXPECT_EQ(msg.seq, static_cast<std::uint32_t>(rx.sequence + 1ULL));
+            last_id = msg.seq;
+            ++count;
+            EXPECT_EQ(count + sub.missedCount(), rx.sequence + 1ULL);
+        }
+        seq_delivered.store(count, std::memory_order_relaxed);
+    });
+
+    while (ready.load(std::memory_order_acquire) < 1)
+    {
+        std::this_thread::yield();
+    }
+    for (std::uint32_t i = 1; i <= 8000U; ++i)
+    {
+        ASSERT_TRUE(conc_pub.publish(SmallImuMsg { i * 1000ULL, i, 0, 0, 0, 0, 0, 9.81F }));
+    }
+    done.store(true, std::memory_order_release);
+    reader.join();
+    EXPECT_GT(seq_delivered.load(std::memory_order_relaxed), 0U);
+}
+
+TEST(IpcPubSubTest, ReceivePolicySequentialPoolVariableAndSerializedRetention)
+{
+    /* 1. fixed RawPool (depth=8 -> retentionCapacity=7) with Latest + Sequential subscribers */
+    const std::string raw_topic = uniqueTopic("seq_raw_pool");
+    Publisher<LargeImageMsg> raw_pub(raw_topic, 8U);
+    EXPECT_EQ(raw_pub.retentionCapacity(), 7U);
+
+    Subscriber<LargeImageMsg> raw_latest(raw_topic);
+    Subscriber<LargeImageMsg> raw_seq(raw_topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(raw_seq.retentionCapacity(), 7U);
+
+    for (std::uint64_t i = 1; i <= 7U; ++i)
+    {
+        LargeImageMsg frame { i * 1000ULL, i, {} };
+        frame.pixels[0] = static_cast<std::uint8_t>(i);
+        ASSERT_TRUE(raw_pub.publish(frame));
+    }
+
+    ReceiveInfo info {};
+    for (std::uint64_t expected = 1; expected <= 7U; ++expected)
+    {
+        auto rh = raw_seq.tryBorrow(info);
+        ASSERT_TRUE(rh.has_value());
+        EXPECT_EQ(rh->as<LargeImageMsg>()->frame_id, expected);
+        EXPECT_EQ(rh->as<LargeImageMsg>()->pixels[0], static_cast<std::uint8_t>(expected));
+        EXPECT_EQ(info.sequence, expected - 1U);
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_EQ(raw_seq.missedCount(), 0U);
+
+    auto latest_rh = raw_latest.tryBorrow(info);
+    ASSERT_TRUE(latest_rh.has_value());
+    EXPECT_EQ(latest_rh->as<LargeImageMsg>()->frame_id, 7U);
+    EXPECT_EQ(info.missed, 6U);
+    EXPECT_EQ(raw_latest.missedCount(), 6U);
+    latest_rh->reset();
+
+    /* 2. variable RawPool (depth=4 -> retentionCapacity=3) sequential borrow + overrun */
+    const std::string var_topic = uniqueTopic("seq_var_pool");
+    Publisher<CloudHeader> var_pub(var_topic, 512U, 4U);
+    EXPECT_EQ(var_pub.retentionCapacity(), 3U);
+    Subscriber<CloudHeader> var_seq(var_topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(var_seq.retentionCapacity(), 3U);
+
+    for (std::uint32_t i = 1; i <= 5U; ++i)
+    {
+        auto wh = var_pub.tryLoan();
+        ASSERT_TRUE(wh.has_value());
+        wh->as<CloudHeader>()->timestamp_ns = i * 1000ULL;
+        wh->as<CloudHeader>()->point_count = i;
+        wh->as<CloudHeader>()->flags = 0xAAU;
+        ASSERT_TRUE(var_pub.publish(std::move(*wh), sizeof(CloudHeader)));
+    }
+    auto var_rh = var_seq.tryBorrow(info);
+    ASSERT_TRUE(var_rh.has_value());
+    EXPECT_EQ(var_rh->as<CloudHeader>()->point_count, 3U);
+    EXPECT_EQ(info.missed, 2U);
+    EXPECT_EQ(var_seq.missedCount(), 2U);
+    for (std::uint32_t expected = 4; expected <= 5U; ++expected)
+    {
+        var_rh = var_seq.tryBorrow(info);
+        ASSERT_TRUE(var_rh.has_value());
+        EXPECT_EQ(var_rh->as<CloudHeader>()->point_count, expected);
+        EXPECT_EQ(info.missed, 0U);
+    }
+
+    /* 3. SerializedPool (depth=8 and depth=2) sequential subscribe + view + honest retention */
+    const std::string ser_topic = uniqueTopic("seq_ser_pool");
+    Publisher<PathPlanMsg> ser_pub(ser_topic, 512U, 8U);
+    EXPECT_EQ(ser_pub.retentionCapacity(), 7U);
+    Subscriber<PathPlanMsg> ser_seq(ser_topic, ReceivePolicy::Sequential);
+    Subscriber<PathPlanMsg> ser_latest(ser_topic);
+
+    for (std::int64_t i = 1; i <= 10; ++i)
+    {
+        ASSERT_TRUE(ser_pub.publish(PathPlanMsg { i * 1000LL, "f" + std::to_string(i), {} }));
+    }
+
+    PathPlanMsg decoded {};
+    ASSERT_TRUE(ser_seq.subscribe(decoded, info));
+    EXPECT_EQ(decoded.timestamp_ns, 4000LL);
+    EXPECT_EQ(decoded.frame_id, "f4");
+    EXPECT_EQ(info.missed, 3U);
+    EXPECT_EQ(ser_seq.missedCount(), 3U);
+    for (std::int64_t expected = 5; expected <= 10; ++expected)
+    {
+        ASSERT_TRUE(ser_seq.subscribe(decoded, info));
+        EXPECT_EQ(decoded.timestamp_ns, expected * 1000LL);
+        EXPECT_EQ(info.missed, 0U);
+    }
+    EXPECT_FALSE(ser_seq.subscribe(decoded, info));
+
+    ASSERT_TRUE(ser_latest.subscribe(decoded, info));
+    EXPECT_EQ(decoded.timestamp_ns, 10000LL);
+    EXPECT_EQ(info.missed, 9U);
+
+    /* minimum pool depth=2 honestly reports retentionCapacity=1 */
+    const std::string min_topic = uniqueTopic("seq_min_pool");
+    Publisher<PathPlanMsg> min_pub(min_topic, 512U, 2U);
+    Subscriber<PathPlanMsg> min_seq(min_topic, ReceivePolicy::Sequential);
+    EXPECT_EQ(min_pub.retentionCapacity(), 1U);
+    EXPECT_EQ(min_seq.retentionCapacity(), 1U);
+    ASSERT_TRUE(min_pub.publish(PathPlanMsg { 100LL, "m1", {} }));
+    ASSERT_TRUE(min_pub.publish(PathPlanMsg { 200LL, "m2", {} }));
+    ASSERT_TRUE(min_seq.subscribe(decoded, info));
+    EXPECT_EQ(decoded.frame_id, "m2");
+    EXPECT_EQ(info.missed, 1U);
+    EXPECT_EQ(min_seq.missedCount(), 1U);
+}
+
+using ProcessID = pid_t;
+
+class StoppedChild {
+public:
+    StoppedChild() = default;
+    StoppedChild(const StoppedChild&) = delete;
+    StoppedChild& operator=(const StoppedChild&) = delete;
+
+    template<typename Fn>
+    void start(Fn work)
+    {
+        pid_ = ::fork();
+        ASSERT_GE(pid_, 0);
+        if (pid_ == 0)
+        {
+            work();
+            ::_exit(0);
+        }
+        int status = 0;
+        ASSERT_EQ(::waitpid(pid_, &status, WUNTRACED), pid_);
+        if (!WIFSTOPPED(status))
+        {
+            pid_ = -1;
+            FAIL() << "Child exited before reaching SIGSTOP, status=" << status;
+        }
+        ASSERT_EQ(WSTOPSIG(status), SIGSTOP);
+    }
+
+    void borrow(const std::string& topic, std::uint64_t frame_id)
+    {
+        start([&] {
+            Subscriber<LargeImageMsg> sub(topic);
+            auto handle = sub.tryBorrow();
+            if (!handle || handle->as<LargeImageMsg>()->frame_id != frame_id)
+            {
+                ::_exit(2);
+            }
+            const auto snapshot = *handle->as<LargeImageMsg>();
+            ::raise(SIGSTOP);
+            if (std::memcmp(&snapshot, handle->data(), sizeof(snapshot)) != 0)
+            {
+                ::_exit(3);
+            }
+        });
+    }
+
+    void finish(bool clean = false, bool reap = true)
+    {
+        ASSERT_GT(pid_, 0);
+        ASSERT_EQ(::kill(pid_, clean ? SIGCONT : SIGKILL), 0);
+        siginfo_t info {};
+        ASSERT_EQ(::waitid(P_PID, pid_, &info, WEXITED | (reap ? 0 : WNOWAIT)), 0);
+        if (reap)
+        {
+            pid_ = -1;
+        }
+        EXPECT_EQ(info.si_code, clean ? CLD_EXITED : CLD_KILLED);
+        EXPECT_EQ(info.si_status, clean ? 0 : SIGKILL);
+    }
+
+    ~StoppedChild()
+    {
+        if (pid_ > 0)
+        {
+            (void)::kill(pid_, SIGKILL);
+            (void)::waitpid(pid_, nullptr, 0);
+        }
+    }
+
+private:
+    ProcessID pid_ { -1 };
+};
+
+TEST(IpcPubSubTest, MultiProcessPublisherRestartReconnectAndOldHandleSafety)
+{
+    const std::string topic = uniqueTopic("reconnect_pool");
+    std::optional<Subscriber<LargeImageMsg>::ReadHandle> kept_epoch1_rh;
+    std::optional<Subscriber<LargeImageMsg>::ReadHandle> kept_epoch2_rh;
+    std::optional<Subscriber<LargeImageMsg>> sub_latest;
+    std::optional<Subscriber<LargeImageMsg>> sub_seq;
+
+    for (std::uint64_t epoch = 1; epoch <= 5U; ++epoch)
+    {
+        StoppedChild publisher;
+        ASSERT_NO_FATAL_FAILURE(publisher.start([&] {
+            Publisher<LargeImageMsg> pub(topic, 8U);
+            for (std::uint64_t f = 1; f <= 3U; ++f)
+            {
+                auto wh = pub.tryLoan();
+                if (!wh)
+                {
+                    ::_exit(2);
+                }
+                auto* img = wh->as<LargeImageMsg>();
+                img->timestamp_ns = epoch * 1'000'000ULL + f;
+                img->frame_id = epoch * 100ULL + f;
+                std::memset(
+                    img->pixels,
+                    static_cast<int>((epoch * 17U + f) & 0xFFU),
+                    sizeof(img->pixels)
+                );
+                if (!pub.publish(std::move(*wh)))
+                {
+                    ::_exit(3);
+                }
+            }
+            ::raise(SIGSTOP);
+        }));
+
+        if (epoch == 1U)
+        {
+            sub_latest.emplace(topic, ReceivePolicy::Latest);
+            sub_seq.emplace(topic, ReceivePolicy::Sequential);
+            EXPECT_TRUE(sub_latest->isConnected());
+            EXPECT_FALSE(sub_latest->isPublisherReplaced());
+            EXPECT_EQ(sub_latest->tryReconnect(), ReconnectStatus::UpToDate);
+
+            ReceiveInfo info {};
+            kept_epoch1_rh = sub_latest->tryBorrow(info);
+            ASSERT_TRUE(kept_epoch1_rh.has_value());
+            EXPECT_FALSE(info.reconnected);
+            EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->frame_id, 103U);
+            EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->pixels[0], 20U);
+
+            auto seq_rh = sub_seq->tryBorrow(info);
+            ASSERT_TRUE(seq_rh.has_value());
+            EXPECT_EQ(seq_rh->as<LargeImageMsg>()->frame_id, 103U);
+        }
+        else
+        {
+            EXPECT_TRUE(sub_latest->isPublisherReplaced());
+            EXPECT_EQ(sub_latest->tryReconnect(), ReconnectStatus::Reconnected);
+            EXPECT_TRUE(sub_latest->isConnected());
+            EXPECT_EQ(sub_latest->reconnectCount(), epoch - 1U);
+            EXPECT_EQ(sub_latest->tryReconnect(), ReconnectStatus::UpToDate);
+
+            EXPECT_TRUE(sub_seq->isPublisherReplaced());
+            EXPECT_EQ(sub_seq->tryReconnect(), ReconnectStatus::Reconnected);
+            EXPECT_EQ(sub_seq->reconnectCount(), epoch - 1U);
+
+            ReceiveInfo latest_info {};
+            auto latest_rh = sub_latest->tryBorrow(latest_info);
+            ASSERT_TRUE(latest_rh.has_value());
+            EXPECT_TRUE(latest_info.reconnected);
+            EXPECT_EQ(latest_rh->as<LargeImageMsg>()->frame_id, epoch * 100ULL + 3U);
+            if (epoch == 2U)
+            {
+                kept_epoch2_rh = std::move(latest_rh);
+            }
+
+            /* Sequential reset to 0 on reconnect delivers all 3 frames of the new epoch */
+            for (std::uint64_t f = 1; f <= 3U; ++f)
+            {
+                ReceiveInfo seq_info {};
+                auto seq_rh = sub_seq->tryBorrow(seq_info);
+                ASSERT_TRUE(seq_rh.has_value());
+                EXPECT_EQ(seq_info.reconnected, f == 1U);
+                EXPECT_EQ(seq_info.sequence, f - 1U);
+                EXPECT_EQ(seq_info.missed, 0U);
+                EXPECT_EQ(seq_rh->as<LargeImageMsg>()->frame_id, epoch * 100ULL + f);
+            }
+        }
+
+        ASSERT_NO_FATAL_FAILURE(publisher.finish(epoch % 2U == 0));
+
+        EXPECT_TRUE(sub_latest->isPublisherReplaced());
+        if (epoch == 3U)
+        {
+            EXPECT_EQ(sub_latest->tryReconnect(), ReconnectStatus::Unavailable);
+            EXPECT_FALSE(sub_latest->isConnected());
+            EXPECT_FALSE(sub_latest->tryBorrow().has_value());
+            EXPECT_EQ(sub_latest->depth(), 0U);
+        }
+
+        ASSERT_TRUE(kept_epoch1_rh.has_value());
+        EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->frame_id, 103U);
+        EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->pixels[511], 20U);
+        if (kept_epoch2_rh.has_value())
+        {
+            EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->frame_id, 203U);
+            EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->pixels[511], 37U);
+        }
+    }
+
+    sub_latest.reset();
+    sub_seq.reset();
+    ASSERT_TRUE(kept_epoch1_rh.has_value());
+    EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->frame_id, 103U);
+    EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->pixels[0], 20U);
+    EXPECT_EQ(kept_epoch1_rh->as<LargeImageMsg>()->pixels[511], 20U);
+    ASSERT_TRUE(kept_epoch2_rh.has_value());
+    EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->frame_id, 203U);
+    EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->pixels[0], 37U);
+}
+
+TEST(IpcPubSubTest, SequentialReconnectAfterIncompatiblePublisher)
+{
+    const std::string inline_topic = uniqueTopic("reconnect_inline");
+    std::optional<Publisher<SmallImuMsg>> pub1;
+    pub1.emplace(inline_topic, 16U);
+    ASSERT_TRUE(pub1->publish(SmallImuMsg { 1000ULL, 1U, 0, 0, 0, 0, 0, 9.81F }));
+
+    Subscriber<SmallImuMsg> sub(inline_topic, ReceivePolicy::Sequential);
+    SmallImuMsg out {};
+    ReceiveInfo info {};
+    ASSERT_TRUE(sub.subscribe(out, info));
+    EXPECT_EQ(out.seq, 1U);
+    EXPECT_FALSE(info.reconnected);
+
+    pub1.reset();
+    EXPECT_TRUE(sub.isPublisherReplaced());
+
+    {
+        Publisher<SmallImuTwin> wrong_pub(inline_topic, 16U);
+        EXPECT_EQ(sub.tryReconnect(), ReconnectStatus::ContractMismatch);
+        EXPECT_EQ(sub.contractErrorCount(), 1U);
+        EXPECT_FALSE(sub.isConnected());
+        EXPECT_FALSE(sub.subscribe(out, info));
+    }
+
+    Publisher<SmallImuMsg> pub2(inline_topic, 32U);
+    ASSERT_TRUE(pub2.publish(SmallImuMsg { 2000ULL, 10U, 0, 0, 0, 0, 0, 9.81F }));
+    ASSERT_TRUE(pub2.publish(SmallImuMsg { 3000ULL, 11U, 0, 0, 0, 0, 0, 9.81F }));
+    EXPECT_EQ(sub.tryReconnect(), ReconnectStatus::Reconnected);
+    EXPECT_TRUE(sub.isConnected());
+    EXPECT_EQ(sub.depth(), 32U);
+    EXPECT_EQ(sub.reconnectCount(), 1U);
+
+    ASSERT_TRUE(sub.subscribe(out, info));
+    EXPECT_EQ(out.seq, 10U);
+    EXPECT_TRUE(info.reconnected);
+    ASSERT_TRUE(sub.subscribe(out, info));
+    EXPECT_EQ(out.seq, 11U);
+    EXPECT_FALSE(info.reconnected);
+}
+
+TEST(IpcPubSubTest, SerializedViewSurvivesReconnect)
+{
+    const std::string ser_topic = uniqueTopic("reconnect_ser");
+    std::optional<Publisher<PathPlanMsg>> spub1;
+    spub1.emplace(ser_topic, 512U, 4U);
+    ASSERT_TRUE(spub1->publish(PathPlanMsg { 111LL, "epoch_one", {} }));
+    Subscriber<PathPlanMsg> ssub(ser_topic, ReceivePolicy::Sequential);
+    auto old_ser_rh = ssub.tryBorrow();
+    ASSERT_TRUE(old_ser_rh.has_value());
+
+    spub1.reset();
+    Publisher<PathPlanMsg> spub2(ser_topic, 512U, 4U);
+    ASSERT_TRUE(spub2.publish(PathPlanMsg { 222LL, "epoch_two", {} }));
+    EXPECT_EQ(ssub.tryReconnect(), ReconnectStatus::Reconnected);
+    PathPlanMsg rx_plan {};
+    ReceiveInfo sinfo {};
+    ASSERT_TRUE(ssub.subscribe(rx_plan, sinfo));
+    EXPECT_TRUE(sinfo.reconnected);
+    EXPECT_EQ(rx_plan.frame_id, "epoch_two");
+
+    const auto* old_view = Serializer<PathPlanMsg>::tryView(*old_ser_rh);
+    ASSERT_NE(old_view, nullptr);
+    ASSERT_NE(old_view->frame_id(), nullptr);
+    EXPECT_EQ(old_view->frame_id()->string_view(), "epoch_one");
+}
+
+TEST(IpcPubSubTest, MultiProcessReclaimsAllSlotsBeforeReapingChildren)
+{
+    const std::string topic = uniqueTopic("reclaim_sat");
+    Publisher<LargeImageMsg> pub(topic, 8U);
+
+    std::array<StoppedChild, 7> readers;
+    for (std::size_t i = 0; i < readers.size(); ++i)
+    {
+        ASSERT_TRUE(pub.publish(LargeImageMsg { 1000ULL * (i + 1), i + 1, {} }));
+        ASSERT_NO_FATAL_FAILURE(readers[i].borrow(topic, i + 1));
+    }
+
+    ASSERT_TRUE(pub.publish(LargeImageMsg { 8000ULL, 8U, {} }));
+    EXPECT_FALSE(pub.tryLoan().has_value());
+    const std::uint64_t drops_before = pub.droppedCount();
+    EXPECT_GE(drops_before, 1U);
+
+    const ReclaimResult live_scan = pub.reclaimDeadReaders();
+    EXPECT_EQ(live_scan.readers, 0U);
+    EXPECT_EQ(live_scan.cleared_pins, 0U);
+    EXPECT_EQ(live_scan.freed_slots, 0U);
+
+    for (auto& reader: readers)
+    {
+        ASSERT_NO_FATAL_FAILURE(reader.finish(false, false));
+    }
+
+    const auto total = pub.reclaimDeadReaders();
+    EXPECT_EQ(total.readers, 7U);
+    EXPECT_EQ(total.cleared_pins, 7U);
+    EXPECT_EQ(total.freed_slots, 7U);
+
+    const auto again = pub.reclaimDeadReaders();
+    EXPECT_EQ(again.readers, 0U);
+    EXPECT_EQ(again.cleared_pins, 0U);
+    EXPECT_EQ(again.freed_slots, 0U);
+
+    {
+        std::array<Publisher<LargeImageMsg>::WriteHandle, 7> loans;
+        for (auto& loan: loans)
+        {
+            auto next = pub.tryLoan();
+            ASSERT_TRUE(next);
+            loan = std::move(*next);
+        }
+    }
+    for (std::uint64_t seq = 100; seq < 600; ++seq)
+    {
+        ASSERT_TRUE(pub.publish(LargeImageMsg { seq * 1000ULL, seq, {} }));
+    }
+    EXPECT_EQ(pub.droppedCount(), drops_before);
+}
+
+TEST(IpcPubSubTest, MultiProcessReclaimProtectsStoppedAndLocalReadersOfSameFrame)
+{
+    const std::string topic = uniqueTopic("reclaim_shared");
+    Publisher<LargeImageMsg> pub(topic, 8U);
+
+    LargeImageMsg shared_frame { 777'000ULL, 777U, {} };
+    std::memset(shared_frame.pixels, 0xA5, sizeof(shared_frame.pixels));
+    ASSERT_TRUE(pub.publish(shared_frame));
+
+    StoppedChild live;
+    ASSERT_NO_FATAL_FAILURE(live.borrow(topic, 777));
+    std::array<StoppedChild, 3> doomed;
+    for (auto& child: doomed)
+    {
+        ASSERT_NO_FATAL_FAILURE(child.borrow(topic, 777));
+    }
+
+    Subscriber<LargeImageMsg> local_sub(topic);
+    auto local_rh = local_sub.tryBorrow();
+    ASSERT_TRUE(local_rh.has_value());
+    EXPECT_EQ(local_rh->as<LargeImageMsg>()->frame_id, 777U);
+
+    /* advance publisher past shared_frame so only reader bits pin that slot */
+    for (std::uint64_t f = 1; f <= 8U; ++f)
+    {
+        ASSERT_TRUE(pub.publish(LargeImageMsg { f * 1000ULL, f, {} }));
+    }
+
+    for (auto& child: doomed)
+    {
+        ASSERT_NO_FATAL_FAILURE(child.finish());
+    }
+
+    const ReclaimResult res = pub.reclaimDeadReaders();
+    EXPECT_EQ(res.readers, 3U);
+    EXPECT_EQ(res.cleared_pins, 3U);
+    EXPECT_EQ(res.freed_slots, 0U);
+
+    for (std::uint64_t f = 10; f < 300U; ++f)
+    {
+        LargeImageMsg overwrite { f * 1000ULL, f, {} };
+        std::memset(overwrite.pixels, static_cast<int>(f & 0xFFU), sizeof(overwrite.pixels));
+        ASSERT_TRUE(pub.publish(overwrite));
+    }
+    EXPECT_EQ(pub.droppedCount(), 0U);
+
+    EXPECT_EQ(local_rh->as<LargeImageMsg>()->frame_id, 777U);
+    for (unsigned char b: local_rh->as<LargeImageMsg>()->pixels)
+    {
+        EXPECT_EQ(b, 0xA5U);
+    }
+
+    local_rh.reset();
+    ASSERT_NO_FATAL_FAILURE(live.finish(true));
+
+    const ReclaimResult post = pub.reclaimDeadReaders();
+    EXPECT_EQ(post.readers, 0U);
+    EXPECT_EQ(post.cleared_pins, 0U);
+}
+
+TEST(IpcPubSubTest, MultiProcessReaderReuseClearsPreviousPins)
+{
+    const std::string topic = uniqueTopic("reclaim_reuse");
+    Publisher<LargeImageMsg> pub(topic, 2U);
+    ASSERT_TRUE(pub.publish(LargeImageMsg { 1000ULL, 1U, {} }));
+
+    StoppedChild previous;
+    ASSERT_NO_FATAL_FAILURE(previous.borrow(topic, 1));
+
+    ASSERT_TRUE(pub.publish(LargeImageMsg { 2000ULL, 2U, {} }));
+    EXPECT_FALSE(pub.tryLoan().has_value());
+
+    ASSERT_NO_FATAL_FAILURE(previous.finish());
+    Subscriber<LargeImageMsg> successor(topic);
+    for (std::uint64_t seq = 3; seq <= 20U; ++seq)
+    {
+        ASSERT_TRUE(pub.publish(LargeImageMsg { seq * 1000ULL, seq, {} }));
+    }
+    auto rh = successor.tryBorrow();
+    ASSERT_TRUE(rh.has_value());
+    EXPECT_EQ(rh->as<LargeImageMsg>()->frame_id, 20U);
+}
+
+TEST(IpcPubSubTest, MultiProcessRepeatedReaderCrashesAllowRegistryReuse)
+{
+    const std::string churn_topic = uniqueTopic("reclaim_churn65");
+    Publisher<LargeImageMsg> churn_pub(churn_topic, 4U);
+    ASSERT_TRUE(churn_pub.publish(LargeImageMsg { 1000ULL, 1U, {} }));
+    std::size_t total_reclaimed = 0;
+    for (int round = 0; round < 65; ++round)
+    {
+        StoppedChild reader;
+        ASSERT_NO_FATAL_FAILURE(reader.borrow(churn_topic, 1));
+        ASSERT_NO_FATAL_FAILURE(reader.finish());
+        total_reclaimed += churn_pub.reclaimDeadReaders().readers;
+    }
+    EXPECT_EQ(total_reclaimed, 65U);
+    for (std::uint64_t seq = 2; seq <= 10U; ++seq)
+    {
+        ASSERT_TRUE(churn_pub.publish(LargeImageMsg { seq * 1000ULL, seq, {} }));
+    }
+    EXPECT_EQ(churn_pub.droppedCount(), 0U);
 }
 
 } // namespace

@@ -20,6 +20,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <tuple>
 #include <type_traits>
@@ -27,6 +28,7 @@
 
 // miniAWARCH library
 #include "miniawarch/comm/base_synchronizer.hpp"
+#include "miniawarch/osal/time.hpp"
 
 /***
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
@@ -53,7 +55,9 @@ namespace comm {
          *          base (explicit timestamps, `TimestampTraits`, or `MonotonicTimePoint::now()`
          *          for headerless messages). Copyable message packs support both `trySync()` and
          *          `syncAll()`; move-only handles are supported zero-copy via `syncAll()` with
-         *          `(const MsgTs&...)` callbacks.
+         *          `(const MsgTs&...)` callbacks. Call `syncAll()` after each batch. Handles
+         *          from two-slot pools are released at the end of the batch. Use at least four
+         *          slots to retain a borrowed frame between batches.
          */
         template<typename... MsgTs>
         class LatestTimeSynchronizer final:
@@ -97,7 +101,22 @@ namespace comm {
             static constexpr double kDefaultMarginFactor = 10.0;
 
             /***
-             * @brief per-channel EMA filter and step-change margin parameters
+             * @brief default minimum period multiple before an active pivot is declared late
+             */
+            static constexpr double kDefaultMinLatePeriodFactor = 2.0;
+
+            /***
+             * @brief default upper cap on period-domain late-pivot multiplier under high jitter
+             */
+            static constexpr double kDefaultMaxLatePeriodFactor = 4.0;
+
+            /***
+             * @brief default relative error floor preventing zero-error jitter step-change loops
+             */
+            static constexpr double kDefaultMinRateErrorRatio = 0.01;
+
+            /***
+             * @brief per-channel EMA filter, deterministic late-pivot timeout, and age parameters
              */
             struct RateConfig {
                 /***
@@ -111,9 +130,37 @@ namespace comm {
                 double error_ema_alpha { kDefaultErrorEmaAlpha };
 
                 /***
-                 * @brief margin multiplier (`> 0.0`) detecting rate step changes and late pivots
+                 * @brief margin multiplier (`> 0.0`) detecting rate step changes and jitter spread
                  */
                 double rate_step_change_margin_factor { kDefaultMarginFactor };
+
+                /***
+                 * @brief minimum expected-period multiple (`> 1.0`) for late-pivot failover
+                 */
+                double min_late_period_factor { kDefaultMinLatePeriodFactor };
+
+                /***
+                 * @brief maximum expected-period multiple (`>= min_late_period_factor`) bounding
+                 *        late-pivot failover under high rate jitter
+                 */
+                double max_late_period_factor { kDefaultMaxLatePeriodFactor };
+
+                /***
+                 * @brief relative frequency error floor (`>= 0.0`) stabilizing zero-jitter streams
+                 */
+                double min_rate_error_ratio { kDefaultMinRateErrorRatio };
+
+                /***
+                 * @brief hard upper silence limit (`> 0`) before a pivot channel is declared late
+                 *        (`Duration::max()` uses the bounded period-domain multiple only)
+                 */
+                osal::Duration pivot_timeout { osal::Duration::max() };
+
+                /***
+                 * @brief maximum permitted age (`>= 0`) for cached channel samples relative to the
+                 *        synchronization frontier (`Duration::max()` disables age expiration)
+                 */
+                osal::Duration max_age { osal::Duration::max() };
             };
 
             /***
@@ -194,6 +241,89 @@ namespace comm {
             [[nodiscard]] const RateConfig& rateConfig() const noexcept;
 
             /***
+             * @brief set hard late-pivot timeout for every channel
+             * @param timeout positive timeout (`Duration::max()` uses bounded period multiple only)
+             * @throw std::invalid_argument when `timeout <= Duration::zero()`
+             */
+            void setPivotTimeout(osal::Duration timeout);
+
+            /***
+             * @brief set hard late-pivot timeout for channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @param timeout positive timeout (`Duration::max()` uses bounded period multiple only)
+             * @throw std::invalid_argument when `timeout <= Duration::zero()`
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            void setPivotTimeout(osal::Duration timeout);
+
+            /***
+             * @brief get configured hard late-pivot timeout for channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @return configured pivot timeout
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            [[nodiscard]] osal::Duration pivotTimeout() const noexcept;
+
+            /***
+             * @brief set maximum cached message age for every channel
+             * @param max_age non-negative age limit (`Duration::max()` disables age expiration)
+             * @throw std::invalid_argument when `max_age < Duration::zero()`
+             */
+            void setMaxAge(osal::Duration max_age);
+
+            /***
+             * @brief set maximum cached message age for channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @param max_age non-negative age limit (`Duration::max()` disables age expiration)
+             * @throw std::invalid_argument when `max_age < Duration::zero()`
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            void setMaxAge(osal::Duration max_age);
+
+            /***
+             * @brief get configured maximum cached message age for channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @return configured age limit
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            [[nodiscard]] osal::Duration maxAge() const noexcept;
+
+            /***
+             * @brief get count of cached or arriving messages expired by `max_age` on channel `I`
+             * @tparam I zero-based channel index (`I < kChannelCount`)
+             * @return monotonic expired message count
+             */
+            template<std::size_t I>
+                requires(I < sizeof...(MsgTs))
+            [[nodiscard]] std::uint64_t expiredCount() const noexcept;
+
+            /***
+             * @brief advance the age reference and evict samples older than `maxAge<I>()`
+             * @details Earlier timestamps cannot move this reference back. `reset()` clears it.
+             * @param now_ns reference timestamp in signed nanoseconds
+             * @return number of cached channel slots cleared
+             */
+            std::size_t pruneExpired(std::int64_t now_ns) noexcept;
+
+            /***
+             * @brief evict cached channel slots older than `now - maxAge<I>()`
+             * @param now monotonic reference time point
+             * @return number of cached channel slots cleared
+             */
+            std::size_t pruneExpired(osal::MonotonicTimePoint now) noexcept;
+
+            /***
+             * @brief evict cached channel slots older than `now - maxAge<I>()`
+             * @param now realtime reference time point
+             * @return number of cached channel slots cleared
+             */
+            std::size_t pruneExpired(osal::RealtimeTimePoint now) noexcept;
+
+            /***
              * @brief get current smoothed arrival rate estimate in Hz for channel `I`
              * @tparam I zero-based channel index (`I < kChannelCount`)
              * @return estimated rate in Hz, or `0.0` before channel `I`'s second arrival
@@ -243,14 +373,18 @@ namespace comm {
             template<typename MsgT>
             struct channel_slot_t {
                 std::optional<MsgT> msg {};
+                std::int64_t timestamp_ns { 0 };
                 bool consumed { false };
                 std::uint64_t dropped { 0 };
                 std::uint64_t out_of_order { 0 };
+                std::uint64_t expired { 0 };
 
                 /***
                  * @brief destroy cached message and reset slot telemetry
                  */
                 void clear() noexcept;
+
+                void finishBatch() noexcept;
             };
 
             /***
@@ -261,8 +395,7 @@ namespace comm {
                 double hz { 0.0 };
                 double error { 0.0 };
                 bool initialized { false };
-                bool do_hz_init { true };
-                bool do_error_init { true };
+                bool has_error { false };
 
                 /***
                  * @brief update smoothed frequency and error from a new monotonic arrival
@@ -272,15 +405,8 @@ namespace comm {
                 /***
                  * @brief check whether this channel has exceeded its expected arrival margin
                  */
-                [[nodiscard]] bool isLate(
-                    std::int64_t now_ns,
-                    const RateConfig& cfg
-                ) const noexcept;
-
-                /***
-                 * @brief clear rate estimator state back to uninitialized defaults
-                 */
-                void reset() noexcept;
+                [[nodiscard]] bool
+                isLate(std::int64_t now_ns, const RateConfig& cfg) const noexcept;
             };
 
             /***
@@ -302,9 +428,9 @@ namespace comm {
              * @brief CRTP default-timestamp push for headerless messages using monotonic arrival
              */
             template<std::size_t I, typename U>
-            bool pushDefaultImpl(U&& msg) noexcept(
-                std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>
-            );
+            bool pushDefaultImpl(
+                U&& msg
+            ) noexcept(std::is_nothrow_constructible_v<ChannelMsg<I>, U&&>);
 
             /***
              * @brief CRTP snapshot copy emission (enabled when all `MsgTs` are copy-constructible)
@@ -318,9 +444,11 @@ namespace comm {
              * @brief CRTP zero-copy callback dispatch for `BaseSynchronizer::syncAll()`
              */
             template<typename Callback>
-                requires(std::invocable<Callback&, const MsgTs&...>
-                         || (std::invocable<Callback&, std::tuple<MsgTs...>&&>
-                             && (std::copy_constructible<MsgTs> && ...)))
+                requires(
+                    std::invocable<Callback&, const MsgTs&...>
+                    || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
+                        && (std::copy_constructible<MsgTs> && ...))
+                )
             bool dispatchNextImpl(Callback& on_sync) noexcept(
                 std::invocable<Callback&, const MsgTs&...>
                     ? std::is_nothrow_invocable_v<Callback&, const MsgTs&...>
@@ -361,6 +489,12 @@ namespace comm {
              */
             template<std::size_t... Is>
             [[nodiscard]] bool allPresent(std::index_sequence<Is...>) const noexcept;
+
+            /***
+             * @brief evict every cached slot whose age at `now_ns` exceeds its `max_age`
+             */
+            template<std::size_t... Is>
+            std::size_t pruneExpiredSlots(std::int64_t now_ns, std::index_sequence<Is...>) noexcept;
 
             /***
              * @brief mark every channel slot as consumed in an emitted synchronized tuple
@@ -414,6 +548,11 @@ namespace comm {
              * @brief most recently selected active pivot channel (`kNoPivot` if none)
              */
             std::size_t last_pivot_ { kNoPivot };
+
+            /***
+             * @brief latest time supplied by an input or an explicit expiry check
+             */
+            std::int64_t max_seen_ts_ns_ { std::numeric_limits<std::int64_t>::min() };
         };
 
     } // namespace ipc

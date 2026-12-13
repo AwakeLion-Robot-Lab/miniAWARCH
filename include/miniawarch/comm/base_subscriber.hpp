@@ -17,6 +17,8 @@
 
 // C++ standard library
 #include <concepts>
+#include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -57,12 +59,73 @@ namespace comm {
     } // namespace details
 
     /***
+     * @brief both policies start with the newest frame available at initial attachment
+     */
+    enum class ReceivePolicy : std::uint8_t {
+        /***
+         * @brief read the newest frame on each call
+         */
+        Latest = 0,
+
+        /***
+         * @brief read retained frames in order, starting from sequence 0 after reconnection
+         */
+        Sequential = 1,
+    };
+
+    /***
+     * @brief updated only on successful delivery
+     */
+    struct ReceiveInfo {
+        /***
+         * @brief zero-based sequence within the current publisher's lifetime
+         */
+        std::uint64_t sequence { 0 };
+
+        /***
+         * @brief exact count of unread frames skipped or overwritten before this frame
+         */
+        std::uint64_t missed { 0 };
+
+        /***
+         * @brief `true` on the first frame delivered after reconnection
+         */
+        bool reconnected { false };
+    };
+
+    /***
+     * @brief result of `tryReconnect()`
+     */
+    enum class ReconnectStatus : std::uint8_t {
+        /***
+         * @brief the current publisher is still active
+         */
+        UpToDate = 0,
+
+        /***
+         * @brief attached to a replacement publisher and reset the read position
+         */
+        Reconnected = 1,
+
+        /***
+         * @brief no live replacement publisher is ready yet (or reader capacity is full)
+         */
+        Unavailable = 2,
+
+        /***
+         * @brief replacement topic exists but violates this subscriber's wire contract
+         */
+        ContractMismatch = 3,
+    };
+
+    /***
      * @brief CRTP base providing a unified static subscriber interface
      * @tparam Derived concrete subscriber transport implementation
      * @tparam MsgT subscribed message type
      * @details compile-time static dispatch shared across local IPC, real-time, and
      *          remote subscribers; owns the common logical topic string and exposes
-     *          `tryBorrow()` only when `Derived` provides `tryBorrowImpl()`
+     *          `tryBorrow()`, `ReceiveInfo` overloads, and policy/gap telemetry only when
+     *          `Derived` provides the corresponding implementation methods
      */
     template<typename Derived, typename MsgT>
     class BaseSubscriber {
@@ -73,7 +136,7 @@ namespace comm {
         using message_type = MsgT;
 
         /***
-         * @brief receive the latest available message into `out`
+         * @brief receive the next available message into `out`
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @param out destination message object
          * @return `true` if a newer message was written to `out`; `false` otherwise
@@ -82,15 +145,31 @@ namespace comm {
             requires requires(Self& s, MsgT& o) {
                 { s.subscribeImpl(o) } -> std::convertible_to<bool>;
             }
-        bool subscribe(MsgT& out) noexcept(
-            noexcept(std::declval<Self&>().subscribeImpl(out))
-        )
+        bool subscribe(MsgT& out) noexcept(noexcept(std::declval<Self&>().subscribeImpl(out)))
         {
             return static_cast<Derived*>(this)->subscribeImpl(out);
         }
 
         /***
-         * @brief receive the latest available message by value
+         * @brief receive the next available message into `out` and report delivery sequence/gap
+         * @tparam Self deduced concrete derived type for deferred instantiation
+         * @param out destination message object
+         * @param info output telemetry populated when a message is delivered
+         * @return `true` if a newer message was written to `out`; `false` otherwise
+         */
+        template<typename Self = Derived>
+            requires requires(Self& s, MsgT& o, ReceiveInfo* ri) {
+                { s.subscribeImpl(o, ri) } -> std::convertible_to<bool>;
+            }
+        bool subscribe(MsgT& out, ReceiveInfo& info) noexcept(
+            noexcept(std::declval<Self&>().subscribeImpl(out, &info))
+        )
+        {
+            return static_cast<Derived*>(this)->subscribeImpl(out, &info);
+        }
+
+        /***
+         * @brief receive the next available message by value
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @return received message, or `std::nullopt` when no newer message is available
          */
@@ -114,7 +193,7 @@ namespace comm {
         }
 
         /***
-         * @brief borrow a zero-copy read handle to the latest message when supported
+         * @brief borrow a zero-copy read handle to the next available message when supported
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @return transport-defined optional read-only handle
          */
@@ -128,12 +207,144 @@ namespace comm {
         }
 
         /***
+         * @brief borrow a zero-copy read handle and report delivery sequence/gap
+         * @tparam Self deduced concrete derived type for deferred instantiation
+         * @param info output telemetry populated when a handle is borrowed
+         * @return transport-defined optional read-only handle
+         */
+        template<typename Self = Derived>
+            requires requires(Self& s, ReceiveInfo* ri) { s.tryBorrowImpl(ri); }
+        [[nodiscard]] decltype(auto) tryBorrow(ReceiveInfo& info) noexcept(
+            noexcept(std::declval<Self&>().tryBorrowImpl(&info))
+        )
+        {
+            return static_cast<Derived*>(this)->tryBorrowImpl(&info);
+        }
+
+        /***
          * @brief get logical topic name associated with this subscriber
          * @return topic name string view
          */
         [[nodiscard]] std::string_view topic() const noexcept
         {
             return this->topic_;
+        }
+
+        /***
+         * @brief get configured delivery policy when supported by `Derived`
+         * @tparam Self deduced concrete derived type for deferred instantiation
+         * @return `ReceivePolicy::Latest` or `ReceivePolicy::Sequential`
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.receivePolicyImpl() } -> std::same_as<ReceivePolicy>;
+            }
+        [[nodiscard]] ReceivePolicy receivePolicy() const noexcept(
+            noexcept(std::declval<const Self&>().receivePolicyImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->receivePolicyImpl();
+        }
+
+        /***
+         * @brief count skipped or overwritten frames across all connections of this subscriber
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.missedCountImpl() } -> std::convertible_to<std::uint64_t>;
+            }
+        [[nodiscard]] std::uint64_t missedCount() const noexcept(
+            noexcept(std::declval<const Self&>().missedCountImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->missedCountImpl();
+        }
+
+        /***
+         * @brief upper bound on retained frames; borrowed slots can reduce available history
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.retentionCapacityImpl() } -> std::convertible_to<std::size_t>;
+            }
+        [[nodiscard]] std::size_t retentionCapacity() const noexcept(
+            noexcept(std::declval<const Self&>().retentionCapacityImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->retentionCapacityImpl();
+        }
+
+        /***
+         * @brief probe the publisher and backing object outside the periodic read loop
+         * @return `true` when detached or when the publisher exited or was replaced
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.isPublisherReplacedImpl() } -> std::convertible_to<bool>;
+            }
+        [[nodiscard]] bool isPublisherReplaced() const noexcept(
+            noexcept(std::declval<const Self&>().isPublisherReplacedImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->isPublisherReplacedImpl();
+        }
+
+        /***
+         * @brief check for a replacement and attach to it; serialize this call with reads
+         * @details opening and mapping a new session can allocate memory and issue system calls
+         */
+        template<typename Self = Derived>
+            requires requires(Self& s) {
+                { s.tryReconnectImpl() } -> std::same_as<ReconnectStatus>;
+            }
+        [[nodiscard]] ReconnectStatus tryReconnect() noexcept(
+            noexcept(std::declval<Self&>().tryReconnectImpl())
+        )
+        {
+            return static_cast<Derived*>(this)->tryReconnectImpl();
+        }
+
+        /***
+         * @brief report whether a local session is attached; use `isPublisherReplaced()` to
+         *        check the publisher
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.isConnectedImpl() } -> std::convertible_to<bool>;
+            }
+        [[nodiscard]] bool isConnected() const noexcept(
+            noexcept(std::declval<const Self&>().isConnectedImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->isConnectedImpl();
+        }
+
+        /***
+         * @brief count successful reconnections since initial attachment
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.reconnectCountImpl() } -> std::convertible_to<std::uint64_t>;
+            }
+        [[nodiscard]] std::uint64_t reconnectCount() const noexcept(
+            noexcept(std::declval<const Self&>().reconnectCountImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->reconnectCountImpl();
+        }
+
+        /***
+         * @brief count reconnect attempts that returned `ContractMismatch`
+         */
+        template<typename Self = Derived>
+            requires requires(const Self& s) {
+                { s.contractErrorCountImpl() } -> std::convertible_to<std::uint64_t>;
+            }
+        [[nodiscard]] std::uint64_t contractErrorCount() const noexcept(
+            noexcept(std::declval<const Self&>().contractErrorCountImpl())
+        )
+        {
+            return static_cast<const Derived*>(this)->contractErrorCountImpl();
         }
 
     protected:

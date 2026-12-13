@@ -39,10 +39,11 @@ namespace {
 
 using miniawarch::comm::BaseSynchronizer;
 using miniawarch::comm::HasTimestampTraits;
+using miniawarch::comm::ReceivePolicy;
 using miniawarch::comm::SynchronizerLike;
 using miniawarch::comm::TrySyncSynchronizerLike;
 using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SeamSynchronizer;
+using miniawarch::comm::ipc::SEAMSynchronizer;
 using miniawarch::comm::ipc::Subscriber;
 using miniawarch::osal::Duration;
 using miniawarch::osal::MonotonicTimePoint;
@@ -98,6 +99,11 @@ struct NarrowUnsignedMsg {
 struct CustomStampMsg {
     std::int64_t custom_ns;
     std::uint32_t id;
+};
+
+struct LargeZeroCopyFrame {
+    std::uint64_t id;
+    std::array<unsigned char, 1024> bytes;
 };
 
 struct ThrowOnCopyMsg {
@@ -162,9 +168,9 @@ static_assert(
     == 4'000'000'000LL
 );
 
-using SeamCopyable = SeamSynchronizer<8, ImuMsg, CamMsg>;
-using SeamMoveOnly = SeamSynchronizer<2, MoveOnlyMsg, WallMsg>;
-using SeamBare = SeamSynchronizer<4, BareMsg, BareMsg>;
+using SeamCopyable = SEAMSynchronizer<8, ImuMsg, CamMsg>;
+using SeamMoveOnly = SEAMSynchronizer<2, MoveOnlyMsg, WallMsg>;
+using SeamBare = SEAMSynchronizer<4, BareMsg, BareMsg>;
 
 template<typename SyncT, typename MsgT>
 concept CanOneArgPush0 = requires(SyncT& s, MsgT&& m) { s.template push<0>(std::move(m)); };
@@ -191,25 +197,23 @@ static_assert(std::is_nothrow_move_assignable_v<SeamCopyable>);
 static_assert(noexcept(std::declval<SeamCopyable&>().push<0>(std::declval<ImuMsg>())));
 static_assert(noexcept(std::declval<SeamCopyable&>().trySync()));
 static_assert(noexcept(std::declval<SeamCopyable&>().reset()));
-static_assert(
-    noexcept(std::declval<SeamCopyable&>().syncAll(
-        std::declval<void (*)(const ImuMsg&, const CamMsg&) noexcept>()
-    ))
-);
+static_assert(noexcept(std::declval<SeamCopyable&>().syncAll(
+    std::declval<void (*)(const ImuMsg&, const CamMsg&) noexcept>()
+)));
 
 std::string uniqueSyncTopic(const char* name)
 {
     return "test_seam/" + uniqueTestName("s") + "/" + name;
 }
 
-TEST(SeamSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
+TEST(SEAMSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
 {
     EXPECT_THROW(
-        (SeamSynchronizer<8, BareMsg, BareMsg>(Duration::fromNanoseconds(-1))),
+        (SEAMSynchronizer<8, BareMsg, BareMsg>(Duration::fromNanoseconds(-1))),
         std::invalid_argument
     );
 
-    SeamSynchronizer<8, BareMsg, BareMsg> sync(Duration::zero());
+    SEAMSynchronizer<8, BareMsg, BareMsg> sync(Duration::zero());
     EXPECT_EQ(sync.bound(), Duration::zero());
     EXPECT_THROW(sync.setBound(Duration::fromMilliseconds(-5)), std::invalid_argument);
 
@@ -226,9 +230,9 @@ TEST(SeamSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
     EXPECT_FALSE(sync.trySync().has_value());
 }
 
-TEST(SeamSynchronizerTest, CrossChannelArrivalSkewRespectsDisparityBound)
+TEST(SEAMSynchronizerTest, CrossChannelArrivalSkewRespectsDisparityBound)
 {
-    SeamSynchronizer<16, CamMsg, LidarMsg> sync(Duration::fromMilliseconds(10));
+    SEAMSynchronizer<16, CamMsg, LidarMsg> sync(Duration::fromMilliseconds(10));
 
     ASSERT_TRUE(sync.push<1>(LidarMsg { MonotonicTimePoint::fromNanoseconds(100'000'000), 1 }));
     ASSERT_TRUE(sync.push<0>(CamMsg { 20'000'000, 1 }));
@@ -242,10 +246,10 @@ TEST(SeamSynchronizerTest, CrossChannelArrivalSkewRespectsDisparityBound)
     EXPECT_EQ(sync.discardedCount<1>(), 0U);
 }
 
-TEST(SeamSynchronizerTest, ThreeChannelMultiRateOptimalSync)
+TEST(SEAMSynchronizerTest, ThreeChannelMultiRateOptimalSync)
 {
     /* 100 Hz IMU (10 ms), 25 Hz Camera (40 ms + 3 ms), 20 Hz LiDAR (50 ms + 5 ms), bound 15 ms */
-    SeamSynchronizer<32, ImuMsg, CamMsg, LidarMsg> sync(Duration::fromMilliseconds(15));
+    SEAMSynchronizer<32, ImuMsg, CamMsg, LidarMsg> sync(Duration::fromMilliseconds(15));
 
     for (std::uint32_t i = 0; i < 20; ++i)
     {
@@ -263,8 +267,8 @@ TEST(SeamSynchronizerTest, ThreeChannelMultiRateOptimalSync)
     }
 
     std::vector<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t>> pairs;
-    const std::size_t n = sync.syncAll(
-        [&](const ImuMsg& imu, const CamMsg& cam, const LidarMsg& lid) {
+    const std::size_t n =
+        sync.syncAll([&](const ImuMsg& imu, const CamMsg& cam, const LidarMsg& lid) {
             const std::int64_t t0 = static_cast<std::int64_t>(imu.timestamp_us) * 1000LL;
             const std::int64_t t1 = cam.timestamp_ns;
             const std::int64_t t2 = lid.timestamp.nanoseconds();
@@ -272,8 +276,7 @@ TEST(SeamSynchronizerTest, ThreeChannelMultiRateOptimalSync)
             const std::int64_t hi = std::max({ t0, t1, t2 });
             EXPECT_LE(hi - lo, 15'000'000LL);
             pairs.emplace_back(imu.id, cam.frame, lid.scan);
-        }
-    );
+        });
 
     EXPECT_EQ(n, pairs.size());
     EXPECT_EQ(sync.syncedCount(), pairs.size());
@@ -284,9 +287,9 @@ TEST(SeamSynchronizerTest, ThreeChannelMultiRateOptimalSync)
     EXPECT_EQ(pairs[2], std::make_tuple(15U, 4U, 3U));
 }
 
-TEST(SeamSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
+TEST(SEAMSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
 {
-    SeamSynchronizer<2, BareMsg, BareMsg> sync(Duration::fromMilliseconds(5));
+    SEAMSynchronizer<2, BareMsg, BareMsg> sync(Duration::fromMilliseconds(5));
 
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 10'000'000));
     ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 20'000'000));
@@ -318,9 +321,9 @@ TEST(SeamSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
     EXPECT_EQ(sync.discardedCount<0>(), 1U);
 }
 
-TEST(SeamSynchronizerTest, MoveOnlyHandlesAndCapacityOne)
+TEST(SEAMSynchronizerTest, MoveOnlyHandlesAndCapacityOne)
 {
-    SeamSynchronizer<1, MoveOnlyMsg, WallMsg> sync(Duration::fromMilliseconds(2));
+    SEAMSynchronizer<1, MoveOnlyMsg, WallMsg> sync(Duration::fromMilliseconds(2));
 
     ASSERT_TRUE(sync.push<0>(MoveOnlyMsg { std::make_unique<int>(10) }, 1'000'000));
     ASSERT_TRUE(sync.push<0>(MoveOnlyMsg { std::make_unique<int>(20) }, 10'000'000));
@@ -339,7 +342,7 @@ TEST(SeamSynchronizerTest, MoveOnlyHandlesAndCapacityOne)
     EXPECT_EQ(got_tick, 5U);
 }
 
-TEST(SeamSynchronizerTest, PollIntegrationWithIpcPubSub)
+TEST(SEAMSynchronizerTest, PollIntegrationWithIpcPubSub)
 {
     const std::string t_imu = uniqueSyncTopic("imu");
     const std::string t_cam = uniqueSyncTopic("cam");
@@ -349,7 +352,7 @@ TEST(SeamSynchronizerTest, PollIntegrationWithIpcPubSub)
     Subscriber<ImuMsg> sub_imu(t_imu);
     Subscriber<CamMsg> sub_cam(t_cam);
 
-    SeamSynchronizer<8, ImuMsg, CamMsg> sync(Duration::fromMilliseconds(5));
+    SEAMSynchronizer<8, ImuMsg, CamMsg> sync(Duration::fromMilliseconds(5));
 
     ASSERT_TRUE(pub_imu.publish(ImuMsg { 100'000ULL, 7 }));
     ASSERT_TRUE(pub_cam.publish(CamMsg { 102'000'000LL, 3 }));
@@ -370,14 +373,14 @@ TEST(SeamSynchronizerTest, PollIntegrationWithIpcPubSub)
     EXPECT_EQ(got_cam, 3U);
 }
 
-TEST(SeamSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
+TEST(SEAMSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
 {
-    SeamSynchronizer<4, NarrowSignedMsg, CustomStampMsg> sync(Duration::fromNanoseconds(100));
+    SEAMSynchronizer<4, NarrowSignedMsg, CustomStampMsg> sync(Duration::fromNanoseconds(100));
     ASSERT_TRUE(sync.push<0>(NarrowSignedMsg { -500, 1 }));
     ASSERT_TRUE(sync.push<1>(CustomStampMsg { -450, 2 }));
 
     auto moved = std::move(sync);
-    SeamSynchronizer<4, NarrowSignedMsg, CustomStampMsg> assigned(Duration::zero());
+    SEAMSynchronizer<4, NarrowSignedMsg, CustomStampMsg> assigned(Duration::zero());
     assigned = std::move(moved);
     EXPECT_EQ(assigned.bound(), Duration::fromNanoseconds(100));
 
@@ -387,7 +390,7 @@ TEST(SeamSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
     EXPECT_EQ(std::get<1>(*matched).id, 2U);
 
     /* throwing copy on a full queue leaves prior entry and monotonicity intact */
-    SeamSynchronizer<1, ThrowOnCopyMsg, BareMsg> safe_sync(Duration::fromMilliseconds(5));
+    SEAMSynchronizer<1, ThrowOnCopyMsg, BareMsg> safe_sync(Duration::fromMilliseconds(5));
     ASSERT_TRUE(safe_sync.push<0>(ThrowOnCopyMsg { 11, false }, 1'000'000));
     const ThrowOnCopyMsg poison { 99, true };
     EXPECT_THROW((void)safe_sync.push<0>(poison, 2'000'000), std::runtime_error);
@@ -399,6 +402,244 @@ TEST(SeamSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
     ASSERT_TRUE(res.has_value());
     EXPECT_EQ(std::get<0>(*res).value, 11);
     EXPECT_EQ(std::get<1>(*res).seq, 7U);
+}
+
+TEST(SEAMSynchronizerTest, ExplicitPruningRejectsDelayedSamplesUntilReset)
+{
+    SEAMSynchronizer<4, BareMsg, BareMsg> sync(
+        Duration::fromNanoseconds(1),
+        Duration::fromNanoseconds(30)
+    );
+    EXPECT_EQ(sync.pruneStale(131), 0U);
+    EXPECT_EQ(sync.pruneStale(110), 0U);
+    ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 100));
+    EXPECT_EQ(sync.size<0>(), 0U);
+    EXPECT_EQ(sync.discardedCount<0>(), 1U);
+    ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 101));
+    EXPECT_EQ(sync.size<0>(), 1U);
+    sync.reset();
+    ASSERT_TRUE(sync.push<0>(BareMsg { 3 }, 100));
+    EXPECT_EQ(sync.size<0>(), 1U);
+}
+
+TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndStalePrune)
+{
+    using Handle = Subscriber<LargeZeroCopyFrame>::ReadHandle;
+
+    /* 1. default depth=8 pool: stalled channel 1 never starves active topic publisher */
+    {
+        const std::string topic = uniqueSyncTopic("left_d8");
+        Publisher<LargeZeroCopyFrame> pub(topic);
+        Subscriber<LargeZeroCopyFrame> sub(topic);
+        SEAMSynchronizer<8, Handle, Handle> sync(Duration::fromMilliseconds(1));
+
+        for (std::uint64_t i = 0; i < 8U; ++i)
+        {
+            auto wh = pub.tryLoan();
+            ASSERT_TRUE(wh.has_value());
+            wh->as<LargeZeroCopyFrame>()->id = i;
+            ASSERT_TRUE(pub.publish(std::move(*wh)));
+            auto rh = sub.tryBorrow();
+            ASSERT_TRUE(rh.has_value());
+            EXPECT_EQ(rh->poolSlotCount(), 8U);
+            ASSERT_TRUE(sync.push<0>(std::move(*rh), static_cast<std::int64_t>(i) * 33'333'333LL));
+            EXPECT_FALSE(sync.trySync().has_value());
+        }
+
+        EXPECT_EQ(sync.size<0>(), 6U);
+        EXPECT_EQ(sync.droppedCount<0>(), 2U);
+        for (int i = 0; i < 1000; ++i)
+        {
+            ASSERT_TRUE(pub.tryLoan().has_value());
+            ASSERT_TRUE(
+                pub.publish(LargeZeroCopyFrame { static_cast<std::uint64_t>(100 + i), {} })
+            );
+        }
+        EXPECT_EQ(pub.droppedCount(), 0U);
+    }
+
+    /* 2. small depth=4 pool: caps held handles to 2 so back-to-back publishes never stall */
+    {
+        const std::string topic = uniqueSyncTopic("left_d4");
+        Publisher<LargeZeroCopyFrame> pub(topic, 4U);
+        Subscriber<LargeZeroCopyFrame> sub(topic);
+        SEAMSynchronizer<8, Handle, Handle> sync(Duration::fromMilliseconds(1));
+
+        for (std::uint64_t i = 0; i < 8U; ++i)
+        {
+            auto wh = pub.tryLoan();
+            ASSERT_TRUE(wh.has_value());
+            wh->as<LargeZeroCopyFrame>()->id = i;
+            ASSERT_TRUE(pub.publish(std::move(*wh)));
+            auto rh = sub.tryBorrow();
+            ASSERT_TRUE(rh.has_value());
+            ASSERT_TRUE(sync.push<0>(std::move(*rh), static_cast<std::int64_t>(i) * 20'000'000LL));
+        }
+
+        EXPECT_EQ(sync.size<0>(), 2U);
+        EXPECT_EQ(sync.droppedCount<0>(), 6U);
+        for (int i = 0; i < 1000; ++i)
+        {
+            ASSERT_TRUE(
+                pub.publish(LargeZeroCopyFrame { static_cast<std::uint64_t>(200 + i), {} })
+            );
+        }
+        EXPECT_EQ(pub.droppedCount(), 0U);
+    }
+
+    /* 3. minimal depth=2 pool: stalled peer + intermittent polling never blocks active commits */
+    {
+        const std::string topic_active = uniqueSyncTopic("left_d2_active");
+        const std::string topic_stalled = uniqueSyncTopic("right_d2_stalled");
+        Publisher<LargeZeroCopyFrame> pub_active(topic_active, 2U);
+        Publisher<LargeZeroCopyFrame> pub_stalled(topic_stalled, 2U);
+        Subscriber<LargeZeroCopyFrame> sub_active(topic_active);
+        Subscriber<LargeZeroCopyFrame> sub_stalled(topic_stalled);
+        Subscriber<LargeZeroCopyFrame> observer(topic_active);
+        SEAMSynchronizer<8, Handle, Handle> sync(
+            Duration::fromMilliseconds(5),
+            Duration::fromMilliseconds(50)
+        );
+        EXPECT_EQ(sync.maxPendingSpan(), Duration::fromMilliseconds(50));
+
+        /* intermittent polling: 20 rounds x 10 committed frames per poll while peer is stalled */
+        std::uint64_t seq = 0;
+        for (int round = 0; round < 20; ++round)
+        {
+            for (int f = 0; f < 5; ++f)
+            {
+                auto wh = pub_active.tryLoan();
+                ASSERT_TRUE(wh.has_value());
+                wh->as<LargeZeroCopyFrame>()->id = ++seq;
+                wh->as<LargeZeroCopyFrame>()->bytes[0] = static_cast<unsigned char>(seq & 0xFFU);
+                ASSERT_TRUE(pub_active.publish(std::move(*wh)));
+            }
+            for (int f = 0; f < 5; ++f)
+            {
+                LargeZeroCopyFrame frame { ++seq, {} };
+                frame.bytes[0] = static_cast<unsigned char>(seq & 0xFFU);
+                ASSERT_TRUE(pub_active.publish(frame));
+            }
+
+            auto rh0 = sub_active.tryBorrow();
+            ASSERT_TRUE(rh0.has_value());
+            EXPECT_EQ(rh0->poolSlotCount(), 2U);
+            ASSERT_TRUE(
+                sync.push<0>(std::move(*rh0), static_cast<std::int64_t>(seq) * 10'000'000LL)
+            );
+            EXPECT_FALSE(sub_stalled.tryBorrow().has_value());
+            EXPECT_FALSE(sync.trySync().has_value());
+            EXPECT_EQ(sync.size<0>(), 0U);
+        }
+        EXPECT_EQ(pub_active.droppedCount(), 0U);
+        EXPECT_GE(sync.discardedCount<0>(), 20U);
+
+        /* verify an independent observer sees the newest committed frame */
+        auto obs_rh = observer.tryBorrow();
+        ASSERT_TRUE(obs_rh.has_value());
+        EXPECT_EQ(obs_rh->as<LargeZeroCopyFrame>()->id, seq);
+        obs_rh->reset();
+
+        /* stalled peer recovers: same-poll depth=2 handles still match into a synced tuple */
+        const std::uint64_t sync_id = ++seq;
+        const std::int64_t sync_ts = static_cast<std::int64_t>(sync_id) * 10'000'000LL;
+        ASSERT_TRUE(pub_active.publish(LargeZeroCopyFrame { sync_id, {} }));
+        ASSERT_TRUE(pub_stalled.publish(LargeZeroCopyFrame { 9999U, {} }));
+        auto rh0 = sub_active.tryBorrow();
+        auto rh1 = sub_stalled.tryBorrow();
+        ASSERT_TRUE(rh0.has_value());
+        ASSERT_TRUE(rh1.has_value());
+        ASSERT_TRUE(sync.push<0>(std::move(*rh0), sync_ts));
+        ASSERT_TRUE(sync.push<1>(std::move(*rh1), sync_ts + 1'000'000LL));
+        auto matched = sync.trySync();
+        ASSERT_TRUE(matched.has_value());
+        EXPECT_EQ(std::get<0>(*matched).as<LargeZeroCopyFrame>()->id, sync_id);
+        EXPECT_EQ(std::get<1>(*matched).as<LargeZeroCopyFrame>()->id, 9999U);
+        matched.reset();
+
+        /* explicit pruneStale also releases a depth=2 handle held before trySync() */
+        ASSERT_TRUE(pub_active.publish(LargeZeroCopyFrame { ++seq, {} }));
+        auto stale_rh = sub_active.tryBorrow();
+        ASSERT_TRUE(stale_rh.has_value());
+        ASSERT_TRUE(sync.push<0>(std::move(*stale_rh), sync_ts + 20'000'000LL));
+        EXPECT_EQ(sync.size<0>(), 1U);
+        EXPECT_EQ(sync.pruneStale(sync_ts + 200'000'000LL), 1U);
+        EXPECT_EQ(sync.size<0>(), 0U);
+        for (int i = 0; i < 50; ++i)
+        {
+            ASSERT_TRUE(pub_active.publish(LargeZeroCopyFrame { ++seq, {} }));
+        }
+        EXPECT_EQ(pub_active.droppedCount(), 0U);
+    }
+
+    /* 4. config validation, setMaxBuffered<I>(), auto stale prune on push, and Sequential poll */
+    {
+        EXPECT_THROW(
+            (SEAMSynchronizer<4, BareMsg, BareMsg>(
+                Duration::fromMilliseconds(5),
+                Duration::fromNanoseconds(-1)
+            )),
+            std::invalid_argument
+        );
+
+        SEAMSynchronizer<4, BareMsg, BareMsg> sync(Duration::fromMilliseconds(5));
+        EXPECT_THROW(sync.setMaxPendingSpan(Duration::fromNanoseconds(-1)), std::invalid_argument);
+        EXPECT_THROW(sync.setMaxBuffered<0>(0U), std::invalid_argument);
+        EXPECT_THROW(sync.setMaxBuffered<0>(5U), std::invalid_argument);
+
+        ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 10'000'000));
+        ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 20'000'000));
+        ASSERT_TRUE(sync.push<0>(BareMsg { 3 }, 30'000'000));
+        sync.setMaxBuffered<0>(2U);
+        EXPECT_EQ(sync.maxBuffered<0>(), 2U);
+        EXPECT_EQ(sync.size<0>(), 2U);
+        EXPECT_EQ(sync.droppedCount<0>(), 1U);
+
+        sync.setMaxPendingSpan(Duration::fromMilliseconds(15));
+        ASSERT_TRUE(sync.push<0>(BareMsg { 4 }, 100'000'000));
+        EXPECT_EQ(sync.size<0>(), 1U);
+        EXPECT_EQ(sync.discardedCount<0>(), 2U);
+
+        /* delayed entry already lagging max_seen_ts_ns_ beyond max_pending_span is discarded */
+        ASSERT_TRUE(sync.push<1>(BareMsg { 10 }, 50'000'000));
+        EXPECT_EQ(sync.size<1>(), 0U);
+        EXPECT_EQ(sync.discardedCount<1>(), 1U);
+
+        /* reset preserves configured bounds and max_buffered */
+        sync.reset();
+        EXPECT_EQ(sync.maxBuffered<0>(), 2U);
+        EXPECT_EQ(sync.maxPendingSpan(), Duration::fromMilliseconds(15));
+    }
+
+    /* 5. SEAMSynchronizer::pollAndSync with Sequential subscribers drains multi-frame bursts */
+    {
+        const std::string t_imu = uniqueSyncTopic("seq_poll_imu");
+        const std::string t_cam = uniqueSyncTopic("seq_poll_cam");
+        Publisher<ImuMsg> pub_imu(t_imu);
+        Publisher<CamMsg> pub_cam(t_cam);
+        Subscriber<ImuMsg> sub_imu(t_imu, ReceivePolicy::Sequential);
+        Subscriber<CamMsg> sub_cam(t_cam, ReceivePolicy::Sequential);
+        SEAMSynchronizer<8, ImuMsg, CamMsg> sync(Duration::fromMilliseconds(2));
+
+        for (std::uint32_t i = 1; i <= 4U; ++i)
+        {
+            ASSERT_TRUE(pub_imu.publish(ImuMsg { i * 10'000ULL, i }));
+            ASSERT_TRUE(pub_cam.publish(CamMsg { static_cast<std::int64_t>(i) * 10'000'000LL, i }));
+        }
+
+        std::vector<std::pair<std::uint32_t, std::uint32_t>> pairs;
+        const std::size_t n = sync.pollAndSync(
+            [&](const ImuMsg& imu, const CamMsg& cam) { pairs.emplace_back(imu.id, cam.frame); },
+            sub_imu,
+            sub_cam
+        );
+        EXPECT_EQ(n, 4U);
+        ASSERT_EQ(pairs.size(), 4U);
+        for (std::uint32_t i = 0; i < 4U; ++i)
+        {
+            EXPECT_EQ(pairs[i], std::make_pair(i + 1U, i + 1U));
+        }
+    }
 }
 
 } // namespace
