@@ -53,7 +53,7 @@ namespace comm {
         template<typename MsgT>
         inline void LatestTimeSynchronizer<MsgTs...>::channel_slot_t<MsgT>::finishBatch() noexcept
         {
-            if constexpr (comm::details::HasPoolSlotCount<MsgT>)
+            if constexpr (comm::details::HasPoolSlotCountCpt<MsgT>)
             {
                 if (msg && msg->poolSlotCount() <= 2U)
                 {
@@ -394,7 +394,7 @@ namespace comm {
         }
 
         template<typename... MsgTs>
-        inline bool LatestTimeSynchronizer<MsgTs...>::isFull() const noexcept
+        inline bool LatestTimeSynchronizer<MsgTs...>::isAllReady() const noexcept
         {
             return allPresent(std::make_index_sequence<Base::kChannelCount> {});
         }
@@ -445,7 +445,7 @@ namespace comm {
                 return true;
             }
 
-            if (rate.computeHz(timestamp_ns, rate_configs_[I]) && isFull()
+            if (rate.computeHz(timestamp_ns, rate_configs_[I]) && isAllReady()
                 && findPivot(max_seen_ts_ns_) == I)
             {
                 last_pivot_ = I;

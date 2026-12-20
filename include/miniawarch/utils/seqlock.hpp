@@ -42,7 +42,7 @@ namespace utils {
         /***
          * @brief the maximum attempts to read from seqlock
          */
-        inline constexpr std::size_t seqlock_max_attempts = 16;
+        inline constexpr std::size_t kSeqlockMaxAttempts = 16;
 
         /***
          * @brief store trivially copyable payload bytes into shared seqlock slot using
@@ -116,35 +116,35 @@ namespace utils {
      * @param seq pointer to the sequence number array (size = mask + 1)
      * @param curr_seq current slot sequence number
      * @param mask mask
-     * @param wIdx write index pointer
+     * @param head write index pointer
      * @param write_slot write slot function
      * @note here write operation is non-blocking, and `mask` must be a power of 2 minus 1
      * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename WriteFunc>
-    inline void seqlock_write(
+    inline void seqlockWrite(
         std::atomic<std::uint64_t>* seq,
         std::uint64_t curr_seq,
         std::uint64_t mask,
-        std::atomic<std::uint64_t>* wIdx,
+        std::atomic<std::uint64_t>* head,
         WriteFunc&& write_slot
     )
     {
         /* get current slot index */
-        const std::size_t idx = static_cast<std::size_t>(curr_seq & mask);
+        const std::size_t slot_idx = static_cast<std::size_t>(curr_seq & mask);
 
         /* get current slot pointer */
-        auto* ptr = seq + idx;
+        auto* ptr = seq + slot_idx;
         /* mark the slot as being written to (on-going operation, odd sequence number) */
         ptr->store((curr_seq << 1) | 1, std::memory_order_relaxed);
         /* release fence orders odd sequence marker ahead of payload writes */
         std::atomic_thread_fence(std::memory_order_release);
-        write_slot(idx);
+        write_slot(slot_idx);
 
         /* mark the slot as already written to (finished operation, even sequence number) */
         ptr->store(curr_seq << 1, std::memory_order_release);
-        /* update wIdx pointer to next slot */
-        wIdx->store(curr_seq + 1, std::memory_order_release);
+        /* update head pointer to next slot */
+        head->store(curr_seq + 1, std::memory_order_release);
     }
 
     namespace details {
@@ -154,15 +154,15 @@ namespace utils {
             std::atomic<std::uint64_t>* seq,
             std::uint64_t mask,
             std::atomic<std::uint64_t>* head,
-            std::atomic<std::uint64_t>* cursor,
+            std::uint64_t& idx,
             ReadFunc&& read_slot,
             DiscardFunc&& discard,
             std::uint64_t* missed = nullptr
         )
         {
-            const auto initial = cursor->load(std::memory_order_acquire);
+            const auto initial = idx;
             auto target = initial;
-            for (std::size_t attempt = 0; attempt < seqlock_max_attempts; ++attempt)
+            for (std::size_t attempt = 0; attempt < kSeqlockMaxAttempts; ++attempt)
             {
                 const auto end = head->load(std::memory_order_acquire);
                 if (end <= target)
@@ -178,21 +178,21 @@ namespace utils {
                     target = end - (mask + 1);
                 }
 
-                const auto index = static_cast<std::size_t>(target & mask);
+                const auto slot_idx = static_cast<std::size_t>(target & mask);
                 const auto expected = target << 1;
-                auto observed = seq[index].load(std::memory_order_acquire);
+                auto observed = seq[slot_idx].load(std::memory_order_acquire);
                 if (observed == expected)
                 {
-                    DataT value = read_slot(index);
+                    DataT value = read_slot(slot_idx);
                     std::atomic_thread_fence(std::memory_order_acquire);
-                    observed = seq[index].load(std::memory_order_relaxed);
+                    observed = seq[slot_idx].load(std::memory_order_relaxed);
                     if (observed == expected)
                     {
                         if (missed != nullptr)
                         {
                             *missed = target - initial;
                         }
-                        cursor->store(target + 1, std::memory_order_release);
+                        idx = target + 1;
                         return value;
                     }
                     discard(std::move(value));
@@ -214,8 +214,8 @@ namespace utils {
      * @tparam DiscardFunc the type of the discard function
      * @param seq slot sequence number array (size = mask + 1)
      * @param mask power-of-two capacity minus 1
-     * @param wIdx write index pointer
-     * @param rIdx read index pointer
+     * @param head write index pointer
+     * @param idx read index pointer
      * @param read_slot read slot function
      * @param discard discard function
      * @param out_missed optional output receiving the exact count of overwritten slots skipped
@@ -223,18 +223,24 @@ namespace utils {
      * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename DataT, typename ReadFunc, typename DiscardFunc>
-    std::optional<DataT> seqlock_read(
+    std::optional<DataT> seqlockReadSequential(
         std::atomic<std::uint64_t>* seq,
         std::uint64_t mask,
-        std::atomic<std::uint64_t>* wIdx,
-        std::atomic<std::uint64_t>* rIdx,
+        std::atomic<std::uint64_t>* head,
+        std::atomic<std::uint64_t>* idx,
         ReadFunc&& read_slot,
         DiscardFunc&& discard,
         std::uint64_t* out_missed = nullptr
     )
     {
-        return details::seqlockRead<
-            DataT>(false, seq, mask, wIdx, rIdx, read_slot, discard, out_missed);
+        auto local_idx = idx->load(std::memory_order_acquire);
+        auto result = details::seqlockRead<
+            DataT>(false, seq, mask, head, local_idx, read_slot, discard, out_missed);
+        if (result)
+        {
+            idx->store(local_idx, std::memory_order_release);
+        }
+        return result;
     }
 
     /***
@@ -244,26 +250,32 @@ namespace utils {
      * @tparam DiscardFunc the type of the discard function
      * @param seq slot sequence number array (size = mask + 1)
      * @param mask power-of-two capacity minus 1
-     * @param wIdx write index pointer
-     * @param rIdx read index pointer
+     * @param head write index pointer
+     * @param idx read index pointer
      * @param read_slot read slot function
      * @param discard discard function
      * @param out_missed optional output receiving the exact count of intermediate slots skipped
      * @details inspired by [horus seqlock](https://github.com/softmata/horus/blob/main/horus_core/src/communication/topic/seqlock.rs)
      */
     template<typename DataT, typename ReadFunc, typename DiscardFunc>
-    std::optional<DataT> seqlock_batch_read(
+    std::optional<DataT> seqlockReadLatest(
         std::atomic<std::uint64_t>* seq,
         std::uint64_t mask,
-        std::atomic<std::uint64_t>* wIdx,
-        std::atomic<std::uint64_t>* rIdx,
+        std::atomic<std::uint64_t>* head,
+        std::atomic<std::uint64_t>* idx,
         ReadFunc&& read_slot,
         DiscardFunc&& discard,
         std::uint64_t* out_missed = nullptr
     )
     {
-        return details::seqlockRead<
-            DataT>(true, seq, mask, wIdx, rIdx, read_slot, discard, out_missed);
+        auto local_idx = idx->load(std::memory_order_acquire);
+        auto result = details::seqlockRead<
+            DataT>(true, seq, mask, head, local_idx, read_slot, discard, out_missed);
+        if (result)
+        {
+            idx->store(local_idx, std::memory_order_release);
+        }
+        return result;
     }
 
 } // namespace utils

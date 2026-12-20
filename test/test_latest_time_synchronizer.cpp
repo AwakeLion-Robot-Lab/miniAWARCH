@@ -39,8 +39,8 @@
 namespace {
 
 using miniawarch::comm::BaseSynchronizer;
-using miniawarch::comm::SynchronizerLike;
-using miniawarch::comm::TrySyncSynchronizerLike;
+using miniawarch::comm::SynchronizerLikeCpt;
+using miniawarch::comm::TrySyncSynchronizerLikeCpt;
 using miniawarch::comm::ipc::LatestTimeSynchronizer;
 using miniawarch::comm::ipc::Publisher;
 using miniawarch::comm::ipc::Subscriber;
@@ -121,17 +121,17 @@ using Latest3 = LatestTimeSynchronizer<SeqMsg, SeqMsg, SeqMsg>;
 using LatestMoveOnly = LatestTimeSynchronizer<MoveOnlyMsg, SeqMsg>;
 
 template<typename SyncT, typename CbT>
-concept CanSyncAllWith = requires(SyncT& s, CbT&& cb) { s.syncAll(std::forward<CbT>(cb)); };
+concept CanSyncAllWithCpt = requires(SyncT& s, CbT&& cb) { s.syncAll(std::forward<CbT>(cb)); };
 
 static_assert(std::is_final_v<Latest3>);
 static_assert(!std::is_polymorphic_v<Latest3>);
-static_assert(SynchronizerLike<Latest3, SeqMsg, SeqMsg, SeqMsg>);
-static_assert(TrySyncSynchronizerLike<Latest3, SeqMsg, SeqMsg, SeqMsg>);
-static_assert(SynchronizerLike<LatestMoveOnly, MoveOnlyMsg, SeqMsg>);
-static_assert(!TrySyncSynchronizerLike<LatestMoveOnly, MoveOnlyMsg, SeqMsg>);
-static_assert(CanSyncAllWith<LatestMoveOnly, void (*)(const MoveOnlyMsg&, const SeqMsg&)>);
-static_assert(!CanSyncAllWith<LatestMoveOnly, void (*)(std::tuple<MoveOnlyMsg, SeqMsg>&&)>);
-static_assert(!SynchronizerLike<int, SeqMsg, SeqMsg>);
+static_assert(SynchronizerLikeCpt<Latest3, SeqMsg, SeqMsg, SeqMsg>);
+static_assert(TrySyncSynchronizerLikeCpt<Latest3, SeqMsg, SeqMsg, SeqMsg>);
+static_assert(SynchronizerLikeCpt<LatestMoveOnly, MoveOnlyMsg, SeqMsg>);
+static_assert(!TrySyncSynchronizerLikeCpt<LatestMoveOnly, MoveOnlyMsg, SeqMsg>);
+static_assert(CanSyncAllWithCpt<LatestMoveOnly, void (*)(const MoveOnlyMsg&, const SeqMsg&)>);
+static_assert(!CanSyncAllWithCpt<LatestMoveOnly, void (*)(std::tuple<MoveOnlyMsg, SeqMsg>&&)>);
+static_assert(!SynchronizerLikeCpt<int, SeqMsg, SeqMsg>);
 static_assert(!std::is_constructible_v<BaseSynchronizer<Latest3, SeqMsg, SeqMsg, SeqMsg>>);
 static_assert(!std::is_destructible_v<BaseSynchronizer<Latest3, SeqMsg, SeqMsg, SeqMsg>>);
 static_assert(!std::is_copy_constructible_v<Latest3>);
@@ -436,7 +436,7 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
 
     /* reset clears state and slots while keeping configured EMA coefficients */
     sync.reset();
-    EXPECT_FALSE(sync.isFull());
+    EXPECT_FALSE(sync.isAllReady());
     EXPECT_FALSE(sync.hasPendingSync());
     EXPECT_EQ(sync.size<0>(), 0U);
     EXPECT_EQ(sync.size<1>(), 0U);
@@ -617,7 +617,7 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     Latest2 moved_sync(std::move(sync));
     Latest2 assigned_sync;
     assigned_sync = std::move(moved_sync);
-    EXPECT_TRUE(assigned_sync.isFull());
+    EXPECT_TRUE(assigned_sync.isAllReady());
     EXPECT_EQ(assigned_sync.pivotChannel(), std::optional<std::size_t>(0U));
 
     /* narrow signed and custom TimestampTraits work cleanly with negative values */
@@ -779,14 +779,14 @@ TEST(LatestTimeSynchronizerTest, ExpiresStalledSamplesAndResumesWithFreshData)
     EXPECT_EQ(emitted, 50);
     EXPECT_EQ(aged.expiredCount<1>(), 1U);
     EXPECT_EQ(aged.size<1>(), 0U);
-    EXPECT_FALSE(aged.isFull());
+    EXPECT_FALSE(aged.isAllReady());
 
     ASSERT_TRUE(aged.push<1>(10, 100'000'000LL));
     EXPECT_EQ(aged.size<1>(), 0U);
     EXPECT_EQ(aged.expiredCount<1>(), 2U);
 
     ASSERT_TRUE(aged.push<1>(1000, 1'000'000'000LL));
-    EXPECT_TRUE(aged.isFull());
+    EXPECT_TRUE(aged.isAllReady());
     ASSERT_TRUE(aged.push<0>(1001, 1'001'000'000LL));
     auto recovered = aged.trySync();
     ASSERT_TRUE(recovered.has_value());

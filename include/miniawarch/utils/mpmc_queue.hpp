@@ -36,8 +36,7 @@ namespace utils {
      * @brief lock-free bounded MPMC ring buffer with customizable allocator
      * @tparam DataT data type
      * @tparam Allocator allocator type
-     * @details inspired by [Vyukov's MPMCQueue](https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue)
-     *          and Linux kfifo
+     * @details inspired by [Vyukov's MPMCQueue](https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue) and Linux kfifo
      */
     template<typename DataT, typename Allocator = std::allocator<DataT>>
     class MpmcQueue {

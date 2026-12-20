@@ -20,7 +20,6 @@
    sudo apt update
    sudo apt install -y build-essential git curl unzip clang-format python3-pip
    ```
-
 2. 安装 `xmake`（要求 `>= 2.9.8`）：
 
    ```bash
@@ -28,7 +27,6 @@
    source ~/.xmake/profile
    xmake --version
    ```
-
 3. 安装 `pre-commit`：
 
    ```bash
@@ -49,7 +47,6 @@
    sudo apt update
    sudo apt install -y gcc-aarch64-linux-gnu g++-aarch64-linux-gnu
    ```
-
 2. 若目标开发板使用定制根文件系统或特定版本的 `glibc`，请将其 `sysroot` 目录解压至开发主机（例如 `/opt/sysroot/aarch64`），并在配置时通过 `--sysroot` 参数传入。
 
 ## 在本机编译并运行测试
@@ -60,7 +57,6 @@
    git clone https://github.com/AwakeLion-Robot-Lab/miniAWARCH.git
    cd miniAWARCH
    ```
-
 2. 本机配置与编译（适用于 `amd64` 或 `arm64` 本机）：
 
    ```bash
@@ -72,7 +68,6 @@
    xmake f -m debug
    xmake
    ```
-
 3. 编译并运行本机测试：
 
    ```bash
@@ -96,7 +91,6 @@
    ```
 
    需要静态链接可执行文件时附加 `--static_link=y`；留空 `--target_cpu` 时默认使用通用 `-march=armv8-a`。
-
 2. 为开发板编译测试程序：
 
    ```bash

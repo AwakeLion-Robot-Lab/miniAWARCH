@@ -108,7 +108,7 @@ namespace comm {
         Reconnected = 1,
 
         /***
-         * @brief no live replacement publisher is ready yet (or reader capacity is full)
+         * @brief no live replacement publisher is ready yet (or subscriber capacity is full)
          */
         Unavailable = 2,
 
@@ -261,32 +261,33 @@ namespace comm {
         }
 
         /***
-         * @brief upper bound on retained frames; borrowed slots can reduce available history
+         * @brief upper bound on buffered historical frames; borrowed slots can reduce available history
          */
         template<typename Self = Derived>
             requires requires(const Self& s) {
-                { s.retentionCapacityImpl() } -> std::convertible_to<std::size_t>;
+                { s.historyCapacityImpl() } -> std::convertible_to<std::size_t>;
             }
-        [[nodiscard]] std::size_t retentionCapacity() const noexcept(
-            noexcept(std::declval<const Self&>().retentionCapacityImpl())
+        [[nodiscard]] std::size_t historyCapacity() const noexcept(
+            noexcept(std::declval<const Self&>().historyCapacityImpl())
         )
         {
-            return static_cast<const Derived*>(this)->retentionCapacityImpl();
+            return static_cast<const Derived*>(this)->historyCapacityImpl();
         }
 
         /***
          * @brief probe the publisher and backing object outside the periodic read loop
-         * @return `true` when detached or when the publisher exited or was replaced
+         * @return `true` when attached to a live, unreplaced publisher; `false` when detached or
+         *         when the publisher exited or was replaced
          */
         template<typename Self = Derived>
             requires requires(const Self& s) {
-                { s.isPublisherReplacedImpl() } -> std::convertible_to<bool>;
+                { s.isSessionOkImpl() } -> std::convertible_to<bool>;
             }
-        [[nodiscard]] bool isPublisherReplaced() const noexcept(
-            noexcept(std::declval<const Self&>().isPublisherReplacedImpl())
+        [[nodiscard]] bool isSessionOk() const noexcept(
+            noexcept(std::declval<const Self&>().isSessionOkImpl())
         )
         {
-            return static_cast<const Derived*>(this)->isPublisherReplacedImpl();
+            return static_cast<const Derived*>(this)->isSessionOkImpl();
         }
 
         /***
@@ -305,7 +306,7 @@ namespace comm {
         }
 
         /***
-         * @brief report whether a local session is attached; use `isPublisherReplaced()` to
+         * @brief report whether a local session is attached; use `isSessionOk()` to
          *        check the publisher
          */
         template<typename Self = Derived>
@@ -391,7 +392,7 @@ namespace comm {
      * @tparam MsgT expected message type (defaults to `T::message_type`)
      */
     template<typename T, typename MsgT = typename details::SubscriberMessageType<T>::type>
-    concept SubscriberLike = !std::is_void_v<MsgT> && requires(T& sub, const T& csub, MsgT& out) {
+    concept SubscriberLikeCpt = !std::is_void_v<MsgT> && requires(T& sub, const T& csub, MsgT& out) {
         { sub.subscribe(out) } -> std::convertible_to<bool>;
         { csub.topic() } -> std::convertible_to<std::string_view>;
     };
@@ -402,7 +403,7 @@ namespace comm {
      * @tparam MsgT expected message type (defaults to `T::message_type`)
      */
     template<typename T, typename MsgT = typename details::SubscriberMessageType<T>::type>
-    concept ZeroCopySubscriberLike = SubscriberLike<T, MsgT> && requires(T& sub) {
+    concept ZeroCopySubscriberLikeCpt = SubscriberLikeCpt<T, MsgT> && requires(T& sub) {
         { sub.tryBorrow() };
         requires requires(decltype(sub.tryBorrow()) opt) {
             { static_cast<bool>(opt) } -> std::same_as<bool>;

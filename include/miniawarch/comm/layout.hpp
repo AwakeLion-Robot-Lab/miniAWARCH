@@ -63,19 +63,24 @@ namespace comm {
         inline constexpr std::uint32_t kVersion = 4;
 
         /***
-         * @brief publisher lifecycle marker indicating an active owning publisher
+         * @brief topic publication state stored in `TopicHeader::topic_state`
          */
-        inline constexpr std::uint64_t kLifecycleActive = 0ULL;
+        enum class TopicState : std::uint64_t {
+            /***
+             * @brief topic has an active owning publisher
+             */
+            Active = 0ULL,
+
+            /***
+             * @brief owning publisher has begun normal teardown
+             */
+            Closed = 1ULL,
+        };
 
         /***
-         * @brief publisher lifecycle marker stored with release semantics on publisher teardown
+         * @brief maximum concurrent registered pool subscribers tracked per topic (`0..61`)
          */
-        inline constexpr std::uint64_t kLifecycleClosed = 1ULL;
-
-        /***
-         * @brief maximum concurrent registered pool readers tracked per topic (`0..61`)
-         */
-        inline constexpr std::uint32_t kMaxPoolReaders = 62U;
+        inline constexpr std::uint32_t kMaxPoolSubscribers = 62U;
 
         /***
          * @brief advisory OFD byte-lock coordinate held by the live owning publisher
@@ -83,26 +88,27 @@ namespace comm {
         inline constexpr std::size_t kPublisherLockOffset = 3U * kCacheLineSize - 1U;
 
         /***
-         * @brief base advisory OFD byte-lock coordinate for registered pool readers (`0..61`)
+         * @brief base advisory OFD byte-lock coordinate for registered pool subscribers (`0..61`)
          */
-        inline constexpr std::size_t kReaderLockOffset = 3U * kCacheLineSize;
+        inline constexpr std::size_t kSubscriberLockOffset = 3U * kCacheLineSize;
 
         static_assert(
-            kPublisherLockOffset < kReaderLockOffset
-                && kReaderLockOffset + kMaxPoolReaders <= kHeaderSize,
-            "Publisher and reader OFD lock bytes must fit disjointly inside TopicHeader"
+            kPublisherLockOffset < kSubscriberLockOffset
+                && kSubscriberLockOffset + kMaxPoolSubscribers <= kHeaderSize,
+            "Publisher and subscriber OFD lock bytes must fit disjointly inside TopicHeader"
         );
 
         /***
-         * @brief compute the advisory OFD byte-lock offset assigned to pool reader `reader_id`
-         * @param reader_id zero-based pool reader index in `[0, kMaxPoolReaders)`
+         * @brief compute the advisory OFD byte-lock offset assigned to pool subscriber
+         *        `subscriber_id`
+         * @param subscriber_id zero-based pool subscriber index in `[0, kMaxPoolSubscribers)`
          * @return byte offset inside `TopicHeader`
          */
-        [[nodiscard]] inline constexpr std::size_t readerLockOffset(
-            std::uint32_t reader_id
+        [[nodiscard]] inline constexpr std::size_t subscriberLockOffset(
+            std::uint32_t subscriber_id
         ) noexcept
         {
-            return kReaderLockOffset + static_cast<std::size_t>(reader_id);
+            return kSubscriberLockOffset + static_cast<std::size_t>(subscriber_id);
         }
 
         /***
@@ -169,7 +175,7 @@ namespace comm {
              *        `static constexpr bool kRawVariable = true`
              */
             template<typename T>
-            concept HasRawVariableFlag = requires {
+            concept HasRawVariableFlagCpt = requires {
                 { T::kRawVariable } -> std::convertible_to<bool>;
                 requires static_cast<bool>(T::kRawVariable);
             };
@@ -180,7 +186,7 @@ namespace comm {
              * @tparam T candidate message type
              */
             template<typename T>
-            concept HasConstexprFullyQualifiedName = requires {
+            concept HasConstexprFullyQualifiedNameCpt = requires {
                 { T::GetFullyQualifiedName() } -> std::convertible_to<const char*>;
                 typename std::enable_if_t<
                     T::GetFullyQualifiedName() != nullptr
@@ -254,7 +260,7 @@ namespace comm {
          * @tparam T candidate message or variable-payload header type
          */
         template<typename T>
-        concept RawPodMessage = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>
+        concept RawPodMessageCpt = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>
             && (alignof(T) <= kCacheLineSize);
 
         /***
@@ -262,7 +268,7 @@ namespace comm {
          * @tparam HeaderT fixed POD header placed at offset 0 of each slot
          */
         template<typename HeaderT>
-            requires RawPodMessage<HeaderT>
+            requires RawPodMessageCpt<HeaderT>
         struct RawVariable {
             /***
              * @brief fixed POD header type stored at the beginning of every slot
@@ -278,7 +284,7 @@ namespace comm {
          *          for third-party POD header structs
          */
         template<typename MsgT>
-        inline constexpr bool is_raw_variable_v = details::HasRawVariableFlag<MsgT>;
+        inline constexpr bool is_raw_variable_v = details::HasRawVariableFlagCpt<MsgT>;
 
         /***
          * @brief specialization marking `RawVariable<HeaderT>` as a variable-length raw message
@@ -328,7 +334,7 @@ namespace comm {
                 {
                     return ChannelMode::RawPool;
                 }
-                else if constexpr (RawPodMessage<MsgT>)
+                else if constexpr (RawPodMessageCpt<MsgT>)
                 {
                     return sizeof(MsgT) > kInlineThreshold ? ChannelMode::RawPool
                                                            : ChannelMode::Inline;
@@ -375,7 +381,7 @@ namespace comm {
              */
             static constexpr std::string_view name() noexcept
             {
-                if constexpr (details::HasConstexprFullyQualifiedName<MsgT>)
+                if constexpr (details::HasConstexprFullyQualifiedNameCpt<MsgT>)
                 {
                     return MsgT::GetFullyQualifiedName();
                 }
@@ -477,9 +483,9 @@ namespace comm {
          * @brief 256-byte shared-memory topic header located at segment offset 0
          * @details cache line 0 holds immutable topic contract metadata with `magic` stored last
          *          using release semantics; cache line 1 isolates inline publish progress `head`;
-         *          cache line 2 holds cold-path `lifecycle_state` and `active_readers_mask`;
+         *          cache line 2 holds cold-path `topic_state` and `active_sub`;
          *          cache line 3 reserves advisory OFD lock byte coordinates (`191` for the live
-         *          publisher and `192..253` for registered pool readers)
+         *          publisher and `192..253` for registered pool subscribers)
          */
         struct alignas(kCacheLineSize) TopicHeader {
             /***
@@ -557,15 +563,15 @@ namespace comm {
             alignas(kCacheLineSize) std::atomic<std::uint64_t> head;
 
             /***
-             * @brief publisher lifecycle marker (`kLifecycleActive` or `kLifecycleClosed`, cache
+             * @brief topic publication state (`TopicState::Active` or `TopicState::Closed`, cache
              *        line 2)
              */
-            alignas(kCacheLineSize) std::atomic<std::uint64_t> lifecycle_state;
+            alignas(kCacheLineSize) std::atomic<TopicState> topic_state;
 
             /***
-             * @brief bitmask of claimed pool reader slots (`0..61`, guarded per bit by OFD lock)
+             * @brief bitmask of claimed pool subscriber slots (`0..61`, guarded per bit by OFD lock)
              */
-            std::atomic<std::uint64_t> active_readers_mask;
+            std::atomic<std::uint64_t> active_sub;
 
             /***
              * @brief zero-initialized reserved bytes covering advisory OFD lock coordinates
@@ -598,12 +604,17 @@ namespace comm {
             "TopicHeader::head must reside on cache line 1"
         );
         static_assert(
-            offsetof(TopicHeader, lifecycle_state) == 2 * kCacheLineSize,
-            "TopicHeader::lifecycle_state must begin on cache line 2"
+            sizeof(std::atomic<TopicState>) == sizeof(std::atomic<std::uint64_t>)
+                && std::atomic<TopicState>::is_always_lock_free,
+            "std::atomic<TopicState> must be a lock-free 8-byte word"
         );
         static_assert(
-            offsetof(TopicHeader, active_readers_mask) == 2 * kCacheLineSize + 8,
-            "TopicHeader::active_readers_mask must follow lifecycle_state on cache line 2"
+            offsetof(TopicHeader, topic_state) == 2 * kCacheLineSize,
+            "TopicHeader::topic_state must begin on cache line 2"
+        );
+        static_assert(
+            offsetof(TopicHeader, active_sub) == 2 * kCacheLineSize + 8,
+            "TopicHeader::active_sub must follow topic_state on cache line 2"
         );
 
         /***

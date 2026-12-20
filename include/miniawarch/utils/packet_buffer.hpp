@@ -52,6 +52,7 @@ namespace utils {
         struct Descriptor {
             std::uint64_t slot;
             std::uint64_t generation;
+            /* decompose full 64-bit value into two 32-bit values since size and offset are both suitable for 32-bit storage, this 64-bit value is also called `slice` */
             std::uint32_t size;
             std::uint32_t offset;
         };
@@ -89,7 +90,10 @@ namespace utils {
          * @param slot_size maximum payload bytes per slot (`> 0`)
          * @param initialize `true` initializes control metadata and backing `MemPool`;
          *                   `false` validates backing `MemPool` and control metadata
-         * @param reader_owner_id optional explicit reader owner index in `[0, MemPool::kMaxReaderOwners)`
+         * @param sub_owner_id optional subscriber owner index in `[0, MemPool::kMaxReaderOwners)`
+         *                     allocated from `TopicHeader` (via `TopicHeader::active_sub` and OFD
+         *                     byte lock), or `MemPool::kInvalidOwnerId` to auto-allocate from
+         *                     `PoolHeader::owner_mask`
          * @throw std::invalid_argument null or misaligned base, invalid counts, or insufficient
          *                              region size
          * @throw std::runtime_error uninitialized or layout-mismatched region when attaching
@@ -100,11 +104,11 @@ namespace utils {
             std::uint32_t slot_count,
             std::uint32_t slot_size,
             bool initialize = true,
-            std::uint32_t reader_owner_id = MemPool::kInvalidOwnerId
+            std::uint32_t sub_owner_id = MemPool::kInvalidOwnerId
         );
 
         /***
-         * @brief release all retained writer pins before destroying `pool_`
+         * @brief release all history writer handles before destroying `pool_`
          */
         ~PacketBuffer() = default;
 
@@ -150,44 +154,44 @@ namespace utils {
         ) noexcept;
 
         /***
-         * @brief acquire the latest committed frame newer than `cursor` and advance `cursor`
-         * @param cursor caller-maintained next expected 0-based commit sequence; updated on success
-         * @param out_missed optional output receiving skipped commits between `cursor` and the
+         * @brief acquire the latest committed frame newer than `idx` and advance `idx`
+         * @param idx caller-maintained next expected 0-based commit sequence; updated on success
+         * @param out_missed optional output receiving skipped commits between `idx` and the
          *                   acquired frame
          * @return `ReadHandle` pinning the latest frame, or `std::nullopt` when caught up or
          *         concurrently recycled
          */
         [[nodiscard]] std::optional<ReadHandle>
-        tryAcquireLatest(std::uint64_t& cursor, std::uint64_t* out_missed = nullptr) noexcept;
+        tryAcquireLatest(std::uint64_t& idx, std::uint64_t* out_missed = nullptr) noexcept;
 
         /***
-         * @brief acquire the oldest still-retained frame at or after `cursor` in FIFO order
-         * @param cursor caller-maintained next expected 0-based commit sequence; updated on success
+         * @brief acquire the oldest still-retained frame at or after `idx` in FIFO order
+         * @param idx caller-maintained next expected 0-based commit sequence; updated on success
          * @param out_missed optional output receiving overwritten or evicted commits skipped
          * @return `ReadHandle` pinning the next available frame, or `std::nullopt` when caught up
          *         or no retained frame could be acquired
          */
         [[nodiscard]] std::optional<ReadHandle>
-        tryAcquireSequential(std::uint64_t& cursor, std::uint64_t* out_missed = nullptr) noexcept;
+        tryAcquireSequential(std::uint64_t& idx, std::uint64_t* out_missed = nullptr) noexcept;
 
         /***
-         * @brief get maximum number of historical frames the writer can retain (`slotCount() - 1`)
+         * @brief get maximum number of historical frames the writer can keep (`slotCount() - 1`)
          * @details concurrent zero-copy reader pins may cause the writer to shed oldest unpinned
          *          history down to `1` (the latest committed frame) so publishing remains
          *          non-blocking
-         * @return upper bound on retained history frames
+         * @return upper bound on buffered history frames
          */
-        [[nodiscard]] std::uint32_t maxRetainedCount() const noexcept;
+        [[nodiscard]] std::uint32_t historyCapacity() const noexcept;
 
         /***
          * @brief install optional `ReadHandle` backing-lifetime callbacks on the underlying pool
          * @param ctx opaque caller context
-         * @param retain_fn callback invoked on successful handle borrow
+         * @param acquire_fn callback invoked on successful handle borrow
          * @param release_fn callback invoked after handle slot release completes
          */
         void setLifetimeHooks(
             void* ctx,
-            MemPool::LifetimeHookFn retain_fn,
+            MemPool::LifetimeHookFn acquire_fn,
             MemPool::LifetimeHookFn release_fn
         ) noexcept;
 
@@ -196,7 +200,7 @@ namespace utils {
          * @param owner_id reader owner index in `[0, MemPool::kMaxReaderOwners)`
          * @return count of pin bits cleared and slots freed
          */
-        MemPool::ReclaimOwnerResult reclaimOwner(std::uint32_t owner_id) noexcept;
+        MemPool::ClearOwnerResult clearOwner(std::uint32_t owner_id) noexcept;
 
         /***
          * @brief get total frames dropped due to pool saturation or invalid commits
@@ -253,7 +257,7 @@ namespace utils {
             std::uint8_t reserved0[40];
 
             /***
-             * @brief cache line 1: monotonic descriptor ring publish cursor
+             * @brief cache line 1: monotonic descriptor ring publish head
              */
             alignas(kCacheLineSize) std::atomic<std::uint64_t> head;
             std::uint8_t reserved1[56];
@@ -301,22 +305,38 @@ namespace utils {
         static constexpr std::uint32_t unpackSize(std::uint64_t slice) noexcept;
 
         /***
-         * @brief load a relaxed descriptor snapshot from descriptor ring slot `idx`
+         * @brief load a relaxed descriptor snapshot from descriptor ring slot `slot_idx`
          */
-        [[nodiscard]] Descriptor loadDescriptor(std::size_t idx) const noexcept;
+        [[nodiscard]] Descriptor loadDescriptor(std::size_t slot_idx) const noexcept;
 
         [[nodiscard]] std::optional<ReadHandle>
-        acquireFrame(bool latest, std::uint64_t& cursor, std::uint64_t* out_missed) noexcept;
+        acquireFrame(bool latest, std::uint64_t& idx, std::uint64_t* out_missed) noexcept;
 
         /***
-         * @brief release the oldest writer-retained history handle
+         * @brief elastic FIFO ring of writer-pinned committed `WriteHandle`s (up to `slot_count - 1`)
          */
-        void popOldestRetained() noexcept;
+        class handle_ring_t {
+        public:
+            handle_ring_t() noexcept = default;
+            ~handle_ring_t() = default;
 
-        /***
-         * @brief append a newly committed handle to the writer's elastic history window
-         */
-        void pushRetained(WriteHandle&& handle) noexcept;
+            handle_ring_t(const handle_ring_t&) = delete;
+            handle_ring_t& operator=(const handle_ring_t&) = delete;
+            handle_ring_t(handle_ring_t&&) = delete;
+            handle_ring_t& operator=(handle_ring_t&&) = delete;
+
+            void init(std::size_t capacity);
+            void push(WriteHandle&& handle) noexcept;
+            void popOldest() noexcept;
+            [[nodiscard]] std::uint64_t oldestSlot() const noexcept;
+            [[nodiscard]] std::size_t size() const noexcept;
+
+        private:
+            std::unique_ptr<WriteHandle[]> ring_ {};
+            std::size_t capacity_ { 0 };
+            std::size_t head_ { 0 };
+            std::size_t count_ { 0 };
+        };
 
         /***
          * @brief mapped pointer to `ControlBlock`
@@ -346,28 +366,13 @@ namespace utils {
             bool initialize
         );
 
-        // The retained handles must be destroyed before their backing pool.
+        // The history handles must be destroyed before their backing pool.
         MemPool pool_;
 
         /***
          * @brief elastic FIFO ring of writer-pinned committed handles (up to `slot_count - 1`)
          */
-        std::unique_ptr<WriteHandle[]> retained_ {};
-
-        /***
-         * @brief capacity of `retained_` (`slot_count - 1` for writer, `0` for reader)
-         */
-        std::size_t max_retained_ { 0 };
-
-        /***
-         * @brief index of oldest handle inside `retained_`
-         */
-        std::size_t retained_head_ { 0 };
-
-        /***
-         * @brief current number of writer-pinned handles in `retained_`
-         */
-        std::size_t retained_count_ { 0 };
+        handle_ring_t handles_ {};
 
         /***
          * @brief local monotonic seqlock write sequence position

@@ -8,12 +8,12 @@
 
 *面向资源受限 Linux 开发板的轻量级 C++20 实时机器人框架*
 
-[![CI](https://img.shields.io/github/actions/workflow/status/AwakeLion-Robot-Lab/miniAWARCH/ci.yml?branch=main&style=flat-square&label=CI&labelColor=2B2B2B)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/License-Apache%202.0-0078D4?style=flat-square&labelColor=2B2B2B)](../LICENSE)
-[![C++20](https://img.shields.io/badge/C%2B%2B-20-005A9E?style=flat-square&labelColor=2B2B2B)](../xmake.lua)
-[![Platform](https://img.shields.io/badge/Platform-aarch64%20%7C%20x86__64%20Linux-107C10?style=flat-square&labelColor=2B2B2B)](DEV_SETUP.zh_CN.md)
-[![Kernel](https://img.shields.io/badge/Kernel-PREEMPT__RT-D83B01?style=flat-square&labelColor=2B2B2B)](https://wiki.linuxfoundation.org/realtime/start)
-[![Build](https://img.shields.io/badge/Build-xmake%20%3E%3D%202.9.8-0078D4?style=flat-square&labelColor=2B2B2B)](../xmake.lua)
+[![CI](https://img.shields.io/github/actions/workflow/status/AwakeLion-Robot-Lab/miniAWARCH/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=&labelColor=2B2B2B)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml)
+[![License](https://img.shields.io/badge/-Apache%202.0-0078D4?style=flat-square&logo=apache&logoColor=white&labelColor=2B2B2B)](../LICENSE)
+[![C++20](https://img.shields.io/badge/-C%2B%2B20-005A9E?style=flat-square&logo=cplusplus&logoColor=white&labelColor=2B2B2B)](../xmake.lua)
+[![Platform](https://img.shields.io/badge/-aarch64%20%7C%20x86__64%20Linux-107C10?style=flat-square&logo=linux&logoColor=white&labelColor=2B2B2B)](DEV_SETUP.zh_CN.md)
+[![Kernel](https://img.shields.io/badge/-PREEMPT__RT-D83B01?style=flat-square&logo=linuxfoundation&logoColor=white&labelColor=2B2B2B)](https://wiki.linuxfoundation.org/realtime/start)
+[![Build](https://img.shields.io/badge/-xmake%20%3E%3D%202.9.8-0078D4?style=flat-square&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJjIj48Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjI5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNSIvPjxnIGNsaXAtcGF0aD0idXJsKCNjKSI%2BPHBvbHlnb24gcG9pbnRzPSIwLDY0IDY0LDY0IDY0LDU1IDQsMTggMCwxOCIgZmlsbD0iI2ZmZiIgZmlsbC1vcGFjaXR5PSIuNTUiLz48cG9seWdvbiBwb2ludHM9IjY0LDkgNjQsNjQgMCw2NCAwLDQ1IDYwLDgiIGZpbGw9IiNmZmYiIGZpbGwtb3BhY2l0eT0iLjg1Ii8%2BPC9nPjwvc3ZnPg%3D%3D&labelColor=2B2B2B)](../xmake.lua)
 
 [English](../README.md) | 简体中文
 
@@ -32,7 +32,7 @@
 
 - **读取采样数据**。每个主题（如 `sensors/imu`）允许一个发布端和多个订阅端。订阅端默认读取最新消息。需要连续采样时，选择 `ReceivePolicy::Sequential`，每次读取后检查 `ReceiveInfo::missed`。
 - **共享图像帧**。小型定长 POD 消息通过 `/dev/shm` 内联环按值传递。大帧和变长数据可以用 `tryLoan()` 直接写入内存池槽位，订阅端通过 `tryBorrow()` 读取同一份数据。FlatBuffers 表在槽位内编码，读取者可以原地校验和访问表中的字段。
-- **从进程异常退出中恢复**。驱动重启后，原订阅端通过 `tryReconnect()` 接收新帧，先前借用的帧在句柄释放前仍可读取。读取进程异常退出后，发布端通过 `reclaimDeadReaders()` 回收遗留引用。
+- **从进程异常退出中恢复**。驱动重启后，原订阅端通过 `tryReconnect()` 接收新帧，先前借用的帧在句柄释放前仍可读取。订阅进程异常退出后，发布端通过 `cleanupDeadSubscribers()` 清理遗留引用。
 - **组合多路输入**。两个同步器共用 `BaseSynchronizer`。`SEAMSynchronizer` 按纳秒级时间差上限给图像配对，并限制等待配对的句柄数量。`LatestTimeSynchronizer` 跟踪各路频率，触发通道超时后重新选择，低频样本在指定年龄内可以重复使用。
 - **测量控制周期并等待事件**。`PeriodicTimer` 按单调时钟计算每次唤醒的目标时间，通过 `TickInfo::jitter()` 和 `missed_ticks` 检查唤醒偏差与错过周期数。`Event` 封装 Linux `eventfd` 提供合并计数与信号量唤醒，`WaitSet` 按单调时钟截止时刻同时等待多个事件与文件描述符。
 - **记录现场数据**。日志模块为 `ERROR` 和 `FATAL` 事件保留独立队列，批量写入 SD 卡或 eMMC。YAML 配置模块先校验新配置再应用，保存时同步文件和父目录，并原子替换文件。
@@ -181,20 +181,20 @@ g++ -std=c++20 -Iinclude -I"$FLATBUFFERS_INCLUDE" sample.cpp -pthread -lrt -o sa
 
 ### 选择消息类型
 
-- **定长数据**。满足 `RawPodMessage` 且不超过 64 字节的消息通过 `Inline` 按值复制。较大的定长消息使用 `RawPool`。需要零拷贝时，调用 `tryLoan()` 申请槽位，写入后通过 `publish(std::move(handle))` 提交，订阅端调用 `tryBorrow()` 读取。
+- **定长数据**。满足 `RawPodMessageCpt` 且不超过 64 字节的消息通过 `Inline` 按值复制。较大的定长消息使用 `RawPool`。需要零拷贝时，调用 `tryLoan()` 申请槽位，写入后通过 `publish(std::move(handle))` 提交，订阅端调用 `tryBorrow()` 读取。
 - **变长数据**。使用 `RawVariable<HeaderT>` 或 `is_raw_variable_v` 标记消息类型。构造发布端时传入 `(topic, capacity, depth)`，调用 `publish(std::move(handle), size)` 提交实际写入的字节数。
 - **FlatBuffers 表**。使用生成的 C++ 对象类型，如 `LogT`。借用槽位后，调用 `Serializer<MsgT>::tryView(*handle)` 获取通过校验的视图。读取视图期间请保留句柄。`subscribe(out)` 还原对象时可能为字符串和数组分配内存。自定义类型的 `SerializerTraits` 见 [serializer.hpp](../include/miniawarch/comm/serializer.hpp)。
 
 `layout::getChannelMode<MsgT>()` 在编译期决定通道。`RawPool` 用 `MemPool::WriteHandle` 和 `MemPool::ReadHandle` 分别表示可写槽位和只读切片。`SerializedPool` 通过 `FixedSlotAllocator` 从预分配槽位末尾向前构造 FlatBuffers 数据。
 
-为构建目标添加 `add_rules("miniawarch.flatbuffers")` 并指定 `.fbs` 文件后，主机上的 `flatc` 生成 `*_generated.h` 与 `.bfbs`。[fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) 读取 `.bfbs`，将 `is_raw_variable_v`、`channel_mode_v` 和 `FlatBuffersTableMeta` 写入 `*_traits.hpp`。符合 `FlatBuffersNativeTable` 的原生对象可直接用于 `Publisher<FooT>` 和 `Subscriber<FooT>`。生成规则会检查根表标识、嵌套类型的对齐要求和 `(raw_variable)` 标注。
+为构建目标添加 `add_rules("miniawarch.flatbuffers")` 并指定 `.fbs` 文件后，主机上的 `flatc` 生成 `*_generated.h` 与 `.bfbs`。[fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) 读取 `.bfbs`，将 `is_raw_variable_v`、`channel_mode_v` 和 `FlatBuffersTableMeta` 写入 `*_traits.hpp`。符合 `FlatBuffersNativeTableCpt` 的原生对象可直接用于 `Publisher<FooT>` 和 `Subscriber<FooT>`。生成规则会检查根表标识、嵌套类型的对齐要求和 `(raw_variable)` 标注。
 
 ### 进程退出后如何恢复通信
 
 应用在周期收发之外安排维护操作，并决定检查间隔。
 
 - 通信中断后，在订阅线程中调用 `sub.tryReconnect()`。返回 `ReconnectStatus::Reconnected` 时，原订阅端可以读取新发布端的消息。此前借用的帧仍然保留原映射。
-- 使用内存池的主题可以调用 `pub.reclaimDeadReaders()`，清除已终止读取进程遗留的引用。返回结果分别记录回收的登记项、清除的引用和恢复可用的槽位数量。
+- 使用内存池的主题可以调用 `pub.cleanupDeadSubscribers()`，清除已终止订阅进程遗留的引用。返回结果分别记录清理的登记项、清除的引用和恢复可用的槽位数量。
 
 发布端暂时不可用、消息类型不兼容和文件描述符继承的处理方法见[进程退出后的通信恢复](ARCHITECTURE.zh_CN.md#进程退出后的通信恢复)。
 
@@ -268,22 +268,19 @@ g++ -std=c++20 -Iinclude -I"$FLATBUFFERS_INCLUDE" sample.cpp -pthread -lrt -o sa
 
 `miniAWARCH` 在设计中参考了以下开源项目：
 
-| 项目                                                                        | 开源协议     | 参考内容                                                                                                                                                                                                                                               |
-| --------------------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0   | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。                                                   |
-| [corsix/fast-crc32](https://github.com/corsix/fast-crc32)                   | MIT / zlib   | 移植 x86_64 AVX-512 + `VPCLMULQDQ` + `SSE4.2` `CRC-32C` 向量与标量融合内核（`v3s1_s3`）及 `xnmodp` GF(2) 移位折叠辅助函数至 `utils/crc`。                                                                                                              |
-| [DPDK](https://github.com/DPDK/dpdk) | BSD-3-Clause | 内存池的固定步长槽位、缓存行隔离和零拷贝报文句柄借鉴了 `rte_mempool`、`rte_ring` 与 `rte_mbuf` 的设计。 |
-| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT          | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                                                                       |
-| [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | `osal/event` 借鉴了将原生事件通知与原始操作系统文件描述符统一纳入 `WaitSet` 多路复用的接口设计。                                                                                                                                                     |
-| [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0   | `comm/serializer.hpp` 中用于 `ChannelMode::SerializedPool` 的跨语言零拷贝二进制线格式、基于自定义 `Allocator` 的槽内尾对齐原地构造与运行期 `Verifier` 校验。                                                                                          |
-| [google/crc32c](https://github.com/google/crc32c)                           | BSD-3-Clause | 借鉴紧凑的 4 位半字节 GF(2) 跳跃查表布局（`[8][16]`，单表 512 字节）用于 `utils/crc`，降低多路移位表在嵌入式 ARM64 处理器 L1 数据缓存中的占用。                                                                                                       |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0   | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对周期时间网格等待、O(1) 跳过错过周期的计数方式，以及操作系统基础计时接口与上层实时调度策略的职责划分。                                                                                    |
-| [Kronuz/crc32c](https://github.com/Kronuz/crc32c)                           | MIT          | 移植纯头文件 C++20 运行期硬件分派架构（函数级 `target` 属性免全局指令集参数）、三路交错 `SSE4.2` 与 `ARMv8` `CRC32` 流水线、编译期 GF(2) 移位运算、`Slicing-by-8` 软件回退与 `constexpr` `combine()` 至 `utils/crc`。                               |
-| [message_filters (ROS 2)](https://github.com/ros2/message_filters) | BSD-3-Clause | `LatestTimeSynchronizer` 借鉴了 `LatestTime` 的频率估计方法、触发通道选择规则和低频样本复用方式。 |
-| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0   | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，`osal/event` 中借鉴静态容量 `WaitSet`、`GuardCondition` 职责分离与 `waitUntil()` 语义，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。 |
-| [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0   | 借鉴构建期特征头文件代码生成机制（`rosidl_generator_traits`），在 `tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 中由 `.bfbs` 二进制模式自动输出编译期 `channel_mode_v`、`is_raw_variable_v` 与 `FlatBuffersTableMeta` 特征。       |
-| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变模板参数 C++20 实现。                                                                                                             |
-| [zlib-ng](https://github.com/zlib-ng/zlib-ng)                               | zlib         | 移植 x86_64 `PCLMULQDQ` 与 `VPCLMULQDQ` 并行折叠及两阶段 Barrett 规约算法至 `utils/crc`，用于加速 IEEE `CRC-32` 计算。                                                                                                                                  |
+| 项目                                                                        | 开源协议         | 参考内容                                                                                                                                                                                                                                               |
+| --------------------------------------------------------------------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0       | `utils/logger` 中的 `LogLevel`、`LogEvent`、`BaseAppender`、`ConsoleAppender`、`FileAppender`、`Logger` 与 `LoggerManager` 类层次，以及 `test/utils.hpp` 中的 `TicToc` 与 `Latency` 测试计时工具。                                                   |
+| [corsix/fast-crc32](https://github.com/corsix/fast-crc32)                   | MIT / zlib       | 移植 x86_64 AVX-512 + `VPCLMULQDQ` + `SSE4.2` `CRC-32C` 向量与标量融合内核（`v3s1_s3`）及 `xnmodp` GF(2) 移位折叠辅助函数至 `utils/crc`。                                                                                                              |
+| [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause     | 内存池的固定步长槽位、缓存行隔离和零拷贝报文句柄借鉴了 `rte_mempool`、`rte_ring` 与 `rte_mbuf` 的设计。                                                                                                                                               |
+| [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT              | `utils/logger` 中的编译期级别裁剪、分标签/子串/关键字过滤、位掩码格式控制、ANSI 级别着色、`hexdump` 及按体积轮转的文件命名方式。                                                                                                                       |
+| [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | `osal/event` 借鉴了将原生事件通知与原始操作系统文件描述符统一纳入 `WaitSet` 多路复用的接口设计。                                                                                                                                                       |
+| [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | `comm/serializer.hpp` 中用于 `ChannelMode::SerializedPool` 的跨语言零拷贝二进制线格式、基于自定义 `Allocator` 的槽内尾对齐原地构造与运行期 `Verifier` 校验。                                                                                          |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | `osal/time` 中基于 `CLOCK_MONOTONIC` 与 `TIMER_ABSTIME` 的绝对周期时间网格等待、O(1) 跳过错过周期的计数方式，以及操作系统基础计时接口与上层实时调度策略的职责划分。                                                                                    |
+| [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | `LatestTimeSynchronizer` 借鉴了 `LatestTime` 的频率估计方法、触发通道选择规则和低频样本复用方式。                                                                                                                                                      |
+| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | `comm` 中的借出式零拷贝发布流程（`tryLoan()` 与 `publish(std::move(handle))`）、层级 `<namespace>/<topic>` 主题命名，`osal/event` 中借鉴静态容量 `WaitSet`、`GuardCondition` 职责分离与 `waitUntil()` 语义，以及 `miniawarch-core` 规划的 `Node`/`Executor`/`Lifecycle` 运行时模型。 |
+| [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | 借鉴构建期特征头文件代码生成机制（`rosidl_generator_traits`），在 `tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 中由 `.bfbs` 二进制模式自动输出编译期 `channel_mode_v`、`is_raw_variable_v` 与 `FlatBuffersTableMeta` 特征。       |
+| [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause     | IEEE RTSS 2023 有界时间差最优多通道消息同步算法，并在 `comm/ipc/seam_synchronizer.hpp` 中移植优化为零堆内存分配的可变模板参数 C++20 实现。                                                                                                             |
 
 ## 下一步
 

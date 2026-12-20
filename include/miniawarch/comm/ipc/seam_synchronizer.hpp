@@ -107,12 +107,12 @@ namespace comm {
             ~SEAMSynchronizer() = default;
 
             /***
-             * @brief move constructor transferring channel rings and bound
+             * @brief move constructor transferring channel rings and max disparity
              */
             SEAMSynchronizer(SEAMSynchronizer&&) noexcept = default;
 
             /***
-             * @brief move assignment transferring channel rings and bound
+             * @brief move assignment transferring channel rings and max disparity
              */
             SEAMSynchronizer& operator=(SEAMSynchronizer&&) noexcept = default;
 
@@ -123,17 +123,17 @@ namespace comm {
             SEAMSynchronizer& operator=(const SEAMSynchronizer&) = delete;
 
             /***
-             * @brief update the maximum allowed time disparity bound
-             * @param max_disparity non-negative disparity bound
+             * @brief update the maximum allowed time disparity
+             * @param max_disparity non-negative maximum disparity
              * @throw std::invalid_argument when `max_disparity < Duration::zero()`
              */
-            void setBound(osal::Duration max_disparity);
+            void setMaxDisparity(osal::Duration max_disparity);
 
             /***
-             * @brief get current maximum allowed time disparity bound
-             * @return disparity bound
+             * @brief get current maximum allowed time disparity
+             * @return maximum disparity
              */
-            [[nodiscard]] osal::Duration bound() const noexcept;
+            [[nodiscard]] osal::Duration maxDisparity() const noexcept;
 
             /***
              * @brief update the maximum unmatched retention span across all channels
@@ -270,7 +270,7 @@ namespace comm {
             [[nodiscard]] std::optional<Tuple> trySyncImpl() noexcept;
 
             /***
-             * @brief CRTP state reset implementation (keeps `bound_`)
+             * @brief CRTP state reset implementation (keeps `max_disparity_`)
              */
             void resetImpl() noexcept;
 
@@ -332,7 +332,7 @@ namespace comm {
             /***
              * @brief maximum allowed inter-channel disparity
              */
-            osal::Duration bound_ { osal::Duration::zero() };
+            osal::Duration max_disparity_ { osal::Duration::zero() };
 
             /***
              * @brief optional maximum unmatched retention span (`Duration::max()` disables)

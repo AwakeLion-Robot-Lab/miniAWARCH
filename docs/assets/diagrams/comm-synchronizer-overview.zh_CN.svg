@@ -83,7 +83,7 @@
 
     <!-- Principle Diagram Box -->
     <rect x="42" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
-    <text x="58" y="238" class="sans card-title" fill="#005A9E">原理示意：N 路定长内联环 + 队首时间窗口核验（t_max - t_min &lt;= bound）</text>
+    <text x="58" y="238" class="sans card-title" fill="#005A9E">原理示意：N 路定长内联环 + 队首时间窗口核验（t_max - t_min &lt;= max_disparity）</text>
 
     <!-- Timeline axes -->
     <line x1="126" y1="286" x2="690" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
@@ -109,8 +109,8 @@
     <circle cx="294" cy="418" r="10" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
     <text x="294" y="422" text-anchor="middle" class="mono pill" fill="#1E3A8A">37</text>
 
-    <text x="233" y="456" text-anchor="middle" class="mono muted" fill="#991B1B">37 - 10 = 27 &gt; bound (10 ms)</text>
-    <text x="233" y="472" text-anchor="middle" class="sans muted" fill="#991B1B">立即丢弃通道 0 队首 (10)</text>
+    <text x="233" y="456" text-anchor="middle" class="mono muted" fill="#991B1B">37 - 10 = 27 &gt; 10 ms</text>
+    <text x="233" y="472" text-anchor="middle" class="sans muted" fill="#991B1B">超过 max_disparity，丢弃通道 0 队首 (10)</text>
 
     <!-- Arrow Step A -> Step B -->
     <line x1="322" y1="352" x2="364" y2="352" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
@@ -150,7 +150,7 @@
     <text x="72" y="513" class="sans card-title" fill="#005A9E">核心步骤（IEEE RTSS 2023 SEAM 算法）</text>
     <text x="72" y="534" class="sans body">① 各通道单调入队：拒绝时间倒退帧（outOfOrderCount），队列满时淘汰最旧槽位（droppedCount）。</text>
     <text x="72" y="554" class="sans body">② 全部 N 路非空时，计算各路队首区间 (t_min, t_max) 并用精确无符号差值 nonNegativeDiffNs() 判定。</text>
-    <text x="72" y="574" class="sans body">③ 满足 t_max - t_min &lt;= bound 时同步弹出 (32, 34, 37)；超界则立即裁剪落后队首并释放其句柄。</text>
+    <text x="72" y="574" class="sans body">③ 满足 t_max - t_min &lt;= max_disparity 时弹出 (32, 34, 37)；超界则裁剪落后队首并释放句柄。</text>
 
     <!-- Characteristics & Applicable Scenarios -->
     <rect x="42" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.6"/>
@@ -158,7 +158,7 @@
     <text x="162" y="651" text-anchor="middle" class="sans badge-text">核心特征与适用场景</text>
 
     <text x="58" y="682" class="sans card-title" fill="#1E3A8A">策略约束</text>
-    <text x="58" y="702" class="sans body">• 严格时间差上界：每组输出均保证 t_max - t_min &lt;= bound，杜绝跨时刻错配。</text>
+    <text x="58" y="702" class="sans body">• 严格时间差上界：每组输出均保证 t_max - t_min &lt;= max_disparity，杜绝跨时刻错配。</text>
     <text x="58" y="722" class="sans body">• 帧一一消费不重复复用：每条消息最多进入一组同步元组，过期帧立即销毁释放池槽位。</text>
     <text x="58" y="742" class="sans body">• 输出频率受限于最慢活跃通道；若任一通道停止发送，输出自动暂停等待配对。</text>
 
@@ -169,7 +169,7 @@
     <text x="58" y="842" class="sans body">• 多传感器联合标定与离线数据集采集，避免复用旧帧引入几何畸变。</text>
     <text x="58" y="866" class="mono muted">头文件: comm/ipc/seam_synchronizer.hpp · 兼容可拷贝消息与只移动 ReadHandle</text>
     <text x="58" y="886" class="mono muted">遥测统计: syncedCount()、droppedCount&lt;I&gt;()、discardedCount&lt;I&gt;()、outOfOrderCount&lt;I&gt;()</text>
-    <text x="58" y="904" class="mono muted">内存模型: 每通道定长内联 std::array&lt;Slot, QueueCapacity&gt;（零堆内存分配）</text>
+    <text x="58" y="904" class="mono muted">内存模型: 每通道定长内联 std::array&lt;entry_t, QueueCapacity&gt;（零堆内存分配）</text>
   </g>
 
   <!-- ==================== RIGHT PANEL: LATEST TIME SYNCHRONIZER ==================== -->

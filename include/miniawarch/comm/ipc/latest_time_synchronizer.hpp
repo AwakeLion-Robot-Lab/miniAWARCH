@@ -357,7 +357,7 @@ namespace comm {
              * @brief check whether every channel currently holds at least one message
              * @return `true` when all `N` channels have received a message since `reset()`
              */
-            [[nodiscard]] bool isFull() const noexcept;
+            [[nodiscard]] bool isAllReady() const noexcept;
 
         private:
             friend class BaseSynchronizer<LatestTimeSynchronizer<MsgTs...>, MsgTs...>;

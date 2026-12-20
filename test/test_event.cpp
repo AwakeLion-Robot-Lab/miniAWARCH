@@ -47,6 +47,7 @@ using miniawarch::osal::Duration;
 using miniawarch::osal::Event;
 using miniawarch::osal::EventMask;
 using miniawarch::osal::EventMode;
+using miniawarch::osal::EventTransferHeader;
 using miniawarch::osal::hasAny;
 using miniawarch::osal::MonotonicTimePoint;
 using miniawarch::osal::PeriodicTimer;
@@ -55,6 +56,11 @@ using miniawarch::osal::WaitResult;
 using miniawarch::osal::WaitSet;
 using miniawarch::osal::WaitStatus;
 
+template<typename T>
+concept CanAdoptFdWithoutModeCpt = requires(T fd) { Event::adoptFd(fd); };
+
+static_assert(!CanAdoptFdWithoutModeCpt<int>);
+static_assert(sizeof(EventTransferHeader) == 8U);
 static_assert(!std::is_copy_constructible_v<WaitSet<8>>);
 static_assert(!std::is_copy_assignable_v<WaitSet<8>>);
 static_assert(std::is_nothrow_move_constructible_v<WaitSet<8>>);
@@ -144,55 +150,47 @@ private:
     std::thread thread_;
 };
 
-struct msghdr buildScmMessage(struct iovec& iov, char* control, std::size_t control_len) noexcept
+bool sendRawTransferFrame(
+    int sock_fd,
+    const void* payload,
+    std::size_t payload_len,
+    const int* fds,
+    std::size_t fd_count
+) noexcept
 {
+    struct iovec iov { const_cast<void*>(payload), payload_len };
+    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int) * 4U)] {};
     struct msghdr msg {};
     msg.msg_iov = &iov;
-    msg.msg_iovlen = 1;
-    msg.msg_control = control;
-    msg.msg_controllen = control_len;
-    return msg;
-}
+    msg.msg_iovlen = 1U;
 
-bool sendFdOverSocket(int sock_fd, int fd_to_send) noexcept
-{
-    char payload = 'E';
-    struct iovec iov { &payload, 1U };
-    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))] {};
-    struct msghdr msg = buildScmMessage(iov, control, sizeof(control));
-
-    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
-    cmsg->cmsg_level = SOL_SOCKET;
-    cmsg->cmsg_type = SCM_RIGHTS;
-    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
-    std::memcpy(CMSG_DATA(cmsg), &fd_to_send, sizeof(int));
-
-    return ::sendmsg(sock_fd, &msg, 0) == 1;
-}
-
-int recvFdOverSocket(int sock_fd) noexcept
-{
-    char payload = 0;
-    struct iovec iov { &payload, 1U };
-    alignas(struct cmsghdr) char control[CMSG_SPACE(sizeof(int))] {};
-    struct msghdr msg = buildScmMessage(iov, control, sizeof(control));
-
-    if (::recvmsg(sock_fd, &msg, 0) != 1)
+    if (fd_count > 0U)
     {
-        return -1;
-    }
-    for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
-        cmsg = CMSG_NXTHDR(&msg, cmsg))
-    {
-        if (cmsg->cmsg_level == SOL_SOCKET && cmsg->cmsg_type == SCM_RIGHTS
-            && cmsg->cmsg_len >= CMSG_LEN(sizeof(int)))
+        if (fd_count > 4U)
         {
-            int received_fd = -1;
-            std::memcpy(&received_fd, CMSG_DATA(cmsg), sizeof(int));
-            return received_fd;
+            return false;
         }
+        const std::size_t bytes = sizeof(int) * fd_count;
+        msg.msg_control = control;
+        msg.msg_controllen = CMSG_SPACE(bytes);
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(bytes);
+        std::memcpy(CMSG_DATA(cmsg), fds, bytes);
     }
-    return -1;
+
+    return ::sendmsg(sock_fd, &msg, MSG_NOSIGNAL) == static_cast<ssize_t>(payload_len);
+}
+
+int probeLowestAvailableFd(int ref_fd) noexcept
+{
+    const int fd = ::fcntl(ref_fd, F_DUPFD_CLOEXEC, 0);
+    if (fd >= 0)
+    {
+        (void)::close(fd);
+    }
+    return fd;
 }
 
 TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
@@ -212,7 +210,7 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
 
     const auto invalid_mode = static_cast<EventMode>(99);
     EXPECT_THROW((void)Event(invalid_mode), std::invalid_argument);
-    EXPECT_THROW((void)Event::adoptFd(-1), std::invalid_argument);
+    EXPECT_THROW((void)Event::adoptFd(-1, EventMode::Nonblock), std::invalid_argument);
     EXPECT_THROW((void)Event::adoptFd(ev.fd(), invalid_mode), std::invalid_argument);
 
     const int raw_blocking_efd = ::eventfd(2U, 0);
@@ -221,6 +219,21 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     EXPECT_NE(::fcntl(adopted.fd(), F_GETFL) & O_NONBLOCK, 0);
     EXPECT_NE(::fcntl(adopted.fd(), F_GETFD) & FD_CLOEXEC, 0);
     EXPECT_EQ(adopted.tryWait(), std::optional<std::uint64_t>(2ULL));
+
+    Event sem_src(EventMode::Semaphore, 3U);
+    Event sem_dup = sem_src.duplicate();
+    EXPECT_EQ(sem_dup.mode(), EventMode::Semaphore);
+    EXPECT_NE(sem_dup.fd(), sem_src.fd());
+    EXPECT_NE(::fcntl(sem_dup.fd(), F_GETFL) & O_NONBLOCK, 0);
+    EXPECT_NE(::fcntl(sem_dup.fd(), F_GETFD) & FD_CLOEXEC, 0);
+    EXPECT_EQ(sem_dup.reset(), 3ULL);
+    EXPECT_EQ(sem_src.reset(), 0ULL);
+
+    Event nb_src(EventMode::Nonblock, 3U);
+    Event nb_dup = nb_src.duplicate();
+    EXPECT_EQ(nb_dup.mode(), EventMode::Nonblock);
+    EXPECT_EQ(nb_dup.wait(), 3ULL);
+    EXPECT_EQ(nb_src.reset(), 0ULL);
 
     const int raw_fd = ev.fd();
     Event moved_ctor(std::move(ev));
@@ -232,6 +245,7 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     EXPECT_FALSE(ev.waitFor(Duration::fromMilliseconds(1)).has_value());
     EXPECT_FALSE(ev.waitUntil(MonotonicTimePoint::now()).has_value());
     EXPECT_EQ(ev.reset(), 0ULL);
+    EXPECT_THROW((void)ev.duplicate(), std::invalid_argument);
 
     EXPECT_TRUE(moved_ctor.valid());
     EXPECT_EQ(moved_ctor.fd(), raw_fd);
@@ -249,7 +263,7 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     {
         Event sink(std::move(closed_source));
     }
-    EXPECT_THROW((void)Event::adoptFd(closed_fd), std::system_error);
+    EXPECT_THROW((void)Event::adoptFd(closed_fd, EventMode::Nonblock), std::system_error);
 }
 
 TEST(EventTest, NonblockCoalescingSaturationErrnoPreservationAndReset)
@@ -470,35 +484,179 @@ TEST(EventTest, CrossProcessForkAndScmRightsAdoptFd)
     EXPECT_EQ(fork_count, std::optional<std::uint64_t>(11ULL));
 
     int socks[2] { -1, -1 };
-    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, socks), 0);
-    Event scm_ev(EventMode::Semaphore);
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, socks), 0);
+    Event scm_sem(EventMode::Semaphore, 3U);
+    Event scm_nb(EventMode::Nonblock, 5U);
     const pid_t pid2 = ::fork();
     ASSERT_GE(pid2, 0);
     if (pid2 == 0)
     {
         (void)::close(socks[0]);
-        const int passed_fd = recvFdOverSocket(socks[1]);
-        (void)::close(socks[1]);
-        if (passed_fd < 0)
+        int code = 0;
+        try
         {
-            _exit(2);
+            Event adopted_sem = Event::receiveFrom(socks[1]);
+            if (adopted_sem.mode() != EventMode::Semaphore || adopted_sem.reset() != 3ULL
+                || !adopted_sem.notify(2ULL))
+            {
+                code = 2;
+            }
+            if (code == 0)
+            {
+                Event adopted_nb = Event::receiveFrom(socks[1], EventMode::Nonblock);
+                if (adopted_nb.mode() != EventMode::Nonblock || adopted_nb.wait() != 5ULL
+                    || !adopted_nb.notify(4ULL))
+                {
+                    code = 3;
+                }
+            }
         }
-        Event adopted = Event::adoptFd(passed_fd, EventMode::Semaphore);
-        _exit(adopted.notify(2ULL) ? 0 : 3);
+        catch (...)
+        {
+            code = 4;
+        }
+        (void)::close(socks[1]);
+        _exit(code);
     }
 
     (void)::close(socks[1]);
-    ASSERT_TRUE(sendFdOverSocket(socks[0], scm_ev.fd()));
+    ASSERT_NO_THROW(scm_sem.sendTo(socks[0]));
+    ASSERT_NO_THROW(scm_nb.sendTo(socks[0]));
     (void)::close(socks[0]);
-
-    EXPECT_EQ(scm_ev.waitFor(Duration::fromSeconds(2)), std::optional<std::uint64_t>(1ULL));
-    EXPECT_EQ(scm_ev.waitFor(Duration::fromSeconds(2)), std::optional<std::uint64_t>(1ULL));
-    EXPECT_FALSE(scm_ev.tryWait().has_value());
 
     int status2 = 0;
     ASSERT_EQ(::waitpid(pid2, &status2, 0), pid2);
     ASSERT_TRUE(WIFEXITED(status2));
     EXPECT_EQ(WEXITSTATUS(status2), 0);
+
+    EXPECT_EQ(scm_sem.waitFor(Duration::fromSeconds(2)), std::optional<std::uint64_t>(1ULL));
+    EXPECT_EQ(scm_sem.waitFor(Duration::fromSeconds(2)), std::optional<std::uint64_t>(1ULL));
+    EXPECT_FALSE(scm_sem.tryWait().has_value());
+    EXPECT_EQ(scm_nb.waitFor(Duration::fromSeconds(2)), std::optional<std::uint64_t>(4ULL));
+    EXPECT_FALSE(scm_nb.tryWait().has_value());
+}
+
+TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
+{
+    for (const int sock_type: { SOCK_DGRAM, SOCK_SEQPACKET, SOCK_STREAM })
+    {
+        int socks[2] { -1, -1 };
+        ASSERT_EQ(::socketpair(AF_UNIX, sock_type | SOCK_CLOEXEC, 0, socks), 0);
+
+        Event sem(EventMode::Semaphore, 3U);
+        ASSERT_NO_THROW(sem.sendTo(socks[0]));
+        Event recv_sem = Event::receiveFrom(socks[1]);
+        EXPECT_EQ(recv_sem.mode(), EventMode::Semaphore);
+        EXPECT_NE(::fcntl(recv_sem.fd(), F_GETFL) & O_NONBLOCK, 0);
+        EXPECT_NE(::fcntl(recv_sem.fd(), F_GETFD) & FD_CLOEXEC, 0);
+        EXPECT_EQ(recv_sem.reset(), 3ULL);
+        EXPECT_EQ(sem.reset(), 0ULL);
+
+        Event nb(EventMode::Nonblock, 3U);
+        ASSERT_NO_THROW(nb.sendTo(socks[0]));
+        Event recv_nb = Event::receiveFrom(socks[1], EventMode::Nonblock);
+        EXPECT_EQ(recv_nb.mode(), EventMode::Nonblock);
+        EXPECT_EQ(recv_nb.wait(), 3ULL);
+        EXPECT_EQ(nb.reset(), 0ULL);
+
+        (void)::close(socks[0]);
+        (void)::close(socks[1]);
+    }
+
+    int socks[2] { -1, -1 };
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_DGRAM | SOCK_CLOEXEC, 0, socks), 0);
+
+    Event sem(EventMode::Semaphore, 3U);
+    Event nb(EventMode::Nonblock, 3U);
+    Event moved_from(EventMode::Nonblock);
+    Event moved_sink(std::move(moved_from));
+    const auto invalid_mode = static_cast<EventMode>(99);
+
+    EXPECT_THROW(moved_from.sendTo(socks[0]), std::invalid_argument);
+    EXPECT_THROW(sem.sendTo(-1), std::invalid_argument);
+    EXPECT_THROW((void)Event::receiveFrom(-1), std::invalid_argument);
+
+    ASSERT_NO_THROW(sem.sendTo(socks[0]));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1], invalid_mode), std::invalid_argument);
+    {
+        Event still_queued = Event::receiveFrom(socks[1], EventMode::Semaphore);
+        EXPECT_EQ(still_queued.mode(), EventMode::Semaphore);
+    }
+
+    const int baseline_fd = probeLowestAvailableFd(socks[0]);
+    ASSERT_GE(baseline_fd, 0);
+
+    ASSERT_NO_THROW(sem.sendTo(socks[0]));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1], EventMode::Nonblock), std::runtime_error);
+    EXPECT_EQ(sem.reset(), 3ULL);
+    ASSERT_TRUE(sem.notify(3ULL));
+
+    ASSERT_NO_THROW(nb.sendTo(socks[0]));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1], EventMode::Semaphore), std::runtime_error);
+    EXPECT_EQ(nb.reset(), 3ULL);
+    ASSERT_TRUE(nb.notify(3ULL));
+
+    const int one_fd[1] { sem.fd() };
+    EventTransferHeader bad_magic {};
+    bad_magic.magic = 0x12345678U;
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_magic, sizeof(bad_magic), one_fd, 1U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    EventTransferHeader bad_version {};
+    bad_version.version = static_cast<std::uint8_t>(EventTransferHeader::kVersion + 1U);
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_version, sizeof(bad_version), one_fd, 1U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    EventTransferHeader bad_reserved {};
+    bad_reserved.reserved = 1U;
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_reserved, sizeof(bad_reserved), one_fd, 1U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    EventTransferHeader bad_mode {};
+    bad_mode.mode = 99U;
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_mode, sizeof(bad_mode), one_fd, 1U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    EventTransferHeader good_header {};
+    good_header.mode = static_cast<std::uint8_t>(EventMode::Semaphore);
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), nullptr, 0U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    const int two_fds[2] { sem.fd(), nb.fd() };
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), two_fds, 2U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    const int three_fds[3] { sem.fd(), nb.fd(), sem.fd() };
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), three_fds, 3U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    const std::uint32_t short_payload = EventTransferHeader::kMagic;
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &short_payload, sizeof(short_payload), one_fd, 1U));
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    std::uint8_t oversized_payload[16] {};
+    std::memcpy(oversized_payload, &good_header, sizeof(good_header));
+    ASSERT_TRUE(
+        sendRawTransferFrame(socks[0], oversized_payload, sizeof(oversized_payload), one_fd, 1U)
+    );
+    EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
+
+    EXPECT_EQ(probeLowestAvailableFd(socks[0]), baseline_fd);
+    (void)::close(socks[0]);
+    (void)::close(socks[1]);
+
+    int seq_socks[2] { -1, -1 };
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, seq_socks), 0);
+    (void)::close(seq_socks[0]);
+    EXPECT_THROW((void)Event::receiveFrom(seq_socks[1]), std::runtime_error);
+    (void)::close(seq_socks[1]);
+
+    int pipe_fds[2] { -1, -1 };
+    ASSERT_EQ(::pipe2(pipe_fds, O_NONBLOCK | O_CLOEXEC), 0);
+    EXPECT_THROW(sem.sendTo(pipe_fds[1]), std::system_error);
+    EXPECT_THROW((void)Event::receiveFrom(pipe_fds[0]), std::system_error);
+    (void)::close(pipe_fds[0]);
+    (void)::close(pipe_fds[1]);
 }
 
 TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)

@@ -1588,7 +1588,7 @@ namespace utils {
         std::unique_lock<std::shared_mutex> lock(mutex_);
         const CallbackId id = next_callback_id_++;
         subscriptions_.push_back(
-            Subscription {
+            subscription_t {
                 id,
                 std::string(key_prefix.data(), key_prefix.size()),
                 std::move(callback),
@@ -1603,7 +1603,7 @@ namespace utils {
         const auto it = std::find_if(
             subscriptions_.begin(),
             subscriptions_.end(),
-            [id](const Subscription& sub) { return sub.id == id; }
+            [id](const subscription_t& sub) { return sub.id == id; }
         );
         if (it == subscriptions_.end())
         {
@@ -1618,7 +1618,7 @@ namespace utils {
         std::vector<std::pair<std::string_view, ChangeCallback>>& out
     ) const
     {
-        for (const Subscription& sub: subscriptions_)
+        for (const subscription_t& sub: subscriptions_)
         {
             if (matchesPrefix(sub.prefix, changed_key))
             {

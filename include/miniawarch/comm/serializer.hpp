@@ -71,7 +71,7 @@ namespace comm {
          * @tparam TraitsT specialized `SerializerTraits<MsgT>` type
          */
         template<typename TraitsT>
-        concept HasFileIdentifier = requires {
+        concept HasFileIdentifierCpt = requires {
             { TraitsT::fileIdentifier() } noexcept -> std::convertible_to<const char*>;
         };
 
@@ -80,7 +80,7 @@ namespace comm {
          * @tparam TraitsT specialized `SerializerTraits<MsgT>` type
          */
         template<typename TraitsT>
-        concept HasMinAlignment = requires {
+        concept HasMinAlignmentCpt = requires {
             { TraitsT::kMinAlignment } -> std::convertible_to<std::size_t>;
         };
 
@@ -90,7 +90,7 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept IsFlatBuffersTableView = !std::derived_from<T, flatbuffers::NativeTable>
+        concept IsFlatBuffersTableViewCpt = !std::derived_from<T, flatbuffers::NativeTable>
             && requires { typename T::NativeTableType; }
             && std::derived_from<typename T::NativeTableType, flatbuffers::NativeTable>;
     } // namespace details
@@ -215,7 +215,7 @@ namespace comm {
      * @tparam MsgT candidate `flatbuffers::NativeTable` subclass
      */
     template<typename MsgT>
-    concept FlatBuffersNativeTable = std::derived_from<MsgT, flatbuffers::NativeTable>
+    concept FlatBuffersNativeTableCpt = std::derived_from<MsgT, flatbuffers::NativeTable>
         && std::default_initializable<MsgT> && std::movable<MsgT>
         && requires(
             flatbuffers::FlatBufferBuilder& builder,
@@ -224,7 +224,7 @@ namespace comm {
             flatbuffers::Verifier& verifier
         ) {
                typename MsgT::TableType;
-               requires layout::details::HasConstexprFullyQualifiedName<typename MsgT::TableType>;
+               requires layout::details::HasConstexprFullyQualifiedNameCpt<typename MsgT::TableType>;
                { MsgT::TableType::Pack(builder, src) }
                    -> std::same_as<flatbuffers::Offset<typename MsgT::TableType>>;
                { std::declval<const typename MsgT::TableType&>().UnPackTo(dst) };
@@ -233,22 +233,22 @@ namespace comm {
            };
 
     /***
-     * @brief internal metadata forwarding helpers for `FlatBuffersNativeTable` traits
+     * @brief internal metadata forwarding helpers for `FlatBuffersNativeTableCpt` traits
      */
     namespace details {
         /***
          * @brief empty base when `FlatBuffersTableMeta<MsgT>` omits `fileIdentifier()`
-         * @tparam MsgT `FlatBuffersNativeTable` message type
+         * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
         struct FlatBuffersMetaFileIdBase {};
 
         /***
          * @brief forwarding base exposing `fileIdentifier()` from `FlatBuffersTableMeta<MsgT>`
-         * @tparam MsgT `FlatBuffersNativeTable` message type
+         * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
-            requires HasFileIdentifier<FlatBuffersTableMeta<MsgT>>
+            requires HasFileIdentifierCpt<FlatBuffersTableMeta<MsgT>>
         struct FlatBuffersMetaFileIdBase<MsgT> {
             /***
              * @brief forward 4-character FlatBuffers file identifier from schema metadata
@@ -262,17 +262,17 @@ namespace comm {
 
         /***
          * @brief empty base when `FlatBuffersTableMeta<MsgT>` omits `kMinAlignment`
-         * @tparam MsgT `FlatBuffersNativeTable` message type
+         * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
         struct FlatBuffersMetaAlignBase {};
 
         /***
          * @brief forwarding base exposing `kMinAlignment` from `FlatBuffersTableMeta<MsgT>`
-         * @tparam MsgT `FlatBuffersNativeTable` message type
+         * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
-            requires HasMinAlignment<FlatBuffersTableMeta<MsgT>>
+            requires HasMinAlignmentCpt<FlatBuffersTableMeta<MsgT>>
         struct FlatBuffersMetaAlignBase<MsgT> {
             /***
              * @brief minimum slot capacity alignment required by schema `force_align`
@@ -301,10 +301,10 @@ namespace comm {
 
     /***
      * @brief automatic `SerializerTraits` specialization for `flatc`-generated `NativeTable` types
-     * @tparam MsgT `FlatBuffersNativeTable` type generated with `--gen-object-api` and
+     * @tparam MsgT `FlatBuffersNativeTableCpt` type generated with `--gen-object-api` and
      *              `--gen-name-strings`
      */
-    template<FlatBuffersNativeTable MsgT>
+    template<FlatBuffersNativeTableCpt MsgT>
     struct SerializerTraits<MsgT>:
         details::FlatBuffersMetaFileIdBase<MsgT>,
         details::FlatBuffersMetaAlignBase<MsgT> {
@@ -362,7 +362,7 @@ namespace comm {
         [[nodiscard]] static const view_type* tryView(std::span<const std::byte> bytes) noexcept
         {
             const char* file_id = nullptr;
-            if constexpr (details::HasFileIdentifier<FlatBuffersTableMeta<MsgT>>)
+            if constexpr (details::HasFileIdentifierCpt<FlatBuffersTableMeta<MsgT>>)
             {
                 file_id = FlatBuffersTableMeta<MsgT>::fileIdentifier();
             }
@@ -379,7 +379,7 @@ namespace comm {
      * @tparam MsgT candidate non-POD message type
      */
     template<typename MsgT>
-    concept HasSerializerTraits = requires(
+    concept HasSerializerTraitsCpt = requires(
         flatbuffers::FlatBufferBuilder& builder,
         const MsgT& msg,
         std::span<const std::byte> bytes,
@@ -398,7 +398,7 @@ namespace comm {
      * @tparam MsgT candidate non-POD message type
      */
     template<typename MsgT>
-    concept HasZeroCopyViewTraits = HasSerializerTraits<MsgT>
+    concept HasZeroCopyViewTraitsCpt = HasSerializerTraitsCpt<MsgT>
         && requires(std::span<const std::byte> bytes) {
                typename SerializerTraits<MsgT>::view_type;
                { SerializerTraits<MsgT>::tryView(bytes) } noexcept
@@ -407,10 +407,10 @@ namespace comm {
 
     /***
      * @brief FlatBuffers-based wire serializer used by `ChannelMode::SerializedPool`
-     * @tparam MsgT non-POD message type satisfying `HasSerializerTraits<MsgT>`
+     * @tparam MsgT non-POD message type satisfying `HasSerializerTraitsCpt<MsgT>`
      */
     template<typename MsgT>
-        requires HasSerializerTraits<MsgT>
+        requires HasSerializerTraitsCpt<MsgT>
     struct Serializer {
     private:
         /***
@@ -418,7 +418,7 @@ namespace comm {
          */
         static constexpr std::size_t resolveSlotAlignment() noexcept
         {
-            if constexpr (details::HasMinAlignment<SerializerTraits<MsgT>>)
+            if constexpr (details::HasMinAlignmentCpt<SerializerTraits<MsgT>>)
             {
                 return static_cast<std::size_t>(SerializerTraits<MsgT>::kMinAlignment);
             }
@@ -433,7 +433,7 @@ namespace comm {
          */
         static constexpr std::string_view resolveFileId() noexcept
         {
-            if constexpr (details::HasFileIdentifier<SerializerTraits<MsgT>>)
+            if constexpr (details::HasFileIdentifierCpt<SerializerTraits<MsgT>>)
             {
                 const char* id = SerializerTraits<MsgT>::fileIdentifier();
                 return id != nullptr ? std::string_view(id) : std::string_view {};
@@ -471,7 +471,7 @@ namespace comm {
             "SerializerTraits<MsgT>::kMinAlignment must be a power of 2 in [8, 64]"
         );
         static_assert(
-            !details::HasFileIdentifier<SerializerTraits<MsgT>>
+            !details::HasFileIdentifierCpt<SerializerTraits<MsgT>>
                 || resolveFileId().size() == flatbuffers::kFileIdentifierLength,
             "SerializerTraits<MsgT>::fileIdentifier() must be a compile-time 4-character string"
         );
@@ -535,7 +535,7 @@ namespace comm {
                 {
                     return std::nullopt;
                 }
-                if constexpr (details::HasFileIdentifier<SerializerTraits<MsgT>>)
+                if constexpr (details::HasFileIdentifierCpt<SerializerTraits<MsgT>>)
                 {
                     builder.Finish(root, SerializerTraits<MsgT>::fileIdentifier());
                 }
@@ -597,7 +597,7 @@ namespace comm {
          * @return verified const view pointer valid for the lifetime of `handle`, or `nullptr`
          */
         template<typename T = MsgT>
-            requires HasZeroCopyViewTraits<T>
+            requires HasZeroCopyViewTraitsCpt<T>
         [[nodiscard]] static const typename SerializerTraits<T>::view_type*
         tryView(const utils::MemPool::ReadHandle& handle) noexcept
         {
@@ -626,7 +626,7 @@ namespace comm {
                 "comm: MsgT must be an unqualified non-reference non-array type"
             );
             static_assert(
-                !IsFlatBuffersTableView<MsgT>,
+                !IsFlatBuffersTableViewCpt<MsgT>,
                 "comm: pass FlatBuffers NativeTableType (FooT) instead of wire table view (Foo)"
             );
 
@@ -674,16 +674,16 @@ namespace comm {
             );
             static_assert(
                 (kChannelMode != layout::ChannelMode::Inline)
-                    || (layout::RawPodMessage<MsgT> && sizeof(MsgT) <= layout::kInlineThreshold),
-                "comm: ChannelMode::Inline requires layout::RawPodMessage<MsgT> with "
+                    || (layout::RawPodMessageCpt<MsgT> && sizeof(MsgT) <= layout::kInlineThreshold),
+                "comm: ChannelMode::Inline requires layout::RawPodMessageCpt<MsgT> with "
                 "sizeof(MsgT) <= 64"
             );
             static_assert(
-                (kChannelMode != layout::ChannelMode::RawPool) || layout::RawPodMessage<RawHeader>,
-                "comm: ChannelMode::RawPool requires layout::RawPodMessage header or payload type"
+                (kChannelMode != layout::ChannelMode::RawPool) || layout::RawPodMessageCpt<RawHeader>,
+                "comm: ChannelMode::RawPool requires layout::RawPodMessageCpt header or payload type"
             );
             static_assert(
-                !kSerializedMode || HasSerializerTraits<MsgT>,
+                !kSerializedMode || HasSerializerTraitsCpt<MsgT>,
                 "comm: non-POD MsgT must specialize miniawarch::comm::SerializerTraits<MsgT>"
             );
 

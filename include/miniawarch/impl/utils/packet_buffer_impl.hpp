@@ -115,7 +115,7 @@ namespace utils {
         std::uint32_t slot_count,
         std::uint32_t slot_size,
         bool initialize,
-        std::uint32_t reader_owner_id
+        std::uint32_t sub_owner_id
     ):
         mask_(slot_count - 1U),
         pool_(
@@ -124,7 +124,7 @@ namespace utils {
             slot_count,
             slot_size,
             initialize,
-            reader_owner_id
+            sub_owner_id
         )
     {
         auto* bytes = static_cast<std::byte*>(base);
@@ -145,8 +145,7 @@ namespace utils {
         );
         if (initialize)
         {
-            max_retained_ = maxRetainedCount();
-            retained_ = std::make_unique<WriteHandle[]>(max_retained_);
+            handles_.init(historyCapacity());
         }
     }
 
@@ -154,10 +153,10 @@ namespace utils {
     {
         auto handle = pool_.tryAlloc();
         // After a full scan, each history release can make just one more slot available.
-        while (!handle && retained_count_ > 1U)
+        while (!handle && handles_.size() > 1U)
         {
-            const auto slot = retained_[retained_head_].slot();
-            popOldestRetained();
+            const auto slot = handles_.oldestSlot();
+            handles_.popOldest();
             handle = pool_.tryAllocSlot(slot);
         }
         if (!handle)
@@ -188,19 +187,19 @@ namespace utils {
         const std::uint64_t packed_slice =
             packSlice(static_cast<std::uint32_t>(offset), static_cast<std::uint32_t>(size));
 
-        seqlock_write(
+        seqlockWrite(
             ring_seq_,
             pos_,
             mask_,
             &ctrl_->head,
-            [this, slot, generation, packed_slice](std::size_t idx) noexcept {
-                ring_desc_[idx].slot.store(slot, std::memory_order_relaxed);
-                ring_desc_[idx].generation.store(generation, std::memory_order_relaxed);
-                ring_desc_[idx].slice.store(packed_slice, std::memory_order_relaxed);
+            [this, slot, generation, packed_slice](std::size_t slot_idx) noexcept {
+                ring_desc_[slot_idx].slot.store(slot, std::memory_order_relaxed);
+                ring_desc_[slot_idx].generation.store(generation, std::memory_order_relaxed);
+                ring_desc_[slot_idx].slice.store(packed_slice, std::memory_order_relaxed);
             }
         );
         ++pos_;
-        pushRetained(std::move(handle));
+        handles_.push(std::move(handle));
         return true;
     }
 
@@ -208,35 +207,35 @@ namespace utils {
         std::uint64_t* out_position
     ) noexcept
     {
-        std::uint64_t cursor = 0;
-        auto handle = tryAcquireLatest(cursor, nullptr);
+        std::uint64_t idx = 0;
+        auto handle = tryAcquireLatest(idx, nullptr);
         if (handle && out_position != nullptr)
         {
-            *out_position = cursor;
+            *out_position = idx;
         }
         return handle;
     }
 
     inline std::optional<PacketBuffer::ReadHandle>
-    PacketBuffer::tryAcquireLatest(std::uint64_t& cursor, std::uint64_t* out_missed) noexcept
+    PacketBuffer::tryAcquireLatest(std::uint64_t& idx, std::uint64_t* out_missed) noexcept
     {
-        return acquireFrame(true, cursor, out_missed);
+        return acquireFrame(true, idx, out_missed);
     }
 
     inline std::optional<PacketBuffer::ReadHandle>
-    PacketBuffer::tryAcquireSequential(std::uint64_t& cursor, std::uint64_t* out_missed) noexcept
+    PacketBuffer::tryAcquireSequential(std::uint64_t& idx, std::uint64_t* out_missed) noexcept
     {
-        return acquireFrame(false, cursor, out_missed);
+        return acquireFrame(false, idx, out_missed);
     }
 
     inline std::optional<PacketBuffer::ReadHandle> PacketBuffer::acquireFrame(
         bool latest,
-        std::uint64_t& cursor,
+        std::uint64_t& idx,
         std::uint64_t* out_missed
     ) noexcept
     {
-        std::atomic<std::uint64_t> scan { cursor };
-        const auto max_steps = details::seqlock_max_attempts + (latest ? 0U : pool_.slotCount());
+        std::uint64_t scan = idx;
+        const auto max_steps = details::kSeqlockMaxAttempts + (latest ? 0U : pool_.slotCount());
         for (std::size_t step = 0; step < max_steps; ++step)
         {
             const auto desc = details::seqlockRead<Descriptor>(
@@ -244,8 +243,8 @@ namespace utils {
                 ring_seq_,
                 mask_,
                 &ctrl_->head,
-                &scan,
-                [this](std::size_t idx) noexcept { return loadDescriptor(idx); },
+                scan,
+                [this](std::size_t slot_idx) noexcept { return loadDescriptor(slot_idx); },
                 [](Descriptor&&) noexcept {}
             );
             if (!desc)
@@ -256,16 +255,15 @@ namespace utils {
             auto handle = pool_.tryAcquire(desc->slot, desc->generation, desc->size, desc->offset);
             if (handle)
             {
-                const auto next_pos = scan.load(std::memory_order_relaxed);
                 if (out_missed != nullptr)
                 {
-                    *out_missed = next_pos - 1 - cursor;
+                    *out_missed = scan - 1 - idx;
                 }
-                cursor = next_pos;
+                idx = scan;
                 return handle;
             }
             // Retry the same commit on the next call if acquisition only failed temporarily.
-            if (pool_.isRetained(desc->slot, desc->generation))
+            if (pool_.isSlotInUse(desc->slot, desc->generation))
             {
                 return std::nullopt;
             }
@@ -273,23 +271,23 @@ namespace utils {
         return std::nullopt;
     }
 
-    inline std::uint32_t PacketBuffer::maxRetainedCount() const noexcept
+    inline std::uint32_t PacketBuffer::historyCapacity() const noexcept
     {
         return pool_.slotCount() - 1U;
     }
 
     inline void PacketBuffer::setLifetimeHooks(
         void* ctx,
-        MemPool::LifetimeHookFn retain_fn,
+        MemPool::LifetimeHookFn acquire_fn,
         MemPool::LifetimeHookFn release_fn
     ) noexcept
     {
-        pool_.setLifetimeHooks(ctx, retain_fn, release_fn);
+        pool_.setLifetimeHooks(ctx, acquire_fn, release_fn);
     }
 
-    inline MemPool::ReclaimOwnerResult PacketBuffer::reclaimOwner(std::uint32_t owner_id) noexcept
+    inline MemPool::ClearOwnerResult PacketBuffer::clearOwner(std::uint32_t owner_id) noexcept
     {
-        return pool_.reclaimOwner(owner_id);
+        return pool_.clearOwner(owner_id);
     }
 
     inline std::uint64_t PacketBuffer::droppedCount() const noexcept
@@ -372,33 +370,65 @@ namespace utils {
         return static_cast<std::uint32_t>(slice & 0xFFFFFFFFULL);
     }
 
-    inline PacketBuffer::Descriptor PacketBuffer::loadDescriptor(std::size_t idx) const noexcept
+    inline PacketBuffer::Descriptor
+    PacketBuffer::loadDescriptor(std::size_t slot_idx) const noexcept
     {
-        const std::uint64_t slice = ring_desc_[idx].slice.load(std::memory_order_relaxed);
+        const std::uint64_t slice = ring_desc_[slot_idx].slice.load(std::memory_order_relaxed);
         return Descriptor {
-            ring_desc_[idx].slot.load(std::memory_order_relaxed),
-            ring_desc_[idx].generation.load(std::memory_order_relaxed),
+            ring_desc_[slot_idx].slot.load(std::memory_order_relaxed),
+            ring_desc_[slot_idx].generation.load(std::memory_order_relaxed),
             unpackSize(slice),
             unpackOffset(slice),
         };
     }
 
-    inline void PacketBuffer::popOldestRetained() noexcept
+    inline void PacketBuffer::handle_ring_t::init(std::size_t capacity)
     {
-        retained_[retained_head_].reset();
-        retained_head_ = (retained_head_ + 1U) % max_retained_;
-        --retained_count_;
+        capacity_ = capacity;
+        head_ = 0;
+        count_ = 0;
+        ring_ = capacity_ > 0 ? std::make_unique<WriteHandle[]>(capacity_) : nullptr;
     }
 
-    inline void PacketBuffer::pushRetained(WriteHandle&& handle) noexcept
+    inline void PacketBuffer::handle_ring_t::popOldest() noexcept
     {
-        if (retained_count_ == max_retained_)
+        if (count_ == 0 || capacity_ == 0)
         {
-            popOldestRetained();
+            return;
         }
-        const std::size_t tail = (retained_head_ + retained_count_) % max_retained_;
-        retained_[tail] = std::move(handle);
-        ++retained_count_;
+        ring_[head_].reset();
+        if (++head_ == capacity_)
+        {
+            head_ = 0;
+        }
+        --count_;
+    }
+
+    inline void PacketBuffer::handle_ring_t::push(WriteHandle&& handle) noexcept
+    {
+        if (capacity_ == 0)
+        {
+            handle.reset();
+            return;
+        }
+        if (count_ == capacity_)
+        {
+            popOldest();
+        }
+        const std::size_t sum = head_ + count_;
+        const std::size_t tail = sum >= capacity_ ? sum - capacity_ : sum;
+        ring_[tail] = std::move(handle);
+        ++count_;
+    }
+
+    inline std::uint64_t PacketBuffer::handle_ring_t::oldestSlot() const noexcept
+    {
+        return count_ > 0 ? ring_[head_].slot() : MemPool::kInvalidSlot;
+    }
+
+    inline std::size_t PacketBuffer::handle_ring_t::size() const noexcept
+    {
+        return count_;
     }
 
 } // namespace utils

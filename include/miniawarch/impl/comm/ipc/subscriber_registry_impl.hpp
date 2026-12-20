@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-#ifndef IMPL__COMM__IPC__READER_REGISTRY_IMPL_HPP
-#define IMPL__COMM__IPC__READER_REGISTRY_IMPL_HPP
+#ifndef IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP
+#define IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP
 
 #include <atomic>
 #include <cstdint>
@@ -24,17 +24,17 @@
 #include "miniawarch/utils/packet_buffer.hpp"
 
 namespace miniawarch::comm::ipc::details {
-static_assert(layout::kMaxPoolReaders <= utils::MemPool::kMaxReaderOwners);
+static_assert(layout::kMaxPoolSubscribers <= utils::MemPool::kMaxReaderOwners);
 
-[[nodiscard]] inline std::uint32_t claimPoolReaderSlot(
+[[nodiscard]] inline std::uint32_t acquirePoolSubscriberSlot(
     osal::SHM<osal::SHMType::Normal>& region,
     layout::TopicHeader& header,
     std::optional<utils::PacketBuffer>& buffer
 )
 {
-    for (std::uint32_t id = 0; id < layout::kMaxPoolReaders; ++id)
+    for (std::uint32_t id = 0; id < layout::kMaxPoolSubscribers; ++id)
     {
-        if (!region.tryLockRange(layout::readerLockOffset(id), 1U))
+        if (!region.tryLockRange(layout::subscriberLockOffset(id), 1U))
         {
             continue;
         }
@@ -46,26 +46,26 @@ static_assert(layout::kMaxPoolReaders <= utils::MemPool::kMaxReaderOwners);
             false,
             id
         );
-        // A set bit under our exclusive lock belongs to a terminated reader.
+        // A set bit under our exclusive lock belongs to a terminated subscriber.
         const auto bit = 1ULL << id;
-        if (header.active_readers_mask.fetch_or(bit, std::memory_order_acq_rel) & bit)
+        if (header.active_sub.fetch_or(bit, std::memory_order_acq_rel) & bit)
         {
-            buffer->reclaimOwner(id);
+            buffer->clearOwner(id);
         }
         return id;
     }
     return utils::MemPool::kInvalidOwnerId;
 }
 
-inline void releasePoolReaderSlot(
+inline void releasePoolSubscriberSlot(
     osal::SHM<osal::SHMType::Normal>& region,
     layout::TopicHeader& header,
     std::uint32_t id
 ) noexcept
 {
-    header.active_readers_mask.fetch_and(~(1ULL << id), std::memory_order_release);
-    (void)region.unlockRange(layout::readerLockOffset(id), 1U);
+    header.active_sub.fetch_and(~(1ULL << id), std::memory_order_release);
+    (void)region.unlockRange(layout::subscriberLockOffset(id), 1U);
 }
 } // namespace miniawarch::comm::ipc::details
 
-#endif //! IMPL__COMM__IPC__READER_REGISTRY_IMPL_HPP
+#endif //! IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP

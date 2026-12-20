@@ -260,7 +260,7 @@ namespace utils {
         std::uint32_t slot_count,
         std::uint32_t slot_size,
         bool initialize,
-        std::uint32_t reader_owner_id
+        std::uint32_t sub_owner_id
     )
     {
         static_assert(
@@ -272,8 +272,9 @@ namespace utils {
             "PoolHeader must occupy exactly one 64-byte cache line"
         );
         static_assert(
-            sizeof(alloc_state_t) == kCacheLineSize && alignof(alloc_state_t) == kCacheLineSize,
-            "AllocState must occupy exactly one 64-byte cache line"
+            sizeof(free_alloc_ring_t) == kCacheLineSize
+                && alignof(free_alloc_ring_t) == kCacheLineSize,
+            "FreeAllocRing must occupy exactly one 64-byte cache line"
         );
         static_assert(
             sizeof(slot_meta_t) == kCacheLineSize && alignof(slot_meta_t) == kCacheLineSize,
@@ -297,9 +298,9 @@ namespace utils {
         {
             throw std::invalid_argument("MemPool: slot_size must be greater than 0");
         }
-        if (reader_owner_id != kInvalidOwnerId && reader_owner_id >= kMaxReaderOwners)
+        if (sub_owner_id != kInvalidOwnerId && sub_owner_id >= kMaxReaderOwners)
         {
-            throw std::invalid_argument("MemPool: reader_owner_id out of range");
+            throw std::invalid_argument("MemPool: sub_owner_id out of range");
         }
 
         const std::uint32_t stride = alignedSlotStride(slot_size);
@@ -321,17 +322,17 @@ namespace utils {
 
         const std::size_t data_off = slotDataOffset(slot_count);
         slot_data_ = base_ + data_off;
-        local_pins_ = std::make_unique<std::atomic<std::uint64_t>[]>(slot_count_);
+        local_handles_ = std::make_unique<std::atomic<std::uint64_t>[]>(slot_count_);
 
         if (initialize)
         {
             std::memset(base_, 0, data_off);
 
             header_ = ::new (base_) pool_header_t {};
-            alloc_state_ = ::new (base_ + kAllocStateOffset) alloc_state_t {};
+            free_alloc_ring_ = ::new (base_ + kFreeAllocRingOffset) free_alloc_ring_t {};
             slot_meta_ = reinterpret_cast<slot_meta_t*>(base_ + kSlotMetaOffset);
 
-            alloc_state_->cursor.store(0, std::memory_order_relaxed);
+            free_alloc_ring_->idx.store(0, std::memory_order_relaxed);
             for (std::uint32_t i = 0; i < slot_count_; ++i)
             {
                 auto* meta = ::new (
@@ -353,8 +354,9 @@ namespace utils {
         else
         {
             header_ = std::launder(reinterpret_cast<pool_header_t*>(base_));
-            alloc_state_ =
-                std::launder(reinterpret_cast<alloc_state_t*>(base_ + kAllocStateOffset));
+            free_alloc_ring_ = std::launder(
+                reinterpret_cast<free_alloc_ring_t*>(base_ + kFreeAllocRingOffset)
+            );
             slot_meta_ = std::launder(reinterpret_cast<slot_meta_t*>(base_ + kSlotMetaOffset));
 
             if (header_->magic.load(std::memory_order_acquire) != kMagic)
@@ -369,23 +371,23 @@ namespace utils {
             }
         }
 
-        auto_claimed_owner_ = reader_owner_id == kInvalidOwnerId;
-        if (auto_claimed_owner_ && !initialize)
+        auto_allocated_sub_en_ = sub_owner_id == kInvalidOwnerId;
+        if (auto_allocated_sub_en_ && !initialize)
         {
-            reader_owner_id = claimAutoOwnerId();
-            if (reader_owner_id == kInvalidOwnerId)
+            sub_owner_id = autoAllocSubId();
+            if (sub_owner_id == kInvalidOwnerId)
             {
                 throw std::runtime_error("MemPool: reader owner capacity exhausted");
             }
         }
-        reader_owner_id_.store(reader_owner_id, std::memory_order_relaxed);
+        sub_owner_id_.store(sub_owner_id, std::memory_order_relaxed);
     }
 
     inline MemPool::~MemPool()
     {
-        if (auto_claimed_owner_)
+        if (auto_allocated_sub_en_)
         {
-            const std::uint32_t id = reader_owner_id_.load(std::memory_order_relaxed);
+            const std::uint32_t id = sub_owner_id_.load(std::memory_order_relaxed);
             if (id < kMaxReaderOwners)
             {
                 header_->owner_mask.fetch_and(~(1ULL << id), std::memory_order_release);
@@ -395,18 +397,18 @@ namespace utils {
 
     inline void MemPool::setLifetimeHooks(
         void* ctx,
-        LifetimeHookFn retain_fn,
+        LifetimeHookFn acquire_fn,
         LifetimeHookFn release_fn
     ) noexcept
     {
         lifetime_ctx_ = ctx;
-        retain_hook_ = retain_fn;
+        acquire_hook_ = acquire_fn;
         release_hook_ = release_fn;
     }
 
-    inline MemPool::ReclaimOwnerResult MemPool::reclaimOwner(std::uint32_t owner_id) noexcept
+    inline MemPool::ClearOwnerResult MemPool::clearOwner(std::uint32_t owner_id) noexcept
     {
-        ReclaimOwnerResult result {};
+        ClearOwnerResult result {};
         if (owner_id >= kMaxReaderOwners)
         {
             return result;
@@ -435,7 +437,7 @@ namespace utils {
 
     inline std::optional<MemPool::WriteHandle> MemPool::tryAlloc() noexcept
     {
-        const std::uint64_t start = alloc_state_->cursor.load(std::memory_order_relaxed);
+        const std::uint64_t start = free_alloc_ring_->idx.load(std::memory_order_relaxed);
         for (std::uint32_t step = 0; step < slot_count_; ++step)
         {
             if (auto handle = tryAllocSlot((start + step) & ring_mask_))
@@ -448,6 +450,10 @@ namespace utils {
 
     inline std::optional<MemPool::WriteHandle> MemPool::tryAllocSlot(std::uint64_t slot) noexcept
     {
+        if (slot >= slot_count_)
+        {
+            return std::nullopt;
+        }
         auto& meta = slot_meta_[slot];
         std::uint64_t expected = 0;
         if (meta.owners.load(std::memory_order_relaxed) != 0
@@ -459,11 +465,11 @@ namespace utils {
         const auto generation = nextGeneration(meta.generation.load(std::memory_order_relaxed));
         meta.generation.store(generation, std::memory_order_relaxed);
         meta.owners.store(kWriterOwnerBit, std::memory_order_release);
-        alloc_state_->cursor.store(slot + 1, std::memory_order_relaxed);
+        free_alloc_ring_->idx.store((slot + 1U) & ring_mask_, std::memory_order_relaxed);
         return WriteHandle(this, slot, generation);
     }
 
-    inline bool MemPool::isRetained(std::uint64_t slot, std::uint64_t generation) const noexcept
+    inline bool MemPool::isSlotInUse(std::uint64_t slot, std::uint64_t generation) const noexcept
     {
         if (slot >= slot_count_)
         {
@@ -489,12 +495,12 @@ namespace utils {
             return std::nullopt;
         }
 
-        const std::uint32_t owner_id = ensureReaderOwnerId();
+        const std::uint32_t owner_id = ensureSubOwnerId();
         if (owner_id >= kMaxReaderOwners)
         {
             return std::nullopt;
         }
-        auto& pin = local_pins_[slot];
+        auto& pin = local_handles_[slot];
         const std::uint64_t tag = generation << kLocalCountBits;
         std::uint64_t state = pin.load(std::memory_order_acquire);
         if (state != 0)
@@ -538,9 +544,9 @@ namespace utils {
             }
             pin.store(tag | 1U, std::memory_order_release);
         }
-        if (retain_hook_ != nullptr)
+        if (acquire_hook_ != nullptr)
         {
-            retain_hook_(lifetime_ctx_);
+            acquire_hook_(lifetime_ctx_);
         }
         return ReadHandle(
             this,
@@ -625,7 +631,7 @@ namespace utils {
         return kSlotMetaOffset + count * sizeof(slot_meta_t);
     }
 
-    inline std::uint32_t MemPool::claimAutoOwnerId() noexcept
+    inline std::uint32_t MemPool::autoAllocSubId() noexcept
     {
         std::uint64_t mask = header_->owner_mask.load(std::memory_order_acquire);
         for (std::uint32_t attempt = 0; attempt < kMaxReaderOwners; ++attempt)
@@ -648,23 +654,27 @@ namespace utils {
         return kInvalidOwnerId;
     }
 
-    inline std::uint32_t MemPool::ensureReaderOwnerId() noexcept
+    inline std::uint32_t MemPool::ensureSubOwnerId() noexcept
     {
-        std::uint32_t existing = reader_owner_id_.load(std::memory_order_acquire);
+        std::uint32_t existing = sub_owner_id_.load(std::memory_order_acquire);
         if (existing < kMaxReaderOwners)
         {
             return existing;
         }
-        const std::uint32_t claimed = claimAutoOwnerId();
-        if (claimed == kInvalidOwnerId)
+        const std::uint32_t allocated_id = autoAllocSubId();
+        if (allocated_id == kInvalidOwnerId)
         {
-            return reader_owner_id_.load(std::memory_order_acquire);
+            return sub_owner_id_.load(std::memory_order_acquire);
         }
-        if (reader_owner_id_.compare_exchange_strong(existing, claimed, std::memory_order_acq_rel))
+        if (sub_owner_id_.compare_exchange_strong(
+                existing,
+                allocated_id,
+                std::memory_order_acq_rel
+            ))
         {
-            return claimed;
+            return allocated_id;
         }
-        header_->owner_mask.fetch_and(~(1ULL << claimed), std::memory_order_release);
+        header_->owner_mask.fetch_and(~(1ULL << allocated_id), std::memory_order_release);
         return existing;
     }
 
@@ -684,11 +694,11 @@ namespace utils {
 
     inline void MemPool::releaseReadSlot(std::uint64_t slot, std::uint64_t generation) noexcept
     {
-        auto& pin = local_pins_[slot];
+        auto& pin = local_handles_[slot];
         const auto previous = pin.fetch_sub(1, std::memory_order_acq_rel);
         if (previous == ((generation << kLocalCountBits) | 1U))
         {
-            const auto id = reader_owner_id_.load(std::memory_order_relaxed);
+            const auto id = sub_owner_id_.load(std::memory_order_relaxed);
             slot_meta_[slot].owners.fetch_and(~ownerBit(id), std::memory_order_acq_rel);
             pin.store(0, std::memory_order_release);
         }

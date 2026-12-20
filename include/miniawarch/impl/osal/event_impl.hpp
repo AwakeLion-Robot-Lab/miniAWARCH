@@ -17,9 +17,11 @@
 
 // C++ standard library
 #include <algorithm>
+#include <array>
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <span>
@@ -32,6 +34,8 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/socket.h>
+#include <sys/uio.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -46,6 +50,41 @@ namespace osal {
         {
             return mode == EventMode::Nonblock || mode == EventMode::Semaphore;
         }
+
+        class event_scoped_fd_t {
+        public:
+            explicit event_scoped_fd_t(int fd = -1) noexcept: fd_(fd) {}
+
+            ~event_scoped_fd_t()
+            {
+                reset();
+            }
+
+            event_scoped_fd_t(const event_scoped_fd_t&) = delete;
+            event_scoped_fd_t& operator=(const event_scoped_fd_t&) = delete;
+
+            [[nodiscard]] int get() const noexcept
+            {
+                return fd_;
+            }
+
+            [[nodiscard]] int release() noexcept
+            {
+                return std::exchange(fd_, -1);
+            }
+
+            void reset(int next_fd = -1) noexcept
+            {
+                const int prev = std::exchange(fd_, next_fd);
+                if (prev >= 0)
+                {
+                    (void)::close(prev);
+                }
+            }
+
+        private:
+            int fd_ { -1 };
+        };
 
         inline void ensureFdFlag(int fd, int get_cmd, int set_cmd, int flag, const char* what)
         {
@@ -200,6 +239,15 @@ namespace osal {
         std::is_trivially_copyable_v<ReadyEvent>,
         "ReadyEvent must be trivially copyable"
     );
+    static_assert(
+        sizeof(EventTransferHeader) == 8,
+        "EventTransferHeader must stay 8 bytes"
+    );
+    static_assert(
+        std::is_trivially_copyable_v<EventTransferHeader>
+            && std::is_standard_layout_v<EventTransferHeader>,
+        "EventTransferHeader must be trivially copyable standard-layout"
+    );
     static_assert(!std::is_copy_constructible_v<Event>, "Event must be non-copyable");
     static_assert(!std::is_copy_assignable_v<Event>, "Event must be non-copy-assignable");
     static_assert(
@@ -242,6 +290,126 @@ namespace osal {
         return Event(fd, mode);
     }
 
+    inline Event Event::receiveFrom(int unix_socket_fd, std::optional<EventMode> expected_mode)
+    {
+        if (unix_socket_fd < 0)
+        {
+            throw std::invalid_argument("Event::receiveFrom: socket fd must be non-negative");
+        }
+        if (expected_mode.has_value() && !details::isValidEventMode(*expected_mode))
+        {
+            throw std::invalid_argument("Event::receiveFrom: invalid expected EventMode");
+        }
+
+        EventTransferHeader header {};
+        struct iovec iov { &header, sizeof(header) };
+        alignas(struct cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int) * 2U)> control {};
+        struct msghdr msg {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1U;
+        msg.msg_control = control.data();
+
+        ssize_t rc = -1;
+        for (;;)
+        {
+            msg.msg_controllen = control.size();
+            msg.msg_flags = 0;
+            rc = ::recvmsg(unix_socket_fd, &msg, MSG_CMSG_CLOEXEC);
+            if (rc >= 0)
+            {
+                break;
+            }
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "Event::receiveFrom: recvmsg failed"
+            );
+        }
+
+        details::event_scoped_fd_t received_fd;
+        std::size_t fd_count = 0U;
+        const std::size_t header_len = static_cast<std::size_t>(CMSG_LEN(0));
+        for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
+            cmsg = CMSG_NXTHDR(&msg, cmsg))
+        {
+            if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+            {
+                continue;
+            }
+            const std::size_t cmsg_len = static_cast<std::size_t>(cmsg->cmsg_len);
+            if (cmsg_len < header_len)
+            {
+                continue;
+            }
+            const std::size_t count = (cmsg_len - header_len) / sizeof(int);
+            const unsigned char* data = CMSG_DATA(cmsg);
+            for (std::size_t i = 0U; i < count; ++i)
+            {
+                int fd = -1;
+                std::memcpy(&fd, data + i * sizeof(int), sizeof(int));
+                if (fd_count == 0U)
+                {
+                    received_fd.reset(fd);
+                }
+                else if (fd >= 0)
+                {
+                    (void)::close(fd);
+                }
+                ++fd_count;
+            }
+        }
+
+        if ((msg.msg_flags & (MSG_TRUNC | MSG_CTRUNC)) != 0)
+        {
+            throw std::runtime_error("Event::receiveFrom: truncated message or control data");
+        }
+        if (rc == 0)
+        {
+            throw std::runtime_error("Event::receiveFrom: peer closed socket");
+        }
+        if (rc != static_cast<ssize_t>(sizeof(EventTransferHeader)))
+        {
+            throw std::runtime_error("Event::receiveFrom: invalid transfer payload size");
+        }
+        if (fd_count != 1U || received_fd.get() < 0)
+        {
+            throw std::runtime_error(
+                "Event::receiveFrom: expected exactly one SCM_RIGHTS descriptor"
+            );
+        }
+        if (header.magic != EventTransferHeader::kMagic)
+        {
+            throw std::runtime_error("Event::receiveFrom: invalid transfer header magic");
+        }
+        if (header.version != EventTransferHeader::kVersion)
+        {
+            throw std::runtime_error("Event::receiveFrom: unsupported transfer header version");
+        }
+        if (header.reserved != 0U)
+        {
+            throw std::runtime_error("Event::receiveFrom: non-zero reserved transfer header field");
+        }
+        const auto wire_mode = static_cast<EventMode>(header.mode);
+        if (!details::isValidEventMode(wire_mode))
+        {
+            throw std::runtime_error("Event::receiveFrom: invalid wire EventMode");
+        }
+        if (expected_mode.has_value() && wire_mode != *expected_mode)
+        {
+            throw std::runtime_error(
+                "Event::receiveFrom: received EventMode does not match expected mode"
+            );
+        }
+
+        Event adopted = adoptFd(received_fd.get(), wire_mode);
+        (void)received_fd.release();
+        return adopted;
+    }
+
     inline Event::~Event()
     {
         closeFd();
@@ -281,6 +449,74 @@ namespace osal {
     inline EventMode Event::mode() const noexcept
     {
         return mode_;
+    }
+
+    inline Event Event::duplicate() const
+    {
+        if (fd_ < 0)
+        {
+            throw std::invalid_argument("Event::duplicate: event is invalid");
+        }
+        const int dup_fd = ::fcntl(fd_, F_DUPFD_CLOEXEC, 0);
+        if (dup_fd < 0)
+        {
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "Event::duplicate: F_DUPFD_CLOEXEC failed"
+            );
+        }
+        return Event(dup_fd, mode_);
+    }
+
+    inline void Event::sendTo(int unix_socket_fd) const
+    {
+        if (fd_ < 0)
+        {
+            throw std::invalid_argument("Event::sendTo: event is invalid");
+        }
+        if (unix_socket_fd < 0)
+        {
+            throw std::invalid_argument("Event::sendTo: socket fd must be non-negative");
+        }
+
+        EventTransferHeader header {};
+        header.mode = static_cast<std::uint8_t>(mode_);
+        struct iovec iov { &header, sizeof(header) };
+        alignas(struct cmsghdr) std::array<std::byte, CMSG_SPACE(sizeof(int))> control {};
+        struct msghdr msg {};
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1U;
+        msg.msg_control = control.data();
+        msg.msg_controllen = control.size();
+
+        struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg);
+        cmsg->cmsg_level = SOL_SOCKET;
+        cmsg->cmsg_type = SCM_RIGHTS;
+        cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+        std::memcpy(CMSG_DATA(cmsg), &fd_, sizeof(fd_));
+
+        for (;;)
+        {
+            const ssize_t rc = ::sendmsg(unix_socket_fd, &msg, MSG_NOSIGNAL);
+            if (rc == static_cast<ssize_t>(sizeof(header)))
+            {
+                return;
+            }
+            if (rc >= 0)
+            {
+                throw std::runtime_error("Event::sendTo: short sendmsg write");
+            }
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "Event::sendTo: sendmsg failed"
+            );
+        }
     }
 
     inline bool Event::notify(std::uint64_t count) noexcept

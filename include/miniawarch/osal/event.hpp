@@ -195,6 +195,41 @@ namespace osal {
     };
 
     /***
+     * @brief fixed-size wire payload paired with `SCM_RIGHTS` for cross-process `Event` transfer
+     */
+    struct EventTransferHeader {
+        /***
+         * @brief protocol magic identifying a miniAWARCH `Event` transfer frame (`"MWEV"`)
+         */
+        static constexpr std::uint32_t kMagic = 0x5645574DU;
+
+        /***
+         * @brief wire format version
+         */
+        static constexpr std::uint8_t kVersion = 1U;
+
+        /***
+         * @brief protocol magic value (must equal `kMagic`)
+         */
+        std::uint32_t magic { kMagic };
+
+        /***
+         * @brief wire format version (must equal `kVersion`)
+         */
+        std::uint8_t version { kVersion };
+
+        /***
+         * @brief encoded `EventMode` of the accompanying `eventfd` descriptor
+         */
+        std::uint8_t mode { static_cast<std::uint8_t>(EventMode::Nonblock) };
+
+        /***
+         * @brief reserved bytes (must be zero)
+         */
+        std::uint16_t reserved { 0U };
+    };
+
+    /***
      * @brief RAII Linux `eventfd` notification and timed-wait primitive
      * @details always opens the underlying descriptor with `EFD_NONBLOCK | EFD_CLOEXEC`.
      *          `notify()` retries `EINTR` on non-blocking `write()`, preserves `errno`, and is
@@ -212,14 +247,33 @@ namespace osal {
         explicit Event(EventMode mode = EventMode::Nonblock, std::uint32_t initial_value = 0);
 
         /***
-         * @brief adopt an existing open `eventfd` descriptor (such as via `SCM_RIGHTS`) into RAII
-         *        ownership
-         * @details enforces `O_NONBLOCK` and `FD_CLOEXEC` on `fd`. Ownership transfers only on
-         *          normal return; on exception `fd` is left unclosed.
+         * @brief adopt an existing open `eventfd` descriptor into RAII ownership with an explicit
+         *        consumption mode
+         * @details enforces `O_NONBLOCK` and `FD_CLOEXEC` on `fd`. Because Linux `eventfd`
+         *          semaphore semantics (`EFD_SEMAPHORE`) are fixed at creation and not queryable
+         *          through `fcntl(2)`, `mode` must match how `fd` was created; prefer `duplicate()`
+         *          within a process and `sendTo()`/`receiveFrom()` across processes. Ownership
+         *          transfers only on normal return; on exception `fd` is left unclosed.
          * @throw std::invalid_argument negative `fd` or unrecognized `mode`
          * @throw std::system_error `fcntl(2)` validation or flag update failure
          */
-        [[nodiscard]] static Event adoptFd(int fd, EventMode mode = EventMode::Nonblock);
+        [[nodiscard]] static Event adoptFd(int fd, EventMode mode);
+
+        /***
+         * @brief receive an `Event` over a Unix domain socket via `SCM_RIGHTS` and verify its mode
+         * @details receives `EventTransferHeader` with `MSG_CMSG_CLOEXEC`, validates magic,
+         *          version, reserved bytes, single descriptor count, and encoded `EventMode`, and
+         *          verifies `expected_mode` when provided. Any received descriptors are closed on
+         *          error.
+         * @throw std::invalid_argument negative `unix_socket_fd` or unrecognized `expected_mode`
+         * @throw std::runtime_error peer closure, truncated frame, invalid header, descriptor count
+         *        mismatch, or `EventMode` mismatch
+         * @throw std::system_error `recvmsg(2)` or `fcntl(2)` failure
+         */
+        [[nodiscard]] static Event receiveFrom(
+            int unix_socket_fd,
+            std::optional<EventMode> expected_mode = std::nullopt
+        );
 
         /***
          * @brief close the underlying `eventfd` if owned
@@ -261,6 +315,24 @@ namespace osal {
          * @brief get configured consumption mode
          */
         [[nodiscard]] EventMode mode() const noexcept;
+
+        /***
+         * @brief duplicate this `Event` into a new RAII handle sharing the kernel `eventfd`
+         * @details duplicates `fd()` via `fcntl(F_DUPFD_CLOEXEC)` while preserving `mode()`.
+         * @throw std::invalid_argument moved-from invalid `Event`
+         * @throw std::system_error `fcntl(2)` failure
+         */
+        [[nodiscard]] Event duplicate() const;
+
+        /***
+         * @brief send a reference to this `Event` over a Unix domain socket via `SCM_RIGHTS`
+         * @details transmits `EventTransferHeader` carrying `mode()` together with `fd()` using
+         *          `MSG_NOSIGNAL`, retrying on `EINTR`.
+         * @throw std::invalid_argument invalid `Event` or negative `unix_socket_fd`
+         * @throw std::runtime_error short `sendmsg(2)` write
+         * @throw std::system_error `sendmsg(2)` failure
+         */
+        void sendTo(int unix_socket_fd) const;
 
         /***
          * @brief add `count` (`1 <= count < UINT64_MAX`) to the kernel counter without blocking

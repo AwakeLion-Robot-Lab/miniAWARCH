@@ -206,7 +206,7 @@ namespace utils {
         /***
          * @brief registered prefix listener entry
          */
-        struct Subscription {
+        struct subscription_t {
             /***
              * @brief unique callback identifier
              */
@@ -309,7 +309,7 @@ namespace utils {
         /***
          * @brief active change listener registrations
          */
-        std::vector<Subscription> subscriptions_ {};
+        std::vector<subscription_t> subscriptions_ {};
 
         /***
          * @brief monotonic identifier generator for `onChange()` registrations

@@ -81,7 +81,7 @@
 | `osal/shm` | 已实现 | 提供模板类 `SHM<SHMType>`，支持标准 POSIX 共享内存、持久化文件映射与基于 `memfd_create()` 尺寸封存的匿名映射，提供 `SHMOpenMode` 打开语义、所有权与创建状态查询、发布端崩溃残留自动恢复及单元与多进程测试。 |
 | `osal/time` | 已实现 | 提供 8 字节饱和时长 `Duration`、编译期隔离的单调与墙上时钟点、覆盖 64 位极值的 POSIX `timespec` 互转、可重试信号中断的等待函数、按固定周期时间网格锁定并以 O(1) 跳过超时周期的 `PeriodicTimer` 与 `TickInfo`，以及 `Stopwatch`。 |
 | `osal/rt_thread` 与普通线程封装 | 规划中（阶段一） | 提供普通线程与实时线程抽象，支持 `SCHED_FIFO` 优先级、CPU 亲和性绑定、内存锁定与可配置的线程调用内存上限，供日志系统与运行时层复用。 |
-| `osal/event` | 已实现 | 提供基于 Linux `eventfd` 的 RAII 事件通知（`Event` 支持 `Nonblock` 合并计数与 `Semaphore` 信号量模式、`adoptFd()`、保存 `errno` 且满足异步信号安全的 `notify()`、`reset()` 及 `MonotonicTimePoint`/`Duration` 限时等待）与固定容量零堆内存分配 `ppoll(2)` 多路复用（`WaitSet<MaxEntries>`），覆盖多线程、信号中断与跨进程测试。 |
+| `osal/event` | 已实现 | 提供基于 Linux `eventfd` 的 RAII 事件通知（`Event` 支持 `Nonblock` 合并计数与 `Semaphore` 信号量模式、显式模式 `adoptFd(fd, mode)`、`duplicate()`、携带 `EventTransferHeader` 校验的 `SCM_RIGHTS` `sendTo()`/`receiveFrom()`、保存 `errno` 且满足异步信号安全的 `notify()`、`reset()` 及 `MonotonicTimePoint`/`Duration` 限时等待）与固定容量零堆内存分配 `ppoll(2)` 多路复用（`WaitSet<MaxEntries>`），覆盖多线程、信号中断与跨进程测试。 |
 | `hal` | 规划中（阶段三） | 基于标准 Linux 内核接口提供 `gpio`、`pwm`、`spi` 与 `uart` 通用外设抽象。 |
 
 ### 基础工具层 `miniawarch-utils`
@@ -89,7 +89,7 @@
 | 模块 | 当前状态 | 功能需求与验收标准 |
 | --- | --- | --- |
 | `align`、`mpmc_queue`、`spsc_queue`、`seqlock` | 已实现 | 提供统一的 64 字节缓存行常量与带溢出检查的 2 的幂对齐工具（`utils/align.hpp`）、无锁 `MpmcQueue` 与 `SpscQueue` 以及单写入端多读取端 `Seqlock` 顺序锁同步机制。 |
-| `utils/mempool` | 已实现 | 版本 3 在 64 字节对齐的共享内存中依次放置 `PoolHeader`、`AllocState`、`SlotMetaTable` 和 `SlotData`。分配时从轮转游标开始查找空闲槽位。每个槽位记录代次和持有者，每个映射独立统计本地借用数量。`WriteHandle` 和携带 `(offset, size)` 的 32 字节 `ReadHandle` 在析构时释放引用。单元与跨进程测试核查并发借用、代次和容量恢复。 |
+| `utils/mempool` | 已实现 | 版本 3 在 64 字节对齐的共享内存中依次放置 `PoolHeader`、`FreeAllocRing`、`SlotMetaTable` 和 `SlotData`。分配时从轮转起点索引 `idx` 开始查找空闲槽位。每个槽位记录代次和持有者，每个映射独立统计本地借用数量。`WriteHandle` 和携带 `(offset, size)` 的 32 字节 `ReadHandle` 在析构时释放引用。单元与跨进程测试核查并发借用、代次和容量恢复。 |
 | `utils/logger` | 已实现 | 提供零堆内存分配双优先级队列异步日志器、定长内联 `LogEvent`、按页对齐的受限 POSIX 工作线程内存上限（`pthread_attr_setstacksize`，兼容 `mlockall`）、同步模式跳过 `MpmcQueue` 环形队列分配、紧凑内联对象尺寸（`sizeof(Logger) <= 512`）、结构化 `Logger::Stats` 丢弃与完成诊断计数、无锁双缓冲动态过滤配置、编译期级别裁剪、`ConsoleAppender`、按体积轮转并支持 `fsync()` 的 `FileAppender`、`hexdump()` 与 `AssertHook`。 |
 | `utils/yaml_parser` | 已实现（阶段二扩展） | 基于 `rapidyaml 0.16.0` 提供线程安全 `YamlConfig`，支持读写并发、点分路径遍历、严格标量与容器类型转换、强异常安全热重载、防止断电损坏的原子保存以及锁外重入安全变更回调。阶段二配套双原子缓冲无锁快照结构桥接实时控制循环。 |
 | `utils/crc` | 已实现 | 提供纯头文件运行期硬件加速与编译期 `constexpr` 循环冗余校验模板 `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>`，覆盖 8/16/32 位标准预设（`Crc8`、`Crc8Maxim`、`Crc16Ccitt`、`Crc16Modbus`、`Crc32`、`Crc32c`）、免全局指令集参数的 x86_64（`AVX-512` `VPCLMULQDQ`、`PCLMULQDQ`、`SSE4.2`）与 AArch64（`ARMv8 +crc`）运行期分派、`Slicing-by-8` 软件路径、单次便捷函数、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine`、`crc32cCombine`）接口。 |
@@ -99,11 +99,11 @@
 
 | 模块 | 当前状态 | 功能需求与验收标准 |
 | --- | --- | --- |
-| `comm/layout` | 已实现 | 256 字节 `TopicHeader`（`kVersion = 4`）记录 `ChannelMode`、`serializer_id`、`capacity`、生命周期和读取者登记状态。提供 `RawPodMessage`、`RawVariable`、`is_raw_variable_v`、`channel_mode_v`、`getChannelMode`、自动识别 `GetFullyQualifiedName()` 的 `TypeTag` 和 `<namespace>/<topic>` 编码规则。 |
-| `comm/serializer`、`tools/fbs_traits_gen` | 已实现 | `FlatBuffers v25.12.19` 在预分配槽位中编码。提供 `FixedSlotAllocator`、`SerializerTraits<MsgT>`、`FlatBuffersNativeTable` 自动偏特化、`FlatBuffersTableMeta`、`Serializer<MsgT>` 和 `tryView`。`tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 从 `.bfbs` 生成 `*_traits.hpp`。 |
+| `comm/layout` | 已实现 | 256 字节 `TopicHeader`（`kVersion = 4`）记录 `ChannelMode`、`serializer_id`、`capacity`、主题状态和订阅端登记状态。提供 `RawPodMessageCpt`、`RawVariable`、`is_raw_variable_v`、`channel_mode_v`、`getChannelMode`、自动识别 `GetFullyQualifiedName()` 的 `TypeTag` 和 `<namespace>/<topic>` 编码规则。 |
+| `comm/serializer`、`tools/fbs_traits_gen` | 已实现 | `FlatBuffers v25.12.19` 在预分配槽位中编码。提供 `FixedSlotAllocator`、`SerializerTraits<MsgT>`、`FlatBuffersNativeTableCpt` 自动偏特化、`FlatBuffersTableMeta`、`Serializer<MsgT>` 和 `tryView`。`tools/fbs_traits_gen.cpp` 与 `rule("miniawarch.flatbuffers")` 从 `.bfbs` 生成 `*_traits.hpp`。 |
 | `utils/packet_buffer` | 已实现 | `PacketBuffer` 版本 4 用三个 64 字节缓存行隔离配置、发布进度与丢弃计数。内存池之后的环形缓冲区保存顺序号与 24 字节描述符。`commit()` 记录槽位、代次与 `(offset, size)`，`discard()` 释放未完成的写入。两端复用 `MemPool::WriteHandle` 与 `MemPool::ReadHandle`。 |
 | `comm/ipc` | 已实现 | 基于 CRTP 基类 `BasePublisher` 与 `BaseSubscriber`，经 `layout::getChannelMode<MsgT>()` 提供编译期三通道共享内存发布与订阅：不超过 64 字节定长 POD 通过内联顺序锁环（`Inline`）传输，大载荷定长与变长 POD 通过 `PacketBuffer` 与 `MemPool` 零拷贝池（`RawPool`）传输，非 POD C++ 对象通过 FlatBuffers 槽内序列化池（`SerializedPool`）传输。提供 `publish()`、`subscribe()`、`tryLoan()`、`tryBorrow()` 与错误计数接口，支持编译期接口裁剪、协议校验、残留恢复、O(1) 中途接入与多进程测试。 |
-| `comm/base_synchronizer` 与 `comm/ipc` 同步器 | 已实现 | CRTP `BaseSynchronizer` 提供 `TimestampTraits`（公共字段与 `const` 访问函数 `timestamp_ns()`、`timestamp_us()`、`timestamp()`）、`SynchronizerLike`、`TrySyncSynchronizerLike` 和 `SubscriberLike` 轮询集成。`SEAMSynchronizer` 实现 IEEE RTSS 2023 的有界时间差最优同步算法 SEAM。`LatestTimeSynchronizer` 采用 ROS 2 `LatestTime` 的在线频率估计和零阶保持，支持触发通道超时切换。两种算法使用固定容量存储。 |
+| `comm/base_synchronizer` 与 `comm/ipc` 同步器 | 已实现 | CRTP `BaseSynchronizer` 提供 `TimestampTraits`（公共字段与 `const` 访问函数 `timestamp_ns()`、`timestamp_us()`、`timestamp()`）、`SynchronizerLikeCpt`、`TrySyncSynchronizerLikeCpt` 和 `SubscriberLikeCpt` 轮询集成。`SEAMSynchronizer` 实现 IEEE RTSS 2023 的有界时间差最优同步算法 SEAM。`LatestTimeSynchronizer` 采用 ROS 2 `LatestTime` 的在线频率估计和零阶保持，支持触发通道超时切换。两种算法使用固定容量存储。 |
 | `comm/msg` | 已实现 | 在 `include/miniawarch/comm/msg/` 中提供内置 FlatBuffers 模式文件（`header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs`），由 `miniawarch-comm-msgs` 目标编译生成 `miniawarch/comm/msg/*_generated.h` 与 `*_traits.hpp`，并在 `xmake install` 时完整导出头文件、CMake（`miniAWARCHConfig.cmake`、`*Targets.cmake`）与 `pkg-config`（`.pc`）导入文件。 |
 | `comm/web` | 规划中（阶段一） | 封装 `zenoh-pico` C++ 客户端与桥接组件，复用本地共享内存主题名称与载荷路径向外部可视化工具提供零拷贝远程观测；提供 `IpcLogAppender` 携带命名空间或主机名前缀转发结构化日志。 |
 | `comm` 实时通道扩展 | 规划中（阶段一） | 增加 `rt_publisher.hpp` 与 `rt_subscriber.hpp`。 |
@@ -113,12 +113,12 @@
 | 优先级 | 操作 | 验收结果 |
 | --- | --- | --- |
 | P0 | 保持订阅进程和同一订阅对象存活，反复终止并重启发布端。 | 每次 `tryReconnect()` 成功后都能读取新帧。旧句柄仍可访问原帧。新对象的类型或协议不兼容时返回 `ContractMismatch`。 |
-| P0 | 让多个进程借用同一帧，终止其中一个并挂起另一个。再让 7 个进程分别持有深度为 8 的池中的不同旧帧并终止。 | `reclaimDeadReaders()` 保留挂起进程的引用。第二组测试中，发布端释放历史引用后，回收的 7 个槽位可以同时借出。 |
+| P0 | 让多个进程借用同一帧，终止其中一个并挂起另一个。再让 7 个进程分别持有深度为 8 的池中的不同旧帧并终止。 | `cleanupDeadSubscribers()` 保留挂起进程的引用。第二组测试中，发布端释放历史引用后，清理出的 7 个槽位可以同时借出。 |
 | P0 | 在深度为 2、4、8 的池上停止一路输入，持续向其他主题发布。 | 每轮调用 SEAM 的 `trySync()` 或 LatestTime 的 `syncAll()` 并及时释放应用持有的结果。配对等待期间其他主题仍能发布。深度为 8 时，SEAM 每路最多缓存 6 个池句柄。 |
 | P1 | 在首次采样后中断输入，改变频率，再停止全部输入。 | `setPivotTimeout<I>()` 限制触发资格，`setMaxAge<I>()` 限制样本复用。达到年龄上限时样本仍然有效，超过上限后由新输入或 `pruneExpired(now)` 清除。缺少有效样本时暂停组合输出。 |
 | P1 | 采样前建立两个订阅端，让两者先读到序号 9，随后提交 10 至 14。再让写入超过保留容量。 | 在样本仍保留时，`Sequential` 依次读到 10 至 14，`Latest` 读到 14 并报告 `missed = 4`。发生覆盖后按实际跳过的提交检查 `missedCount()`。重连后的首条消息标记 `reconnected`。 |
 
-需要完整采样序列的应用应按峰值频率和最长读取间隔核算容量，并持续检查[订阅遗漏](ARCHITECTURE.zh_CN.md#连续采样与遗漏统计)。内联环在并发写入期间有一个槽位正在更新。池通道最多保留 `depth - 1` 帧，其他读取者占用的槽位可能使历史帧提前释放。跨越发布端重启的时间间隔由应用用采样时间戳核查。
+需要完整采样序列的应用应按峰值频率和最长读取间隔核算容量，并持续检查[订阅遗漏](ARCHITECTURE.zh_CN.md#连续采样与遗漏统计)。内联环在并发写入期间有一个槽位正在更新。池通道最多保留 `depth - 1` 帧，其他订阅端占用的槽位可能使历史帧提前释放。跨越发布端重启的时间间隔由应用用采样时间戳核查。
 
 ### 核心运行时层 `miniawarch-core`
 

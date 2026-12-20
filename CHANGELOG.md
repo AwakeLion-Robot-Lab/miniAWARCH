@@ -13,7 +13,7 @@ All notable changes to miniAWARCH are documented here. The format follows
 - `setMaxBuffered()` and `setMaxPendingSpan()` bound pending SEAM samples. `setPivotTimeout()` and `setMaxAge()` control trigger selection and sample reuse in `LatestTimeSynchronizer`.
 - `SEAMSynchronizer` groups samples within a specified timestamp spread. `LatestTimeSynchronizer` combines the most recent samples at the rate of a selected input.
 - The `miniawarch.flatbuffers` build rule generates C++ types and channel metadata from `.fbs` files. The `miniawarch-comm-msgs` target provides `Header`, `Imu`, `Servo`, and `Log`.
-- RAII Linux `eventfd` notifications (`Event` with `EventMode::Nonblock` and `EventMode::Semaphore`, `adoptFd()`, `errno`-preserving async-signal-safe `notify()`, and monotonic `waitFor()`/`waitUntil()`) and fixed-capacity zero-allocation `ppoll(2)` multiplexing (`WaitSet<MaxEntries>`) in `osal/event`.
+- RAII Linux `eventfd` notifications (`Event` with `EventMode::Nonblock` and `EventMode::Semaphore`, explicit-mode `adoptFd(fd, mode)`, `duplicate()`, `SCM_RIGHTS` `sendTo()`/`receiveFrom()` with `EventTransferHeader` validation, `errno`-preserving async-signal-safe `notify()`, and monotonic `waitFor()`/`waitUntil()`) and fixed-capacity zero-allocation `ppoll(2)` multiplexing (`WaitSet<MaxEntries>`) in `osal/event`.
 - Monotonic and wall-clock time types, a periodic timer that reports jitter and missed ticks, and a stopwatch.
 - Thread-safe YAML configuration with typed access, change notifications, atomic saves, and validation before reload.
 - Checked alignment and capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
@@ -23,7 +23,7 @@ All notable changes to miniAWARCH are documented here. The format follows
 
 - Use `SEAMSynchronizer` with the existing `seam_synchronizer.hpp` header. Both synchronizers share `BaseSynchronizer`, accept generated timestamp accessors, and support subscriber polling.
 - Publishers with explicit slot sizes take `(topic, capacity, depth)`. Subscribers validate the topic layout, type, capacity, and serializer when opening the mapping.
-- Shared-memory topics and `PacketBuffer` use layout version 4. `MemPool` uses version 3. Rebuild and restart all processes sharing a topic together. Pool topics support 62 concurrent reader registrations.
+- Shared-memory topics and `PacketBuffer` use layout version 4. `MemPool` uses version 3. Rebuild and restart all processes sharing a topic together. Pool topics support 62 concurrent subscriber registrations.
 - `MemPool` and `PacketBuffer` use move-only handles that track slot generations and byte ranges. Queues check capacity rounding for overflow, and sequence locks copy payloads with atomic accesses.
 - The asynchronous logger separates critical events from regular traffic and reports drops and completions through `getStats()`. Synchronous mode skips queue allocation.
 - `xmake install` exports generated headers, CMake components, and `pkg-config` metadata. Cross-builds run the schema tools on the host.
@@ -37,7 +37,7 @@ All notable changes to miniAWARCH are documented here. The format follows
 ### Fixed
 
 - `Subscriber::tryReconnect()` attaches the original subscriber to a replacement publisher after repeated restarts. Outstanding read handles keep the old mapping alive.
-- `Publisher::reclaimDeadReaders()` releases slot references left by terminated readers while preserving frames held by live readers.
+- `Publisher::cleanupDeadSubscribers()` releases slot references left by terminated subscribers while preserving frames held by live subscribers.
 - A stalled input could exhaust another publisher’s pool. SEAM reserves room for writes. With two slots, `trySync()` releases unmatched SEAM handles and `LatestTimeSynchronizer::syncAll()` releases handles at the end of each batch.
 - Sequential reads now retry the oldest available sample after a concurrent overwrite and preserve the cursor when a retained frame is temporarily unavailable.
 - `LatestTimeSynchronizer` can select another trigger when the fastest input stops during rate initialization or after a rate change. Explicit expiration also bounds the age of delayed arrivals.

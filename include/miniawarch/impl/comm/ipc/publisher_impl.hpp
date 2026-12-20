@@ -33,7 +33,7 @@
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
-#include "miniawarch/impl/comm/ipc/reader_registry_impl.hpp"
+#include "miniawarch/impl/comm/ipc/subscriber_registry_impl.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
@@ -107,11 +107,15 @@ namespace comm {
                 throw std::runtime_error("Publisher: failed to acquire publisher liveness lock");
             }
 
+            /* create the shared memory region */
             std::byte* base = region_.data();
             const std::size_t total_bytes = region_.size();
 
+            /* create the topic header and put it into the shared memory via placement new */
             std::memset(base, 0, layout::kHeaderSize);
+            /* placement new */
             header_ = ::new (base) layout::TopicHeader {};
+            /* initialize the topic header */
             header_->version = layout::kVersion;
             header_->type_size = Contract::typeSize();
             header_->type_align = Contract::typeAlign();
@@ -122,11 +126,13 @@ namespace comm {
             header_->serializer_id = Contract::serializerId();
             header_->capacity = static_cast<std::uint32_t>(capacity_);
             header_->head.store(0, std::memory_order_relaxed);
-            header_->lifecycle_state.store(layout::kLifecycleActive, std::memory_order_relaxed);
-            header_->active_readers_mask.store(0ULL, std::memory_order_relaxed);
+            header_->topic_state.store(layout::TopicState::Active, std::memory_order_relaxed);
+            header_->active_sub.store(0ULL, std::memory_order_relaxed);
 
+            /* whether inline mode or pool mode */
             if constexpr (kPoolMode)
             {
+                /* pool mode to create packetbuffer */
                 header_->inline_stride = 0;
                 pkt_.emplace(
                     base + layout::poolOffset(),
@@ -138,6 +144,7 @@ namespace comm {
             }
             else
             {
+                /* while we do not need handle transitions in inline mode, just seqlock array and data array */
                 stride_ = layout::inlineStride(sizeof(MsgT), alignof(MsgT));
                 mask_ = static_cast<std::uint64_t>(depth_) - 1ULL;
                 header_->inline_stride = static_cast<std::uint32_t>(stride_);
@@ -178,7 +185,7 @@ namespace comm {
         {
             if (header_ != nullptr)
             {
-                header_->lifecycle_state.store(layout::kLifecycleClosed, std::memory_order_release);
+                header_->topic_state.store(layout::TopicState::Closed, std::memory_order_release);
             }
             pkt_.reset();
             (void)region_.unlockRange(layout::kPublisherLockOffset, 1U);
@@ -191,11 +198,11 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::size_t Publisher<MsgT>::retentionCapacity() const noexcept
+        inline std::size_t Publisher<MsgT>::historyCapacity() const noexcept
         {
             if constexpr (kPoolMode)
             {
-                return static_cast<std::size_t>(pkt_->maxRetainedCount());
+                return static_cast<std::size_t>(pkt_->historyCapacity());
             }
             return depth_;
         }
@@ -225,30 +232,30 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline ReclaimResult Publisher<MsgT>::reclaimDeadReaders() noexcept
+        inline CleanupResult Publisher<MsgT>::cleanupDeadSubscribers() noexcept
         {
-            ReclaimResult result;
+            CleanupResult result;
             if constexpr (kPoolMode)
             {
-                auto& readers = header_->active_readers_mask;
-                auto active = readers.load(std::memory_order_acquire);
+                auto& subscribers = header_->active_sub;
+                auto active = subscribers.load(std::memory_order_acquire);
                 while (active != 0)
                 {
                     const auto id = static_cast<std::uint32_t>(std::countr_zero(active));
                     active &= active - 1;
-                    if (!region_.tryLockRange(layout::readerLockOffset(id), 1U))
+                    if (!region_.tryLockRange(layout::subscriberLockOffset(id), 1U))
                     {
                         continue;
                     }
                     // A clean detach can finish between the snapshot and lock acquisition.
-                    if (readers.load(std::memory_order_acquire) & (1ULL << id))
+                    if (subscribers.load(std::memory_order_acquire) & (1ULL << id))
                     {
-                        const auto pins = pkt_->reclaimOwner(id);
-                        ++result.readers;
+                        const auto pins = pkt_->clearOwner(id);
+                        ++result.subscribers;
                         result.cleared_pins += pins.cleared_pins;
                         result.freed_slots += pins.freed_slots;
                     }
-                    details::releasePoolReaderSlot(region_, *header_, id);
+                    details::releasePoolSubscriberSlot(region_, *header_, id);
                 }
             }
             return result;
@@ -260,7 +267,7 @@ namespace comm {
         {
             if constexpr (!kPoolMode)
             {
-                utils::seqlock_write(
+                utils::seqlockWrite(
                     seq_array_,
                     pos_,
                     mask_,

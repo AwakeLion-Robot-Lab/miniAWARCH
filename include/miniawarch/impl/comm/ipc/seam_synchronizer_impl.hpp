@@ -70,7 +70,8 @@ namespace comm {
                 popFront();
                 ++dropped;
             }
-            const std::size_t tail = (head + count) % QueueCapacity;
+            const std::size_t sum = head + count;
+            const std::size_t tail = sum >= QueueCapacity ? sum - QueueCapacity : sum;
             storage[tail].timestamp_ns = ts_ns;
             storage[tail].msg.emplace(std::move(msg));
             ++count;
@@ -83,7 +84,10 @@ namespace comm {
         {
             /* destroy entry immediately so pinned handles are released on prune/pop */
             storage[head].msg.reset();
-            head = (head + 1U) % QueueCapacity;
+            if (++head == QueueCapacity)
+            {
+                head = 0;
+            }
             --count;
         }
 
@@ -92,9 +96,14 @@ namespace comm {
         inline void
         SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::clear() noexcept
         {
+            std::size_t idx = head;
             for (std::size_t i = 0; i < count; ++i)
             {
-                storage[(head + i) % QueueCapacity].msg.reset();
+                storage[idx].msg.reset();
+                if (++idx == QueueCapacity)
+                {
+                    idx = 0;
+                }
             }
             head = 0;
             count = 0;
@@ -111,12 +120,12 @@ namespace comm {
             osal::Duration max_pending_span
         )
         {
-            setBound(max_disparity);
+            setMaxDisparity(max_disparity);
             setMaxPendingSpan(max_pending_span);
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setBound(
+        inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setMaxDisparity(
             osal::Duration max_disparity
         )
         {
@@ -124,13 +133,14 @@ namespace comm {
             {
                 throw std::invalid_argument("SEAMSynchronizer: max_disparity must be >= 0");
             }
-            bound_ = max_disparity;
+            max_disparity_ = max_disparity;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
-        inline osal::Duration SEAMSynchronizer<QueueCapacity, MsgTs...>::bound() const noexcept
+        inline osal::Duration
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::maxDisparity() const noexcept
         {
-            return bound_;
+            return max_disparity_;
         }
 
         template<std::size_t QueueCapacity, typename... MsgTs>
@@ -246,7 +256,7 @@ namespace comm {
             /* materialize first so throwing construction leaves channel queue intact */
             ChannelMsg<I> value(std::forward<U>(msg));
             std::size_t limit = q.max_buffered;
-            if constexpr (comm::details::HasPoolSlotCount<ChannelMsg<I>>)
+            if constexpr (comm::details::HasPoolSlotCountCpt<ChannelMsg<I>>)
             {
                 const std::size_t pool_slots = static_cast<std::size_t>(value.poolSlotCount());
                 if (pool_slots >= 2U)
@@ -275,18 +285,18 @@ namespace comm {
         SEAMSynchronizer<QueueCapacity, MsgTs...>::trySyncImpl() noexcept
         {
             constexpr auto kIndices = std::make_index_sequence<Base::kChannelCount> {};
-            const auto bound_ns = static_cast<std::uint64_t>(bound_.nanoseconds());
+            const auto max_disparity_ns = static_cast<std::uint64_t>(max_disparity_.nanoseconds());
             while (allNonEmpty(kIndices))
             {
                 const auto [min_ts, max_ts] = frontTimeRange(kIndices);
-                if (Base::nonNegativeDiffNs(max_ts, min_ts) <= bound_ns)
+                if (Base::nonNegativeDiffNs(max_ts, min_ts) <= max_disparity_ns)
                 {
                     ++this->synced_count_;
                     return popSyncedTuple(kIndices);
                 }
 
-                /* every front lagging behind max_ts by > bound_ can never join any valid tuple */
-                (void)pruneLaggingFronts(max_ts, bound_ns, kIndices);
+                /* every front lagging behind max_ts by > max_disparity_ can never join any valid tuple */
+                (void)pruneLaggingFronts(max_ts, max_disparity_ns, kIndices);
             }
             // Two-slot pools need both slots between matching attempts.
             releaseZeroHeadroomEntries(kIndices);
@@ -386,7 +396,7 @@ namespace comm {
         {
             (
                 [&]() noexcept {
-                    if constexpr (comm::details::HasPoolSlotCount<ChannelMsg<Is>>)
+                    if constexpr (comm::details::HasPoolSlotCountCpt<ChannelMsg<Is>>)
                     {
                         auto& q = std::get<Is>(queues_);
                         while (!q.empty() && q.front().msg->poolSlotCount() <= 2U)

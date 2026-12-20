@@ -9,13 +9,13 @@ YAML Parser & Real-Time Reconfigure Notes:
   ☐ publish validated parameters from `YamlConfig::onChange` to real-time control loops using lock-free, double-buffered atomic snapshots (`std::is_trivially_copyable_v<T>`). @utils @core @medium
 
 MemPool, PacketBuffer & IPC Pub/Sub (Phase 1):
-  ✔ implement `MemPool` v3 with 64-byte alignment, a rotating allocation cursor, slot generations, reader ownership masks, and 32-byte `ReadHandle` objects for borrowed byte ranges. @utils @high
+  ✔ implement `MemPool` v3 with 64-byte alignment, a rotating start index `idx`, slot generations, reader ownership masks, and 32-byte `ReadHandle` objects for borrowed byte ranges. @utils @high
   ✔ validate `TopicHeader` v4 and `PacketBuffer` v4, store descriptors after the pool, and expose sequential delivery and gap counts. @utils @comm @high
   ✔ generate `*_traits.hpp` from FlatBuffers v25.12.19 schemas, encode into preallocated slots, and verify borrowed tables with `tryView()`. @comm @high
-  ✔ reconnect surviving subscribers, reclaim terminated readers under OFD locks, and bound pending handles and sample ages in both synchronizers. @comm @high
+  ✔ reconnect surviving subscribers, reclaim terminated subscribers under OFD locks, and bound pending handles and sample ages in both synchronizers. @comm @high
   ✔ implement CRTP `comm::BasePublisher` and `comm::BaseSubscriber` (`base_publisher.hpp`, `base_subscriber.hpp`), and refactor `comm::ipc::Publisher` and `comm::ipc::Subscriber` with compile-time tri-channel dispatch (`Inline`, fixed/variable `RawPool`, and FlatBuffers `SerializedPool`), unified `(topic, capacity, depth)` constructors, compile-time API pruning, error counters, layout validation, and O(1) late joining. @comm @al @high
   ✔ harden `osal/shm` with self-contained header inclusion, `SHMOpenMode`, `memfd_create` with size sealing for `SHMType::Anonymous`, publisher file-lock stale recovery, and `isOwner()`/`isCreated()`. @al @medium
-  ✔ implement `osal/event` (`event.hpp`, `event_impl.hpp`) with RAII `Event` (`EventMode::Nonblock` and `EventMode::Semaphore`, `adoptFd()`, `errno`-preserving async-signal-safe `notify()`, `MonotonicTimePoint`/`Duration` waits) and fixed-capacity zero-allocation `ppoll(2)` `WaitSet<MaxEntries>`, verified in `test_event.cpp`. @al @high
+  ✔ implement `osal/event` (`event.hpp`, `event_impl.hpp`) with RAII `Event` (`EventMode::Nonblock` and `EventMode::Semaphore`, explicit-mode `adoptFd(fd, mode)`, `duplicate()`, `SCM_RIGHTS` `sendTo()`/`receiveFrom()` with `EventTransferHeader`, `errno`-preserving async-signal-safe `notify()`, `MonotonicTimePoint`/`Duration` waits) and fixed-capacity zero-allocation `ppoll(2)` `WaitSet<MaxEntries>`, verified in `test_event.cpp`. @al @high
   ✔ implement CRTP `comm::BaseSynchronizer` (`base_synchronizer.hpp`), refactor `comm::ipc::SEAMSynchronizer` (`seam_synchronizer.hpp`, `seam_synchronizer_impl.hpp`) onto it, and add `comm::ipc::LatestTimeSynchronizer` (`latest_time_synchronizer.hpp`, `latest_time_synchronizer_impl.hpp`) porting ROS 2 `message_filters::LatestTime` to zero-allocation variadic C++20. @comm @high
   ✔ cover alignment, shared memory, pool ownership, subscriptions, FlatBuffers, and synchronization with GoogleTest unit tests and multi-process tests using `fork()`. @comm @utils @high
 

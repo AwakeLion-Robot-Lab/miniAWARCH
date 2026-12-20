@@ -52,7 +52,7 @@ namespace utils {
          * @tparam T candidate unsigned integer type
          */
         template<typename T>
-        concept CrcWidth = std::same_as<T, std::uint8_t> || std::same_as<T, std::uint16_t>
+        concept CrcWidthCpt = std::same_as<T, std::uint8_t> || std::same_as<T, std::uint16_t>
             || std::same_as<T, std::uint32_t>;
 
         /***
@@ -61,7 +61,7 @@ namespace utils {
          * @param value input bits
          * @return bit-reflected value
          */
-        template<CrcWidth WidthT>
+        template<CrcWidthCpt WidthT>
         [[nodiscard]] constexpr WidthT reflectBits(WidthT value) noexcept;
 
         /***
@@ -94,7 +94,7 @@ namespace utils {
          * @param size input byte count
          * @return updated raw CRC state
          */
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] WidthT
         sliceUpdate(WidthT state, const std::uint8_t* data, std::size_t size) noexcept;
 
@@ -134,7 +134,7 @@ namespace utils {
      *          instructions, and evaluates cleanly in `constexpr` contexts with zero heap allocation
      */
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,

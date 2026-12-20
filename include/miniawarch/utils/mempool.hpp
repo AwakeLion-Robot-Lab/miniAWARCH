@@ -37,10 +37,10 @@ namespace utils {
     /***
      * @brief fixed-layout cross-process owner-tracked shared-memory pool view
      * @details lays out four contiguous 64-byte-aligned sections inside caller-provided
-     *          memory: `PoolHeader`, cache-line-isolated `AllocState`, cache-line-isolated
+     *          memory: `PoolHeader`, cache-line-isolated `FreeAllocRing`, cache-line-isolated
      *          `SlotMetaTable` (each storing a monotonic 48-bit `generation` and a single
      *          64-bit `owners` bitmask covering the writer plus up to 62 reader owners), and
-     *          64-byte-strided `SlotData`. Reader release and dead-owner reclamation operate on
+     *          64-byte-strided `SlotData`. Reader release and dead-owner cleanup operate on
      *          one atomic ownership bitmask. Optional lifetime hooks allow callers (such as reconnecting
      *          subscribers) to keep backing mappings alive until the final `ReadHandle` drops.
      */
@@ -87,9 +87,9 @@ namespace utils {
         using LifetimeHookFn = void (*)(void*) noexcept;
 
         /***
-         * @brief telemetry returned by idempotent `reclaimOwner()`
+         * @brief telemetry returned by idempotent `clearOwner()`
          */
-        struct ReclaimOwnerResult {
+        struct ClearOwnerResult {
             /***
              * @brief number of slots from which the target owner's pin bit was cleared
              */
@@ -231,9 +231,9 @@ namespace utils {
 
         /***
          * @brief process-local RAII read-only view of a pinned pool slot
-         * @details move-only handle; decrements refcount on destruction and returns the slot
-         *          to `FreeSlotRing` when transitioning from `1` to `0`. Must not outlive its
-         *          originating `MemPool` view.
+         * @details move-only handle; decrements local handle count on destruction and clears
+         *          this subscriber's ownership bit in `slot_meta_t::owners` when transitioning
+         *          from `1` to `0`. Must not outlive its originating `MemPool` view.
          */
         class ReadHandle {
         public:
@@ -373,8 +373,10 @@ namespace utils {
          * @param slot_size maximum payload bytes per slot (`> 0`)
          * @param initialize `true` initializes header and slot table and publishes `kMagic`;
          *                   `false` validates `kMagic` and layout fields
-         * @param reader_owner_id explicit reader owner index in `[0, kMaxReaderOwners)`, or
-         *                        `kInvalidOwnerId` to auto-claim from `PoolHeader::owner_mask`
+         * @param sub_owner_id subscriber owner index in `[0, kMaxReaderOwners)` allocated from
+         *                     `TopicHeader` (via `TopicHeader::active_sub` and OFD byte lock), or
+         *                     `kInvalidOwnerId` to auto-allocate from `PoolHeader::owner_mask`
+         *                     when `MemPool` is used standalone
          * @throw std::invalid_argument null or misaligned base, invalid counts, invalid owner id,
          *                              or insufficient region size
          * @throw std::runtime_error uninitialized/mismatched region or exhausted reader owner
@@ -386,11 +388,11 @@ namespace utils {
             std::uint32_t slot_count,
             std::uint32_t slot_size,
             bool initialize = true,
-            std::uint32_t reader_owner_id = kInvalidOwnerId
+            std::uint32_t sub_owner_id = kInvalidOwnerId
         );
 
         /***
-         * @brief destructor releasing any auto-claimed reader owner bit
+         * @brief destructor releasing any auto-allocated subscriber owner bit
          */
         ~MemPool();
 
@@ -428,19 +430,19 @@ namespace utils {
         /***
          * @brief install optional process-local lifetime hooks invoked when `ReadHandle`s are
          *        created and destroyed (must be installed before issuing any `ReadHandle`)
-         * @param ctx opaque caller context passed to `retain_fn` and `release_fn`
-         * @param retain_fn callback invoked on successful `tryAcquire()`
+         * @param ctx opaque caller context passed to `acquire_fn` and `release_fn`
+         * @param acquire_fn callback invoked on successful `tryAcquire()`
          * @param release_fn callback invoked after `ReadHandle` finishes releasing its slot pin
          */
         void
-        setLifetimeHooks(void* ctx, LifetimeHookFn retain_fn, LifetimeHookFn release_fn) noexcept;
+        setLifetimeHooks(void* ctx, LifetimeHookFn acquire_fn, LifetimeHookFn release_fn) noexcept;
 
         /***
          * @brief idempotently clear all slot pins held by a terminated reader `owner_id`
          * @param owner_id reader owner index in `[0, kMaxReaderOwners)`
          * @return count of pin bits cleared and slots freed (`owners == 0`)
          */
-        ReclaimOwnerResult reclaimOwner(std::uint32_t owner_id) noexcept;
+        ClearOwnerResult clearOwner(std::uint32_t owner_id) noexcept;
 
         /***
          * @brief get configured slot count
@@ -482,7 +484,7 @@ namespace utils {
         friend class PacketBuffer;
 
         [[nodiscard]] std::optional<WriteHandle> tryAllocSlot(std::uint64_t slot) noexcept;
-        [[nodiscard]] bool isRetained(std::uint64_t slot, std::uint64_t generation) const noexcept;
+        [[nodiscard]] bool isSlotInUse(std::uint64_t slot, std::uint64_t generation) const noexcept;
 
         /***
          * @brief ownership bit constants inside 64-bit `slot_meta_t::owners`
@@ -506,10 +508,10 @@ namespace utils {
         };
 
         /***
-         * @brief cache-line-isolated allocator scan cursor
+         * @brief cache-line-isolated allocator scan start index
          */
-        struct alignas(kCacheLineSize) alloc_state_t {
-            std::atomic<std::uint64_t> cursor;
+        struct alignas(kCacheLineSize) free_alloc_ring_t {
+            std::atomic<std::uint64_t> idx;
             std::uint8_t reserved[56];
         };
 
@@ -536,14 +538,15 @@ namespace utils {
         static constexpr std::uint64_t nextGeneration(std::uint64_t generation) noexcept;
 
         /***
-         * @brief byte offset of `AllocState`
+         * @brief byte offset of `FreeAllocRing`
          */
-        static constexpr std::size_t kAllocStateOffset = sizeof(pool_header_t);
+        static constexpr std::size_t kFreeAllocRingOffset = sizeof(pool_header_t);
 
         /***
          * @brief byte offset of 64-byte-aligned `SlotMetaTable`
          */
-        static constexpr std::size_t kSlotMetaOffset = kAllocStateOffset + sizeof(alloc_state_t);
+        static constexpr std::size_t kSlotMetaOffset =
+            kFreeAllocRingOffset + sizeof(free_alloc_ring_t);
 
         /***
          * @brief byte offset of 64-byte-aligned `SlotData`
@@ -551,14 +554,14 @@ namespace utils {
         static constexpr std::size_t slotDataOffset(std::uint32_t slot_count) noexcept;
 
         /***
-         * @brief claim an unused standalone reader owner bit from `PoolHeader::owner_mask`
+         * @brief auto-allocate an unused standalone subscriber owner bit from `PoolHeader::owner_mask`
          */
-        [[nodiscard]] std::uint32_t claimAutoOwnerId() noexcept;
+        [[nodiscard]] std::uint32_t autoAllocSubId() noexcept;
 
         /***
-         * @brief ensure this local view has an assigned reader owner bit before `tryAcquire()`
+         * @brief ensure this local view has an assigned subscriber owner bit before `tryAcquire()`
          */
-        [[nodiscard]] std::uint32_t ensureReaderOwnerId() noexcept;
+        [[nodiscard]] std::uint32_t ensureSubOwnerId() noexcept;
 
         /***
          * @brief clear writer ownership bit on `(slot, generation)`
@@ -586,9 +589,9 @@ namespace utils {
         pool_header_t* header_ { nullptr };
 
         /***
-         * @brief pointer to `AllocState`
+         * @brief pointer to `FreeAllocRing`
          */
-        alloc_state_t* alloc_state_ { nullptr };
+        free_alloc_ring_t* free_alloc_ring_ { nullptr };
 
         /***
          * @brief pointer to `SlotMetaTable` array
@@ -601,9 +604,15 @@ namespace utils {
         std::byte* slot_data_ { nullptr };
 
         /***
-         * @brief per-view pins packed as 48-bit generation and 16-bit local handle count
+         * @brief per-view local handle tracking (`WriteHandle` and `ReadHandle`)
+         * @details `MemPool` issues two local handle kinds: `WriteHandle` and `ReadHandle`.
+         *          Each `WriteHandle` has exclusive writer ownership of a slot and toggles
+         *          `kWriterOwnerBit` directly without touching this table. This array tracks
+         *          local `ReadHandle` borrows per slot, packing a 48-bit generation in the upper
+         *          bits and a 16-bit local `ReadHandle` count in the lower bits so `0 -> 1` sets
+         *          and `1 -> 0` clears the shared subscriber ownership bit.
          */
-        std::unique_ptr<std::atomic<std::uint64_t>[]> local_pins_ {};
+        std::unique_ptr<std::atomic<std::uint64_t>[]> local_handles_ {};
 
         /***
          * @brief power-of-2 slot count
@@ -626,14 +635,15 @@ namespace utils {
         std::uint32_t slot_stride_ { 0 };
 
         /***
-         * @brief assigned reader owner index in `[0, kMaxReaderOwners)`, or `kInvalidOwnerId`
+         * @brief subscriber owner index in `[0, kMaxReaderOwners)` (allocated from `TopicHeader`
+         *        or auto-allocated from `PoolHeader::owner_mask`), or `kInvalidOwnerId`
          */
-        std::atomic<std::uint32_t> reader_owner_id_ { kInvalidOwnerId };
+        std::atomic<std::uint32_t> sub_owner_id_ { kInvalidOwnerId };
 
         /***
-         * @brief whether destructor must release `reader_owner_id_` back to `PoolHeader::owner_mask`
+         * @brief whether destructor must release `sub_owner_id_` back to `PoolHeader::owner_mask`
          */
-        bool auto_claimed_owner_ { false };
+        bool auto_allocated_sub_en_ { false };
 
         /***
          * @brief opaque context for optional `ReadHandle` backing-lifetime callbacks
@@ -643,7 +653,7 @@ namespace utils {
         /***
          * @brief optional callback invoked when a `ReadHandle` is acquired
          */
-        LifetimeHookFn retain_hook_ { nullptr };
+        LifetimeHookFn acquire_hook_ { nullptr };
 
         /***
          * @brief optional callback invoked after a `ReadHandle` releases its slot pin

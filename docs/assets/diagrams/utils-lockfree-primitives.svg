@@ -147,12 +147,12 @@
     <text x="42" y="554" class="sans zone-title" fill="#92400E">3. Seqlock · Single-Writer Multi-Reader Lock-Free Sequence Lock</text>
 
     <rect x="42" y="568" width="420" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="54" y="589" class="mono code" font-weight="700" fill="#92400E">seqlock_write() · Writer Path</text>
-    <text x="54" y="613" class="sans body">① Select slot idx = curr_seq &amp; mask</text>
-    <text x="54" y="634" class="mono code">② seq[idx].store((curr_seq &lt;&lt; 1) | 1)  // odd: writing</text>
-    <text x="54" y="655" class="sans body">③ Emit release fence, then invoke write_slot(idx)</text>
-    <text x="54" y="676" class="mono code">④ seq[idx].store(curr_seq &lt;&lt; 1, release) // even: done</text>
-    <text x="54" y="698" class="mono code">⑤ wIdx.store(curr_seq + 1, release)</text>
+    <text x="54" y="589" class="mono code" font-weight="700" fill="#92400E">seqlockWrite() · Writer Path</text>
+    <text x="54" y="613" class="sans body">① Select slot_idx = curr_seq &amp; mask</text>
+    <text x="54" y="634" class="mono code">② seq[slot_idx].store((curr_seq &lt;&lt; 1) | 1) // odd</text>
+    <text x="54" y="655" class="sans body">③ Emit release fence, then invoke write_slot(slot_idx)</text>
+    <text x="54" y="676" class="mono code">④ seq[slot_idx].store(curr_seq &lt;&lt; 1, release) // even</text>
+    <text x="54" y="698" class="mono code">⑤ head.store(curr_seq + 1, release)</text>
 
     <rect x="490" y="568" width="458" height="150" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
     <text x="502" y="589" class="sans card-title" fill="#78350F">Parity Semantics &amp; Independent Reader Cursors</text>
@@ -165,16 +165,16 @@
     <text x="830" y="619" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Even: pos &lt;&lt; 1</text>
     <text x="830" y="637" text-anchor="middle" class="sans muted" fill="#065F46">Committed, safe to copy</text>
 
-    <text x="502" y="667" class="sans body">• Each reader keeps private rIdx; overrun skips to wIdx - 1</text>
-    <text x="502" y="688" class="sans body">• Same helpers cover both inline rings (mask = N-1) and</text>
-    <text x="502" y="707" class="sans body">  PacketBuffer single-slot descriptor (mask = 0)</text>
+    <text x="502" y="667" class="sans body">• Sequential overrun jumps to head - (mask + 1); Latest to head - 1</text>
+    <text x="502" y="688" class="sans body">• Same helpers cover inline rings (mask = depth - 1) and</text>
+    <text x="502" y="707" class="sans body">  PacketBuffer descriptor rings (mask = slot_count - 1)</text>
 
     <rect x="976" y="568" width="422" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="988" y="589" class="mono code" font-weight="700" fill="#0F766E">seqlock_read() / seqlock_batch_read()</text>
-    <text x="988" y="613" class="sans body">① Load wIdx; return std::nullopt when avail == 0</text>
-    <text x="988" y="634" class="sans body">② Pre-check seq[idx].load(acquire) == (target &lt;&lt; 1)</text>
+    <text x="988" y="589" class="mono code" font-weight="700" fill="#0F766E">seqlockReadSequential() / seqlockReadLatest()</text>
+    <text x="988" y="613" class="sans body">① Load head; return std::nullopt when avail == 0</text>
+    <text x="988" y="634" class="sans body">② Pre-check seq[slot_idx].load(acquire) == (target &lt;&lt; 1)</text>
     <text x="988" y="655" class="sans body">③ Copy slot payload and emit acquire fence</text>
-    <text x="988" y="676" class="sans body">④ Post-check seq[idx] unchanged → advance rIdx &amp; return</text>
+    <text x="988" y="676" class="sans body">④ Post-check seq[slot_idx] unchanged → advance idx &amp; return</text>
     <text x="988" y="698" class="sans muted" fill="#991B1B">Mismatch: invoke discard() and retry up to 16 attempts</text>
 
     <line x1="462" y1="643" x2="488" y2="643" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>

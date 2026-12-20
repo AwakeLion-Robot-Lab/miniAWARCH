@@ -112,12 +112,12 @@ namespace osal {
         inline constexpr Duration kStatWaitDeadline = Duration::fromMilliseconds(50);
         inline constexpr Duration kStatBackoffSleep = Duration::fromMicroseconds(50);
 
-        struct ScopedFd {
+        struct shm_scoped_fd_t {
             int fd { -1 };
 
-            explicit ScopedFd(int f = -1) noexcept: fd(f) {}
+            explicit shm_scoped_fd_t(int f = -1) noexcept: fd(f) {}
 
-            ~ScopedFd()
+            ~shm_scoped_fd_t()
             {
                 if (fd != -1)
                 {
@@ -125,8 +125,8 @@ namespace osal {
                 }
             }
 
-            ScopedFd(const ScopedFd&) = delete;
-            ScopedFd& operator=(const ScopedFd&) = delete;
+            shm_scoped_fd_t(const shm_scoped_fd_t&) = delete;
+            shm_scoped_fd_t& operator=(const shm_scoped_fd_t&) = delete;
 
             int release() noexcept
             {
@@ -232,7 +232,7 @@ namespace osal {
             throw std::invalid_argument("SHM<Anonymous>: memfd name exceeds 249 bytes");
         }
 
-        details::ScopedFd guard(
+        details::shm_scoped_fd_t guard(
             static_cast<int>(::syscall(
                 SYS_memfd_create,
                 label.c_str(),
@@ -263,7 +263,7 @@ namespace osal {
     inline void SHM<Type>::openExisting(std::string shm_path, std::size_t min_size)
     {
         /* subscribers never hold flock so crashed-owner recovery succeeds immediately */
-        details::ScopedFd guard(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
+        details::shm_scoped_fd_t guard(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
         if (guard.fd == -1)
         {
             details::throwSysError("open", shm_path);
@@ -320,13 +320,13 @@ namespace osal {
             throw std::invalid_argument("SHM: creation size must be greater than 0");
         }
 
-        details::ScopedFd chosen;
+        details::shm_scoped_fd_t chosen;
         std::size_t mapped_size = 0;
         bool created = false;
 
         for (int attempt = 0; attempt < details::kMaxRecoverAttempts; ++attempt)
         {
-            details::ScopedFd fresh(
+            details::shm_scoped_fd_t fresh(
                 details::openNamedShm<Type>(shm_path, O_CREAT | O_EXCL | O_RDWR, 0600)
             );
             if (fresh.fd != -1)
@@ -367,7 +367,7 @@ namespace osal {
                 details::throwSysErrorCode(create_err, "open(O_CREAT|O_EXCL)", shm_path);
             }
 
-            details::ScopedFd probe(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
+            details::shm_scoped_fd_t probe(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
             if (probe.fd == -1)
             {
                 if (errno == ENOENT)
@@ -443,7 +443,7 @@ namespace osal {
         bool created
     )
     {
-        details::ScopedFd guard(shm_fd);
+        details::shm_scoped_fd_t guard(shm_fd);
         struct stat st {};
         if (::fstat(guard.fd, &st) == -1)
         {
@@ -606,7 +606,7 @@ namespace osal {
             {
                 return true;
             }
-            const details::ScopedFd probe(details::openNamedShm<Type>(name_, O_RDONLY, 0));
+            const details::shm_scoped_fd_t probe(details::openNamedShm<Type>(name_, O_RDONLY, 0));
             if (probe.fd == -1)
             {
                 return true;
@@ -684,7 +684,7 @@ namespace osal {
         else
         {
             const std::string shm_path = generateShmPath(name);
-            const details::ScopedFd probe(details::openNamedShm<Type>(shm_path, O_RDONLY, 0));
+            const details::shm_scoped_fd_t probe(details::openNamedShm<Type>(shm_path, O_RDONLY, 0));
             if (probe.fd == -1)
             {
                 return std::nullopt;
@@ -714,7 +714,7 @@ namespace osal {
         else
         {
             std::string shm_path = generateShmPath(name);
-            details::ScopedFd guard(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
+            details::shm_scoped_fd_t guard(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
             if (guard.fd == -1)
             {
                 return std::nullopt;

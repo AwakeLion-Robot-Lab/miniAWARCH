@@ -410,10 +410,11 @@ bool computeEffectiveAlign(
                 return false;
             }
         }
-        else if ((base == reflection::Union || elem == reflection::Union) && enums != nullptr
-                 && type->index() >= 0
-                 && static_cast<std::size_t>(type->index())
-                     < static_cast<std::size_t>(enums->size()))
+        else if (
+            (base == reflection::Union || elem == reflection::Union) && enums != nullptr
+            && type->index() >= 0
+            && static_cast<std::size_t>(type->index()) < static_cast<std::size_t>(enums->size())
+        )
         {
             const reflection::Enum* union_enum =
                 enums->Get(static_cast<flatbuffers::uoffset_t>(type->index()));
@@ -617,10 +618,7 @@ bool collectIncludedTraits(
     }
 
     std::sort(out_includes.begin(), out_includes.end());
-    out_includes.erase(
-        std::unique(out_includes.begin(), out_includes.end()),
-        out_includes.end()
-    );
+    out_includes.erase(std::unique(out_includes.begin(), out_includes.end()), out_includes.end());
     return true;
 }
 
@@ -676,8 +674,8 @@ bool extractSchemaEntries(
                       << "' lacks declaration_file metadata (pass --bfbs-filenames)\n";
             return false;
         }
-        if (has_decl_file &&
-            !matchesSchemaFile(obj->declaration_file()->string_view(), source_path))
+        if (has_decl_file
+            && !matchesSchemaFile(obj->declaration_file()->string_view(), source_path))
         {
             continue;
         }
@@ -694,7 +692,7 @@ bool extractSchemaEntries(
             if (!isPow2(align) || align > kMaxSupportedAlign)
             {
                 std::cerr << "fbs_traits_gen: struct '" << fbs_name << "' alignment " << align
-                          << " exceeds 64-byte RawPodMessage limit\n";
+                          << " exceeds 64-byte RawPodMessageCpt limit\n";
                 return false;
             }
             if (byte_size == 0)
@@ -772,11 +770,9 @@ std::string renderTraitsHeader(
 )
 {
     const bool has_tables = !tables.empty();
-    const bool needs_cstddef = std::any_of(
-        tables.begin(),
-        tables.end(),
-        [](const TableEntry& t) { return t.min_align > kDefaultSerializedAlign; }
-    );
+    const bool needs_cstddef = std::any_of(tables.begin(), tables.end(), [](const TableEntry& t) {
+        return t.min_align > kDefaultSerializedAlign;
+    });
 
     const std::string guard = makeIncludeGuard(opts.output_path);
     std::ostringstream out;
@@ -862,8 +858,8 @@ std::string renderTraitsHeader(
         for (const StructEntry& s: structs)
         {
             out << "static_assert(\n";
-            out << "    miniawarch::comm::layout::RawPodMessage<" << s.cpp_type << ">,\n";
-            out << "    \"FlatBuffers struct must satisfy RawPodMessage\"\n";
+            out << "    miniawarch::comm::layout::RawPodMessageCpt<" << s.cpp_type << ">,\n";
+            out << "    \"FlatBuffers struct must satisfy RawPodMessageCpt\"\n";
             out << ");\n";
             out << "static_assert(\n";
             out << "    miniawarch::comm::layout::getChannelMode<" << s.cpp_type
@@ -875,8 +871,9 @@ std::string renderTraitsHeader(
         for (const TableEntry& t: tables)
         {
             out << "static_assert(\n";
-            out << "    miniawarch::comm::FlatBuffersNativeTable<" << t.cpp_native_type << ">,\n";
-            out << "    \"FlatBuffers native table must satisfy FlatBuffersNativeTable\"\n";
+            out << "    miniawarch::comm::FlatBuffersNativeTableCpt<" << t.cpp_native_type
+                << ">,\n";
+            out << "    \"FlatBuffers native table must satisfy FlatBuffersNativeTableCpt\"\n";
             out << ");\n";
             out << "static_assert(\n";
             out << "    miniawarch::comm::layout::getChannelMode<" << t.cpp_native_type
@@ -976,7 +973,6 @@ int main(int argc, char** argv)
         return 1;
     }
 
-    const std::string header =
-        renderTraitsHeader(opts, included_traits_headers, structs, tables);
+    const std::string header = renderTraitsHeader(opts, included_traits_headers, structs, tables);
     return writeIfChanged(opts.output_path, header) ? 0 : 1;
 }

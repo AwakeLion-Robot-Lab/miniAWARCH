@@ -44,20 +44,20 @@ using miniawarch::osal::Stopwatch;
 using miniawarch::osal::TickInfo;
 
 template<typename A, typename B>
-concept CanSubtract = requires(A a, B b) { a - b; };
+concept CanSubtractCpt = requires(A a, B b) { a - b; };
 
 template<typename A, typename B>
-concept CanCompareEqual = requires(A a, B b) { a == b; };
+concept CanCompareEqualCpt = requires(A a, B b) { a == b; };
 
 template<typename A, typename B>
-concept CanCompareLess = requires(A a, B b) { a < b; };
+concept CanCompareLessCpt = requires(A a, B b) { a < b; };
 
-static_assert(CanSubtract<MonotonicTimePoint, MonotonicTimePoint>);
-static_assert(CanSubtract<RealtimeTimePoint, RealtimeTimePoint>);
-static_assert(!CanSubtract<MonotonicTimePoint, RealtimeTimePoint>);
-static_assert(!CanSubtract<RealtimeTimePoint, MonotonicTimePoint>);
-static_assert(!CanCompareEqual<MonotonicTimePoint, RealtimeTimePoint>);
-static_assert(!CanCompareLess<MonotonicTimePoint, RealtimeTimePoint>);
+static_assert(CanSubtractCpt<MonotonicTimePoint, MonotonicTimePoint>);
+static_assert(CanSubtractCpt<RealtimeTimePoint, RealtimeTimePoint>);
+static_assert(!CanSubtractCpt<MonotonicTimePoint, RealtimeTimePoint>);
+static_assert(!CanSubtractCpt<RealtimeTimePoint, MonotonicTimePoint>);
+static_assert(!CanCompareEqualCpt<MonotonicTimePoint, RealtimeTimePoint>);
+static_assert(!CanCompareLessCpt<MonotonicTimePoint, RealtimeTimePoint>);
 
 static_assert(std::is_same_v<decltype(MonotonicTimePoint::epoch() + Duration::zero()),
                              MonotonicTimePoint>);

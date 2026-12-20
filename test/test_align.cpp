@@ -45,28 +45,28 @@ static_assert(isPow2(64ULL));
 static_assert(isPow2(std::size_t { 1 } << (sizeof(std::size_t) * 8U - 1U)));
 
 template<typename T>
-concept AcceptsIsPow2 = requires(T v) { isPow2(v); };
+concept AcceptsIsPow2Cpt = requires(T v) { isPow2(v); };
 
 template<typename T>
-concept AcceptsIsPow2Capacity = requires(T v) { isPow2Capacity(v); };
+concept AcceptsIsPow2CapacityCpt = requires(T v) { isPow2Capacity(v); };
 
-static_assert(AcceptsIsPow2<unsigned char>);
-static_assert(AcceptsIsPow2<unsigned short>);
-static_assert(AcceptsIsPow2<unsigned int>);
-static_assert(AcceptsIsPow2<unsigned long>);
-static_assert(AcceptsIsPow2<unsigned long long>);
-static_assert(!AcceptsIsPow2<bool>);
-static_assert(!AcceptsIsPow2<int>);
-static_assert(!AcceptsIsPow2<char>);
-static_assert(!AcceptsIsPow2<char8_t>);
-static_assert(!AcceptsIsPow2<char16_t>);
-static_assert(!AcceptsIsPow2<char32_t>);
-static_assert(!AcceptsIsPow2<wchar_t>);
+static_assert(AcceptsIsPow2Cpt<unsigned char>);
+static_assert(AcceptsIsPow2Cpt<unsigned short>);
+static_assert(AcceptsIsPow2Cpt<unsigned int>);
+static_assert(AcceptsIsPow2Cpt<unsigned long>);
+static_assert(AcceptsIsPow2Cpt<unsigned long long>);
+static_assert(!AcceptsIsPow2Cpt<bool>);
+static_assert(!AcceptsIsPow2Cpt<int>);
+static_assert(!AcceptsIsPow2Cpt<char>);
+static_assert(!AcceptsIsPow2Cpt<char8_t>);
+static_assert(!AcceptsIsPow2Cpt<char16_t>);
+static_assert(!AcceptsIsPow2Cpt<char32_t>);
+static_assert(!AcceptsIsPow2Cpt<wchar_t>);
 
-static_assert(!AcceptsIsPow2Capacity<bool>);
-static_assert(!AcceptsIsPow2Capacity<int>);
-static_assert(!AcceptsIsPow2Capacity<char>);
-static_assert(!AcceptsIsPow2Capacity<wchar_t>);
+static_assert(!AcceptsIsPow2CapacityCpt<bool>);
+static_assert(!AcceptsIsPow2CapacityCpt<int>);
+static_assert(!AcceptsIsPow2CapacityCpt<char>);
+static_assert(!AcceptsIsPow2CapacityCpt<wchar_t>);
 
 static_assert(!isPow2Capacity(0U));
 static_assert(!isPow2Capacity(1U));

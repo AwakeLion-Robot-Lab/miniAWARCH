@@ -43,16 +43,16 @@ namespace comm {
      */
     namespace ipc {
         /***
-         * @brief summary returned by `Publisher::reclaimDeadReaders()`
+         * @brief summary returned by `Publisher::cleanupDeadSubscribers()`
          */
-        struct ReclaimResult {
+        struct CleanupResult {
             /***
-             * @brief number of terminated pool reader registrations reclaimed
+             * @brief number of terminated pool subscriber registrations cleaned up
              */
-            std::size_t readers { 0 };
+            std::size_t subscribers { 0 };
 
             /***
-             * @brief total slot ownership pin bits cleared across reclaimed readers
+             * @brief total slot ownership pin bits cleared across cleaned subscribers
              */
             std::size_t cleared_pins { 0 };
 
@@ -181,13 +181,13 @@ namespace comm {
             [[nodiscard]] std::size_t depth() const noexcept;
 
             /***
-             * @brief get upper bound on historical frames retained by this topic's backing storage
+             * @brief get upper bound on historical frames buffered by this topic's backing storage
              * @details returns `depth()` in `Inline` mode (`depth() - 1` under concurrent writing)
-             *          and `depth() - 1` in pool modes (concurrent reader slot pinning may shed
-             *          retained history down to `1` so publishing remains non-blocking)
-             * @return finite retention upper bound in frames
+             *          and `depth() - 1` in pool modes (concurrent subscriber slot pinning may shed
+             *          oldest history down to `1` so publishing remains non-blocking)
+             * @return finite history upper bound in frames
              */
-            [[nodiscard]] std::size_t retentionCapacity() const noexcept;
+            [[nodiscard]] std::size_t historyCapacity() const noexcept;
 
             /***
              * @brief get configured maximum payload byte capacity per slot
@@ -215,15 +215,15 @@ namespace comm {
             [[nodiscard]] std::uint64_t serializeErrorCount() const noexcept;
 
             /***
-             * @brief explicitly reclaim pool slots pinned by abnormally terminated readers
+             * @brief explicitly clear pool slots pinned by abnormally terminated subscribers
              * @details intended to be called on a caller-controlled maintenance cadence outside the
-             *          `publish()` / `tryLoan()` hot path; probes each registered reader's Linux
-             *          OFD byte lock and idempotently clears slot pins only after acquiring that
-             *          lock exclusively. Live and stopped readers are never affected. Returns zeros
-             *          in `Inline` mode.
-             * @return counts of reclaimed readers, cleared pin bits, and newly freed slots
+             *          `publish()` / `tryLoan()` hot path; probes each registered subscriber's
+             *          Linux OFD byte lock and idempotently clears slot pins only after acquiring
+             *          that lock exclusively. Live and stopped subscribers are never affected.
+             *          Returns zeros in `Inline` mode.
+             * @return counts of cleaned subscribers, cleared pin bits, and newly freed slots
              */
-            [[nodiscard]] ReclaimResult reclaimDeadReaders() noexcept;
+            [[nodiscard]] CleanupResult cleanupDeadSubscribers() noexcept;
 
         private:
             friend class BasePublisher<Publisher<MsgT>, MsgT>;

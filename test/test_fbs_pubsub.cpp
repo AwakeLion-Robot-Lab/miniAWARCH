@@ -47,14 +47,14 @@
 
 namespace {
 
-using miniawarch::comm::HasSerializerTraits;
-using miniawarch::comm::HasTimestampTraits;
-using miniawarch::comm::HasZeroCopyViewTraits;
+using miniawarch::comm::HasSerializerTraitsCpt;
+using miniawarch::comm::HasTimestampTraitsCpt;
+using miniawarch::comm::HasZeroCopyViewTraitsCpt;
 using miniawarch::comm::ReceiveInfo;
 using miniawarch::comm::ReceivePolicy;
 using miniawarch::comm::Serializer;
 using miniawarch::comm::TimestampTraits;
-using miniawarch::comm::details::IsFlatBuffersTableView;
+using miniawarch::comm::details::IsFlatBuffersTableViewCpt;
 using miniawarch::comm::ipc::LatestTimeSynchronizer;
 using miniawarch::comm::ipc::Publisher;
 using miniawarch::comm::ipc::SEAMSynchronizer;
@@ -62,7 +62,7 @@ using miniawarch::comm::ipc::Subscriber;
 using miniawarch::comm::layout::ChannelMode;
 using miniawarch::comm::layout::getChannelMode;
 using miniawarch::comm::layout::is_raw_variable_v;
-using miniawarch::comm::layout::RawPodMessage;
+using miniawarch::comm::layout::RawPodMessageCpt;
 using miniawarch::comm::layout::TypeTag;
 using miniawarch::msg::Header;
 using miniawarch::msg::Imu;
@@ -85,54 +85,54 @@ using miniawarch::test_fbs::SmallScalarFrame;
 using miniawarch::test_fbs::VariableHeader;
 
 template<typename PubT, typename MsgT>
-concept HasValuePublish = requires(PubT& p, const MsgT& m) { p.publish(m); };
+concept HasValuePublishCpt = requires(PubT& p, const MsgT& m) { p.publish(m); };
 
 template<typename PubT>
-concept HasFixedHandlePublish =
+concept HasFixedHandlePublishCpt =
     requires(PubT& p, typename PubT::WriteHandle&& h) { p.publish(std::move(h)); };
 
 template<typename PubT>
-concept HasSizedHandlePublish = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
+concept HasSizedHandlePublishCpt = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
     p.publish(std::move(h), n);
 };
 
 template<typename SubT, typename MsgT>
-concept HasValueSubscribe = requires(SubT& s, MsgT& out) { s.subscribe(out); };
+concept HasValueSubscribeCpt = requires(SubT& s, MsgT& out) { s.subscribe(out); };
 
 /* compile-time verification of generated traits, channel modes, TypeTag, and API pruning */
-static_assert(RawPodMessage<Header>);
+static_assert(RawPodMessageCpt<Header>);
 static_assert(sizeof(Header) == 16U);
 static_assert(alignof(Header) == 8U);
 static_assert(getChannelMode<Header>() == ChannelMode::Inline);
 static_assert(TypeTag<Header>::name() == "miniawarch.msg.Header");
-static_assert(HasTimestampTraits<Header>);
+static_assert(HasTimestampTraitsCpt<Header>);
 
-static_assert(RawPodMessage<Imu>);
+static_assert(RawPodMessageCpt<Imu>);
 static_assert(sizeof(Imu) == 40U);
 static_assert(alignof(Imu) == 8U);
 static_assert(getChannelMode<Imu>() == ChannelMode::Inline);
 static_assert(TypeTag<Imu>::name() == "miniawarch.msg.Imu");
-static_assert(HasTimestampTraits<Imu>);
+static_assert(HasTimestampTraitsCpt<Imu>);
 
-static_assert(RawPodMessage<Servo>);
+static_assert(RawPodMessageCpt<Servo>);
 static_assert(sizeof(Servo) == 32U);
 static_assert(alignof(Servo) == 8U);
 static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
 static_assert(TypeTag<Servo>::name() == "miniawarch.msg.Servo");
-static_assert(HasTimestampTraits<Servo>);
+static_assert(HasTimestampTraitsCpt<Servo>);
 
 static_assert(getChannelMode<LogT>() == ChannelMode::SerializedPool);
-static_assert(HasSerializerTraits<LogT>);
-static_assert(HasZeroCopyViewTraits<LogT>);
+static_assert(HasSerializerTraitsCpt<LogT>);
+static_assert(HasZeroCopyViewTraitsCpt<LogT>);
 static_assert(Serializer<LogT>::schema() == "miniawarch.msg.Log");
 static_assert(Serializer<LogT>::fileId() == "MLOG");
-static_assert(IsFlatBuffersTableView<Log>);
+static_assert(IsFlatBuffersTableViewCpt<Log>);
 
-static_assert(RawPodMessage<SamplePoint>);
-static_assert(RawPodMessage<AlignedBlock16>);
-static_assert(RawPodMessage<SmallScalarFrame>);
-static_assert(RawPodMessage<LargeFixedFrame>);
-static_assert(RawPodMessage<VariableHeader>);
+static_assert(RawPodMessageCpt<SamplePoint>);
+static_assert(RawPodMessageCpt<AlignedBlock16>);
+static_assert(RawPodMessageCpt<SmallScalarFrame>);
+static_assert(RawPodMessageCpt<LargeFixedFrame>);
+static_assert(RawPodMessageCpt<VariableHeader>);
 
 static_assert(getChannelMode<SamplePoint>() == ChannelMode::Inline);
 static_assert(getChannelMode<AlignedBlock16>() == ChannelMode::Inline);
@@ -150,36 +150,36 @@ static_assert(TypeTag<SmallScalarFrame>::name() == "miniawarch.test_fbs.SmallSca
 static_assert(TypeTag<VariableHeader>::name() == "miniawarch.test_fbs.VariableHeader");
 static_assert(TypeTag<DynamicEnvelopeT>::name() == "miniawarch.test_fbs.DynamicEnvelopeT");
 
-static_assert(HasSerializerTraits<DynamicEnvelopeT>);
-static_assert(HasZeroCopyViewTraits<DynamicEnvelopeT>);
+static_assert(HasSerializerTraitsCpt<DynamicEnvelopeT>);
+static_assert(HasZeroCopyViewTraitsCpt<DynamicEnvelopeT>);
 static_assert(Serializer<DynamicEnvelopeT>::schema() == "miniawarch.test_fbs.DynamicEnvelope");
 static_assert(Serializer<DynamicEnvelopeT>::fileId() == "FENV");
 static_assert(Serializer<DynamicEnvelopeT>::kSlotAlignment == 16U);
 
-static_assert(HasSerializerTraits<NestedAlignedPayloadT>);
+static_assert(HasSerializerTraitsCpt<NestedAlignedPayloadT>);
 static_assert(Serializer<NestedAlignedPayloadT>::fileId().empty());
 static_assert(Serializer<NestedAlignedPayloadT>::kSlotAlignment == 16U);
 
-static_assert(HasSerializerTraits<PlainRecordT>);
+static_assert(HasSerializerTraitsCpt<PlainRecordT>);
 static_assert(Serializer<PlainRecordT>::fileId().empty());
 static_assert(Serializer<PlainRecordT>::kSlotAlignment == 8U);
 
-static_assert(IsFlatBuffersTableView<DynamicEnvelope>);
-static_assert(IsFlatBuffersTableView<NestedAlignedPayload>);
-static_assert(IsFlatBuffersTableView<PlainRecord>);
-static_assert(!IsFlatBuffersTableView<DynamicEnvelopeT>);
-static_assert(!IsFlatBuffersTableView<SmallScalarFrame>);
+static_assert(IsFlatBuffersTableViewCpt<DynamicEnvelope>);
+static_assert(IsFlatBuffersTableViewCpt<NestedAlignedPayload>);
+static_assert(IsFlatBuffersTableViewCpt<PlainRecord>);
+static_assert(!IsFlatBuffersTableViewCpt<DynamicEnvelopeT>);
+static_assert(!IsFlatBuffersTableViewCpt<SmallScalarFrame>);
 
-static_assert(HasTimestampTraits<SmallScalarFrame>);
-static_assert(HasTimestampTraits<LargeFixedFrame>);
-static_assert(HasTimestampTraits<VariableHeader>);
-static_assert(HasTimestampTraits<DynamicEnvelopeT>);
-static_assert(HasTimestampTraits<PlainRecordT>);
+static_assert(HasTimestampTraitsCpt<SmallScalarFrame>);
+static_assert(HasTimestampTraitsCpt<LargeFixedFrame>);
+static_assert(HasTimestampTraitsCpt<VariableHeader>);
+static_assert(HasTimestampTraitsCpt<DynamicEnvelopeT>);
+static_assert(HasTimestampTraitsCpt<PlainRecordT>);
 
-static_assert(!HasValuePublish<Publisher<VariableHeader>, VariableHeader>);
-static_assert(!HasFixedHandlePublish<Publisher<VariableHeader>>);
-static_assert(HasSizedHandlePublish<Publisher<VariableHeader>>);
-static_assert(!HasValueSubscribe<Subscriber<VariableHeader>, VariableHeader>);
+static_assert(!HasValuePublishCpt<Publisher<VariableHeader>, VariableHeader>);
+static_assert(!HasFixedHandlePublishCpt<Publisher<VariableHeader>>);
+static_assert(HasSizedHandlePublishCpt<Publisher<VariableHeader>>);
+static_assert(!HasValueSubscribeCpt<Subscriber<VariableHeader>, VariableHeader>);
 
 struct MethodTimestampNsStub {
     std::uint64_t ts { 0 };
@@ -199,8 +199,8 @@ struct MethodTimestampPointStub {
     }
 };
 
-static_assert(HasTimestampTraits<MethodTimestampNsStub>);
-static_assert(HasTimestampTraits<MethodTimestampPointStub>);
+static_assert(HasTimestampTraitsCpt<MethodTimestampNsStub>);
+static_assert(HasTimestampTraitsCpt<MethodTimestampPointStub>);
 
 TEST(FbsPubSubTest, InlineStructRoundTrip)
 {
@@ -634,7 +634,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     Publisher<Imu> imu_pub(imu_topic);
     Subscriber<Imu> imu_latest(imu_topic);
     Subscriber<Imu> imu_seq(imu_topic, ReceivePolicy::Sequential);
-    EXPECT_EQ(imu_seq.retentionCapacity(), imu_pub.depth());
+    EXPECT_EQ(imu_seq.historyCapacity(), imu_pub.depth());
 
     for (std::uint32_t i = 1; i <= 10U; ++i)
     {
@@ -660,7 +660,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     const std::string log_topic = "fbs/" + uniqueTestName("seq_log");
     Publisher<LogT> log_pub(log_topic, 4096U, 8U);
     Subscriber<LogT> log_seq(log_topic, ReceivePolicy::Sequential);
-    EXPECT_EQ(log_seq.retentionCapacity(), 7U);
+    EXPECT_EQ(log_seq.historyCapacity(), 7U);
 
     for (std::uint64_t i = 1; i <= 7U; ++i)
     {

@@ -38,10 +38,10 @@
 namespace {
 
 using miniawarch::comm::BaseSynchronizer;
-using miniawarch::comm::HasTimestampTraits;
+using miniawarch::comm::HasTimestampTraitsCpt;
 using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::SynchronizerLike;
-using miniawarch::comm::TrySyncSynchronizerLike;
+using miniawarch::comm::SynchronizerLikeCpt;
+using miniawarch::comm::TrySyncSynchronizerLikeCpt;
 using miniawarch::comm::ipc::Publisher;
 using miniawarch::comm::ipc::SEAMSynchronizer;
 using miniawarch::comm::ipc::Subscriber;
@@ -142,16 +142,16 @@ struct TimestampTraits<CustomStampMsg> {
 
 namespace {
 
-static_assert(HasTimestampTraits<ImuMsg>);
-static_assert(HasTimestampTraits<CamMsg>);
-static_assert(HasTimestampTraits<LidarMsg>);
-static_assert(HasTimestampTraits<WallMsg>);
-static_assert(HasTimestampTraits<NarrowSignedMsg>);
-static_assert(HasTimestampTraits<NarrowUnsignedMsg>);
-static_assert(HasTimestampTraits<CustomStampMsg>);
-static_assert(!HasTimestampTraits<BareMsg>);
-static_assert(!HasTimestampTraits<BoolStampMsg>);
-static_assert(!HasTimestampTraits<CharStampMsg>);
+static_assert(HasTimestampTraitsCpt<ImuMsg>);
+static_assert(HasTimestampTraitsCpt<CamMsg>);
+static_assert(HasTimestampTraitsCpt<LidarMsg>);
+static_assert(HasTimestampTraitsCpt<WallMsg>);
+static_assert(HasTimestampTraitsCpt<NarrowSignedMsg>);
+static_assert(HasTimestampTraitsCpt<NarrowUnsignedMsg>);
+static_assert(HasTimestampTraitsCpt<CustomStampMsg>);
+static_assert(!HasTimestampTraitsCpt<BareMsg>);
+static_assert(!HasTimestampTraitsCpt<BoolStampMsg>);
+static_assert(!HasTimestampTraitsCpt<CharStampMsg>);
 
 static_assert(
     miniawarch::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { -42, 1 })
@@ -173,21 +173,21 @@ using SeamMoveOnly = SEAMSynchronizer<2, MoveOnlyMsg, WallMsg>;
 using SeamBare = SEAMSynchronizer<4, BareMsg, BareMsg>;
 
 template<typename SyncT, typename MsgT>
-concept CanOneArgPush0 = requires(SyncT& s, MsgT&& m) { s.template push<0>(std::move(m)); };
+concept CanOneArgPush0Cpt = requires(SyncT& s, MsgT&& m) { s.template push<0>(std::move(m)); };
 
 template<typename SyncT, typename Sub0, typename Sub1>
-concept CanPollTwo = requires(SyncT& s, Sub0& a, Sub1& b) { s.poll(a, b); };
+concept CanPollTwoCpt = requires(SyncT& s, Sub0& a, Sub1& b) { s.poll(a, b); };
 
 static_assert(std::is_final_v<SeamCopyable>);
 static_assert(!std::is_polymorphic_v<SeamCopyable>);
-static_assert(SynchronizerLike<SeamCopyable, ImuMsg, CamMsg>);
-static_assert(TrySyncSynchronizerLike<SeamCopyable, ImuMsg, CamMsg>);
-static_assert(SynchronizerLike<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
-static_assert(TrySyncSynchronizerLike<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
-static_assert(!SynchronizerLike<int, ImuMsg, CamMsg>);
-static_assert(!TrySyncSynchronizerLike<int, ImuMsg, CamMsg>);
-static_assert(!CanOneArgPush0<SeamBare, BareMsg>);
-static_assert(!CanPollTwo<SeamBare, Subscriber<BareMsg>, Subscriber<BareMsg>>);
+static_assert(SynchronizerLikeCpt<SeamCopyable, ImuMsg, CamMsg>);
+static_assert(TrySyncSynchronizerLikeCpt<SeamCopyable, ImuMsg, CamMsg>);
+static_assert(SynchronizerLikeCpt<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
+static_assert(TrySyncSynchronizerLikeCpt<SeamMoveOnly, MoveOnlyMsg, WallMsg>);
+static_assert(!SynchronizerLikeCpt<int, ImuMsg, CamMsg>);
+static_assert(!TrySyncSynchronizerLikeCpt<int, ImuMsg, CamMsg>);
+static_assert(!CanOneArgPush0Cpt<SeamBare, BareMsg>);
+static_assert(!CanPollTwoCpt<SeamBare, Subscriber<BareMsg>, Subscriber<BareMsg>>);
 static_assert(!std::is_constructible_v<BaseSynchronizer<SeamCopyable, ImuMsg, CamMsg>>);
 static_assert(!std::is_destructible_v<BaseSynchronizer<SeamCopyable, ImuMsg, CamMsg>>);
 static_assert(!std::is_copy_constructible_v<SeamCopyable>);
@@ -214,8 +214,8 @@ TEST(SEAMSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
     );
 
     SEAMSynchronizer<8, BareMsg, BareMsg> sync(Duration::zero());
-    EXPECT_EQ(sync.bound(), Duration::zero());
-    EXPECT_THROW(sync.setBound(Duration::fromMilliseconds(-5)), std::invalid_argument);
+    EXPECT_EQ(sync.maxDisparity(), Duration::zero());
+    EXPECT_THROW(sync.setMaxDisparity(Duration::fromMilliseconds(-5)), std::invalid_argument);
 
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 1000));
     ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 2000));
@@ -310,9 +310,9 @@ TEST(SEAMSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
     EXPECT_EQ(std::get<0>(*matched).seq, 3U);
     EXPECT_EQ(std::get<1>(*matched).seq, 10U);
 
-    /* exact unsigned disparity rejects INT64_MAX - INT64_MIN even when bound == Duration::max() */
+    /* exact unsigned disparity rejects INT64_MAX - INT64_MIN even when max_disparity == Duration::max() */
     sync.reset();
-    sync.setBound(Duration::max());
+    sync.setMaxDisparity(Duration::max());
     EXPECT_EQ(sync.size<0>(), 0U);
     EXPECT_EQ(sync.syncedCount(), 0U);
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, std::numeric_limits<std::int64_t>::min()));
@@ -382,7 +382,7 @@ TEST(SEAMSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
     auto moved = std::move(sync);
     SEAMSynchronizer<4, NarrowSignedMsg, CustomStampMsg> assigned(Duration::zero());
     assigned = std::move(moved);
-    EXPECT_EQ(assigned.bound(), Duration::fromNanoseconds(100));
+    EXPECT_EQ(assigned.maxDisparity(), Duration::fromNanoseconds(100));
 
     auto matched = assigned.trySync();
     ASSERT_TRUE(matched.has_value());

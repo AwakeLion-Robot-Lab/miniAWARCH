@@ -101,7 +101,7 @@
     <text x="988" y="235" class="sans body" font-weight="700" fill="#0F766E">多消费者 pop(out)：</text>
     <text x="988" y="254" class="sans body">① 载入 rIdx 与 cell.seq；diff == 0 时 CAS 抢占 rIdx+1</text>
     <text x="988" y="273" class="sans body">② 读出 data_ 后发布 cell.seq.store(pos + mask_ + 1, release)</text>
-    <text x="988" y="291" class="sans muted">队列满或空（diff &lt; 0）立即返回 false，全程零阻塞</text>
+    <text x="988" y="291" class="sans muted">队列满或空（diff &lt; 0）立即返回 false，不阻塞等待</text>
 
     <line x1="390" y1="213" x2="416" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
     <line x1="948" y1="213" x2="974" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
@@ -154,12 +154,12 @@
 
     <!-- Left: Writer -->
     <rect x="42" y="568" width="420" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="54" y="589" class="mono code" font-weight="700" fill="#92400E">seqlock_write() · 写入流程</text>
-    <text x="54" y="613" class="sans body">① 计算槽位 idx = curr_seq &amp; mask</text>
-    <text x="54" y="634" class="mono code">② seq[idx].store((curr_seq &lt;&lt; 1) | 1)  // 奇数: 写入中</text>
-    <text x="54" y="655" class="sans body">③ 施加 atomic_thread_fence(release) 后执行 write_slot(idx)</text>
-    <text x="54" y="676" class="mono code">④ seq[idx].store(curr_seq &lt;&lt; 1, release) // 偶数: 完成</text>
-    <text x="54" y="698" class="mono code">⑤ wIdx.store(curr_seq + 1, release)</text>
+    <text x="54" y="589" class="mono code" font-weight="700" fill="#92400E">seqlockWrite() · 写入流程</text>
+    <text x="54" y="613" class="sans body">① 计算槽位 slot_idx = curr_seq &amp; mask</text>
+    <text x="54" y="634" class="mono code">② seq[slot_idx].store((curr_seq &lt;&lt; 1) | 1) // 奇数: 写入中</text>
+    <text x="54" y="655" class="sans body">③ 施加 atomic_thread_fence(release) 后执行 write_slot(slot_idx)</text>
+    <text x="54" y="676" class="mono code">④ seq[slot_idx].store(curr_seq &lt;&lt; 1, release) // 偶数: 完成</text>
+    <text x="54" y="698" class="mono code">⑤ head.store(curr_seq + 1, release)</text>
 
     <!-- Middle: Odd/Even State & Multi-Reader Cursor -->
     <rect x="490" y="568" width="458" height="150" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
@@ -173,18 +173,18 @@
     <text x="830" y="619" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">偶数 pos &lt;&lt; 1</text>
     <text x="830" y="637" text-anchor="middle" class="sans muted" fill="#065F46">写入完成，槽位一致可读</text>
 
-    <text x="502" y="667" class="sans body">• 各读取端维护独立 rIdx；当 avail &gt; capacity 时自动快进至 wIdx - 1</text>
-    <text x="502" y="688" class="sans body">• 同一同步机制按 mask 取值服务两类场景：小载荷内联环（mask = N-1）</text>
-    <text x="502" y="707" class="sans body">  以及 PacketBuffer 交换描述符、供进程获取 MemPool 句柄（mask = 0）</text>
+    <text x="502" y="667" class="sans body">• 顺序模式被覆盖时跳至 head - (mask + 1)，最新模式跳至 head - 1</text>
+    <text x="502" y="688" class="sans body">• 同一机制同时服务小载荷内联环（mask = depth - 1）</text>
+    <text x="502" y="707" class="sans body">  与 PacketBuffer 尾部描述符环（mask = slot_count - 1）</text>
 
     <!-- Right: Reader -->
     <rect x="976" y="568" width="422" height="150" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="988" y="589" class="mono code" font-weight="700" fill="#0F766E">seqlock_read() / seqlock_batch_read()</text>
-    <text x="988" y="613" class="sans body">① 载入 wIdx 计算 avail；无新数据立即返回 std::nullopt</text>
-    <text x="988" y="634" class="sans body">② 读取前核对 seq[idx].load(acquire) == (target &lt;&lt; 1)</text>
+    <text x="988" y="589" class="mono code" font-weight="700" fill="#0F766E">seqlockReadSequential() / seqlockReadLatest()</text>
+    <text x="988" y="613" class="sans body">① 载入 head 计算 avail；无新数据立即返回 std::nullopt</text>
+    <text x="988" y="634" class="sans body">② 读取前核对 seq[slot_idx].load(acquire) == (target &lt;&lt; 1)</text>
     <text x="988" y="655" class="sans body">③ 拷贝槽位载荷并施加 atomic_thread_fence(acquire)</text>
-    <text x="988" y="676" class="sans body">④ 读取后复核 seq[idx] 未变化则推进 rIdx 并返回有效值</text>
-    <text x="988" y="698" class="sans muted" fill="#991B1B">若复核不一致：调用 discard() 丢弃撕裂副本并重试（上限 16 次）</text>
+    <text x="988" y="676" class="sans body">④ 读取后复核 seq[slot_idx] 未变化则推进 idx 并返回有效值</text>
+    <text x="988" y="698" class="sans muted" fill="#991B1B">若复核不一致：调用 discard() 丢弃不一致的副本并重试（上限 16 次）</text>
 
     <line x1="462" y1="643" x2="488" y2="643" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
     <line x1="948" y1="643" x2="974" y2="643" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>

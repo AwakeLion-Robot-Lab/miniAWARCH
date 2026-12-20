@@ -215,7 +215,7 @@ namespace comm {
      * @tparam MsgT expected message type (defaults to `T::message_type`)
      */
     template<typename T, typename MsgT = typename details::PublisherMessageType<T>::type>
-    concept PublisherLike = !std::is_void_v<MsgT>
+    concept PublisherLikeCpt = !std::is_void_v<MsgT>
         && requires(T& pub, const T& cpub, const MsgT& msg) {
                { pub.publish(msg) } -> std::convertible_to<bool>;
                { cpub.topic() } -> std::convertible_to<std::string_view>;
@@ -228,7 +228,7 @@ namespace comm {
      * @tparam MsgT expected message type (defaults to `T::message_type`)
      */
     template<typename T, typename MsgT = typename details::PublisherMessageType<T>::type>
-    concept ZeroCopyPublisherLike = PublisherLike<T, MsgT> && requires(T& pub) {
+    concept ZeroCopyPublisherLikeCpt = PublisherLikeCpt<T, MsgT> && requires(T& pub) {
         { pub.tryLoan() };
         requires requires(decltype(pub.tryLoan()) opt) {
             { static_cast<bool>(opt) } -> std::same_as<bool>;

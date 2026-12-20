@@ -76,7 +76,7 @@ namespace utils {
         inline constexpr std::uint32_t kCrc32cNormalPoly = 0x1EDC6F41U;
         inline constexpr std::uint32_t kCrc32cRefPoly = 0x82F63B78U;
 
-        template<CrcWidth WidthT>
+        template<CrcWidthCpt WidthT>
         [[nodiscard]] constexpr WidthT reflectBits(WidthT value) noexcept
         {
             constexpr std::size_t kBits = sizeof(WidthT) * 8U;
@@ -126,7 +126,7 @@ namespace utils {
         }
 
         /* Compile-time 8 x 256 Slicing-by-8 tables deduplicated by (WidthT, Poly, RefIn). */
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] constexpr std::array<std::array<WidthT, 256U>, 8U>
         makeSliceTables() noexcept
         {
@@ -198,11 +198,11 @@ namespace utils {
             return tables;
         }
 
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
         inline constexpr std::array<std::array<WidthT, 256U>, 8U> kSliceTables =
             makeSliceTables<WidthT, Poly, RefIn>();
 
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] constexpr WidthT byteUpdate(WidthT state, std::uint8_t byte) noexcept
         {
             constexpr std::size_t kBits = sizeof(WidthT) * 8U;
@@ -223,7 +223,7 @@ namespace utils {
             }
         }
 
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] WidthT
         sliceUpdate(WidthT state, const std::uint8_t* ptr, std::size_t len) noexcept
         {
@@ -282,7 +282,7 @@ namespace utils {
             return state;
         }
 
-        template<CrcWidth WidthT, WidthT Poly, bool RefIn>
+        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
 #if defined(__GNUC__) || defined(__clang__)
         __attribute__((noinline))
 #endif
@@ -327,10 +327,10 @@ namespace utils {
 
         /* Eight nibble-indexed tables (512 B) multiplying any 32-bit state by constant K in 8 loads. */
         template<std::uint32_t RefPoly, std::uint32_t K>
-        struct Gf2ShiftTable {
+        struct gf2_shift_table_t {
             std::uint32_t table[8U][16U] {};
 
-            constexpr Gf2ShiftTable() noexcept
+            constexpr gf2_shift_table_t() noexcept
             {
                 for (std::size_t nibble_idx = 0U; nibble_idx < 8U; ++nibble_idx)
                 {
@@ -364,7 +364,7 @@ namespace utils {
         };
 
         template<std::uint32_t RefPoly, std::uint32_t K>
-        inline constexpr Gf2ShiftTable<RefPoly, K> kGf2ShiftBy {};
+        inline constexpr gf2_shift_table_t<RefPoly, K> kGf2ShiftBy {};
 
 #if MINIAWARCH_CRC_X86_SIMD
         /* Lazy x86_64 feature cache (bit 0: initialized, bit 1: sse4.2, bit 2: sse4.1+pclmul,
@@ -1106,7 +1106,7 @@ namespace utils {
     } // namespace details
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1125,7 +1125,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1141,7 +1141,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1164,7 +1164,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1199,7 +1199,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1215,7 +1215,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1228,7 +1228,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
@@ -1243,7 +1243,7 @@ namespace utils {
     }
 
     template<
-        details::CrcWidth WidthT,
+        details::CrcWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,

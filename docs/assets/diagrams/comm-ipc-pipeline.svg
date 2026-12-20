@@ -142,7 +142,7 @@
     <text x="159" y="417" text-anchor="middle" class="mono badge-text">[2] PacketBuffer View</text>
     <rect x="330" y="403" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
     <text x="404" y="417" text-anchor="middle" class="sans view-pill" fill="#78350F">View · Maps RAM [2]</text>
-    <text x="50" y="440" class="mono code">fields: ctrl_, pool_, retained_, pos_, ring_desc_</text>
+    <text x="50" y="440" class="mono code">fields: ctrl_, pool_, handles_, pos_, ring_desc_</text>
     <text x="50" y="458" class="sans body">• tryReserve() can release the oldest retained frame to make room.</text>
     <text x="50" y="476" class="sans body">• commit() writes a 24 B descriptor, advances head and retains #0.</text>
 
@@ -153,7 +153,7 @@
 
     <line x1="362" y1="490" x2="362" y2="518" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
     <rect x="252" y="494" width="224" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
-    <text x="364" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">3) pushRetained(move(h))</text>
+    <text x="364" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">3) handles_.push(move(h))</text>
 
     <!-- View [3]: MemPool -->
     <rect x="40" y="520" width="446" height="90" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -161,7 +161,7 @@
     <text x="144" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
     <rect x="330" y="527" width="148" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="404" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
-    <text x="50" y="564" class="mono code">fields: alloc_state_, slot_meta_, slot_data_</text>
+    <text x="50" y="564" class="mono code">fields: free_alloc_ring_, slot_meta_, slot_data_</text>
     <text x="50" y="582" class="sans body">• tryAlloc() claims free slot #0, sets gen=10 and the writer bit.</text>
     <text x="50" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_A + slot_data_off + 0 * stride</text>
 
@@ -178,7 +178,7 @@
     <text x="408" y="659" text-anchor="middle" class="sans view-pill" fill="#005A9E">RAII · Writable</text>
     <text x="50" y="682" class="mono code">local state (24 B): { pool_ (View), slot=#0, gen=10 }</text>
     <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">2) as&lt;MsgT&gt;() / data() -&gt; writes RAM SlotData #0 via VA_A</text>
-    <text x="50" y="718" class="sans muted">Commit moves the handle to retained_. Destruction drops an unused loan.</text>
+    <text x="50" y="718" class="sans muted">Commit moves the handle to handles_. Destruction drops an unused loan.</text>
 
     <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
     <rect x="522" y="240" width="478" height="500" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
@@ -192,7 +192,7 @@
     <text x="660" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; View</text>
     <rect x="828" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
-    <text x="548" y="324" class="mono code">fields: session_ (header, pkt, reader_id), last_pos_</text>
+    <text x="548" y="324" class="mono code">fields: session_ (header, pkt, subscriber_id), next_pos_</text>
     <text x="548" y="342" class="mono code" font-weight="700" fill="#0F766E">API: tryBorrow()  |  subscribe(out)</text>
     <text x="548" y="359" class="sans muted">Check TopicHeader, then request the newest commit with Latest.</text>
 
@@ -222,8 +222,8 @@
     <text x="642" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
     <rect x="828" y="527" width="148" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="902" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
-    <text x="548" y="564" class="mono code">fields: local_pins_, slot_meta_, slot_data_</text>
-    <text x="548" y="582" class="sans body">• Check gen=10, set reader 0’s bit, then recheck the generation.</text>
+    <text x="548" y="564" class="mono code">fields: local_handles_, slot_meta_, slot_data_</text>
+    <text x="548" y="582" class="sans body">• Check gen=10, set subscriber 0’s bit, then recheck the generation.</text>
     <text x="548" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_B + slot_data_off + 0 * stride</text>
 
     <!-- Arrow [3] -> ReadHandle -->
@@ -239,11 +239,11 @@
     <text x="906" y="659" text-anchor="middle" class="sans view-pill" fill="#065F46">RAII · Read-Only</text>
     <text x="548" y="682" class="mono code">local state (32 B): { pool_, #0, gen=10, off=0, 2MB }</text>
     <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">5) as&lt;MsgT&gt;() / data() -&gt; reads RAM SlotData #0 via VA_B</text>
-    <text x="548" y="718" class="sans muted" fill="#5B21B6">6) The last local handle clears reader 0’s bit on release.</text>
+    <text x="548" y="718" class="sans muted" fill="#5B21B6">6) The last local handle clears subscriber 0’s bit on release.</text>
 
     <!-- ========== PROCESS C: SUBSCRIBER 2 / ZENOH BRIDGE ========== -->
     <rect x="1020" y="240" width="476" height="500" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
-    <text x="1036" y="264" class="sans zone-title" fill="#115E59">Process C · Reader 2</text>
+    <text x="1036" y="264" class="sans zone-title" fill="#115E59">Process C · Subscriber 2</text>
     <rect x="1256" y="248" width="224" height="22" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.1"/>
     <text x="1368" y="263" text-anchor="middle" class="sans view-pill" fill="#115E59">Sequential · join at the latest frame</text>
 
@@ -253,7 +253,7 @@
     <text x="1167" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; View</text>
     <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
-    <text x="1046" y="324" class="mono code">fields: session_, last_pos_, missed_count_</text>
+    <text x="1046" y="324" class="mono code">fields: session_, next_pos_, missed_count_</text>
     <text x="1046" y="342" class="sans body">• Read retained frames in order, starting at the local cursor.</text>
     <text x="1046" y="359" class="sans muted">• ReceiveInfo::missed reports gaps. A bridge can subscribe separately.</text>
 
@@ -283,8 +283,8 @@
     <text x="1140" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool View</text>
     <rect x="1328" y="527" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="1400" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
-    <text x="1046" y="564" class="mono code">fields: local_pins_, slot_meta_, slot_data_</text>
-    <text x="1046" y="582" class="sans body">• Check the generation and set reader 1’s bit. Now owners = 0b111.</text>
+    <text x="1046" y="564" class="mono code">fields: local_handles_, slot_meta_, slot_data_</text>
+    <text x="1046" y="582" class="sans body">• Check the generation and set subscriber 1’s bit. Now owners = 0b111.</text>
     <text x="1046" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_C + slot_data_off + 0 * stride</text>
 
     <!-- Arrow [3] -> ReadHandle C -->
@@ -297,10 +297,10 @@
     <rect x="1044" y="645" width="248" height="20" rx="4" fill="#0D9488"/>
     <text x="1168" y="659" text-anchor="middle" class="mono badge-text">ReadHandle · Process-C Local</text>
     <rect x="1334" y="645" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
-    <text x="1403" y="659" text-anchor="middle" class="sans view-pill" fill="#115E59">Reader 1</text>
+    <text x="1403" y="659" text-anchor="middle" class="sans view-pill" fill="#115E59">Subscriber 1</text>
     <text x="1046" y="682" class="mono code">local state (32 B): { pool_, #0, gen=10, off=0, 2MB }</text>
     <text x="1046" y="700" class="sans body" font-weight="700" fill="#115E59">After B releases its handle, C can still read SlotData #0 via VA_C.</text>
-    <text x="1046" y="718" class="sans muted">An outstanding handle retains its Session and mapping across reconnects.</text>
+    <text x="1046" y="718" class="sans muted">An outstanding handle retains its session_t and mapping across reconnects.</text>
   </g>
 
   <!-- Zone 1 -> Zone 2 connectors -->
@@ -362,8 +362,8 @@
       <text x="64" y="1278" class="mono code">serializer_id | depth</text>
 
       <rect x="54" y="1300" width="192" height="48" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
-      <text x="64" y="1320" class="mono code" font-weight="700">Line 2 · lifecycle state</text>
-      <text x="64" y="1338" class="sans muted">and active_readers_mask</text>
+      <text x="64" y="1320" class="mono code" font-weight="700">Line 2 · topic_state</text>
+      <text x="64" y="1338" class="sans muted">and active_sub</text>
     </g>
 
     <!-- Block 3B: [2] PacketBuffer ControlBlock (utils/packet_buffer.hpp) -->
@@ -385,7 +385,7 @@
       <rect x="308" y="1154" width="366" height="36" rx="6" fill="#FFFFFF" stroke="#D97706" stroke-width="1.4"/>
       <text x="491" y="1176" text-anchor="middle" class="mono code" font-weight="700">Ring entry (24 B): {slot=0, gen=10, off=0, sz=2MB}</text>
 
-      <text x="312" y="1208" class="sans body">• Writer: seqlock_write sets odd seq, stores 3 words, sets even.</text>
+      <text x="312" y="1208" class="sans body">• Writer: seqlockWrite sets odd seq, stores 3 words, sets even.</text>
       <text x="312" y="1228" class="sans body">• Advance head. Each reader selects a ring entry by policy.</text>
       <text x="312" y="1248" class="sans body">• Check its 8 B sequence before and after copying the entry.</text>
       <text x="312" y="1266" class="sans muted">Keep up to depth − 1 frames. Release old frames under pressure.</text>
@@ -403,15 +403,15 @@
       <text x="1120" y="1012" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] MemPool Physical Region · 64-Byte Aligned</text>
       <text x="1120" y="1029" text-anchor="middle" class="sans muted">utils/mempool.hpp · Eight slots shown. The sequence and descriptor arrays follow the pool.</text>
 
-      <!-- PoolHeader and allocation cursor -->
+      <!-- PoolHeader and allocation start idx -->
       <rect x="790" y="1039" width="206" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
       <text x="800" y="1058" class="mono code" font-weight="700">PoolHeader · 64 B</text>
       <text x="800" y="1077" class="mono code">magic = POOL | v3</text>
       <text x="800" y="1095" class="mono code">count | size | stride</text>
 
       <rect x="1010" y="1039" width="440" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
-      <text x="1022" y="1058" class="sans card-title" fill="#4C1D95">AllocState · 64 B · rotating cursor</text>
-      <text x="1022" y="1078" class="mono code">cursor = 1 · next search starts at slot #1</text>
+      <text x="1022" y="1058" class="sans card-title" fill="#4C1D95">FreeAllocRing · 64 B · rotating start idx</text>
+      <text x="1022" y="1078" class="mono code">idx = 1 · next search starts at slot #1</text>
       <text x="1022" y="1096" class="sans muted">Check at most depth slots. Atomically claim a slot with owners = 0.</text>
 
       <!-- Row 2: SlotMetaTable[0..N-1] -->
@@ -468,7 +468,7 @@
     <text x="491" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..447 B · PacketBuffer ControlBlock</text>
 
     <rect x="696" y="1416" width="768" height="30" rx="4" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1080" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B onward · PoolHeader, AllocState, SlotMetaTable, SlotData → [2] sequences and descriptors</text>
+    <text x="1080" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B onward · PoolHeader, FreeAllocRing, SlotMetaTable, SlotData → [2] sequences and descriptors</text>
 
     <!-- Bottom POSIX SHM path note -->
     <text x="44" y="1466" class="mono muted">POSIX SHM: /dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · With depth 8, the pool is followed by 8 × 8 B sequences and 8 × 24 B descriptors.</text>
@@ -476,12 +476,12 @@
 
   <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
   <g id="pipeline-arrows" fill="none">
-    <!-- Step 1: reserve a slot from the rotating cursor -->
+    <!-- Step 1: reserve a slot from the rotating start idx -->
     <path d="M 356 839 L 356 862 L 1326 862 L 1326 1037" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
     <rect x="392" y="851" width="332" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="558" y="866" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1) tryAlloc() scans from the cursor and claims #0</text>
+    <text x="558" y="866" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1) tryAlloc() scans from start idx and claims #0</text>
 
-    <!-- AllocState to SlotMetaTable -->
+    <!-- FreeAllocRing to SlotMetaTable -->
     <path d="M 1034 1105 L 1034 1112 L 872 1112 L 872 1126" stroke="#0078D4" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
 
     <!-- Step 2: Process A WriteHandle::as<MsgT>() -> SlotData #0 -->
@@ -548,24 +548,24 @@
     <rect x="527" y="1534" width="466" height="156" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
     <text x="539" y="1555" class="sans card-title" fill="#0F766E">Process B · Subscriber 1</text>
     <rect x="709" y="1541" width="272" height="20" rx="4" fill="#4338CA"/>
-    <text x="845" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Ptrs &amp; tail_</text>
+    <text x="845" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Ptrs &amp; next_pos_</text>
 
     <rect x="539" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
     <text x="549" y="1586" class="mono code" fill="#312E81">ptrs: header_(-&gt;[1]) | seq_array_(-&gt;[2]) | data_(-&gt;[3])</text>
     <text x="549" y="1605" class="mono code" font-weight="700" fill="#0F766E">subscribe(out) -&gt; seqlock sync + atomic_ref copy:</text>
     <text x="549" y="1624" class="sans body">4) Confirms head = 65 advanced and seq[0] is even 128.</text>
     <text x="549" y="1643" class="sans body">5) Copy sizeof(MsgT) bytes from [3] data_[0] into a local value.</text>
-    <text x="549" y="1662" class="sans body">6) Rechecks seq[0] == 128, advances tail_ = 65 (max 16 retries).</text>
+    <text x="549" y="1662" class="sans body">6) Rechecks seq[0] == 128, advances next_pos_ = 65 (max 16 retries).</text>
 
     <!-- Process C: Slow / Late-Join Subscriber Inline View -->
     <rect x="1010" y="1534" width="466" height="156" rx="9" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
     <text x="1022" y="1555" class="sans card-title" fill="#115E59">Process C · Slow / Late-Join</text>
-    <rect x="1214" y="1541" width="250" height="20" rx="4" fill="#4338CA"/>
-    <text x="1339" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Local tail_</text>
+    <rect x="1198" y="1541" width="266" height="20" rx="4" fill="#4338CA"/>
+    <text x="1331" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber View · Local next_pos_</text>
 
     <rect x="1022" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
     <text x="1032" y="1586" class="mono code" fill="#312E81">ptrs: independently maps the same [1][2][3] physical RAM</text>
-    <text x="1032" y="1606" class="sans body">• Each subscriber tracks its own private cursor tail_ lock-free.</text>
+    <text x="1032" y="1606" class="sans body">• Each subscriber tracks its own private cursor next_pos_ lock-free.</text>
     <text x="1032" y="1626" class="sans body">• Latest reads 64. Sequential walks the retained samples.</text>
     <text x="1032" y="1646" class="sans body">• Reading 64 immediately after 59 reports missed = 4.</text>
     <text x="1032" y="1666" class="sans muted">• Sequential starts at 60. A new subscriber starts at 64.</text>
@@ -693,7 +693,7 @@
       <rect x="576" y="1701" width="288" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
       <text x="720" y="1716" text-anchor="middle" class="sans arrow-label" fill="#065F46">4-6) Verify seq[0] = 128 &amp; copy data[0]</text>
 
-      <!-- Process C Concurrent Reader Bus -> data[0] -->
+      <!-- Process C Concurrent Subscriber Bus -> data[0] -->
       <path d="M 1466 1690 L 1466 2005 L 473 2005 L 473 1982" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
       <rect x="652" y="1994" width="526" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
       <text x="915" y="2009" text-anchor="middle" class="sans arrow-label" fill="#115E59">Process C reads 60 through 64 in order, ending at data[0].</text>

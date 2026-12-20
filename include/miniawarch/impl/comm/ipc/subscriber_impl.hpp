@@ -37,7 +37,7 @@
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
-#include "miniawarch/impl/comm/ipc/reader_registry_impl.hpp"
+#include "miniawarch/impl/comm/ipc/subscriber_registry_impl.hpp"
 #include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
@@ -73,34 +73,36 @@ namespace comm {
         } // namespace details
 
         template<typename MsgT>
-        inline Subscriber<MsgT>::Session::Session(osal::SHM<osal::SHMType::Normal>&& shm) noexcept:
+        inline Subscriber<MsgT>::session_t::session_t(
+            osal::SHM<osal::SHMType::Normal>&& shm
+        ) noexcept:
             region(std::move(shm))
         {}
 
         template<typename MsgT>
-        inline Subscriber<MsgT>::Session::~Session()
+        inline Subscriber<MsgT>::session_t::~session_t()
         {
             if constexpr (kPoolMode)
             {
-                if (this->reader_id != utils::MemPool::kInvalidOwnerId)
+                if (this->subscriber_id != utils::MemPool::kInvalidOwnerId)
                 {
                     this->pkt.reset();
-                    details::releasePoolReaderSlot(region, *header, this->reader_id);
+                    details::releasePoolSubscriberSlot(region, *header, this->subscriber_id);
                 }
             }
         }
 
         template<typename MsgT>
-        inline void Subscriber<MsgT>::Session::retain(void* raw) noexcept
+        inline void Subscriber<MsgT>::session_t::addRef(void* raw) noexcept
         {
-            auto* self = static_cast<Session*>(raw);
+            auto* self = static_cast<session_t*>(raw);
             self->refcount.fetch_add(1ULL, std::memory_order_relaxed);
         }
 
         template<typename MsgT>
-        inline void Subscriber<MsgT>::Session::release(void* raw) noexcept
+        inline void Subscriber<MsgT>::session_t::releaseRef(void* raw) noexcept
         {
-            auto* self = static_cast<Session*>(raw);
+            auto* self = static_cast<session_t*>(raw);
             if (self->refcount.fetch_sub(1ULL, std::memory_order_acq_rel) == 1ULL)
             {
                 delete self;
@@ -181,7 +183,7 @@ namespace comm {
             bool replay
         )
         {
-            auto session = std::make_unique<Session>(std::move(region));
+            auto session = std::make_unique<session_t>(std::move(region));
             session->header = header;
             const auto start = [replay](std::uint64_t head) {
                 return replay || head == 0 ? 0 : head - 1;
@@ -189,15 +191,19 @@ namespace comm {
 
             if constexpr (kPoolMode)
             {
-                session->reader_id =
-                    details::claimPoolReaderSlot(session->region, *header, session->pkt);
-                if (session->reader_id == utils::MemPool::kInvalidOwnerId)
+                session->subscriber_id =
+                    details::acquirePoolSubscriberSlot(session->region, *header, session->pkt);
+                if (session->subscriber_id == utils::MemPool::kInvalidOwnerId)
                 {
                     return false;
                 }
 
-                session->pkt->setLifetimeHooks(session.get(), &Session::retain, &Session::release);
-                last_pos_ = start(session->pkt->position());
+                session->pkt->setLifetimeHooks(
+                    session.get(),
+                    &session_t::addRef,
+                    &session_t::releaseRef
+                );
+                next_pos_ = start(session->pkt->position());
             }
             else
             {
@@ -208,10 +214,7 @@ namespace comm {
                     reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::inlineSeqOffset())
                 );
                 session->data = base + layout::inlineDataOffset(header->depth, alignof(MsgT));
-                tail_.store(
-                    start(header->head.load(std::memory_order_acquire)),
-                    std::memory_order_relaxed
-                );
+                next_pos_ = start(header->head.load(std::memory_order_acquire));
             }
             session_ = session.release();
             return true;
@@ -220,10 +223,10 @@ namespace comm {
         template<typename MsgT>
         inline void Subscriber<MsgT>::detachSession() noexcept
         {
-            Session* old = std::exchange(session_, nullptr);
+            session_t* old = std::exchange(session_, nullptr);
             if (old != nullptr)
             {
-                Session::release(old);
+                session_t::releaseRef(old);
             }
         }
 
@@ -282,7 +285,7 @@ namespace comm {
 
             if (!attachSession(std::move(region), header, false))
             {
-                throw std::runtime_error("Subscriber: pool reader registry capacity exhausted");
+                throw std::runtime_error("Subscriber: pool subscriber registry capacity exhausted");
             }
         }
 
@@ -335,7 +338,7 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::size_t Subscriber<MsgT>::retentionCapacityImpl() const noexcept
+        inline std::size_t Subscriber<MsgT>::historyCapacityImpl() const noexcept
         {
             if (session_ == nullptr)
             {
@@ -343,34 +346,34 @@ namespace comm {
             }
             if constexpr (kPoolMode)
             {
-                return static_cast<std::size_t>(session_->pkt->maxRetainedCount());
+                return static_cast<std::size_t>(session_->pkt->historyCapacity());
             }
             return depth();
         }
 
         template<typename MsgT>
-        inline bool Subscriber<MsgT>::isPublisherReplacedImpl() const noexcept
+        inline bool Subscriber<MsgT>::isSessionOkImpl() const noexcept
         {
             if (session_ == nullptr)
             {
-                return true;
+                return false;
             }
-            if (session_->header->lifecycle_state.load(std::memory_order_acquire)
-                != layout::kLifecycleActive)
+            if (session_->header->topic_state.load(std::memory_order_acquire)
+                != layout::TopicState::Active)
             {
-                return true;
+                return false;
             }
             if (!session_->region.isRangeLocked(layout::kPublisherLockOffset, 1U))
             {
-                return true;
+                return false;
             }
-            return session_->region.isBackingReplaced();
+            return !session_->region.isBackingReplaced();
         }
 
         template<typename MsgT>
         inline ReconnectStatus Subscriber<MsgT>::tryReconnectImpl()
         {
-            if (session_ != nullptr && !isPublisherReplacedImpl())
+            if (isSessionOkImpl())
             {
                 return ReconnectStatus::UpToDate;
             }
@@ -396,8 +399,8 @@ namespace comm {
 
             auto* header = std::launder(reinterpret_cast<layout::TopicHeader*>(candidate->data()));
             if (header->magic.load(std::memory_order_acquire) != layout::kMagic
-                || header->lifecycle_state.load(std::memory_order_acquire)
-                    != layout::kLifecycleActive
+                || header->topic_state.load(std::memory_order_acquire)
+                    != layout::TopicState::Active
                 || !candidate->isRangeLocked(layout::kPublisherLockOffset, 1U))
             {
                 return ReconnectStatus::Unavailable;
@@ -470,12 +473,12 @@ namespace comm {
             else
             {
                 using RawBuf = std::array<std::byte, sizeof(MsgT)>;
-                Session* const sess = session_;
-                auto read_slot = [sess](std::size_t idx) noexcept {
+                session_t* const sess = session_;
+                auto read_slot = [sess](std::size_t slot_idx) noexcept {
                     RawBuf tmp;
                     utils::details::seqlockAtomicLoadBytes(
                         tmp.data(),
-                        sess->data + idx * sess->stride,
+                        sess->data + slot_idx * sess->stride,
                         sizeof(MsgT)
                     );
                     return tmp;
@@ -485,7 +488,7 @@ namespace comm {
                     sess->seq_array,
                     sess->mask,
                     &sess->header->head,
-                    &tail_,
+                    next_pos_,
                     read_slot,
                     [](RawBuf&&) noexcept {},
                     &missed
@@ -527,8 +530,8 @@ namespace comm {
             requires(kPoolMode)
         {
             auto handle = policy_ == ReceivePolicy::Sequential
-                ? session_->pkt->tryAcquireSequential(last_pos_, &missed)
-                : session_->pkt->tryAcquireLatest(last_pos_, &missed);
+                ? session_->pkt->tryAcquireSequential(next_pos_, &missed)
+                : session_->pkt->tryAcquireLatest(next_pos_, &missed);
             if (!handle)
             {
                 return std::nullopt;
@@ -550,8 +553,7 @@ namespace comm {
         {
             if (info != nullptr)
             {
-                const auto position = kPoolMode ? last_pos_ : tail_.load(std::memory_order_relaxed);
-                *info = ReceiveInfo { position - 1U, missed, pending_reconnected_ };
+                *info = ReceiveInfo { next_pos_ - 1U, missed, pending_reconnected_ };
             }
             pending_reconnected_ = false;
         }

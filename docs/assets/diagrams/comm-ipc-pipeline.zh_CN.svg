@@ -142,7 +142,7 @@
     <text x="157" y="417" text-anchor="middle" class="mono badge-text">[2] PacketBuffer 视图</text>
     <rect x="336" y="403" width="142" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
     <text x="407" y="417" text-anchor="middle" class="sans view-pill" fill="#78350F">视图 · 映射 RAM [2]</text>
-    <text x="50" y="440" class="mono code">成员: ctrl_, pool_, retained_, pos_, ring_desc_</text>
+    <text x="50" y="440" class="mono code">成员: ctrl_, pool_, handles_, pos_, ring_desc_</text>
     <text x="50" y="458" class="sans body">• tryReserve() 申请槽位，空间不足时依次释放最早的历史引用</text>
     <text x="50" y="476" class="sans body">• commit() 写入 24 B 描述符，更新 head，保留最近的写入句柄</text>
 
@@ -153,7 +153,7 @@
 
     <line x1="362" y1="490" x2="362" y2="518" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
     <rect x="252" y="494" width="224" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
-    <text x="364" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">③ pushRetained(move(h))</text>
+    <text x="364" y="507" text-anchor="middle" class="mono view-pill" fill="#5B21B6">③ handles_.push(move(h))</text>
 
     <!-- View [3]: MemPool -->
     <rect x="40" y="520" width="446" height="90" rx="8" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -161,7 +161,7 @@
     <text x="142" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool 视图</text>
     <rect x="336" y="527" width="142" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="407" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">视图 · 映射 RAM [3]</text>
-    <text x="50" y="564" class="mono code">成员: alloc_state_, slot_meta_, slot_data_</text>
+    <text x="50" y="564" class="mono code">成员: free_alloc_ring_, slot_meta_, slot_data_</text>
     <text x="50" y="582" class="sans body">• tryAlloc() 占用空闲槽位 #0，更新 gen=10，设置发布端位</text>
     <text x="50" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_A + slot_data_off + 0 * stride</text>
 
@@ -178,7 +178,7 @@
     <text x="410" y="659" text-anchor="middle" class="sans view-pill" fill="#005A9E">局部 RAII · 可写</text>
     <text x="50" y="682" class="mono code">对象内容(24 B): { pool_ (本地视图), slot=#0, gen=10 }</text>
     <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">② as&lt;MsgT&gt;() / data() → 调 slotDataPtr(#0) 原地直写 RAM</text>
-    <text x="50" y="718" class="sans muted">提交后由 retained_ 持有；未提交的句柄在析构时释放写入引用</text>
+    <text x="50" y="718" class="sans muted">提交后由 handles_ 持有；未提交的句柄在析构时释放写入引用</text>
 
     <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
     <rect x="522" y="240" width="478" height="500" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
@@ -192,7 +192,7 @@
     <text x="658" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; 视图</text>
     <rect x="834" y="287" width="142" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="905" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">视图 · 映射 RAM [1]</text>
-    <text x="548" y="324" class="mono code">成员: session_ (header, pkt, reader_id), last_pos_</text>
+    <text x="548" y="324" class="mono code">成员: session_ (header, pkt, subscriber_id), next_pos_</text>
     <text x="548" y="342" class="mono code" font-weight="700" fill="#0F766E">方法: tryBorrow()  |  subscribe(out)</text>
     <text x="548" y="359" class="sans muted">核对 TopicHeader 后，按 Latest 策略读取最新提交的帧</text>
 
@@ -222,7 +222,7 @@
     <text x="640" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool 视图</text>
     <rect x="834" y="527" width="142" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="905" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">视图 · 映射 RAM [3]</text>
-    <text x="548" y="564" class="mono code">成员: local_pins_, slot_meta_, slot_data_</text>
+    <text x="548" y="564" class="mono code">成员: local_handles_, slot_meta_, slot_data_</text>
     <text x="548" y="582" class="sans body">• 核对代次 10，设置读取者 0 的持有位，再次核对代次</text>
     <text x="548" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_B + slot_data_off + 0 * stride</text>
 
@@ -253,7 +253,7 @@
     <text x="1164" y="301" text-anchor="middle" class="mono badge-text">[1] Subscriber&lt;MsgT&gt; 视图</text>
     <rect x="1332" y="287" width="140" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1402" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">视图 · 映射 RAM [1]</text>
-    <text x="1046" y="324" class="mono code">成员: session_, last_pos_, missed_count_</text>
+    <text x="1046" y="324" class="mono code">成员: session_, next_pos_, missed_count_</text>
     <text x="1046" y="342" class="sans body">• 从上次读取位置继续，按序读取仍然保留的帧</text>
     <text x="1046" y="359" class="sans muted">• 通过 ReceiveInfo::missed 检查跳过的提交，桥接可独立订阅</text>
 
@@ -283,7 +283,7 @@
     <text x="1138" y="541" text-anchor="middle" class="mono badge-text">[3] MemPool 视图</text>
     <rect x="1332" y="527" width="140" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="1402" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">视图 · 映射 RAM [3]</text>
-    <text x="1046" y="564" class="mono code">成员: local_pins_, slot_meta_, slot_data_</text>
+    <text x="1046" y="564" class="mono code">成员: local_handles_, slot_meta_, slot_data_</text>
     <text x="1046" y="582" class="sans body">• 核对代次后设置读取者 1 的持有位，此时 owners = 0b111</text>
     <text x="1046" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_C + slot_data_off + 0 * stride</text>
 
@@ -300,7 +300,7 @@
     <text x="1405" y="659" text-anchor="middle" class="sans view-pill" fill="#115E59">读取者 1</text>
     <text x="1046" y="682" class="mono code">对象(32 B): { pool_ (视图), #0, gen=10, off=0, 2MB }</text>
     <text x="1046" y="700" class="sans body" font-weight="700" fill="#115E59">通过 VA_C 访问槽位 #0，进程 B 释放句柄后仍能读取</text>
-    <text x="1046" y="718" class="sans muted">重连后，旧句柄继续保留对应的 Session 与原映射</text>
+    <text x="1046" y="718" class="sans muted">重连后，旧句柄继续保留对应的 session_t 与原映射</text>
   </g>
 
   <!-- Zone 1 -> Zone 2 connectors -->
@@ -362,8 +362,8 @@
       <text x="64" y="1278" class="mono code">serializer_id | depth</text>
 
       <rect x="54" y="1300" width="192" height="48" rx="6" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.2"/>
-      <text x="64" y="1320" class="mono code" font-weight="700">缓存行 2 · 生命周期</text>
-      <text x="64" y="1338" class="sans muted">状态和 active_readers_mask</text>
+      <text x="64" y="1320" class="mono code" font-weight="700">缓存行 2 · topic_state</text>
+      <text x="64" y="1338" class="sans muted">与 active_sub</text>
     </g>
 
     <!-- Block 3B: [2] PacketBuffer ControlBlock (utils/packet_buffer.hpp) -->
@@ -388,7 +388,7 @@
       <text x="312" y="1208" class="sans body">• 写入端：顺序号变奇数，写入三个原子字，改为偶数</text>
       <text x="312" y="1228" class="sans body">• 提交后推进 head；订阅端按读取策略选择对应的环形槽位</text>
       <text x="312" y="1248" class="sans body">• 每项独立使用 8 B 顺序号，读取前后须与目标序号相符</text>
-      <text x="312" y="1266" class="sans muted">retained_ 最多保留 depth − 1 帧，空间不足时先释放旧帧</text>
+      <text x="312" y="1266" class="sans muted">handles_ 最多保留 depth − 1 帧，空间不足时先释放旧帧</text>
 
       <!-- Cache Line 2 -->
       <rect x="300" y="1285" width="382" height="64" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4"/>
@@ -403,16 +403,16 @@
       <text x="1120" y="1012" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] MemPool 共享物理内存池 · 64 字节对齐</text>
       <text x="1120" y="1029" text-anchor="middle" class="sans muted">utils/mempool.hpp · 以 8 个槽位为例。池区之后依次存放顺序号数组和描述符数组。</text>
 
-      <!-- PoolHeader and allocation cursor -->
+      <!-- PoolHeader and allocation start idx -->
       <rect x="790" y="1039" width="206" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
       <text x="800" y="1058" class="mono code" font-weight="700">PoolHeader · 64 B</text>
       <text x="800" y="1077" class="mono code">magic = POOL | v3</text>
       <text x="800" y="1095" class="mono code">count | size | stride</text>
 
       <rect x="1010" y="1039" width="440" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
-      <text x="1022" y="1058" class="sans card-title" fill="#4C1D95">AllocState · 64 B · 轮转分配游标</text>
-      <text x="1022" y="1078" class="mono code">cursor = 1 · 下一次从槽位 #1 开始查找</text>
-      <text x="1022" y="1096" class="sans muted">从游标起检查最多 depth 个槽位，原子占用 owners 为 0 的槽位</text>
+      <text x="1022" y="1058" class="sans card-title" fill="#4C1D95">FreeAllocRing · 64 B · 轮转分配起点</text>
+      <text x="1022" y="1078" class="mono code">idx = 1 · 下一次从槽位 #1 开始查找</text>
+      <text x="1022" y="1096" class="sans muted">从起点 idx 检查最多 depth 个槽位，原子占用 owners 为 0 的槽位</text>
 
       <!-- Row 2: SlotMetaTable[0..N-1] -->
       <rect x="790" y="1128" width="660" height="100" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
@@ -468,7 +468,7 @@
     <text x="491" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 256..447 B · PacketBuffer 控制块</text>
 
     <rect x="696" y="1416" width="768" height="30" rx="4" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1080" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B 起 · PoolHeader、AllocState、SlotMetaTable、SlotData → [2] 顺序号与描述符数组</text>
+    <text x="1080" y="1435" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] 448 B 起 · PoolHeader、FreeAllocRing、SlotMetaTable、SlotData → [2] 顺序号与描述符数组</text>
 
     <!-- Bottom POSIX SHM path note -->
     <text x="44" y="1466" class="mono muted">POSIX SHM：/dev/shm/aw_&lt;topic&gt;_&lt;hash&gt; · 深度为 8 时，池末尾依次存放 8 × 8 B 顺序号和 8 × 24 B 描述符。</text>
@@ -476,12 +476,12 @@
 
   <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
   <g id="pipeline-arrows" fill="none">
-    <!-- Step 1: reserve a slot from the rotating cursor -->
+    <!-- Step 1: reserve a slot from the rotating start idx -->
     <path d="M 356 839 L 356 862 L 1326 862 L 1326 1037" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
     <rect x="392" y="851" width="332" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="558" y="866" text-anchor="middle" class="sans arrow-label" fill="#005A9E">① tryAlloc() 从游标位置查找并占用 #0</text>
+    <text x="558" y="866" text-anchor="middle" class="sans arrow-label" fill="#005A9E">① tryAlloc() 从起点 idx 查找并占用 #0</text>
 
-    <!-- AllocState to SlotMetaTable -->
+    <!-- FreeAllocRing to SlotMetaTable -->
     <path d="M 1034 1105 L 1034 1112 L 872 1112 L 872 1126" stroke="#0078D4" stroke-width="1.8" marker-end="url(#arrow-blue)"/>
 
     <!-- Step 2: Process A WriteHandle::as<MsgT>() -> SlotData #0 -->
@@ -547,25 +547,25 @@
     <!-- Process B: Subscriber 1 Inline View -->
     <rect x="527" y="1534" width="466" height="156" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
     <text x="539" y="1555" class="sans card-title" fill="#0F766E">进程 B · 订阅端 1</text>
-    <rect x="715" y="1541" width="266" height="20" rx="4" fill="#4338CA"/>
-    <text x="848" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 存指针与 tail_</text>
+    <rect x="701" y="1541" width="280" height="20" rx="4" fill="#4338CA"/>
+    <text x="841" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 存指针与 next_pos_</text>
 
     <rect x="539" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
     <text x="549" y="1586" class="mono code" fill="#312E81">视图指针: header_(→[1]) | seq_array_(→[2]) | data_(→[3])</text>
     <text x="549" y="1605" class="mono code" font-weight="700" fill="#0F766E">subscribe(out) → 顺序锁同步 + atomic_ref 拷贝机制:</text>
     <text x="549" y="1624" class="sans body">④ 核对 [1] head = 65 前进且 [2] seq[0] 为偶数 128</text>
     <text x="549" y="1643" class="sans body">⑤ 从 [3] data_[0] 复制 sizeof(MsgT) 字节到本地副本。</text>
-    <text x="549" y="1662" class="sans body">⑥ 复核 [2] seq[0] 仍为 128 则推进 tail_ = 65 (重试上限 16)</text>
+    <text x="549" y="1662" class="sans body">⑥ 复核 [2] seq[0] 仍为 128 则推进 next_pos_ = 65 (重试上限 16)</text>
 
     <!-- Process C: Slow / Late-Join Subscriber Inline View -->
     <rect x="1010" y="1534" width="466" height="156" rx="9" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
     <text x="1022" y="1555" class="sans card-title" fill="#115E59">进程 C · 慢速或新接入订阅端</text>
-    <rect x="1220" y="1541" width="244" height="20" rx="4" fill="#4338CA"/>
-    <text x="1342" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 独立 tail_</text>
+    <rect x="1208" y="1541" width="256" height="20" rx="4" fill="#4338CA"/>
+    <text x="1336" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 独立 next_pos_</text>
 
     <rect x="1022" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
     <text x="1032" y="1586" class="mono code" fill="#312E81">视图指针: 独立映射下方同一块 [1][2][3] 共享物理内存</text>
-    <text x="1032" y="1606" class="sans body">• 各订阅端各自保存私有游标 tail_，多进程并发读互不阻塞</text>
+    <text x="1032" y="1606" class="sans body">• 各订阅端各自保存私有游标 next_pos_，多进程并发读互不阻塞</text>
     <text x="1032" y="1626" class="sans body">• Latest 读取序号 64；Sequential 依次读取保留的消息。</text>
     <text x="1032" y="1646" class="sans body">• 上次读到 59 时，直接读取 64 会报告 missed = 4。</text>
     <text x="1032" y="1666" class="sans muted">• 顺序读取可以从 60 继续；首次接入从最新帧开始。</text>
@@ -693,7 +693,7 @@
       <rect x="576" y="1701" width="288" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
       <text x="720" y="1716" text-anchor="middle" class="sans arrow-label" fill="#065F46">④⑤⑥ 核对 seq[0] = 128 并拷贝 data[0]</text>
 
-      <!-- Process C Concurrent Reader Bus -> data[0] -->
+      <!-- Process C Concurrent Subscriber Bus -> data[0] -->
       <path d="M 1466 1690 L 1466 2005 L 473 2005 L 473 1982" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
       <rect x="652" y="1994" width="526" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
       <text x="915" y="2009" text-anchor="middle" class="sans arrow-label" fill="#115E59">进程 C 按序读完 60 至 64，最后从 data[0] 取得序号 64 的样本</text>

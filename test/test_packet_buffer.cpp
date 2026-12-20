@@ -294,10 +294,10 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
     PacketBuffer reader_seq(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
     PacketBuffer reader_latest(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
 
-    EXPECT_EQ(writer.maxRetainedCount(), 7U);
-    EXPECT_EQ(reader_seq.maxRetainedCount(), 7U);
+    EXPECT_EQ(writer.historyCapacity(), 7U);
+    EXPECT_EQ(reader_seq.historyCapacity(), 7U);
 
-    /* burst maxRetainedCount() = 7 frames: sequential reads all 7 with 0 misses */
+    /* burst historyCapacity() = 7 frames: sequential reads all 7 with 0 misses */
     for (std::uint64_t seq = 1; seq <= 7; ++seq)
     {
         auto wh = writer.tryReserve();
@@ -308,26 +308,26 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
     }
     EXPECT_EQ(writer.droppedCount(), 0U);
 
-    std::uint64_t seq_cursor = 0;
+    std::uint64_t seq_idx = 0;
     for (std::uint64_t expected = 1; expected <= 7; ++expected)
     {
         std::uint64_t missed = 99;
-        auto rh = reader_seq.tryAcquireSequential(seq_cursor, &missed);
+        auto rh = reader_seq.tryAcquireSequential(seq_idx, &missed);
         ASSERT_TRUE(rh.has_value());
         EXPECT_EQ(missed, 0U);
         EXPECT_EQ(rh->as<LargePacket>()->seq, expected);
         EXPECT_EQ(rh->as<LargePacket>()->tag, expected * 13ULL);
     }
-    EXPECT_FALSE(reader_seq.tryAcquireSequential(seq_cursor).has_value());
+    EXPECT_FALSE(reader_seq.tryAcquireSequential(seq_idx).has_value());
 
     /* latest reader on the same buffer jumps to frame 7 and reports 6 skipped */
-    std::uint64_t latest_cursor = 0;
+    std::uint64_t latest_idx = 0;
     std::uint64_t latest_missed = 0;
-    auto latest_rh = reader_latest.tryAcquireLatest(latest_cursor, &latest_missed);
+    auto latest_rh = reader_latest.tryAcquireLatest(latest_idx, &latest_missed);
     ASSERT_TRUE(latest_rh.has_value());
     EXPECT_EQ(latest_rh->as<LargePacket>()->seq, 7U);
     EXPECT_EQ(latest_missed, 6U);
-    EXPECT_EQ(latest_cursor, 7U);
+    EXPECT_EQ(latest_idx, 7U);
     latest_rh->reset();
 
     /* burst 12 frames past retention capacity: oldest 5 evicted, next 7 intact */
@@ -342,28 +342,28 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
     EXPECT_EQ(writer.droppedCount(), 0U);
 
     std::uint64_t first_missed = 0;
-    auto catchup = reader_seq.tryAcquireSequential(seq_cursor, &first_missed);
+    auto catchup = reader_seq.tryAcquireSequential(seq_idx, &first_missed);
     ASSERT_TRUE(catchup.has_value());
     EXPECT_EQ(first_missed, 5U);
     EXPECT_EQ(catchup->as<LargePacket>()->seq, 13U);
     for (std::uint64_t expected = 14; expected <= 19; ++expected)
     {
         std::uint64_t missed = 99;
-        auto rh = reader_seq.tryAcquireSequential(seq_cursor, &missed);
+        auto rh = reader_seq.tryAcquireSequential(seq_idx, &missed);
         ASSERT_TRUE(rh.has_value());
         EXPECT_EQ(missed, 0U);
         EXPECT_EQ(rh->as<LargePacket>()->seq, expected);
     }
-    EXPECT_FALSE(reader_seq.tryAcquireSequential(seq_cursor).has_value());
+    EXPECT_FALSE(reader_seq.tryAcquireSequential(seq_idx).has_value());
 
     /* elastic history shedding under live reader pins in a small depth=4 pool */
     const std::size_t small_bytes = PacketBuffer::regionSize(4, sizeof(LargePacket));
     AlignedBuffer small_reg(small_bytes);
     PacketBuffer small_writer(small_reg.data(), small_bytes, 4, sizeof(LargePacket), true);
     PacketBuffer small_reader(small_reg.data(), small_bytes, 4, sizeof(LargePacket), false);
-    EXPECT_EQ(small_writer.maxRetainedCount(), 3U);
+    EXPECT_EQ(small_writer.historyCapacity(), 3U);
 
-    std::uint64_t small_cursor = 0;
+    std::uint64_t small_idx = 0;
     std::vector<PacketBuffer::ReadHandle> pinned;
     for (std::uint64_t seq = 1; seq <= 2; ++seq)
     {
@@ -372,7 +372,7 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
         wh->as<LargePacket>()->seq = seq;
         wh->as<LargePacket>()->tag = 0xAA00ULL + seq;
         ASSERT_TRUE(small_writer.commit(std::move(*wh), sizeof(LargePacket)));
-        auto rh = small_reader.tryAcquireSequential(small_cursor);
+        auto rh = small_reader.tryAcquireSequential(small_idx);
         ASSERT_TRUE(rh.has_value());
         pinned.push_back(std::move(*rh));
     }
@@ -397,10 +397,10 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
 {
     std::atomic<std::uint64_t> seq[4] {};
     std::atomic<std::uint64_t> head { 0 };
-    std::atomic<std::uint64_t> cursor { 0 };
+    std::atomic<std::uint64_t> idx { 0 };
     unsigned values[4] {};
     auto publish = [&](unsigned value) {
-        miniawarch::utils::seqlock_write(seq, value, 3, &head, [&](std::size_t i) {
+        miniawarch::utils::seqlockWrite(seq, value, 3, &head, [&](std::size_t i) {
             values[i] = value;
         });
     };
@@ -409,11 +409,11 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
         publish(i);
     }
     std::uint64_t missed = 0;
-    const auto value = miniawarch::utils::seqlock_read<unsigned>(
+    const auto value = miniawarch::utils::seqlockReadSequential<unsigned>(
         seq,
         3,
         &head,
-        &cursor,
+        &idx,
         [&](std::size_t i) {
             const auto snapshot = values[i];
             if (snapshot == 0)
@@ -428,7 +428,7 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
     ASSERT_TRUE(value);
     EXPECT_EQ(*value, 1U);
     EXPECT_EQ(missed, 1U);
-    EXPECT_EQ(cursor.load(), 2U);
+    EXPECT_EQ(idx.load(), 2U);
 }
 
 TEST(PacketBufferTest, SequentialReaderRetriesRetainedFrameAtLocalHandleLimit)
@@ -452,11 +452,11 @@ TEST(PacketBufferTest, SequentialReaderRetriesRetainedFrameAtLocalHandleLimit)
     ASSERT_TRUE(frame);
     frame->as<LargePacket>()->seq = 43;
     ASSERT_TRUE(writer.commit(std::move(*frame), sizeof(LargePacket)));
-    std::uint64_t cursor = 0;
-    EXPECT_FALSE(reader.tryAcquireSequential(cursor));
-    EXPECT_EQ(cursor, 0U);
+    std::uint64_t idx = 0;
+    EXPECT_FALSE(reader.tryAcquireSequential(idx));
+    EXPECT_EQ(idx, 0U);
     held.pop_back();
-    auto retry = reader.tryAcquireSequential(cursor);
+    auto retry = reader.tryAcquireSequential(idx);
     ASSERT_TRUE(retry);
     EXPECT_EQ(retry->as<LargePacket>()->seq, 42U);
 }
@@ -476,14 +476,14 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
     std::thread seq_thread([&]() {
         PacketBuffer reader(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
         ready.fetch_add(1, std::memory_order_release);
-        std::uint64_t cursor = 0;
+        std::uint64_t idx = 0;
         std::uint64_t delivered = 0;
         std::uint64_t total_missed = 0;
         std::uint64_t last_seq = 0;
         while (!done.load(std::memory_order_acquire))
         {
             std::uint64_t missed = 0;
-            auto rh = reader.tryAcquireSequential(cursor, &missed);
+            auto rh = reader.tryAcquireSequential(idx, &missed);
             if (!rh)
             {
                 continue;
@@ -495,7 +495,7 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
             last_seq = pkt->seq;
             ++delivered;
             total_missed += missed;
-            EXPECT_EQ(delivered + total_missed, cursor);
+            EXPECT_EQ(delivered + total_missed, idx);
             seq_reads.fetch_add(1, std::memory_order_relaxed);
         }
     });
@@ -503,13 +503,13 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
     std::thread latest_thread([&]() {
         PacketBuffer reader(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
         ready.fetch_add(1, std::memory_order_release);
-        std::uint64_t cursor = 0;
+        std::uint64_t idx = 0;
         std::uint64_t delivered = 0;
         std::uint64_t total_missed = 0;
         while (!done.load(std::memory_order_acquire))
         {
             std::uint64_t missed = 0;
-            auto rh = reader.tryAcquireLatest(cursor, &missed);
+            auto rh = reader.tryAcquireLatest(idx, &missed);
             if (!rh)
             {
                 continue;
@@ -519,7 +519,7 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
             EXPECT_EQ(pkt->tag, pkt->seq * 31ULL + 7ULL);
             ++delivered;
             total_missed += missed;
-            EXPECT_EQ(delivered + total_missed, cursor);
+            EXPECT_EQ(delivered + total_missed, idx);
             latest_reads.fetch_add(1, std::memory_order_relaxed);
         }
     });

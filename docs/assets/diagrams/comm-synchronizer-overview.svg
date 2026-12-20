@@ -86,7 +86,7 @@
 
     <!-- Principle Diagram Box -->
     <rect x="42" y="216" width="688" height="390" rx="10" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1.5"/>
-    <text x="58" y="238" class="sans card-title" fill="#005A9E">Principle: N Fixed Inline Rings + Front-Window Disparity Check (t_max - t_min &lt;= bound)</text>
+    <text x="58" y="238" class="sans card-title" fill="#005A9E">Principle: N Fixed Inline Rings + Front-Window Disparity Check (t_max - t_min &lt;= max_disparity)</text>
 
     <!-- Timeline axes -->
     <line x1="126" y1="286" x2="690" y2="286" stroke="#CBD5E1" stroke-width="2" marker-end="url(#arrow-slate)"/>
@@ -100,7 +100,7 @@
 
     <!-- Step A: Stale front pruned -->
     <rect x="150" y="254" width="166" height="184" rx="8" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.4" stroke-dasharray="5 3"/>
-    <text x="233" y="270" text-anchor="middle" class="sans pill" fill="#991B1B">Skew &gt; bound: Prune</text>
+    <text x="233" y="270" text-anchor="middle" class="sans pill" fill="#991B1B">Skew &gt; max_disparity</text>
 
     <circle cx="176" cy="286" r="10" fill="#FEE2E2" stroke="#DC2626" stroke-width="2"/>
     <text x="176" y="290" text-anchor="middle" class="mono pill" fill="#991B1B">10</text>
@@ -112,8 +112,8 @@
     <circle cx="294" cy="418" r="10" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
     <text x="294" y="422" text-anchor="middle" class="mono pill" fill="#1E3A8A">37</text>
 
-    <text x="233" y="456" text-anchor="middle" class="mono muted" fill="#991B1B">37 - 10 = 27 &gt; bound (10 ms)</text>
-    <text x="233" y="472" text-anchor="middle" class="sans muted" fill="#991B1B">Pop &amp; drop Ch 0 front (10)</text>
+    <text x="233" y="456" text-anchor="middle" class="mono muted" fill="#991B1B">37 - 10 = 27 &gt; 10 ms</text>
+    <text x="233" y="472" text-anchor="middle" class="sans muted" fill="#991B1B">Exceeds max_disparity; drop Ch 0 (10)</text>
 
     <!-- Arrow Step A -> Step B -->
     <line x1="322" y1="352" x2="364" y2="352" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
@@ -153,7 +153,7 @@
     <text x="72" y="513" class="sans card-title" fill="#005A9E">Algorithm Loop (IEEE RTSS 2023 SEAM)</text>
     <text x="72" y="534" class="sans body">1) Per-channel monotonic push rejects out-of-order frames (outOfOrderCount) and evicts oldest on full ring (droppedCount).</text>
     <text x="72" y="554" class="sans body">2) While all N queues are non-empty, compute (t_min, t_max) across queue fronts using exact unsigned nonNegativeDiffNs().</text>
-    <text x="72" y="574" class="sans body">3) Emit (32, 34, 37) when t_max - t_min &lt;= bound; otherwise prune every front with t_max - t_i &gt; bound and destroy handles immediately.</text>
+    <text x="72" y="574" class="sans body">3) Emit (32, 34, 37) if t_max - t_min &lt;= max_disparity; else prune fronts with t_max - t_i &gt; max_disparity and drop handles.</text>
 
     <!-- Characteristics & Applicable Scenarios -->
     <rect x="42" y="622" width="688" height="296" rx="10" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1.6"/>
@@ -161,7 +161,7 @@
     <text x="174" y="651" text-anchor="middle" class="sans badge-text">Guarantees &amp; Applicable Scenarios</text>
 
     <text x="58" y="682" class="sans card-title" fill="#1E3A8A">Key Properties</text>
-    <text x="58" y="702" class="sans body">• Strict disparity bound: every emitted tuple guarantees t_max - t_min &lt;= bound.</text>
+    <text x="58" y="702" class="sans body">• Strict disparity limit: every emitted tuple guarantees t_max - t_min &lt;= max_disparity.</text>
     <text x="58" y="722" class="sans body">• One-to-one consumption: each frame participates in at most one tuple (no duplicate reuse).</text>
     <text x="58" y="742" class="sans body">• Output rate is bounded by the slowest active channel; stalled channel pauses emission.</text>
 
@@ -172,7 +172,7 @@
     <text x="58" y="842" class="sans body">• Multi-sensor calibration and dataset recording where stale reuse corrupts estimation.</text>
     <text x="58" y="866" class="mono muted">Header: comm/ipc/seam_synchronizer.hpp · Supports copyable &amp; move-only ReadHandle</text>
     <text x="58" y="886" class="mono muted">Telemetry: syncedCount(), droppedCount&lt;I&gt;(), discardedCount&lt;I&gt;(), outOfOrderCount&lt;I&gt;()</text>
-    <text x="58" y="904" class="mono muted">Memory: fixed inline std::array&lt;Slot, QueueCapacity&gt; per channel (zero heap)</text>
+    <text x="58" y="904" class="mono muted">Memory: fixed inline std::array&lt;entry_t, QueueCapacity&gt; per channel (zero heap)</text>
   </g>
 
   <!-- ==================== RIGHT PANEL: LATEST TIME SYNCHRONIZER ==================== -->

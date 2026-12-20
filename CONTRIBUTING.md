@@ -36,7 +36,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
 - Use `/* ... */` for invariants a reader needs to verify, such as which release store a load observes or when a slot can be reused. Omit comments that repeat an assignment, loop, or function name.
 - Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
-- Follow the existing naming conventions: `PascalCase` classes, `camelCase` methods, `snake_case_` private members, and `snake_case_t` internal types.
+- Follow the existing naming conventions: `PascalCase` public classes and structs, `PascalCaseCpt` C++20 concepts, `camelCase` methods and functions, `kPascalCase` constants, `snake_case_` private members, and `snake_case_t` internal types (private or `details` structs).
 
 ### Real-time and build constraints
 
@@ -50,7 +50,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Write GoogleTest cases in `test/*.cpp`. [xmake.lua](xmake.lua) registers each source as `miniawarch-test-<name>` in the `tests` group and links `gtest 1.17.0` with `gtest_main`. Place integration schemas in `test/fbs/*.fbs` so `rule("miniawarch.flatbuffers")` generates the message types and traits for the tests.
 - Reuse shared timing, redirection, and temporary directory helpers in [test/utils.hpp](test/utils.hpp).
 - Exercise single-threaded boundary conditions and concurrent updates from multiple threads or processes through the public interface. Check the sequence numbers each subscriber actually receives and the counters it reports. For synchronization, stop one input and verify that the other publishers can still acquire slots.
-- In tests for process recovery, distinguish a newly attached reader from an existing subscriber. Test reader termination while a handle is outstanding and keep a live reader on the same frame to check its lifetime.
+- In tests for process recovery, distinguish a newly attached subscriber from an existing subscriber. Test subscriber termination while a handle is outstanding and keep a live subscriber on the same frame to check its lifetime.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.
 
 Run the tests in a native Linux build:

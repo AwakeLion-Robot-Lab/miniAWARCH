@@ -39,7 +39,7 @@ namespace utils {
          * @tparam T candidate integer type
          */
         template<typename T>
-        concept UnsignedInteger = std::same_as<T, unsigned char>
+        concept UnsignedIntegerCpt = std::same_as<T, unsigned char>
             || std::same_as<T, unsigned short> || std::same_as<T, unsigned int>
             || std::same_as<T, unsigned long> || std::same_as<T, unsigned long long>;
     } // namespace details
@@ -55,7 +55,7 @@ namespace utils {
      * @param n candidate integer value
      * @return `true` when `n` is a power of 2
      */
-    template<details::UnsignedInteger T>
+    template<details::UnsignedIntegerCpt T>
     [[nodiscard]] constexpr bool isPow2(T n) noexcept
     {
         return n != T { 0 } && (n & static_cast<T>(n - T { 1 })) == T { 0 };
@@ -67,7 +67,7 @@ namespace utils {
      * @param n candidate ring or pool capacity
      * @return `true` when `n >= 2` and `n` is a power of 2
      */
-    template<details::UnsignedInteger T>
+    template<details::UnsignedIntegerCpt T>
     [[nodiscard]] constexpr bool isPow2Capacity(T n) noexcept
     {
         return n >= T { 2 } && isPow2(n);

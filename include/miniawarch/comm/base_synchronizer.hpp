@@ -44,7 +44,7 @@ namespace comm {
      */
     namespace details {
         template<typename T>
-        concept HasPoolSlotCount = requires(const T& value) {
+        concept HasPoolSlotCountCpt = requires(const T& value) {
             { value.poolSlotCount() } noexcept -> std::convertible_to<std::size_t>;
         };
 
@@ -53,7 +53,7 @@ namespace comm {
          * @tparam T candidate integer type
          */
         template<typename T>
-        concept NumericTimestampInt =
+        concept NumericTimestampIntCpt =
             std::is_integral_v<T> && !std::same_as<T, bool> && !std::same_as<T, char>
             && !std::same_as<T, signed char> && !std::same_as<T, unsigned char>
             && !std::same_as<T, wchar_t> && !std::same_as<T, char8_t> && !std::same_as<T, char16_t>
@@ -86,8 +86,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampNsField = requires(const T& m) {
-            requires NumericTimestampInt<std::remove_cvref_t<decltype(m.timestamp_ns)>>;
+        concept HasTimestampNsFieldCpt = requires(const T& m) {
+            requires NumericTimestampIntCpt<std::remove_cvref_t<decltype(m.timestamp_ns)>>;
         };
 
         /***
@@ -95,8 +95,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampNsMethod = requires(const T& m) {
-            requires NumericTimestampInt<std::remove_cvref_t<decltype(m.timestamp_ns())>>;
+        concept HasTimestampNsMethodCpt = requires(const T& m) {
+            requires NumericTimestampIntCpt<std::remove_cvref_t<decltype(m.timestamp_ns())>>;
         };
 
         /***
@@ -104,8 +104,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampUsField = requires(const T& m) {
-            requires NumericTimestampInt<std::remove_cvref_t<decltype(m.timestamp_us)>>;
+        concept HasTimestampUsFieldCpt = requires(const T& m) {
+            requires NumericTimestampIntCpt<std::remove_cvref_t<decltype(m.timestamp_us)>>;
         };
 
         /***
@@ -113,8 +113,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampUsMethod = requires(const T& m) {
-            requires NumericTimestampInt<std::remove_cvref_t<decltype(m.timestamp_us())>>;
+        concept HasTimestampUsMethodCpt = requires(const T& m) {
+            requires NumericTimestampIntCpt<std::remove_cvref_t<decltype(m.timestamp_us())>>;
         };
 
         /***
@@ -122,16 +122,16 @@ namespace comm {
          * @tparam T candidate timestamp value type
          */
         template<typename T>
-        concept TimestampValue = std::same_as<T, osal::MonotonicTimePoint>
-            || std::same_as<T, osal::RealtimeTimePoint> || NumericTimestampInt<T>;
+        concept TimestampValueCpt = std::same_as<T, osal::MonotonicTimePoint>
+            || std::same_as<T, osal::RealtimeTimePoint> || NumericTimestampIntCpt<T>;
 
         /***
-         * @brief convert a `TimestampValue` to signed 64-bit nanoseconds
+         * @brief convert a `TimestampValueCpt` to signed 64-bit nanoseconds
          * @tparam ValueT time point or integral nanosecond type
          * @param value source timestamp value
          * @return signed nanosecond timestamp
          */
-        template<TimestampValue ValueT>
+        template<TimestampValueCpt ValueT>
         constexpr std::int64_t toTimestampNs(const ValueT& value) noexcept
         {
             if constexpr (std::same_as<ValueT, osal::MonotonicTimePoint>
@@ -150,8 +150,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampField = requires(const T& m) {
-            requires TimestampValue<std::remove_cvref_t<decltype(m.timestamp)>>;
+        concept HasTimestampFieldCpt = requires(const T& m) {
+            requires TimestampValueCpt<std::remove_cvref_t<decltype(m.timestamp)>>;
         };
 
         /***
@@ -159,8 +159,8 @@ namespace comm {
          * @tparam T candidate message type
          */
         template<typename T>
-        concept HasTimestampMethod = requires(const T& m) {
-            requires TimestampValue<std::remove_cvref_t<decltype(m.timestamp())>>;
+        concept HasTimestampMethodCpt = requires(const T& m) {
+            requires TimestampValueCpt<std::remove_cvref_t<decltype(m.timestamp())>>;
         };
 
         /***
@@ -170,7 +170,7 @@ namespace comm {
          * @tparam MsgT channel message type
          */
         template<typename SyncT, std::size_t I, typename MsgT>
-        concept CanPushDefaultChannel = requires(SyncT& s, MsgT&& m) {
+        concept CanPushDefaultChannelCpt = requires(SyncT& s, MsgT&& m) {
             { s.template push<I>(std::move(m)) } -> std::convertible_to<bool>;
         };
 
@@ -191,7 +191,7 @@ namespace comm {
          */
         template<typename SyncT, std::size_t... Is, typename... MsgTs>
         struct CanPushDefaultAll<SyncT, std::index_sequence<Is...>, MsgTs...>:
-            std::bool_constant<(CanPushDefaultChannel<SyncT, Is, MsgTs> && ...)> {};
+            std::bool_constant<(CanPushDefaultChannelCpt<SyncT, Is, MsgTs> && ...)> {};
 
         /***
          * @brief concept matching one synchronizer channel's explicit push and telemetry queries
@@ -200,7 +200,7 @@ namespace comm {
          * @tparam MsgT channel message type
          */
         template<typename SyncT, std::size_t I, typename MsgT>
-        concept SatisfiesSyncChannel = requires(SyncT& s, const SyncT& cs, MsgT&& m) {
+        concept SatisfiesSyncChannelCpt = requires(SyncT& s, const SyncT& cs, MsgT&& m) {
             { s.template push<I>(std::move(m), std::int64_t {}) } -> std::convertible_to<bool>;
             { cs.template size<I>() } -> std::convertible_to<std::size_t>;
             { cs.template droppedCount<I>() } -> std::convertible_to<std::uint64_t>;
@@ -224,7 +224,7 @@ namespace comm {
          */
         template<typename SyncT, std::size_t... Is, typename... MsgTs>
         struct SatisfiesSyncChannels<SyncT, std::index_sequence<Is...>, MsgTs...>:
-            std::bool_constant<(SatisfiesSyncChannel<SyncT, Is, MsgTs> && ...)> {};
+            std::bool_constant<(SatisfiesSyncChannelCpt<SyncT, Is, MsgTs> && ...)> {};
 
         /***
          * @brief concept matching a derived synchronizer implementing `trySyncImpl()`
@@ -232,7 +232,7 @@ namespace comm {
          * @tparam Tuple synchronized output tuple type
          */
         template<typename Self, typename Tuple>
-        concept HasTrySync = requires(Self& s) {
+        concept HasTrySyncCpt = requires(Self& s) {
             { s.trySyncImpl() } -> std::same_as<std::optional<Tuple>>;
         };
 
@@ -242,7 +242,7 @@ namespace comm {
          * @tparam Callback synchronized callback type
          */
         template<typename Self, typename Callback>
-        concept HasDispatchNext = requires(Self& s, Callback& cb) {
+        concept HasDispatchNextCpt = requires(Self& s, Callback& cb) {
             { s.dispatchNextImpl(cb) } -> std::same_as<bool>;
         };
     } // namespace details
@@ -265,30 +265,30 @@ namespace comm {
          */
         static constexpr std::int64_t nanoseconds(const MsgT& msg) noexcept
             requires(
-                details::HasTimestampNsField<MsgT> || details::HasTimestampNsMethod<MsgT>
-                || details::HasTimestampUsField<MsgT> || details::HasTimestampUsMethod<MsgT>
-                || details::HasTimestampField<MsgT> || details::HasTimestampMethod<MsgT>
+                details::HasTimestampNsFieldCpt<MsgT> || details::HasTimestampNsMethodCpt<MsgT>
+                || details::HasTimestampUsFieldCpt<MsgT> || details::HasTimestampUsMethodCpt<MsgT>
+                || details::HasTimestampFieldCpt<MsgT> || details::HasTimestampMethodCpt<MsgT>
             )
         {
-            if constexpr (details::HasTimestampNsField<MsgT>)
+            if constexpr (details::HasTimestampNsFieldCpt<MsgT>)
             {
                 return details::clampToInt64(msg.timestamp_ns);
             }
-            else if constexpr (details::HasTimestampNsMethod<MsgT>)
+            else if constexpr (details::HasTimestampNsMethodCpt<MsgT>)
             {
                 return details::clampToInt64(msg.timestamp_ns());
             }
-            else if constexpr (details::HasTimestampUsField<MsgT>)
+            else if constexpr (details::HasTimestampUsFieldCpt<MsgT>)
             {
                 return osal::Duration::fromMicroseconds(details::clampToInt64(msg.timestamp_us))
                     .nanoseconds();
             }
-            else if constexpr (details::HasTimestampUsMethod<MsgT>)
+            else if constexpr (details::HasTimestampUsMethodCpt<MsgT>)
             {
                 return osal::Duration::fromMicroseconds(details::clampToInt64(msg.timestamp_us()))
                     .nanoseconds();
             }
-            else if constexpr (details::HasTimestampField<MsgT>)
+            else if constexpr (details::HasTimestampFieldCpt<MsgT>)
             {
                 return details::toTimestampNs(msg.timestamp);
             }
@@ -304,7 +304,7 @@ namespace comm {
      * @tparam MsgT candidate message type
      */
     template<typename MsgT>
-    concept HasTimestampTraits = requires(const MsgT& msg) {
+    concept HasTimestampTraitsCpt = requires(const MsgT& msg) {
         { TimestampTraits<MsgT>::nanoseconds(msg) } noexcept -> std::same_as<std::int64_t>;
     };
 
@@ -314,7 +314,7 @@ namespace comm {
      * @tparam MsgTs synchronized channel message types
      */
     template<typename Callback, typename... MsgTs>
-    concept SyncCallback = std::invocable<Callback&, const MsgTs&...>
+    concept SyncCallbackCpt = std::invocable<Callback&, const MsgTs&...>
         || std::invocable<Callback&, std::tuple<MsgTs...>&&>;
 
     /***
@@ -432,7 +432,7 @@ namespace comm {
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
             requires(
-                I < kChannelCount && HasTimestampTraits<ChannelMsg<I>>
+                I < kChannelCount && HasTimestampTraitsCpt<ChannelMsg<I>>
                 && std::same_as<std::remove_cvref_t<U>, ChannelMsg<I>>
                 && std::constructible_from<ChannelMsg<I>, U &&>
             )
@@ -453,7 +453,7 @@ namespace comm {
          * @return `true` if accepted; `false` if rejected
          */
         template<std::size_t I, typename U = ChannelMsg<I>, typename Self = Derived>
-            requires(I < kChannelCount && !HasTimestampTraits<ChannelMsg<I>>
+            requires(I < kChannelCount && !HasTimestampTraitsCpt<ChannelMsg<I>>
                      && std::same_as<std::remove_cvref_t<U>, ChannelMsg<I>>
                      && std::constructible_from<ChannelMsg<I>, U&&>
                      && requires(Self& s, U&& m) {
@@ -473,7 +473,7 @@ namespace comm {
          * @return synchronized tuple, or `std::nullopt` when no match is ready
          */
         template<typename Self = Derived>
-            requires details::HasTrySync<Self, Tuple>
+            requires details::HasTrySyncCpt<Self, Tuple>
         [[nodiscard]] std::optional<Tuple> trySync() noexcept(
             noexcept(std::declval<Self&>().trySyncImpl())
         )
@@ -483,22 +483,22 @@ namespace comm {
 
         /***
          * @brief drain all currently ready synchronized tuples and invoke `on_sync`
-         * @tparam Callback callable satisfying `SyncCallback<Callback, MsgTs...>`
+         * @tparam Callback callable satisfying `SyncCallbackCpt<Callback, MsgTs...>`
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @param on_sync callback invoked once per synchronized tuple
          * @return number of synchronized tuples emitted
          */
         template<typename Callback, typename Self = Derived>
             requires(
-                SyncCallback<Callback, MsgTs...>
-                && (details::HasDispatchNext<Self, Callback> || details::HasTrySync<Self, Tuple>)
+                SyncCallbackCpt<Callback, MsgTs...>
+                && (details::HasDispatchNextCpt<Self, Callback> || details::HasTrySyncCpt<Self, Tuple>)
             )
         std::size_t syncAll(Callback&& on_sync) noexcept(
             BaseSynchronizer::template syncAllIsNoexcept<Self, Callback>()
         )
         {
             std::size_t emitted = 0;
-            if constexpr (details::HasDispatchNext<Self, Callback>)
+            if constexpr (details::HasDispatchNextCpt<Self, Callback>)
             {
                 while (static_cast<Derived*>(this)->dispatchNextImpl(on_sync))
                 {
@@ -524,15 +524,15 @@ namespace comm {
         }
 
         /***
-         * @brief poll available messages from `SubscriberLike` channels into the synchronizer
-         * @tparam SubTs subscriber types matching `SubscriberLike<SubTs, MsgTs>`
+         * @brief poll available messages from `SubscriberLikeCpt` channels into the synchronizer
+         * @tparam SubTs subscriber types matching `SubscriberLikeCpt<SubTs, MsgTs>`
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @param subscribers one subscriber reference per channel
          * @return total number of newly accepted messages across all channels
          */
         template<typename... SubTs, typename Self = Derived>
             requires(sizeof...(SubTs) == sizeof...(MsgTs)
-                     && (SubscriberLike<SubTs, MsgTs> && ...)
+                     && (SubscriberLikeCpt<SubTs, MsgTs> && ...)
                      && (std::default_initializable<MsgTs> && ...)
                      && requires {
                             { Self::kMaxPollBatch } -> std::convertible_to<std::size_t>;
@@ -553,15 +553,15 @@ namespace comm {
 
         /***
          * @brief poll all subscribers and dispatch all ready synchronized tuples to `on_sync`
-         * @tparam Callback callable satisfying `SyncCallback<Callback, MsgTs...>`
-         * @tparam SubTs subscriber types matching `SubscriberLike<SubTs, MsgTs>`
+         * @tparam Callback callable satisfying `SyncCallbackCpt<Callback, MsgTs...>`
+         * @tparam SubTs subscriber types matching `SubscriberLikeCpt<SubTs, MsgTs>`
          * @tparam Self deduced concrete derived type for deferred instantiation
          * @param on_sync callback invoked once per synchronized tuple
          * @param subscribers one subscriber reference per channel
          * @return number of synchronized tuples emitted
          */
         template<typename Callback, typename... SubTs, typename Self = Derived>
-            requires(SyncCallback<Callback, MsgTs...>
+            requires(SyncCallbackCpt<Callback, MsgTs...>
                      && requires(Self& s, Callback&& cb) {
                             s.poll(std::declval<SubTs&>()...);
                             s.syncAll(std::forward<Callback>(cb));
@@ -699,7 +699,7 @@ namespace comm {
         template<typename Self, typename Callback>
         static constexpr bool syncAllIsNoexcept() noexcept
         {
-            if constexpr (details::HasDispatchNext<Self, Callback>)
+            if constexpr (details::HasDispatchNextCpt<Self, Callback>)
             {
                 return noexcept(std::declval<Self&>().dispatchNextImpl(std::declval<Callback&>()));
             }
@@ -790,7 +790,7 @@ namespace comm {
      * @tparam MsgTs synchronized channel message types (`sizeof...(MsgTs) >= 2`)
      */
     template<typename T, typename... MsgTs>
-    concept SynchronizerLike =
+    concept SynchronizerLikeCpt =
         (sizeof...(MsgTs) >= 2) && requires(T& sync, const T& csync, void (*cb)(const MsgTs&...)) {
             { csync.syncedCount() } -> std::convertible_to<std::uint64_t>;
             { sync.reset() } noexcept;
@@ -803,7 +803,7 @@ namespace comm {
      * @tparam MsgTs synchronized channel message types (`sizeof...(MsgTs) >= 2`)
      */
     template<typename T, typename... MsgTs>
-    concept TrySyncSynchronizerLike = SynchronizerLike<T, MsgTs...> && requires(T& sync) {
+    concept TrySyncSynchronizerLikeCpt = SynchronizerLikeCpt<T, MsgTs...> && requires(T& sync) {
         { sync.trySync() } -> std::same_as<std::optional<std::tuple<MsgTs...>>>;
     };
 

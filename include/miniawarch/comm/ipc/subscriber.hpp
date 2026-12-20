@@ -59,8 +59,8 @@ namespace comm {
          *          valid payload slice in all pool modes. Backing mappings and local pool views are
          *          reference-counted so previously borrowed `ReadHandle` objects stay valid across
          *          explicit `tryReconnect()` calls and even after the `Subscriber` is destroyed.
-         *          Each `Subscriber` instance is intended for single-reader-thread use within the
-         *          process that constructed it and must not be shared across `fork()` without
+         *          Each `Subscriber` instance is intended for single-thread subscriber use within
+         *          the process that constructed it and must not be shared across `fork()` without
          *          `exec()` because inherited descriptors share the same Linux OFD lock.
          */
         template<typename MsgT>
@@ -210,20 +210,20 @@ namespace comm {
 
             [[nodiscard]] ReceivePolicy receivePolicyImpl() const noexcept;
             [[nodiscard]] std::uint64_t missedCountImpl() const noexcept;
-            [[nodiscard]] std::size_t retentionCapacityImpl() const noexcept;
+            [[nodiscard]] std::size_t historyCapacityImpl() const noexcept;
 
-            [[nodiscard]] bool isPublisherReplacedImpl() const noexcept;
+            [[nodiscard]] bool isSessionOkImpl() const noexcept;
             [[nodiscard]] ReconnectStatus tryReconnectImpl();
             [[nodiscard]] bool isConnectedImpl() const noexcept;
             [[nodiscard]] std::uint64_t reconnectCountImpl() const noexcept;
             [[nodiscard]] std::uint64_t contractErrorCountImpl() const noexcept;
 
-            struct PoolView {
+            struct pool_view_t {
                 std::optional<utils::PacketBuffer> pkt {};
-                std::uint32_t reader_id { utils::MemPool::kInvalidOwnerId };
+                std::uint32_t subscriber_id { utils::MemPool::kInvalidOwnerId };
             };
 
-            struct InlineView {
+            struct inline_view_t {
                 std::atomic<std::uint64_t>* seq_array { nullptr };
                 std::byte* data { nullptr };
                 std::uint64_t mask { 0 };
@@ -231,19 +231,22 @@ namespace comm {
             };
 
             // The subscriber and each borrowed frame hold one reference to the mapping.
-            struct Session: std::conditional_t<kPoolMode, PoolView, InlineView> {
+            struct session_t: std::conditional_t<kPoolMode, pool_view_t, inline_view_t> {
                 osal::SHM<osal::SHMType::Normal> region;
                 layout::TopicHeader* header { nullptr };
+                /***
+                 * @brief reference count for `ReadHandle` objects
+                 */
                 std::atomic<std::uint64_t> refcount { 1 };
 
-                explicit Session(osal::SHM<osal::SHMType::Normal>&& shm) noexcept;
-                ~Session();
+                explicit session_t(osal::SHM<osal::SHMType::Normal>&& shm) noexcept;
+                ~session_t();
 
-                Session(const Session&) = delete;
-                Session& operator=(const Session&) = delete;
+                session_t(const session_t&) = delete;
+                session_t& operator=(const session_t&) = delete;
 
-                static void retain(void* raw) noexcept;
-                static void release(void* raw) noexcept;
+                static void addRef(void* raw) noexcept;
+                static void releaseRef(void* raw) noexcept;
             };
 
             /***
@@ -276,17 +279,12 @@ namespace comm {
             /***
              * @brief currently active reference-counted topic session (`nullptr` when detached)
              */
-            Session* session_ { nullptr };
+            session_t* session_ { nullptr };
 
             /***
-             * @brief local consumer sequence cursor for `Inline` mode
+             * @brief next publish sequence position to read in both inline and pool modes
              */
-            std::atomic<std::uint64_t> tail_ { 0 };
-
-            /***
-             * @brief last consumed `PacketBuffer` publish position in pool modes
-             */
-            std::uint64_t last_pos_ { 0 };
+            std::uint64_t next_pos_ { 0 };
 
             /***
              * @brief monotonic deserialization error counter (`SerializedPool` mode)
