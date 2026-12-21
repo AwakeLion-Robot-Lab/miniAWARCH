@@ -100,7 +100,7 @@
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
     <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Slice offset and length (offset, size)</text>
     <text x="1024" y="162" class="sans body">• PacketBuffer::Descriptor (24 B) packs (offset &lt;&lt; 32) | size in 64 bits.</text>
-    <text x="1024" y="181" class="sans body">• MemPool::ReadHandle stays 32 B; data() returns slot_base + offset.</text>
+    <text x="1024" y="181" class="sans body">• MemPool::ReadHandle stays 32 B; getData() returns slot_base + offset.</text>
     <text x="1024" y="200" class="sans muted">• Unifies head-aligned raw slices and tail-aligned FlatBuffers frames.</text>
   </g>
 
@@ -120,7 +120,7 @@
     <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
     <text x="50" y="324" class="mono code">Contract::kNeedsExplicitCapacity == true</text>
     <text x="50" y="342" class="sans body">Write TopicHeader v4 (channel_mode, serializer_id, capacity).</text>
-    <text x="50" y="358" class="sans muted">Tracks serialize_errors_ + PacketBuffer droppedCount().</text>
+    <text x="50" y="358" class="sans muted">Tracks serialize_errors_ + PacketBuffer getDroppedCount().</text>
 
     <!-- Branch 1A: Variable RawPool -->
     <rect x="40" y="380" width="446" height="118" rx="8" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -139,7 +139,7 @@
     <text x="184" y="535" text-anchor="middle" class="mono badge-text">Mode 2 · Non-POD SerializedPool</text>
     <rect x="336" y="521" width="142" height="20" rx="4" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1"/>
     <text x="407" y="535" text-anchor="middle" class="sans view-pill" fill="#4C1D95">FlatBuffers In-Slot</text>
-    <text x="50" y="558" class="mono code" font-weight="700" fill="#4C1D95">API: publish(const MsgT&amp;)  |  serializeErrorCount()</text>
+    <text x="50" y="558" class="mono code" font-weight="700" fill="#4C1D95">API: publish(const MsgT&amp;)  |  getSerializeErrorCount()</text>
     <text x="50" y="577" class="sans body">1) Reserves slot internally; binds FixedSlotAllocator to [slot, slot+cap).</text>
     <text x="50" y="596" class="sans body">2) FlatBufferBuilder writes backwards from the end of the slot.</text>
     <text x="50" y="615" class="sans body">3) Enforces kSlotAlignment &amp; file_id; commits (offset, serialized_size).</text>
@@ -170,7 +170,7 @@
     <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">View · Maps RAM [1]</text>
     <text x="548" y="324" class="mono code">validates: channel_mode, serializer_id, type_id, cap</text>
     <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">API: tryBorrow()  |  subscribe(out) [Mode 2]</text>
-    <text x="548" y="361" class="sans muted">Mode 1 prunes subscribe(out); Mode 2 tracks deserializeErrorCount().</text>
+    <text x="548" y="361" class="sans muted">Mode 1 prunes subscribe(out); Mode 2 tracks getDeserializeErrorCount().</text>
 
     <line x1="761" y1="370" x2="761" y2="402" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
     <rect x="630" y="376" width="262" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
@@ -198,7 +198,7 @@
     <text x="902" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
     <text x="548" y="578" class="sans body">• Overflow-safe check: offset &lt;= capacity &amp;&amp; size &lt;= capacity - offset.</text>
     <text x="548" y="597" class="sans body">• Check gen=10, set subscriber 0’s bit, then recheck the generation.</text>
-    <text x="548" y="616" class="mono code" fill="#4C1D95">• data() = VA_B + slot_data_off + slot*stride + offset</text>
+    <text x="548" y="616" class="mono code" fill="#4C1D95">• getData() = VA_B + slot_data_off + slot*stride + offset</text>
 
     <line x1="761" y1="630" x2="761" y2="660" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="628" y="635" width="266" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
@@ -257,7 +257,7 @@
     <text x="1400" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">View · Maps RAM [3]</text>
     <text x="1046" y="578" class="sans body">• Check the generation and set subscriber 1’s bit. Now owners = 0b111.</text>
     <text x="1046" y="597" class="sans body">• Protects physical pages until network TX completes.</text>
-    <text x="1046" y="616" class="mono code" fill="#4C1D95">• data() = VA_C + slot_data_off + slot*stride + offset</text>
+    <text x="1046" y="616" class="mono code" fill="#4C1D95">• getData() = VA_C + slot_data_off + slot*stride + offset</text>
 
     <line x1="1258" y1="630" x2="1258" y2="660" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="1126" y="635" width="264" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
@@ -269,7 +269,7 @@
     <text x="1168" y="683" text-anchor="middle" class="mono badge-text">ReadHandle · Process-C Local</text>
     <rect x="1334" y="669" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
     <text x="1403" y="683" text-anchor="middle" class="sans view-pill" fill="#115E59">Subscriber 1</text>
-    <text x="1046" y="706" class="mono code">tx_slice = { handle.data(), handle.size() }</text>
+    <text x="1046" y="706" class="mono code">tx_slice = { handle.getData(), handle.getSize() }</text>
     <text x="1046" y="725" class="sans body" font-weight="700" fill="#115E59">• Mode 2: forwards FlatBuffers slice directly over TCP/zenoh.</text>
     <text x="1046" y="744" class="sans body">• A host adapter can decode the slice using the matching schema.</text>
     <text x="1046" y="760" class="sans muted">• Mode 1: bridge converts raw POD slice on demand at board edge.</text>
@@ -448,7 +448,7 @@
 
       <text x="76" y="1604" class="sans body">• Head-aligned at offset 0; zero serialization, direct memcpy / placement write.</text>
       <text x="76" y="1624" class="sans body">• Publisher rejects commit if size &lt; sizeof(HeaderT) or size &gt; capacity.</text>
-      <text x="76" y="1642" class="sans muted">• Subscriber reads header via handle.as&lt;HeaderT&gt;() and trailing bytes via data().</text>
+      <text x="76" y="1642" class="sans muted">• Subscriber reads header via handle.as&lt;HeaderT&gt;() and trailing bytes via getData().</text>
 
       <!-- Right: Non-POD SerializedPool Slot -->
       <rect x="764" y="1438" width="684" height="214" rx="8" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1.8"/>
@@ -473,7 +473,7 @@
 
       <text x="780" y="1604" class="sans body">• FixedSlotAllocator binds [slot, slot + capacity); zero post-build memmove.</text>
       <text x="780" y="1624" class="sans body">• Enforces kSlotAlignment (8..64 B for force_align) and FLATBUFFERS_MAX_BUFFER_SIZE.</text>
-      <text x="780" y="1642" class="sans muted">• Local readers call Serializer::tryView(*h); bridge forwards (data(), size()) as-is.</text>
+      <text x="780" y="1642" class="sans muted">• Local readers call Serializer::tryView(*h); bridge forwards (getData(), getSize()) as-is.</text>
     </g>
 
     <!-- Contiguous Physical Byte-Offset Strip -->

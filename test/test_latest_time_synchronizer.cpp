@@ -205,11 +205,11 @@ TEST(LatestTimeSynchronizerTest, LeadingUpsamplesSlowerChannelsAtPivotRate)
         }
     }
 
-    EXPECT_EQ(h.sync.syncedCount(), 7U);
-    EXPECT_EQ(h.sync.pivotChannel(), std::optional<std::size_t>(0U));
-    EXPECT_NEAR(h.sync.estimatedRateHz<0>(), 50.0, 1e-6);
-    EXPECT_NEAR(h.sync.estimatedRateHz<1>(), 25.0, 1e-6);
-    EXPECT_NEAR(h.sync.estimatedRateHz<2>(), 12.5, 1e-6);
+    EXPECT_EQ(h.sync.getSyncedCount(), 7U);
+    EXPECT_EQ(h.sync.getPivotChannel(), std::optional<std::size_t>(0U));
+    EXPECT_NEAR(h.sync.getEstimatedRateHz<0>(), 50.0, 1e-6);
+    EXPECT_NEAR(h.sync.getEstimatedRateHz<1>(), 25.0, 1e-6);
+    EXPECT_NEAR(h.sync.getEstimatedRateHz<2>(), 12.5, 1e-6);
 }
 
 TEST(LatestTimeSynchronizerTest, TrailingWaitsUntilAllChannelsPresent)
@@ -240,13 +240,13 @@ TEST(LatestTimeSynchronizerTest, TrailingWaitsUntilAllChannelsPresent)
         else
         {
             EXPECT_FALSE(h.last.has_value());
-            EXPECT_FALSE(h.sync.pivotChannel().has_value());
+            EXPECT_FALSE(h.sync.getPivotChannel().has_value());
         }
     }
 
-    EXPECT_EQ(h.sync.droppedCount<0>(), 3U);
-    EXPECT_EQ(h.sync.droppedCount<1>(), 1U);
-    EXPECT_EQ(h.sync.droppedCount<2>(), 0U);
+    EXPECT_EQ(h.sync.getDroppedCount<0>(), 3U);
+    EXPECT_EQ(h.sync.getDroppedCount<1>(), 1U);
+    EXPECT_EQ(h.sync.getDroppedCount<2>(), 0U);
 }
 
 TEST(LatestTimeSynchronizerTest, ChangeRateLeadingSwitchesPivotAutomatically)
@@ -304,7 +304,7 @@ TEST(LatestTimeSynchronizerTest, ChangeRateLeadingSwitchesPivotAutomatically)
         }
     }
 
-    EXPECT_EQ(h.sync.pivotChannel(), std::optional<std::size_t>(1U));
+    EXPECT_EQ(h.sync.getPivotChannel(), std::optional<std::size_t>(1U));
 }
 
 TEST(LatestTimeSynchronizerTest, ChangeRateTrailingSwitchesPivotAutomatically)
@@ -362,7 +362,7 @@ TEST(LatestTimeSynchronizerTest, ChangeRateTrailingSwitchesPivotAutomatically)
         }
     }
 
-    EXPECT_EQ(h.sync.pivotChannel(), std::optional<std::size_t>(1U));
+    EXPECT_EQ(h.sync.getPivotChannel(), std::optional<std::size_t>(1U));
 }
 
 TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
@@ -386,8 +386,8 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
             5.0,
         }
     );
-    EXPECT_DOUBLE_EQ(sync.rateConfig<0>().rate_ema_alpha, 0.8);
-    EXPECT_DOUBLE_EQ(sync.rateConfig<1>().rate_step_change_margin_factor, 5.0);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().rate_step_change_margin_factor, 5.0);
 
     /* strong exception safety: invalid entry in array leaves prior configs untouched */
     const std::array<LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig, 2> bad_arr {
@@ -395,7 +395,7 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
         LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig { 0.5, 0.5, -1.0 },
     };
     EXPECT_THROW(sync.setRateConfigs(bad_arr), std::invalid_argument);
-    EXPECT_DOUBLE_EQ(sync.rateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
 
     /* out-of-index first arrival (channel 1 before channel 0) and extreme negative timestamps */
     const std::int64_t t0 = std::numeric_limits<std::int64_t>::min();
@@ -409,12 +409,12 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
     /* equal-timestamp update refreshes latest slot without div-by-zero or false trigger */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 2 }, t0));
     EXPECT_FALSE(sync.hasPendingSync());
-    EXPECT_EQ(sync.droppedCount<0>(), 1U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 1U);
 
     /* timestamp regression rejected without overwriting cached message */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 3 }, t1));
     EXPECT_FALSE(sync.push<0>(SeqMsg { 99 }, t0));
-    EXPECT_EQ(sync.outOfOrderCount<0>(), 1U);
+    EXPECT_EQ(sync.getOutOfOrderCount<0>(), 1U);
 
     auto snap1 = sync.trySync();
     ASSERT_TRUE(snap1.has_value());
@@ -425,26 +425,26 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
     /* equal-rate tie-break keeps lower channel index 0 as pivot */
     ASSERT_TRUE(sync.push<1>(SeqMsg { 11 }, t1));
     EXPECT_FALSE(sync.hasPendingSync());
-    EXPECT_NEAR(sync.estimatedRateHz<0>(), 100.0, 1e-6);
-    EXPECT_NEAR(sync.estimatedRateHz<1>(), 100.0, 1e-6);
+    EXPECT_NEAR(sync.getEstimatedRateHz<0>(), 100.0, 1e-6);
+    EXPECT_NEAR(sync.getEstimatedRateHz<1>(), 100.0, 1e-6);
     ASSERT_TRUE(sync.push<0>(SeqMsg { 4 }, t2));
     auto snap2 = sync.trySync();
     ASSERT_TRUE(snap2.has_value());
     EXPECT_EQ(std::get<0>(*snap2).data, 4U);
     EXPECT_EQ(std::get<1>(*snap2).data, 11U);
-    EXPECT_EQ(sync.pivotChannel(), std::optional<std::size_t>(0U));
+    EXPECT_EQ(sync.getPivotChannel(), std::optional<std::size_t>(0U));
 
     /* reset clears state and slots while keeping configured EMA coefficients */
     sync.reset();
     EXPECT_FALSE(sync.isAllReady());
     EXPECT_FALSE(sync.hasPendingSync());
-    EXPECT_EQ(sync.size<0>(), 0U);
-    EXPECT_EQ(sync.size<1>(), 0U);
-    EXPECT_EQ(sync.syncedCount(), 0U);
-    EXPECT_EQ(sync.droppedCount<0>(), 0U);
-    EXPECT_EQ(sync.outOfOrderCount<0>(), 0U);
-    EXPECT_FALSE(sync.pivotChannel().has_value());
-    EXPECT_DOUBLE_EQ(sync.rateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_EQ(sync.getSize<0>(), 0U);
+    EXPECT_EQ(sync.getSize<1>(), 0U);
+    EXPECT_EQ(sync.getSyncedCount(), 0U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 0U);
+    EXPECT_EQ(sync.getOutOfOrderCount<0>(), 0U);
+    EXPECT_FALSE(sync.getPivotChannel().has_value());
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
 }
 
 TEST(LatestTimeSynchronizerTest, MoveOnlyHandlesZeroCopyDispatchAndHeaderlessArrival)
@@ -556,11 +556,11 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
         Config { 0.7, 0.4, 8.0 },
     };
     Latest2 sync(init_cfgs);
-    EXPECT_DOUBLE_EQ(sync.rateConfig<0>().rate_ema_alpha, 0.8);
-    EXPECT_DOUBLE_EQ(sync.rateConfig<1>().error_ema_alpha, 0.4);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().error_ema_alpha, 0.4);
 
     sync.setRateConfig<1>(Config { 0.85, 0.25, 7.0 });
-    EXPECT_DOUBLE_EQ(sync.rateConfig<1>().rate_ema_alpha, 0.85);
+    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().rate_ema_alpha, 0.85);
     sync.setRateConfigs(
         std::array<Config, 2> {
             Config { 0.9, 0.3, 10.0 },
@@ -585,12 +585,12 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     EXPECT_EQ(std::get<0>(last_tup).data, 1U);
     EXPECT_EQ(std::get<1>(last_tup).data, 0U);
 
-    /* introduce jitter on channel 0 so rateErrorHz<0>() becomes positive */
+    /* introduce jitter on channel 0 so getRateErrorHz<0>() becomes positive */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 2 }, 41'000'000));
     (void)sync.trySync();
     ASSERT_TRUE(sync.push<0>(SeqMsg { 3 }, 60'000'000));
     (void)sync.trySync();
-    EXPECT_GT(sync.rateErrorHz<0>(), 0.0);
+    EXPECT_GT(sync.getRateErrorHz<0>(), 0.0);
 
     /* channel 0 stalls -> channel 1 (25 Hz) takes over pivot, then channel 0 resumes at 100 Hz */
     ASSERT_TRUE(sync.push<1>(SeqMsg { 1 }, 40'000'000));
@@ -600,25 +600,25 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     ASSERT_TRUE(sync.push<1>(SeqMsg { 5 }, 240'000'000));
     auto failover = sync.trySync();
     ASSERT_TRUE(failover.has_value());
-    EXPECT_EQ(sync.pivotChannel(), std::optional<std::size_t>(1U));
+    EXPECT_EQ(sync.getPivotChannel(), std::optional<std::size_t>(1U));
 
     /* stall arrival triggers step-change reset (clearing stale error to 0.0) */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 4 }, 250'000'000));
-    EXPECT_DOUBLE_EQ(sync.rateErrorHz<0>(), 0.0);
+    EXPECT_DOUBLE_EQ(sync.getRateErrorHz<0>(), 0.0);
 
     /* resumed 100 Hz arrival raises estimated rate above channel 1 and reclaims pivot */
     ASSERT_TRUE(sync.push<0>(SeqMsg { 5 }, 260'000'000));
-    EXPECT_GT(sync.estimatedRateHz<0>(), 80.0);
+    EXPECT_GT(sync.getEstimatedRateHz<0>(), 80.0);
     auto reclaimed = sync.trySync();
     ASSERT_TRUE(reclaimed.has_value());
-    EXPECT_EQ(sync.pivotChannel(), std::optional<std::size_t>(0U));
+    EXPECT_EQ(sync.getPivotChannel(), std::optional<std::size_t>(0U));
 
     /* runtime move construction and assignment preserve buffered state and config */
     Latest2 moved_sync(std::move(sync));
     Latest2 assigned_sync;
     assigned_sync = std::move(moved_sync);
     EXPECT_TRUE(assigned_sync.isAllReady());
-    EXPECT_EQ(assigned_sync.pivotChannel(), std::optional<std::size_t>(0U));
+    EXPECT_EQ(assigned_sync.getPivotChannel(), std::optional<std::size_t>(0U));
 
     /* narrow signed and custom TimestampTraits work cleanly with negative values */
     LatestTimeSynchronizer<NarrowSignedMsg, CustomStampMsg> traits_sync;
@@ -636,20 +636,20 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     ASSERT_TRUE(safe_sync.push<1>(SeqMsg { 1 }, 10'000'000));
     const ThrowOnCopyMsg bad_push { 99, true };
     EXPECT_THROW((void)safe_sync.push<0>(bad_push, 20'000'000), std::runtime_error);
-    EXPECT_EQ(safe_sync.droppedCount<0>(), 0U);
+    EXPECT_EQ(safe_sync.getDroppedCount<0>(), 0U);
     EXPECT_FALSE(safe_sync.hasPendingSync());
 
     ASSERT_TRUE(safe_sync.push<0>(ThrowOnCopyMsg { 2, true }, 20'000'000));
     EXPECT_TRUE(safe_sync.hasPendingSync());
     EXPECT_THROW((void)safe_sync.trySync(), std::runtime_error);
     EXPECT_TRUE(safe_sync.hasPendingSync());
-    EXPECT_EQ(safe_sync.syncedCount(), 0U);
+    EXPECT_EQ(safe_sync.getSyncedCount(), 0U);
     EXPECT_THROW(
         (void)safe_sync.syncAll([](std::tuple<ThrowOnCopyMsg, SeqMsg>&&) {}),
         std::runtime_error
     );
     EXPECT_TRUE(safe_sync.hasPendingSync());
-    EXPECT_EQ(safe_sync.syncedCount(), 0U);
+    EXPECT_EQ(safe_sync.getSyncedCount(), 0U);
 
     /* zero-copy const-ref syncAll still succeeds without invoking throwing copy */
     int seen_val = 0;
@@ -661,7 +661,7 @@ TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExcept
     );
     EXPECT_EQ(seen_val, 2);
     EXPECT_FALSE(safe_sync.hasPendingSync());
-    EXPECT_EQ(safe_sync.syncedCount(), 1U);
+    EXPECT_EQ(safe_sync.getSyncedCount(), 1U);
 }
 
 using Sync2 = LatestTimeSynchronizer<int, int>;
@@ -675,13 +675,13 @@ TEST(LatestTimeSynchronizerTest, PruneAdvancesTimeEvenWhenAllInputsStop)
     EXPECT_EQ(sync.pruneExpired(131), 1U);
     EXPECT_EQ(sync.pruneExpired(105), 0U);
     ASSERT_TRUE(sync.push<1>(2, 100));
-    EXPECT_EQ(sync.size<1>(), 0U);
-    EXPECT_EQ(sync.expiredCount<1>(), 2U);
+    EXPECT_EQ(sync.getSize<1>(), 0U);
+    EXPECT_EQ(sync.getExpiredCount<1>(), 2U);
     ASSERT_TRUE(sync.push<1>(3, 101));
-    EXPECT_EQ(sync.size<1>(), 1U);
+    EXPECT_EQ(sync.getSize<1>(), 1U);
     sync.reset();
     ASSERT_TRUE(sync.push<1>(4, 0));
-    EXPECT_EQ(sync.size<1>(), 1U);
+    EXPECT_EQ(sync.getSize<1>(), 1U);
 }
 
 TEST(LatestTimeSynchronizerTest, EqualRatesPreferLowerChannelIndex)
@@ -693,7 +693,7 @@ TEST(LatestTimeSynchronizerTest, EqualRatesPreferLowerChannelIndex)
     ASSERT_TRUE(sync.trySync());
     ASSERT_TRUE(sync.push<1>(1, 100));
     EXPECT_FALSE(sync.trySync());
-    EXPECT_EQ(sync.pivotChannel(), 0U);
+    EXPECT_EQ(sync.getPivotChannel(), 0U);
 }
 
 TEST(LatestTimeSynchronizerTest, RejectsInvalidTimeoutAndAgeLimits)
@@ -753,7 +753,7 @@ TEST(LatestTimeSynchronizerTest, SilentInputLosesTriggerDuringRateInitialization
             outputs += s.trySync().has_value() ? 1 : 0;
         }
         EXPECT_EQ(outputs, 100);
-        EXPECT_EQ(s.pivotChannel(), std::optional<std::size_t>(1U));
+        EXPECT_EQ(s.getPivotChannel(), std::optional<std::size_t>(1U));
     }
 }
 
@@ -761,8 +761,8 @@ TEST(LatestTimeSynchronizerTest, ExpiresStalledSamplesAndResumesWithFreshData)
 {
     Sync2 aged;
     aged.setMaxAge(Duration::fromMilliseconds(50));
-    EXPECT_EQ(aged.maxAge<0>(), Duration::fromMilliseconds(50));
-    EXPECT_EQ(aged.maxAge<1>(), Duration::fromMilliseconds(50));
+    EXPECT_EQ(aged.getMaxAge<0>(), Duration::fromMilliseconds(50));
+    EXPECT_EQ(aged.getMaxAge<1>(), Duration::fromMilliseconds(50));
 
     ASSERT_TRUE(aged.push<1>(0, 0));
     int emitted = 0;
@@ -777,13 +777,13 @@ TEST(LatestTimeSynchronizerTest, ExpiresStalledSamplesAndResumesWithFreshData)
         }
     }
     EXPECT_EQ(emitted, 50);
-    EXPECT_EQ(aged.expiredCount<1>(), 1U);
-    EXPECT_EQ(aged.size<1>(), 0U);
+    EXPECT_EQ(aged.getExpiredCount<1>(), 1U);
+    EXPECT_EQ(aged.getSize<1>(), 0U);
     EXPECT_FALSE(aged.isAllReady());
 
     ASSERT_TRUE(aged.push<1>(10, 100'000'000LL));
-    EXPECT_EQ(aged.size<1>(), 0U);
-    EXPECT_EQ(aged.expiredCount<1>(), 2U);
+    EXPECT_EQ(aged.getSize<1>(), 0U);
+    EXPECT_EQ(aged.getExpiredCount<1>(), 2U);
 
     ASSERT_TRUE(aged.push<1>(1000, 1'000'000'000LL));
     EXPECT_TRUE(aged.isAllReady());
@@ -798,7 +798,7 @@ TEST(LatestTimeSynchronizerTest, ExplicitTimeoutCanPrecedeEstimatedDeadline)
 {
     Sync2 timed;
     timed.setPivotTimeout<0>(Duration::fromMilliseconds(30));
-    EXPECT_EQ(timed.pivotTimeout<0>(), Duration::fromMilliseconds(30));
+    EXPECT_EQ(timed.getPivotTimeout<0>(), Duration::fromMilliseconds(30));
 
     ASSERT_TRUE(timed.push<0>(0, 0));
     ASSERT_TRUE(timed.push<1>(0, 0));
@@ -808,7 +808,7 @@ TEST(LatestTimeSynchronizerTest, ExplicitTimeoutCanPrecedeEstimatedDeadline)
     ASSERT_TRUE(timed.push<1>(1, 140'000'000LL)); // ch0 silent 40 ms > 30 ms pivot_timeout
     auto failover = timed.trySync();
     ASSERT_TRUE(failover.has_value());
-    EXPECT_EQ(timed.pivotChannel(), std::optional<std::size_t>(1U));
+    EXPECT_EQ(timed.getPivotChannel(), std::optional<std::size_t>(1U));
 }
 
 TEST(LatestTimeSynchronizerTest, DistinguishesJitterFromRateChangeBeforeStall)
@@ -820,24 +820,24 @@ TEST(LatestTimeSynchronizerTest, DistinguishesJitterFromRateChangeBeforeStall)
     ASSERT_TRUE(step_sync.trySync().has_value());
     ASSERT_TRUE(step_sync.push<0>(2, 20'000'000LL)); // error == 0.0
     ASSERT_TRUE(step_sync.trySync().has_value());
-    EXPECT_DOUBLE_EQ(step_sync.rateErrorHz<0>(), 0.0);
+    EXPECT_DOUBLE_EQ(step_sync.getRateErrorHz<0>(), 0.0);
 
     /* 0.5% jitter (50 us on 10 ms period) stays within min_rate_error_ratio floor */
     ASSERT_TRUE(step_sync.push<0>(3, 30'050'000LL));
     ASSERT_TRUE(step_sync.trySync().has_value());
-    EXPECT_GT(step_sync.rateErrorHz<0>(), 0.0);
-    EXPECT_GT(step_sync.estimatedRateHz<0>(), 95.0);
+    EXPECT_GT(step_sync.getRateErrorHz<0>(), 0.0);
+    EXPECT_GT(step_sync.getEstimatedRateHz<0>(), 95.0);
 
     /* genuine step jump to 500 Hz (2 ms) resets estimator, then immediate stall fails over */
     ASSERT_TRUE(step_sync.push<0>(4, 32'050'000LL));
     ASSERT_TRUE(step_sync.trySync().has_value());
-    EXPECT_DOUBLE_EQ(step_sync.rateErrorHz<0>(), 0.0);
-    EXPECT_NEAR(step_sync.estimatedRateHz<0>(), 500.0, 1e-6);
+    EXPECT_DOUBLE_EQ(step_sync.getRateErrorHz<0>(), 0.0);
+    EXPECT_NEAR(step_sync.getEstimatedRateHz<0>(), 500.0, 1e-6);
 
     ASSERT_TRUE(step_sync.push<1>(1, 50'000'000LL));
     auto failover = step_sync.trySync();
     ASSERT_TRUE(failover.has_value());
-    EXPECT_EQ(step_sync.pivotChannel(), std::optional<std::size_t>(1U));
+    EXPECT_EQ(step_sync.getPivotChannel(), std::optional<std::size_t>(1U));
 }
 
 TEST(LatestTimeSynchronizerTest, TwoSlotInputsReleaseAfterDispatchAndResumeTogether)
@@ -865,7 +865,7 @@ TEST(LatestTimeSynchronizerTest, TwoSlotInputsReleaseAfterDispatchAndResumeToget
             EXPECT_EQ(sync.syncAll(check), 0U);
         }
     }
-    EXPECT_EQ(sync.droppedCount<0>(), 20U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 20U);
     ASSERT_TRUE(peer.publish(LargeLatestFrame { 42U, {} }));
     ASSERT_TRUE(active.publish(LargeLatestFrame { 101U, {} }));
     auto r = b.tryBorrow();
@@ -874,10 +874,10 @@ TEST(LatestTimeSynchronizerTest, TwoSlotInputsReleaseAfterDispatchAndResumeToget
     ASSERT_TRUE(sync.push<1>(std::move(*r), 101));
     ASSERT_TRUE(sync.push<0>(std::move(*l), 101));
     EXPECT_EQ(sync.syncAll(check), 1U);
-    EXPECT_EQ(sync.size<0>(), 0U);
-    EXPECT_EQ(sync.size<1>(), 0U);
-    EXPECT_EQ(sync.droppedCount<0>(), 20U);
-    EXPECT_EQ(active.droppedCount(), 0U);
+    EXPECT_EQ(sync.getSize<0>(), 0U);
+    EXPECT_EQ(sync.getSize<1>(), 0U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 20U);
+    EXPECT_EQ(active.getDroppedCount(), 0U);
 }
 
 TEST(LatestTimeSynchronizerTest, PruneReleasesBorrowedFramesWhenAllChannelsStop)
@@ -903,15 +903,15 @@ TEST(LatestTimeSynchronizerTest, PruneReleasesBorrowedFramesWhenAllChannelsStop)
     ASSERT_TRUE(zc_sync.push<1>(std::move(*r1), 0));
 
     EXPECT_EQ(zc_sync.pruneExpired(100'000'000LL), 2U);
-    EXPECT_EQ(zc_sync.size<0>(), 0U);
-    EXPECT_EQ(zc_sync.size<1>(), 0U);
+    EXPECT_EQ(zc_sync.getSize<0>(), 0U);
+    EXPECT_EQ(zc_sync.getSize<1>(), 0U);
     for (std::uint64_t i = 2; i <= 50; ++i)
     {
         ASSERT_TRUE(p0.publish(LargeLatestFrame { i, {} }));
         ASSERT_TRUE(p1.publish(LargeLatestFrame { i, {} }));
     }
-    EXPECT_EQ(p0.droppedCount(), 0U);
-    EXPECT_EQ(p1.droppedCount(), 0U);
+    EXPECT_EQ(p0.getDroppedCount(), 0U);
+    EXPECT_EQ(p1.getDroppedCount(), 0U);
 }
 
 } // namespace

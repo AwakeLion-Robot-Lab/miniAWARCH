@@ -104,28 +104,28 @@ static_assert(RawPodMessageCpt<Header>);
 static_assert(sizeof(Header) == 16U);
 static_assert(alignof(Header) == 8U);
 static_assert(getChannelMode<Header>() == ChannelMode::Inline);
-static_assert(TypeTag<Header>::name() == "miniawarch.msg.Header");
+static_assert(TypeTag<Header>::getName() == "miniawarch.msg.Header");
 static_assert(HasTimestampTraitsCpt<Header>);
 
 static_assert(RawPodMessageCpt<Imu>);
 static_assert(sizeof(Imu) == 40U);
 static_assert(alignof(Imu) == 8U);
 static_assert(getChannelMode<Imu>() == ChannelMode::Inline);
-static_assert(TypeTag<Imu>::name() == "miniawarch.msg.Imu");
+static_assert(TypeTag<Imu>::getName() == "miniawarch.msg.Imu");
 static_assert(HasTimestampTraitsCpt<Imu>);
 
 static_assert(RawPodMessageCpt<Servo>);
 static_assert(sizeof(Servo) == 32U);
 static_assert(alignof(Servo) == 8U);
 static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
-static_assert(TypeTag<Servo>::name() == "miniawarch.msg.Servo");
+static_assert(TypeTag<Servo>::getName() == "miniawarch.msg.Servo");
 static_assert(HasTimestampTraitsCpt<Servo>);
 
 static_assert(getChannelMode<LogT>() == ChannelMode::SerializedPool);
 static_assert(HasSerializerTraitsCpt<LogT>);
 static_assert(HasZeroCopyViewTraitsCpt<LogT>);
-static_assert(Serializer<LogT>::schema() == "miniawarch.msg.Log");
-static_assert(Serializer<LogT>::fileId() == "MLOG");
+static_assert(Serializer<LogT>::getSchema() == "miniawarch.msg.Log");
+static_assert(Serializer<LogT>::getFileId() == "MLOG");
 static_assert(IsFlatBuffersTableViewCpt<Log>);
 
 static_assert(RawPodMessageCpt<SamplePoint>);
@@ -145,23 +145,23 @@ static_assert(getChannelMode<DynamicEnvelopeT>() == ChannelMode::SerializedPool)
 static_assert(getChannelMode<NestedAlignedPayloadT>() == ChannelMode::SerializedPool);
 static_assert(getChannelMode<PlainRecordT>() == ChannelMode::SerializedPool);
 
-static_assert(TypeTag<SamplePoint>::name() == "miniawarch.test_fbs.SamplePoint");
-static_assert(TypeTag<SmallScalarFrame>::name() == "miniawarch.test_fbs.SmallScalarFrame");
-static_assert(TypeTag<VariableHeader>::name() == "miniawarch.test_fbs.VariableHeader");
-static_assert(TypeTag<DynamicEnvelopeT>::name() == "miniawarch.test_fbs.DynamicEnvelopeT");
+static_assert(TypeTag<SamplePoint>::getName() == "miniawarch.test_fbs.SamplePoint");
+static_assert(TypeTag<SmallScalarFrame>::getName() == "miniawarch.test_fbs.SmallScalarFrame");
+static_assert(TypeTag<VariableHeader>::getName() == "miniawarch.test_fbs.VariableHeader");
+static_assert(TypeTag<DynamicEnvelopeT>::getName() == "miniawarch.test_fbs.DynamicEnvelopeT");
 
 static_assert(HasSerializerTraitsCpt<DynamicEnvelopeT>);
 static_assert(HasZeroCopyViewTraitsCpt<DynamicEnvelopeT>);
-static_assert(Serializer<DynamicEnvelopeT>::schema() == "miniawarch.test_fbs.DynamicEnvelope");
-static_assert(Serializer<DynamicEnvelopeT>::fileId() == "FENV");
+static_assert(Serializer<DynamicEnvelopeT>::getSchema() == "miniawarch.test_fbs.DynamicEnvelope");
+static_assert(Serializer<DynamicEnvelopeT>::getFileId() == "FENV");
 static_assert(Serializer<DynamicEnvelopeT>::kSlotAlignment == 16U);
 
 static_assert(HasSerializerTraitsCpt<NestedAlignedPayloadT>);
-static_assert(Serializer<NestedAlignedPayloadT>::fileId().empty());
+static_assert(Serializer<NestedAlignedPayloadT>::getFileId().empty());
 static_assert(Serializer<NestedAlignedPayloadT>::kSlotAlignment == 16U);
 
 static_assert(HasSerializerTraitsCpt<PlainRecordT>);
-static_assert(Serializer<PlainRecordT>::fileId().empty());
+static_assert(Serializer<PlainRecordT>::getFileId().empty());
 static_assert(Serializer<PlainRecordT>::kSlotAlignment == 8U);
 
 static_assert(IsFlatBuffersTableViewCpt<DynamicEnvelope>);
@@ -208,8 +208,8 @@ TEST(FbsPubSubTest, InlineStructRoundTrip)
     Publisher<SmallScalarFrame> pub(topic_scalar);
     Subscriber<SmallScalarFrame> sub(topic_scalar);
 
-    EXPECT_EQ(pub.channelMode(), ChannelMode::Inline);
-    EXPECT_EQ(sub.channelMode(), ChannelMode::Inline);
+    EXPECT_EQ(pub.getChannelMode(), ChannelMode::Inline);
+    EXPECT_EQ(sub.getChannelMode(), ChannelMode::Inline);
 
     const std::array<float, 4> vals { 1.25F, -2.5F, 3.75F, 4.0F };
     const SmallScalarFrame sent(
@@ -246,8 +246,8 @@ TEST(FbsPubSubTest, FixedRawPoolStructRoundTrip)
     Publisher<LargeFixedFrame> pub(topic, 8);
     Subscriber<LargeFixedFrame> sub(topic);
 
-    EXPECT_EQ(pub.channelMode(), ChannelMode::RawPool);
-    EXPECT_EQ(pub.capacity(), sizeof(LargeFixedFrame));
+    EXPECT_EQ(pub.getChannelMode(), ChannelMode::RawPool);
+    EXPECT_EQ(pub.getCapacity(), sizeof(LargeFixedFrame));
 
     std::array<std::uint8_t, 128> bytes {};
     for (std::size_t i = 0; i < bytes.size(); ++i)
@@ -263,7 +263,7 @@ TEST(FbsPubSubTest, FixedRawPoolStructRoundTrip)
         0U,
         flatbuffers::span<const std::uint8_t, 128>(bytes.data(), bytes.size())
     );
-    std::memcpy(wh->data(), &frame, sizeof(frame));
+    std::memcpy(wh->getData(), &frame, sizeof(frame));
     ASSERT_TRUE(pub.publish(std::move(*wh)));
 
     auto rh = sub.tryBorrow();
@@ -283,8 +283,8 @@ TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
     Publisher<VariableHeader> pub(topic, kSlotCapacity, 8);
     Subscriber<VariableHeader> sub(topic);
 
-    EXPECT_EQ(pub.channelMode(), ChannelMode::RawPool);
-    EXPECT_EQ(pub.capacity(), kSlotCapacity);
+    EXPECT_EQ(pub.getChannelMode(), ChannelMode::RawPool);
+    EXPECT_EQ(pub.getCapacity(), kSlotCapacity);
 
     /* reject commit smaller than VariableHeader */
     {
@@ -301,18 +301,18 @@ TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
     auto wh = pub.tryLoan();
     ASSERT_TRUE(wh.has_value());
     const VariableHeader hdr(9000ULL, kCount, 0x5AU);
-    std::memcpy(wh->data(), &hdr, sizeof(hdr));
+    std::memcpy(wh->getData(), &hdr, sizeof(hdr));
     const std::array<SamplePoint, kCount> pts {
         SamplePoint(1.0F, 2.0F, 3.0F),
         SamplePoint(4.0F, 5.0F, 6.0F),
         SamplePoint(7.0F, 8.0F, 9.0F),
     };
-    std::memcpy(wh->data() + kPointOffset, pts.data(), sizeof(pts));
+    std::memcpy(wh->getData() + kPointOffset, pts.data(), sizeof(pts));
     ASSERT_TRUE(pub.publish(std::move(*wh), total_size));
 
     auto rh = sub.tryBorrow();
     ASSERT_TRUE(rh.has_value());
-    EXPECT_EQ(rh->size(), total_size);
+    EXPECT_EQ(rh->getSize(), total_size);
     const auto* rx_hdr = rh->as<VariableHeader>();
     ASSERT_NE(rx_hdr, nullptr);
     EXPECT_EQ(rx_hdr->timestamp_ns(), 9000ULL);
@@ -320,7 +320,7 @@ TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
     EXPECT_EQ(rx_hdr->flags(), 0x5AU);
 
     SamplePoint rx_pt;
-    std::memcpy(&rx_pt, rh->data() + kPointOffset + 2U * sizeof(SamplePoint), sizeof(rx_pt));
+    std::memcpy(&rx_pt, rh->getData() + kPointOffset + 2U * sizeof(SamplePoint), sizeof(rx_pt));
     EXPECT_FLOAT_EQ(rx_pt.x(), 7.0F);
     EXPECT_FLOAT_EQ(rx_pt.y(), 8.0F);
     EXPECT_FLOAT_EQ(rx_pt.z(), 9.0F);
@@ -336,8 +336,8 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
     Publisher<DynamicEnvelopeT> pub(topic, 1024U, 8U);
     Subscriber<DynamicEnvelopeT> sub(topic);
 
-    EXPECT_EQ(pub.channelMode(), ChannelMode::SerializedPool);
-    EXPECT_EQ(pub.capacity(), 1024U);
+    EXPECT_EQ(pub.getChannelMode(), ChannelMode::SerializedPool);
+    EXPECT_EQ(pub.getCapacity(), 1024U);
 
     DynamicEnvelopeT msg;
     msg.timestamp_ns = 123456789LL;
@@ -355,9 +355,12 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
     {
         auto rh = sub.tryBorrow();
         ASSERT_TRUE(rh.has_value());
-        const std::byte* raw_ptr = rh->data();
+        const std::byte* raw_ptr = rh->getData();
         ASSERT_NE(raw_ptr, nullptr);
-        ASSERT_GE(rh->size(), sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength);
+        ASSERT_GE(
+            rh->getSize(),
+            sizeof(flatbuffers::uoffset_t) + flatbuffers::kFileIdentifierLength
+        );
         EXPECT_TRUE(flatbuffers::BufferHasIdentifier(raw_ptr, "FENV"));
         const auto* view = Serializer<DynamicEnvelopeT>::tryView(*rh);
         ASSERT_NE(view, nullptr);
@@ -419,8 +422,8 @@ TEST(FbsPubSubTest, SerializedNonRootPlainTableAndOverflowTracking)
     huge.timestamp_ns = 600LL;
     huge.tag.assign(256U, 'x');
     EXPECT_FALSE(pub.publish(huge));
-    EXPECT_EQ(pub.serializeErrorCount(), 1U);
-    EXPECT_EQ(pub.droppedCount(), 1U);
+    EXPECT_EQ(pub.getSerializeErrorCount(), 1U);
+    EXPECT_EQ(pub.getDroppedCount(), 1U);
 }
 
 TEST(FbsPubSubTest, SynchronizerAutoTimestampWithFbsStructAndTable)
@@ -469,7 +472,7 @@ TEST(FbsPubSubTest, SynchronizerAutoTimestampWithFbsStructAndTable)
     ASSERT_TRUE(matched.has_value());
     EXPECT_EQ(std::get<0>(*matched).seq(), 3U);
     EXPECT_EQ(std::get<1>(*matched).seq(), 10U);
-    EXPECT_NEAR(latest.estimatedRateHz<1>(), 100.0, 1e-6);
+    EXPECT_NEAR(latest.getEstimatedRateHz<1>(), 100.0, 1e-6);
 
     const MethodTimestampNsStub ts_ns_stub { 42'000ULL };
     const MethodTimestampPointStub ts_tp_stub {
@@ -588,7 +591,7 @@ TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
 
     auto rh = log_sub.tryBorrow();
     ASSERT_TRUE(rh.has_value());
-    const std::byte* raw_ptr = rh->data();
+    const std::byte* raw_ptr = rh->getData();
     ASSERT_NE(raw_ptr, nullptr);
     EXPECT_TRUE(flatbuffers::BufferHasIdentifier(raw_ptr, "MLOG"));
     const Log* view = Serializer<LogT>::tryView(*rh);
@@ -634,7 +637,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     Publisher<Imu> imu_pub(imu_topic);
     Subscriber<Imu> imu_latest(imu_topic);
     Subscriber<Imu> imu_seq(imu_topic, ReceivePolicy::Sequential);
-    EXPECT_EQ(imu_seq.historyCapacity(), imu_pub.depth());
+    EXPECT_EQ(imu_seq.getHistoryCapacity(), imu_pub.getDepth());
 
     for (std::uint32_t i = 1; i <= 10U; ++i)
     {
@@ -654,13 +657,13 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
         EXPECT_EQ(rx_imu.seq(), expected);
         EXPECT_EQ(info.missed, 0U);
     }
-    EXPECT_EQ(imu_seq.missedCount(), 0U);
+    EXPECT_EQ(imu_seq.getMissedCount(), 0U);
     EXPECT_FALSE(imu_seq.subscribe(rx_imu, info));
 
     const std::string log_topic = "fbs/" + uniqueTestName("seq_log");
     Publisher<LogT> log_pub(log_topic, 4096U, 8U);
     Subscriber<LogT> log_seq(log_topic, ReceivePolicy::Sequential);
-    EXPECT_EQ(log_seq.historyCapacity(), 7U);
+    EXPECT_EQ(log_seq.getHistoryCapacity(), 7U);
 
     for (std::uint64_t i = 1; i <= 7U; ++i)
     {
@@ -679,7 +682,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
         EXPECT_EQ(out_log.message, "entry_" + std::to_string(expected));
         EXPECT_EQ(info.missed, 0U);
     }
-    EXPECT_EQ(log_seq.missedCount(), 0U);
+    EXPECT_EQ(log_seq.getMissedCount(), 0U);
 
     /* overflow past depth-1=7 retained records reports exact missed count */
     for (std::uint64_t i = 8; i <= 17U; ++i)
@@ -693,7 +696,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     ASSERT_TRUE(log_seq.subscribe(out_log, info));
     EXPECT_EQ(out_log.seq, 11U);
     EXPECT_EQ(info.missed, 3U);
-    EXPECT_EQ(log_seq.missedCount(), 3U);
+    EXPECT_EQ(log_seq.getMissedCount(), 3U);
 }
 
 } // namespace

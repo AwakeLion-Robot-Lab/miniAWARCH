@@ -113,7 +113,8 @@ xmake install -o /path/to/prefix
 
 共享内存通信可以在标准 Linux 内核上运行。部署到开发板时，请检查以下设置：
 
-- 对有时限要求的任务，在预期负载下评估 `PREEMPT_RT`。同时记录 `TickInfo::jitter()`、`missed_ticks` 和应用使用消息时距采样的时间。
+- 对使用 `osal/thread`（`SchedPolicy::Fifo` / `SchedPolicy::RR`）的强实时任务，在预期负载下评估 `PREEMPT_RT`。同时记录 `TickInfo::jitter()`、`missed_ticks`、`this_thread::getPageFaultsNum()` 和应用使用消息时距采样的时间。
+- 启动阶段调用 `osal::lockProcessMemory()` 并合理配置 `ThreadConfig::stack_size` 与 `prefault_bytes`，避免实时循环中触发缺页中断。
 - 确认 `/dev/shm` 已挂载为 `tmpfs` 且运行用户具备读取与写入权限，供 `osal::SHM<SHMType::Normal>` 使用。
 - 若以非 `root` 用户运行实时线程，请在 `/etc/security/limits.conf` 中配置实时优先级与锁定内存上限：
 
@@ -144,6 +145,6 @@ pre-commit run --all-files
 
 - [miniAWARCH 项目概览](README.zh_CN.md)
 - [产品需求文档](PRD.zh_CN.md)
-- [分层架构与设计方案](ARCHITECTURE.zh_CN.md)
+- [设计与架构总览](design/README.zh_CN.md)
 - [贡献指南](../CONTRIBUTING.md)
 - [Read the English setup guide](DEV_SETUP.md)

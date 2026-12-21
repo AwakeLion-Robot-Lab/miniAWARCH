@@ -155,18 +155,18 @@ namespace comm {
                 {
                     return "Subscriber: non-zero inline_stride in pool mode";
                 }
-                expected_total = layout::poolTopicRegionSize(
-                    utils::PacketBuffer::regionSize(header->depth, header->capacity)
+                expected_total = layout::getPoolTopicRegionSize(
+                    utils::PacketBuffer::getRegionSize(header->depth, header->capacity)
                 );
             }
             else
             {
-                if (header->inline_stride != layout::inlineStride(sizeof(MsgT), alignof(MsgT)))
+                if (header->inline_stride != layout::getInlineStride(sizeof(MsgT), alignof(MsgT)))
                 {
                     return "Subscriber: inline stride mismatch";
                 }
                 expected_total =
-                    layout::inlineRegionSize(header->depth, sizeof(MsgT), alignof(MsgT));
+                    layout::getInlineRegionSize(header->depth, sizeof(MsgT), alignof(MsgT));
             }
             if (expected_total == 0 || header->total_bytes != expected_total
                 || mapped_size < expected_total)
@@ -203,17 +203,19 @@ namespace comm {
                     &session_t::addRef,
                     &session_t::releaseRef
                 );
-                next_pos_ = start(session->pkt->position());
+                next_pos_ = start(session->pkt->getPosition());
             }
             else
             {
-                auto* base = session->region.data();
+                auto* base = session->region.getData();
                 session->stride = header->inline_stride;
                 session->mask = header->depth - 1U;
                 session->seq_array = std::launder(
-                    reinterpret_cast<std::atomic<std::uint64_t>*>(base + layout::inlineSeqOffset())
+                    reinterpret_cast<std::atomic<std::uint64_t>*>(
+                        base + layout::getInlineSeqOffset()
+                    )
                 );
-                session->data = base + layout::inlineDataOffset(header->depth, alignof(MsgT));
+                session->data = base + layout::getInlineDataOffset(header->depth, alignof(MsgT));
                 next_pos_ = start(header->head.load(std::memory_order_acquire));
             }
             session_ = session.release();
@@ -241,12 +243,12 @@ namespace comm {
                 0,
                 osal::SHMOpenMode::OpenExisting
             );
-            if (region.size() < layout::kHeaderSize)
+            if (region.getSize() < layout::kHeaderSize)
             {
                 throw std::runtime_error("Subscriber: shared-memory segment smaller than header");
             }
 
-            auto* header = std::launder(reinterpret_cast<layout::TopicHeader*>(region.data()));
+            auto* header = std::launder(reinterpret_cast<layout::TopicHeader*>(region.getData()));
 
             /* wait up to 50 ms for publisher's release store on magic after ftruncate */
             bool ready = false;
@@ -278,7 +280,7 @@ namespace comm {
                 throw std::runtime_error("Subscriber: topic header magic not initialized");
             }
 
-            if (const auto* err_msg = headerError(header, region.size()))
+            if (const auto* err_msg = headerError(header, region.getSize()))
             {
                 throw std::runtime_error(err_msg);
             }
@@ -296,19 +298,19 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::size_t Subscriber<MsgT>::depth() const noexcept
+        inline std::size_t Subscriber<MsgT>::getDepth() const noexcept
         {
             return session_ != nullptr ? session_->header->depth : 0U;
         }
 
         template<typename MsgT>
-        inline std::size_t Subscriber<MsgT>::capacity() const noexcept
+        inline std::size_t Subscriber<MsgT>::getCapacity() const noexcept
         {
             return session_ != nullptr ? session_->header->capacity : 0U;
         }
 
         template<typename MsgT>
-        inline constexpr layout::ChannelMode Subscriber<MsgT>::channelMode() noexcept
+        inline constexpr layout::ChannelMode Subscriber<MsgT>::getChannelMode() noexcept
         {
             return kChannelMode;
         }
@@ -320,7 +322,7 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::uint64_t Subscriber<MsgT>::deserializeErrorCount() const noexcept
+        inline std::uint64_t Subscriber<MsgT>::getDeserializeErrorCount() const noexcept
         {
             return deserialize_errors_;
         }
@@ -346,9 +348,9 @@ namespace comm {
             }
             if constexpr (kPoolMode)
             {
-                return static_cast<std::size_t>(session_->pkt->historyCapacity());
+                return static_cast<std::size_t>(session_->pkt->getHistoryCapacity());
             }
-            return depth();
+            return getDepth();
         }
 
         template<typename MsgT>
@@ -379,7 +381,7 @@ namespace comm {
             }
 
             const osal::SharedObjectIdentity old_id =
-                session_ != nullptr ? session_->region.identity() : osal::SharedObjectIdentity {};
+                session_ != nullptr ? session_->region.getId() : osal::SharedObjectIdentity {};
             const bool old_unlinked =
                 session_ == nullptr ? true : session_->region.isBackingUnlinked();
             detachSession();
@@ -392,12 +394,13 @@ namespace comm {
             {
                 return ReconnectStatus::Unavailable;
             }
-            if (!old_unlinked && old_id.valid() && candidate->identity() == old_id)
+            if (!old_unlinked && old_id.valid() && candidate->getId() == old_id)
             {
                 return ReconnectStatus::Unavailable;
             }
 
-            auto* header = std::launder(reinterpret_cast<layout::TopicHeader*>(candidate->data()));
+            auto* header =
+                std::launder(reinterpret_cast<layout::TopicHeader*>(candidate->getData()));
             if (header->magic.load(std::memory_order_acquire) != layout::kMagic
                 || header->topic_state.load(std::memory_order_acquire)
                     != layout::TopicState::Active
@@ -406,7 +409,7 @@ namespace comm {
                 return ReconnectStatus::Unavailable;
             }
 
-            if (headerError(header, candidate->size()))
+            if (headerError(header, candidate->getSize()))
             {
                 ++contract_errors_;
                 return ReconnectStatus::ContractMismatch;
@@ -459,7 +462,10 @@ namespace comm {
                 }
                 if constexpr (kSerializedMode)
                 {
-                    if (!Serializer<MsgT>::deserialize({ handle->data(), handle->size() }, out))
+                    if (!Serializer<MsgT>::deserialize(
+                            { handle->getData(), handle->getSize() },
+                            out
+                        ))
                     {
                         ++deserialize_errors_;
                         return false;
@@ -467,7 +473,7 @@ namespace comm {
                 }
                 else
                 {
-                    std::memcpy(&out, handle->data(), sizeof(MsgT));
+                    std::memcpy(&out, handle->getData(), sizeof(MsgT));
                 }
             }
             else
@@ -539,7 +545,7 @@ namespace comm {
             missed_count_ += missed;
             if constexpr (!kSerializedMode)
             {
-                if (handle->size() < sizeof(RawHeader))
+                if (handle->getSize() < sizeof(RawHeader))
                 {
                     return std::nullopt;
                 }

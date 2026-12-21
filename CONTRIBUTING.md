@@ -13,9 +13,11 @@ Use GitHub Issues to report bugs or propose changes:
 
 1. Fork the repository and create a focused topic branch from `main`.
 2. Keep each pull request scoped to one logical change.
-3. Format modified C and C++ files with `clang-format` and run `pre-commit` hooks locally.
-4. Build affected targets and run relevant tests before opening the pull request.
-5. Describe the behavioral change and verification commands in the pull request description.
+3. For a new core module or breaking wire-protocol change, add or update a design document under `docs/design/` using [docs/design/template.md](docs/design/template.md) in the same pull request.
+4. Format modified C and C++ files with `clang-format` and run `pre-commit` hooks locally.
+5. Build affected targets and run the verification suite locally before opening the pull request.
+6. Update the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md) for user-visible additions, behavioral changes, or fixes.
+7. Describe the behavioral change and verification commands in the pull request description.
 
 ## Coding and documentation standards
 
@@ -36,7 +38,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
 - Use `/* ... */` for invariants a reader needs to verify, such as which release store a load observes or when a slot can be reused. Omit comments that repeat an assignment, loop, or function name.
 - Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
-- Follow the existing naming conventions: `PascalCase` public classes and structs, `PascalCaseCpt` C++20 concepts, `camelCase` methods and functions, `kPascalCase` constants, `snake_case_` private members, and `snake_case_t` internal types (private or `details` structs).
+- Follow the existing naming conventions: `PascalCase` public classes and structs, `PascalCaseCpt` C++20 concepts, `camelCase` methods and functions (explicit `get*`/`set*` prefixes on public accessors and mutators, with `osal/time.hpp` preserving `std::chrono`-style time APIs), `kPascalCase` constants, `snake_case_` private members, and `snake_case_t` internal types (private or `details` structs).
 
 ### Real-time and build constraints
 
@@ -53,9 +55,26 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - In tests for process recovery, distinguish a newly attached subscriber from an existing subscriber. Test subscriber termination while a handle is outstanding and keep a live subscriber on the same frame to check its lifetime.
 - Verify that every modified header compiles cleanly under `-Wall -Wextra` before submitting.
 
-Run the tests in a native Linux build:
+Reproduce the CI matrix and sanitizer checks in a native Linux build:
 
 ```bash
+# Release build and tests
+xmake f -m release -y
+xmake build -g tests
+xmake test -g tests -v
+
+# Debug build and tests (-g -O0)
+xmake f -m debug -y
+xmake build -g tests
+xmake test -g tests -v
+
+# AddressSanitizer + UndefinedBehaviorSanitizer
+xmake f -m debug --policies=build.sanitizer.address,build.sanitizer.undefined -y
+xmake build -g tests
+ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 xmake test -g tests -v
+
+# ThreadSanitizer (run separately for concurrent changes)
+xmake f -m debug --policies=build.sanitizer.thread -y
 xmake build -g tests
 xmake test -g tests -v
 ```
@@ -64,7 +83,8 @@ xmake test -g tests -v
 
 - [miniAWARCH overview](README.md)
 - [Product requirements](docs/PRD.md)
-- [Layered architecture and design](docs/ARCHITECTURE.md)
+- [Design and architecture guide](docs/design/README.md)
+- [Design document template](docs/design/template.md)
 - [Set up the development environment](docs/DEV_SETUP.md)
 - [View changelog](CHANGELOG.md)
 - [Apache License 2.0](LICENSE)

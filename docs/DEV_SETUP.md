@@ -119,7 +119,8 @@ The installation includes public headers, generated message headers under `minia
 
 Shared-memory IPC runs on a standard Linux kernel. Check these settings on the target board:
 
-- For time-sensitive applications, evaluate `PREEMPT_RT` under the expected workload. Record `TickInfo::jitter()` and `missed_ticks` alongside message age at the point of use.
+- For time-sensitive workloads using `osal/thread` (`SchedPolicy::Fifo` / `SchedPolicy::RR`), evaluate `PREEMPT_RT` under the expected load. Monitor `TickInfo::jitter()`, `missed_ticks`, and `this_thread::getPageFaultsNum()` alongside message age at the point of use.
+- Call `osal::lockProcessMemory()` during startup and configure bounded `ThreadConfig::stack_size` / `prefault_bytes` so real-time threads avoid page faults inside periodic loops.
 - Verify that `/dev/shm` is mounted as `tmpfs` and writable by the runtime user for `osal::SHM<SHMType::Normal>`.
 - Grant real-time priority and memory-lock limits in `/etc/security/limits.conf` if running without root privileges:
 
@@ -150,6 +151,6 @@ pre-commit run --all-files
 
 - [miniAWARCH overview](../README.md)
 - [Product requirements](PRD.md)
-- [Layered architecture and design](ARCHITECTURE.md)
+- [Design and architecture guide](design/README.md)
 - [Contribute to miniAWARCH](../CONTRIBUTING.md)
 - [阅读中文开发环境配置指南](DEV_SETUP.zh_CN.md)

@@ -287,7 +287,7 @@ namespace osal {
         Event& operator=(const Event&) = delete;
 
         /***
-         * @brief transfer descriptor ownership, leaving `other` invalid (`fd() == -1`)
+         * @brief transfer descriptor ownership, leaving `other` invalid (`getFd() == -1`)
          */
         Event(Event&& other) noexcept;
 
@@ -297,7 +297,7 @@ namespace osal {
         Event& operator=(Event&& other) noexcept;
 
         /***
-         * @brief check whether this instance owns a valid descriptor (`fd() >= 0`)
+         * @brief check whether this instance owns a valid descriptor (`getFd() >= 0`)
          */
         [[nodiscard]] bool valid() const noexcept;
 
@@ -309,16 +309,16 @@ namespace osal {
         /***
          * @brief get the underlying Linux file descriptor, or `-1` if moved-from
          */
-        [[nodiscard]] int fd() const noexcept;
+        [[nodiscard]] int getFd() const noexcept;
 
         /***
          * @brief get configured consumption mode
          */
-        [[nodiscard]] EventMode mode() const noexcept;
+        [[nodiscard]] EventMode getMode() const noexcept;
 
         /***
          * @brief duplicate this `Event` into a new RAII handle sharing the kernel `eventfd`
-         * @details duplicates `fd()` via `fcntl(F_DUPFD_CLOEXEC)` while preserving `mode()`.
+         * @details duplicates `getFd()` via `fcntl(F_DUPFD_CLOEXEC)` while preserving `getMode()`.
          * @throw std::invalid_argument moved-from invalid `Event`
          * @throw std::system_error `fcntl(2)` failure
          */
@@ -326,8 +326,8 @@ namespace osal {
 
         /***
          * @brief send a reference to this `Event` over a Unix domain socket via `SCM_RIGHTS`
-         * @details transmits `EventTransferHeader` carrying `mode()` together with `fd()` using
-         *          `MSG_NOSIGNAL`, retrying on `EINTR`.
+         * @details transmits `EventTransferHeader` carrying `getMode()` together with `getFd()`
+         *          using `MSG_NOSIGNAL`, retrying on `EINTR`.
          * @throw std::invalid_argument invalid `Event` or negative `unix_socket_fd`
          * @throw std::runtime_error short `sendmsg(2)` write
          * @throw std::system_error `sendmsg(2)` failure
@@ -466,12 +466,12 @@ namespace osal {
         /***
          * @brief get current number of registered descriptors
          */
-        [[nodiscard]] std::size_t size() const noexcept;
+        [[nodiscard]] std::size_t getSize() const noexcept;
 
         /***
          * @brief get compile-time maximum registration capacity
          */
-        [[nodiscard]] static constexpr std::size_t capacity() noexcept;
+        [[nodiscard]] static constexpr std::size_t getCapacity() noexcept;
 
         /***
          * @brief check whether no descriptors are registered
@@ -479,7 +479,7 @@ namespace osal {
         [[nodiscard]] bool empty() const noexcept;
 
         /***
-         * @brief check whether registration count has reached `capacity()`
+         * @brief check whether registration count has reached `getCapacity()`
          */
         [[nodiscard]] bool full() const noexcept;
 

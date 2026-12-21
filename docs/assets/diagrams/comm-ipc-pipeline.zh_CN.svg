@@ -177,7 +177,7 @@
     <rect x="342" y="645" width="136" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
     <text x="410" y="659" text-anchor="middle" class="sans view-pill" fill="#005A9E">局部 RAII · 可写</text>
     <text x="50" y="682" class="mono code">对象内容(24 B): { pool_ (本地视图), slot=#0, gen=10 }</text>
-    <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">② as&lt;MsgT&gt;() / data() → 调 slotDataPtr(#0) 原地直写 RAM</text>
+    <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">② as&lt;MsgT&gt;() / getData() → 调 slotDataPtr(#0) 原地直写 RAM</text>
     <text x="50" y="718" class="sans muted">提交后由 handles_ 持有；未提交的句柄在析构时释放写入引用</text>
 
     <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
@@ -238,7 +238,7 @@
     <rect x="840" y="645" width="136" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="908" y="659" text-anchor="middle" class="sans view-pill" fill="#065F46">局部 RAII · 只读</text>
     <text x="548" y="682" class="mono code">对象(32 B): { pool_ (视图), #0, gen=10, off=0, 2MB }</text>
-    <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">⑤ as&lt;MsgT&gt;() / data() → 经 VA_B 页表只读 RAM SlotData #0</text>
+    <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">⑤ as&lt;MsgT&gt;() / getData() → 经 VA_B 页表只读 RAM SlotData #0</text>
     <text x="548" y="718" class="sans muted" fill="#5B21B6">⑥ 最后一个本地句柄析构时清除读取者 0 的持有位</text>
 
     <!-- ========== PROCESS C: SUBSCRIBER 2 / ZENOH BRIDGE ========== -->
@@ -354,7 +354,7 @@
 
       <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="64" y="1178" class="mono code">type_size | type_align</text>
-      <text x="64" y="1197" class="mono code">type_id = typeId&lt;T&gt;()</text>
+      <text x="64" y="1197" class="mono code">type_id = getTypeId&lt;T&gt;()</text>
       <text x="64" y="1218" class="sans muted">按类型哈希核验消息结构</text>
 
       <rect x="54" y="1238" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
@@ -590,7 +590,7 @@
       <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
 
       <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1877" class="mono code">typeId&lt;T&gt;() | total_bytes</text>
+      <text x="80" y="1877" class="mono code">getTypeId&lt;T&gt;() | total_bytes</text>
 
       <rect x="70" y="1895" width="228" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="80" y="1911" class="mono code">channel_mode=0 | depth=64</text>

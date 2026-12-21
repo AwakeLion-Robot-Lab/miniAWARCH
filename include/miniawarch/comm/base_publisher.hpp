@@ -153,7 +153,7 @@ namespace comm {
          * @brief get logical topic name associated with this publisher
          * @return topic name string view
          */
-        [[nodiscard]] std::string_view topic() const noexcept
+        [[nodiscard]] std::string_view getTopic() const noexcept
         {
             return this->topic_;
         }
@@ -164,7 +164,7 @@ namespace comm {
          * @return monotonic dropped-frame counter
          */
         template<typename Self = Derived>
-        [[nodiscard]] std::uint64_t droppedCount() const noexcept(
+        [[nodiscard]] std::uint64_t getDroppedCount() const noexcept(
             noexcept(std::declval<const Self&>().droppedCountImpl())
         )
         {
@@ -218,8 +218,8 @@ namespace comm {
     concept PublisherLikeCpt = !std::is_void_v<MsgT>
         && requires(T& pub, const T& cpub, const MsgT& msg) {
                { pub.publish(msg) } -> std::convertible_to<bool>;
-               { cpub.topic() } -> std::convertible_to<std::string_view>;
-               { cpub.droppedCount() } -> std::convertible_to<std::uint64_t>;
+               { cpub.getTopic() } -> std::convertible_to<std::string_view>;
+               { cpub.getDroppedCount() } -> std::convertible_to<std::uint64_t>;
            };
 
     /***

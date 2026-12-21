@@ -83,7 +83,7 @@ namespace utils {
      * @return the available size of the queue
      */
     template<typename DataT>
-    inline std::size_t SpscQueue<DataT>::size() const noexcept
+    inline std::size_t SpscQueue<DataT>::getSize() const noexcept
     {
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_acquire);
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_acquire);

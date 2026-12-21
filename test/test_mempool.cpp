@@ -56,16 +56,16 @@ static_assert(sizeof(MemPool::ReadHandle) == 32);
 
 TEST(MemPoolTest, LayoutAlignmentAndValidation)
 {
-    EXPECT_EQ(MemPool::alignedSlotStride(1), 64U);
-    EXPECT_EQ(MemPool::alignedSlotStride(64), 64U);
-    EXPECT_EQ(MemPool::alignedSlotStride(65), 128U);
-    EXPECT_EQ(MemPool::alignedSlotStride(0), 0U);
-    EXPECT_EQ(MemPool::alignedSlotStride(std::numeric_limits<std::uint32_t>::max()), 0U);
-    EXPECT_EQ(MemPool::totalSize(1, 64), 0U);
-    EXPECT_EQ(MemPool::totalSize(3, 64), 0U);
-    EXPECT_EQ(MemPool::totalSize(4, 0), 0U);
+    EXPECT_EQ(MemPool::getAlignedSlotStride(1), 64U);
+    EXPECT_EQ(MemPool::getAlignedSlotStride(64), 64U);
+    EXPECT_EQ(MemPool::getAlignedSlotStride(65), 128U);
+    EXPECT_EQ(MemPool::getAlignedSlotStride(0), 0U);
+    EXPECT_EQ(MemPool::getAlignedSlotStride(std::numeric_limits<std::uint32_t>::max()), 0U);
+    EXPECT_EQ(MemPool::getTotalSize(1, 64), 0U);
+    EXPECT_EQ(MemPool::getTotalSize(3, 64), 0U);
+    EXPECT_EQ(MemPool::getTotalSize(4, 0), 0U);
 
-    const std::size_t bytes = MemPool::totalSize(4, 80);
+    const std::size_t bytes = MemPool::getTotalSize(4, 80);
     ASSERT_GT(bytes, 0U);
     AlignedBuffer buf(bytes);
 
@@ -77,21 +77,21 @@ TEST(MemPoolTest, LayoutAlignmentAndValidation)
     EXPECT_THROW(MemPool(buf.data(), bytes, 4, 80, false), std::runtime_error);
 
     MemPool owner(buf.data(), bytes, 4, 80, true);
-    EXPECT_EQ(owner.slotCount(), 4U);
-    EXPECT_EQ(owner.slotSize(), 80U);
-    EXPECT_EQ(owner.slotStride(), 128U);
+    EXPECT_EQ(owner.getSlotCount(), 4U);
+    EXPECT_EQ(owner.getSlotSize(), 80U);
+    EXPECT_EQ(owner.getSlotStride(), 128U);
 
     EXPECT_THROW(MemPool(buf.data(), bytes, 4, 64, false), std::runtime_error);
     EXPECT_THROW(MemPool(buf.data(), bytes, 2, 80, false), std::runtime_error);
 
     MemPool reader(buf.data(), bytes, 4, 80, false);
-    EXPECT_EQ(reader.slotCount(), 4U);
-    EXPECT_EQ(reader.slotStride(), 128U);
+    EXPECT_EQ(reader.getSlotCount(), 4U);
+    EXPECT_EQ(reader.getSlotStride(), 128U);
 }
 
 TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
 {
-    const std::size_t bytes = MemPool::totalSize(4, sizeof(FramePayload));
+    const std::size_t bytes = MemPool::getTotalSize(4, sizeof(FramePayload));
     AlignedBuffer buf(bytes);
     MemPool owner(buf.data(), bytes, 4, sizeof(FramePayload), true);
     MemPool reader(buf.data(), bytes, 4, sizeof(FramePayload), false);
@@ -104,8 +104,8 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
         EXPECT_TRUE(static_cast<bool>(*h));
         EXPECT_TRUE(h->belongsTo(&owner));
         EXPECT_FALSE(h->belongsTo(&reader));
-        EXPECT_EQ(h->capacity(), sizeof(FramePayload));
-        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(h->data()) % 64U, 0U);
+        EXPECT_EQ(h->getCapacity(), sizeof(FramePayload));
+        EXPECT_EQ(reinterpret_cast<std::uintptr_t>(h->getData()) % 64U, 0U);
         EXPECT_EQ(h->as<OversizedPayload>(), nullptr);
         auto* payload = h->as<FramePayload>();
         ASSERT_NE(payload, nullptr);
@@ -117,12 +117,12 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
 
     MemPool::WriteHandle moved(std::move(held[0]));
     EXPECT_FALSE(static_cast<bool>(held[0]));
-    EXPECT_EQ(held[0].data(), nullptr);
+    EXPECT_EQ(held[0].getData(), nullptr);
     EXPECT_EQ(held[0].as<FramePayload>(), nullptr);
     EXPECT_TRUE(static_cast<bool>(moved));
 
-    const std::uint64_t slot = moved.slot();
-    const std::uint64_t gen = moved.generation();
+    const std::uint64_t slot = moved.getSlot();
+    const std::uint64_t gen = moved.getGeneration();
     auto r1 = reader.tryAcquire(slot, gen, sizeof(FramePayload));
     auto r2 = reader.tryAcquire(slot, gen, sizeof(FramePayload));
     ASSERT_TRUE(r1.has_value());
@@ -140,66 +140,77 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
     r2->reset();
     auto recycled = owner.tryAlloc();
     ASSERT_TRUE(recycled.has_value());
-    EXPECT_EQ(recycled->slot(), slot);
-    EXPECT_EQ(recycled->generation(), gen + 1ULL);
+    EXPECT_EQ(recycled->getSlot(), slot);
+    EXPECT_EQ(recycled->getGeneration(), gen + 1ULL);
 
     /* verify ABA generation rejection and out-of-range descriptor bounds */
     EXPECT_FALSE(reader.tryAcquire(slot, gen, sizeof(FramePayload)).has_value());
     EXPECT_FALSE(reader.tryAcquire(4, 1, sizeof(FramePayload)).has_value());
-    EXPECT_FALSE(reader.tryAcquire(slot, recycled->generation(), 0).has_value());
+    EXPECT_FALSE(reader.tryAcquire(slot, recycled->getGeneration(), 0).has_value());
     EXPECT_FALSE(
-        reader.tryAcquire(slot, recycled->generation(), sizeof(FramePayload) + 1).has_value()
+        reader.tryAcquire(slot, recycled->getGeneration(), sizeof(FramePayload) + 1).has_value()
     );
 
     /* verify non-zero slice offset, alignment guard in as<T>(), and overflow-safe bounds */
-    std::byte* raw = recycled->data();
+    std::byte* raw = recycled->getData();
     const std::uint64_t marker = 0x1122334455667788ULL;
     std::memcpy(raw + 16, &marker, sizeof(marker));
-    auto aligned_slice = reader.tryAcquire(recycled->slot(), recycled->generation(), 8, 16);
+    auto aligned_slice = reader.tryAcquire(recycled->getSlot(), recycled->getGeneration(), 8, 16);
     ASSERT_TRUE(aligned_slice.has_value());
-    EXPECT_EQ(aligned_slice->offset(), 16U);
-    EXPECT_EQ(aligned_slice->size(), 8U);
-    EXPECT_EQ(aligned_slice->data(), raw + 16);
+    EXPECT_EQ(aligned_slice->getOffset(), 16U);
+    EXPECT_EQ(aligned_slice->getSize(), 8U);
+    EXPECT_EQ(aligned_slice->getData(), raw + 16);
     ASSERT_NE(aligned_slice->as<std::uint64_t>(), nullptr);
     EXPECT_EQ(*aligned_slice->as<std::uint64_t>(), marker);
 
     /* ReadHandle move and reset clear non-zero offset_ and size_ */
     MemPool::ReadHandle moved_slice(std::move(*aligned_slice));
     EXPECT_FALSE(static_cast<bool>(*aligned_slice));
-    EXPECT_EQ(aligned_slice->offset(), 0U);
-    EXPECT_EQ(aligned_slice->size(), 0U);
-    EXPECT_EQ(moved_slice.offset(), 16U);
+    EXPECT_EQ(aligned_slice->getOffset(), 0U);
+    EXPECT_EQ(aligned_slice->getSize(), 0U);
+    EXPECT_EQ(moved_slice.getOffset(), 16U);
     moved_slice.reset();
-    EXPECT_EQ(moved_slice.offset(), 0U);
+    EXPECT_EQ(moved_slice.getOffset(), 0U);
 
     /* trivially copyable structs with default member initializers work with as<T>() */
     auto* def_ptr = recycled->as<DefaultInitPayload>();
     ASSERT_NE(def_ptr, nullptr);
     def_ptr->seq = 88U;
     def_ptr->tag = 9U;
-    auto def_rd =
-        reader.tryAcquire(recycled->slot(), recycled->generation(), sizeof(DefaultInitPayload));
+    auto def_rd = reader.tryAcquire(
+        recycled->getSlot(),
+        recycled->getGeneration(),
+        sizeof(DefaultInitPayload)
+    );
     ASSERT_TRUE(def_rd.has_value());
     ASSERT_NE(def_rd->as<DefaultInitPayload>(), nullptr);
     EXPECT_EQ(def_rd->as<DefaultInitPayload>()->seq, 88U);
     EXPECT_EQ(def_rd->as<DefaultInitPayload>()->tag, 9U);
 
-    auto misaligned_slice = reader.tryAcquire(recycled->slot(), recycled->generation(), 8, 1);
+    auto misaligned_slice =
+        reader.tryAcquire(recycled->getSlot(), recycled->getGeneration(), 8, 1);
     ASSERT_TRUE(misaligned_slice.has_value());
-    EXPECT_EQ(misaligned_slice->offset(), 1U);
+    EXPECT_EQ(misaligned_slice->getOffset(), 1U);
     EXPECT_EQ(misaligned_slice->as<std::uint64_t>(), nullptr);
 
-    EXPECT_FALSE(reader
-                     .tryAcquire(recycled->slot(), recycled->generation(), 1, sizeof(FramePayload))
-                     .has_value());
     EXPECT_FALSE(
-        reader.tryAcquire(recycled->slot(), recycled->generation(), 17, sizeof(FramePayload) - 16)
+        reader.tryAcquire(recycled->getSlot(), recycled->getGeneration(), 1, sizeof(FramePayload))
+            .has_value()
+    );
+    EXPECT_FALSE(
+        reader
+            .tryAcquire(
+                recycled->getSlot(),
+                recycled->getGeneration(),
+                17,
+                sizeof(FramePayload) - 16
+            )
             .has_value()
     );
     EXPECT_FALSE(reader
                      .tryAcquire(
-                         recycled->slot(),
-                         recycled->generation(),
+                         recycled->getSlot(),
+                         recycled->getGeneration(),
                          1,
                          std::numeric_limits<std::size_t>::max()
                      )
@@ -208,15 +219,15 @@ TEST(MemPoolTest, WriteHandleAndReadHandleLifecycleAndExhaustion)
 
 TEST(MemPoolTest, LocalHandleLimitPreservesOtherReadersAndAllowsReuse)
 {
-    const auto bytes = MemPool::totalSize(2, sizeof(FramePayload));
+    const auto bytes = MemPool::getTotalSize(2, sizeof(FramePayload));
     AlignedBuffer buf(bytes);
     MemPool owner(buf.data(), bytes, 2, sizeof(FramePayload));
     MemPool peer(buf.data(), bytes, 2, sizeof(FramePayload), false);
     auto frame = owner.tryAlloc();
     auto other = owner.tryAlloc();
     ASSERT_TRUE(frame && other);
-    const auto slot = frame->slot();
-    const auto generation = frame->generation();
+    const auto slot = frame->getSlot();
+    const auto generation = frame->getGeneration();
     auto peer_handle = peer.tryAcquire(slot, generation, sizeof(FramePayload));
     ASSERT_TRUE(peer_handle);
 
@@ -235,14 +246,14 @@ TEST(MemPoolTest, LocalHandleLimitPreservesOtherReadersAndAllowsReuse)
     peer_handle.reset();
     auto recycled = owner.tryAlloc();
     ASSERT_TRUE(recycled);
-    EXPECT_EQ(recycled->slot(), slot);
-    EXPECT_NE(recycled->generation(), generation);
+    EXPECT_EQ(recycled->getSlot(), slot);
+    EXPECT_NE(recycled->getGeneration(), generation);
     EXPECT_FALSE(owner.tryAcquire(slot, generation, sizeof(FramePayload)));
 }
 
 TEST(MemPoolTest, UncommittedDropAutoReclaims)
 {
-    const std::size_t bytes = MemPool::totalSize(2, 64);
+    const std::size_t bytes = MemPool::getTotalSize(2, 64);
     AlignedBuffer buf(bytes);
     MemPool pool(buf.data(), bytes, 2, 64, true);
 
@@ -256,7 +267,7 @@ TEST(MemPoolTest, UncommittedDropAutoReclaims)
 TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
 {
     constexpr std::uint32_t kSlots = 8;
-    const std::size_t bytes = MemPool::totalSize(kSlots, sizeof(FramePayload));
+    const std::size_t bytes = MemPool::getTotalSize(kSlots, sizeof(FramePayload));
     AlignedBuffer buf(bytes);
     MemPool writer_view(buf.data(), bytes, kSlots, sizeof(FramePayload), true);
     MemPool reader_view(buf.data(), bytes, kSlots, sizeof(FramePayload), false);
@@ -311,7 +322,7 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
         p->seq = seq;
         p->checksum = seq ^ 0xA5A5A5A5A5A5A5A5ULL;
 
-        const std::uint64_t packed = (next->generation() << 16) | next->slot();
+        const std::uint64_t packed = (next->getGeneration() << 16) | next->getSlot();
         published_packed.store(packed, std::memory_order_release);
         latest = std::move(*next);
     }

@@ -332,7 +332,7 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
     {
         ConsoleAppender console(fds[1], true);
         console.setFormatMask(kLogFmtAll);
-        console.enableColor(true);
+        console.setColorEnabled(true);
 
         Logger logger(
             "console-test",
@@ -343,7 +343,7 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
         logger.setAppender(&console);
 
         LOG_INFO(logger, "serial", "hello color");
-        console.enableColor(false);
+        console.setColorEnabled(false);
         LOG_PRINTF_WARN(logger, "serial", "temp=%d", 68);
         EXPECT_EQ(console.getWriteErrors(), 0U);
     }
@@ -798,7 +798,7 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
             LogLevel::level::INFO,
             Logger::Options {
                 .async = true,
-                .worker_stack_size = Logger::minWorkerStackSize() - 1U,
+                .worker_stack_size = Logger::getMinWorkerStackSize() - 1U,
             }
         ),
         std::invalid_argument
@@ -817,7 +817,8 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
 
     /* non-page-aligned stack request rounds up to host page multiple */
     const std::size_t unaligned_req =
-        std::max<std::size_t>(Logger::kDefaultWorkerStackSize, Logger::minWorkerStackSize()) + 1U;
+        std::max<std::size_t>(Logger::kDefaultWorkerStackSize, Logger::getMinWorkerStackSize())
+        + 1U;
     StackProbeAppender probe;
     Logger async_logger(
         "bounded-worker",

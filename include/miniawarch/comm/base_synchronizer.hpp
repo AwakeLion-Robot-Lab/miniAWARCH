@@ -45,7 +45,7 @@ namespace comm {
     namespace details {
         template<typename T>
         concept HasPoolSlotCountCpt = requires(const T& value) {
-            { value.poolSlotCount() } noexcept -> std::convertible_to<std::size_t>;
+            { value.getPoolSlotCount() } noexcept -> std::convertible_to<std::size_t>;
         };
 
         /***
@@ -202,9 +202,9 @@ namespace comm {
         template<typename SyncT, std::size_t I, typename MsgT>
         concept SatisfiesSyncChannelCpt = requires(SyncT& s, const SyncT& cs, MsgT&& m) {
             { s.template push<I>(std::move(m), std::int64_t {}) } -> std::convertible_to<bool>;
-            { cs.template size<I>() } -> std::convertible_to<std::size_t>;
-            { cs.template droppedCount<I>() } -> std::convertible_to<std::uint64_t>;
-            { cs.template outOfOrderCount<I>() } -> std::convertible_to<std::uint64_t>;
+            { cs.template getSize<I>() } -> std::convertible_to<std::size_t>;
+            { cs.template getDroppedCount<I>() } -> std::convertible_to<std::uint64_t>;
+            { cs.template getOutOfOrderCount<I>() } -> std::convertible_to<std::uint64_t>;
         };
 
         /***
@@ -594,7 +594,7 @@ namespace comm {
          */
         template<std::size_t I, typename Self = Derived>
             requires(I < kChannelCount)
-        [[nodiscard]] std::size_t size() const noexcept(
+        [[nodiscard]] std::size_t getSize() const noexcept(
             noexcept(std::declval<const Self&>().template sizeImpl<I>())
         )
         {
@@ -609,7 +609,7 @@ namespace comm {
          */
         template<std::size_t I, typename Self = Derived>
             requires(I < kChannelCount)
-        [[nodiscard]] std::uint64_t droppedCount() const noexcept(
+        [[nodiscard]] std::uint64_t getDroppedCount() const noexcept(
             noexcept(std::declval<const Self&>().template droppedCountImpl<I>())
         )
         {
@@ -624,7 +624,7 @@ namespace comm {
          */
         template<std::size_t I, typename Self = Derived>
             requires(I < kChannelCount)
-        [[nodiscard]] std::uint64_t outOfOrderCount() const noexcept(
+        [[nodiscard]] std::uint64_t getOutOfOrderCount() const noexcept(
             noexcept(std::declval<const Self&>().template outOfOrderCountImpl<I>())
         )
         {
@@ -635,7 +635,7 @@ namespace comm {
          * @brief get total synchronized tuples emitted since construction or `reset()`
          * @return synchronized tuple count
          */
-        [[nodiscard]] std::uint64_t syncedCount() const noexcept
+        [[nodiscard]] std::uint64_t getSyncedCount() const noexcept
         {
             return this->synced_count_;
         }
@@ -792,7 +792,7 @@ namespace comm {
     template<typename T, typename... MsgTs>
     concept SynchronizerLikeCpt =
         (sizeof...(MsgTs) >= 2) && requires(T& sync, const T& csync, void (*cb)(const MsgTs&...)) {
-            { csync.syncedCount() } -> std::convertible_to<std::uint64_t>;
+            { csync.getSyncedCount() } -> std::convertible_to<std::uint64_t>;
             { sync.reset() } noexcept;
             { sync.syncAll(cb) } -> std::convertible_to<std::size_t>;
         } && details::SatisfiesSyncChannels<T, std::make_index_sequence<sizeof...(MsgTs)>, MsgTs...>::value;

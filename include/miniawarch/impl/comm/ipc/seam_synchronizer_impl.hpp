@@ -138,7 +138,7 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         inline osal::Duration
-        SEAMSynchronizer<QueueCapacity, MsgTs...>::maxDisparity() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::getMaxDisparity() const noexcept
         {
             return max_disparity_;
         }
@@ -161,7 +161,7 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         inline osal::Duration
-        SEAMSynchronizer<QueueCapacity, MsgTs...>::maxPendingSpan() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::getMaxPendingSpan() const noexcept
         {
             return max_pending_span_;
         }
@@ -189,7 +189,8 @@ namespace comm {
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline std::size_t SEAMSynchronizer<QueueCapacity, MsgTs...>::maxBuffered() const noexcept
+        inline std::size_t
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::getMaxBuffered() const noexcept
         {
             return std::get<I>(queues_).max_buffered;
         }
@@ -235,7 +236,7 @@ namespace comm {
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
         inline std::uint64_t
-        SEAMSynchronizer<QueueCapacity, MsgTs...>::discardedCount() const noexcept
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::getDiscardedCount() const noexcept
         {
             return std::get<I>(queues_).discarded;
         }
@@ -258,7 +259,7 @@ namespace comm {
             std::size_t limit = q.max_buffered;
             if constexpr (comm::details::HasPoolSlotCountCpt<ChannelMsg<I>>)
             {
-                const std::size_t pool_slots = static_cast<std::size_t>(value.poolSlotCount());
+                const std::size_t pool_slots = static_cast<std::size_t>(value.getPoolSlotCount());
                 if (pool_slots >= 2U)
                 {
                     limit = std::min(limit, std::max<std::size_t>(1, pool_slots - 2));
@@ -399,7 +400,7 @@ namespace comm {
                     if constexpr (comm::details::HasPoolSlotCountCpt<ChannelMsg<Is>>)
                     {
                         auto& q = std::get<Is>(queues_);
-                        while (!q.empty() && q.front().msg->poolSlotCount() <= 2U)
+                        while (!q.empty() && q.front().msg->getPoolSlotCount() <= 2U)
                         {
                             q.popFront();
                             ++q.discarded;

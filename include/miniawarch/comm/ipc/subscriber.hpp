@@ -157,20 +157,20 @@ namespace comm {
              * @brief get topic ring or pool depth reported in `TopicHeader`
              * @return slot count
              */
-            [[nodiscard]] std::size_t depth() const noexcept;
+            [[nodiscard]] std::size_t getDepth() const noexcept;
 
             /***
              * @brief get single-slot maximum payload capacity in bytes reported in `TopicHeader`
              * @return slot payload capacity in bytes
              */
-            [[nodiscard]] std::size_t capacity() const noexcept;
+            [[nodiscard]] std::size_t getCapacity() const noexcept;
 
             /***
              * @brief get compile-time channel mode for this subscriber
              * @return `ChannelMode::Inline`, `ChannelMode::RawPool`, or
              *         `ChannelMode::SerializedPool`
              */
-            [[nodiscard]] static constexpr layout::ChannelMode channelMode() noexcept;
+            [[nodiscard]] static constexpr layout::ChannelMode getChannelMode() noexcept;
 
             /***
              * @brief query whether this topic uses `PacketBuffer` + `MemPool`
@@ -182,7 +182,7 @@ namespace comm {
              * @brief get total frames rejected due to deserialization or verification failure
              * @return monotonic deserialization error counter (`0` in raw modes)
              */
-            [[nodiscard]] std::uint64_t deserializeErrorCount() const noexcept;
+            [[nodiscard]] std::uint64_t getDeserializeErrorCount() const noexcept;
 
         private:
             friend class BaseSubscriber<Subscriber<MsgT>, MsgT>;

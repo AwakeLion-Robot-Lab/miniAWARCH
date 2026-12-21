@@ -14,17 +14,16 @@
 
 // C++ standard library
 #include <array>
-#include <atomic>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
-#include <fstream>
 #include <limits>
-#include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -37,25 +36,25 @@
 
 namespace {
 
-using miniawarch::test::ScopedTempDir;
 using miniawarch::test::readFileText;
+using miniawarch::test::ScopedTempDir;
 using miniawarch::utils::YamlConfig;
 
-void writeFileText(const std::filesystem::path& path, std::string_view text)
-{
-    std::ofstream ofs(path, std::ios::out | std::ios::binary | std::ios::trunc);
-    ASSERT_TRUE(ofs.is_open()) << "failed to open for write: " << path;
-    ofs.write(text.data(), static_cast<std::streamsize>(text.size()));
-    ASSERT_TRUE(ofs.good()) << "failed to write: " << path;
-}
+static_assert(std::is_copy_constructible_v<YamlConfig>);
+static_assert(std::is_copy_assignable_v<YamlConfig>);
+static_assert(std::is_nothrow_move_constructible_v<YamlConfig>);
+static_assert(std::is_nothrow_move_assignable_v<YamlConfig>);
 
 TEST(YamlParserBasicTest, EmptyAndDocumentForms)
 {
     YamlConfig def;
     EXPECT_TRUE(def.empty());
-    EXPECT_TRUE(def.filePath().empty());
+    EXPECT_TRUE(def.getFilePath().empty());
     EXPECT_EQ(def.toString(), "{}\n");
-    EXPECT_TRUE(def.keys().empty());
+    EXPECT_TRUE(def.getKeys().empty());
+    ASSERT_TRUE(def.getRoot().readable());
+    EXPECT_TRUE(def.getRoot().is_map());
+    EXPECT_EQ(def.getRoot().num_children(), 0U);
 
     const YamlConfig from_empty = YamlConfig::fromString("");
     EXPECT_TRUE(from_empty.empty());
@@ -90,7 +89,7 @@ alias_ref: *def
     EXPECT_DOUBLE_EQ(cfg.get<double>("joint0.kd"), 0.05);
     EXPECT_DOUBLE_EQ(cfg.get<double>("alias_ref.kp"), 12.5);
 
-    /* malformed YAML must throw std::runtime_error instead of aborting */
+    /* malformed YAML must throw std::runtime_error */
     EXPECT_THROW((void)YamlConfig::fromString("bad: [1, 2\n"), std::runtime_error);
     EXPECT_THROW((void)YamlConfig::fromString("a: : :\n  - [unclosed"), std::runtime_error);
 
@@ -99,14 +98,16 @@ alias_ref: *def
     EXPECT_THROW((void)YamlConfig::fromString("42\n"), std::runtime_error);
     EXPECT_THROW((void)YamlConfig::fromString("---\na: 1\n---\nb: 2\n"), std::runtime_error);
 
-    /* missing file must fail fast */
+    /* missing files and directory paths must fail fast */
     EXPECT_THROW(
         (void)YamlConfig::fromFile("/nonexistent_miniawarch_dir/config.yaml"),
         std::runtime_error
     );
+    ScopedTempDir dir("miniawarch_yaml_dir_reject");
+    EXPECT_THROW((void)YamlConfig::fromFile(dir.path()), std::runtime_error);
 }
 
-TEST(YamlParserTypedReadTest, ScalarsSequencesAndDefaults)
+TEST(YamlParserTypedReadTest, ScalarsSequencesOptionalsAndDefaults)
 {
     const char* yaml = R"(
 flags:
@@ -151,6 +152,7 @@ arrays:
   nested:
     - [1.0, 2.0]
     - [3.0, 4.0, 5.0]
+  opt_ints: [10, ~, 30]
 
 sensors:
   - name: imu0
@@ -196,7 +198,7 @@ sensors:
     EXPECT_THROW((void)cfg.get<double>("nums.quoted_int"), std::runtime_error);
     EXPECT_THROW((void)cfg.get<double>("nums.hex"), std::runtime_error);
 
-    /* strings and nulls */
+    /* strings, nulls, and std::optional */
     EXPECT_EQ(cfg.get<std::string>("strings.plain"), "/dev/ttyUSB0");
     EXPECT_EQ(cfg.get<std::string>("strings.quoted"), "hello: world # test");
     EXPECT_EQ(cfg.get<std::string>("strings.empty_str"), "");
@@ -208,9 +210,22 @@ sensors:
     EXPECT_THROW((void)cfg.get<std::string>("strings.null_tilde"), std::runtime_error);
     EXPECT_THROW((void)cfg.get<int>("strings.null_word"), std::runtime_error);
 
+    EXPECT_EQ(cfg.get<std::optional<int>>("nums.pos"), std::optional<int>(42));
+    EXPECT_EQ(cfg.get<std::optional<int>>("strings.null_tilde"), std::nullopt);
+    EXPECT_EQ(cfg.get<std::optional<std::string>>("strings.null_empty"), std::nullopt);
+    EXPECT_EQ(cfg.get<std::optional<int>>("missing.path", std::nullopt), std::nullopt);
+    EXPECT_THROW((void)cfg.get<std::optional<int>>("missing.path"), std::out_of_range);
+    EXPECT_THROW((void)cfg.get<std::optional<int>>("nums.trailing"), std::runtime_error);
+
     /* vectors and arrays */
     EXPECT_TRUE(cfg.get<std::vector<int>>("arrays.empty_vec").empty());
     EXPECT_EQ(cfg.get<std::vector<int>>("arrays.ints"), (std::vector<int> { 1, 2, 3, 4 }));
+
+    const auto opt_vec = cfg.get<std::vector<std::optional<int>>>("arrays.opt_ints");
+    ASSERT_EQ(opt_vec.size(), 3U);
+    EXPECT_EQ(opt_vec[0], 10);
+    EXPECT_EQ(opt_vec[1], std::nullopt);
+    EXPECT_EQ(opt_vec[2], 30);
 
     const auto mat3 = cfg.get<std::array<double, 9>>("arrays.mat3");
     EXPECT_DOUBLE_EQ(mat3[0], 500.0);
@@ -226,17 +241,18 @@ sensors:
     EXPECT_EQ(nested[1].size(), 3U);
     EXPECT_DOUBLE_EQ(nested[1][2], 5.0);
 
-    /* sequence index path lookup and keys() */
+    /* sequence index path lookup, boundary guard, and getKeys() */
     EXPECT_EQ(cfg.get<std::string>("sensors.0.name"), "imu0");
     EXPECT_EQ(cfg.get<int>("sensors.1.rate_hz"), 60);
     EXPECT_FALSE(cfg.has("sensors.2.name"));
+    EXPECT_FALSE(cfg.has("sensors.18446744073709551615.name"));
     EXPECT_EQ(
-        cfg.keys(),
+        cfg.getKeys(),
         (std::vector<std::string> { "flags", "nums", "strings", "arrays", "sensors" })
     );
-    EXPECT_EQ(cfg.keys("sensors.0"), (std::vector<std::string> { "name", "rate_hz" }));
-    EXPECT_THROW((void)cfg.keys("sensors"), std::runtime_error);
-    EXPECT_THROW((void)cfg.keys("missing"), std::out_of_range);
+    EXPECT_EQ(cfg.getKeys("sensors.0"), (std::vector<std::string> { "name", "rate_hz" }));
+    EXPECT_THROW((void)cfg.getKeys("sensors"), std::runtime_error);
+    EXPECT_THROW((void)cfg.getKeys("missing"), std::out_of_range);
 
     /* defaults: missing key returns default, existing invalid key still throws */
     EXPECT_EQ(cfg.get<int>("missing.path", 99), 99);
@@ -251,8 +267,74 @@ sensors:
     EXPECT_THROW((void)cfg.has("nums..pos"), std::invalid_argument);
 }
 
-TEST(YamlParserMutationTest, SetEraseClearAndArenaLifetime)
+TEST(YamlParserNativeRootTest, DirectRapidYamlConstNodeTraversal)
 {
+    const char* yaml = R"(
+controller:
+  primary:
+    kp: 12.5
+    ki: 0.25
+  stages:
+    - name: coarse
+      gain: 1.0
+    - name: fine
+      gain: 2.5
+  dotted:
+    "a.b": "99"
+)";
+    const YamlConfig cfg = YamlConfig::fromString(yaml);
+
+    const ryml::ConstNodeRef root = cfg.getRoot();
+    ASSERT_TRUE(root.readable());
+    ASSERT_TRUE(root.is_map());
+
+    const ryml::ConstNodeRef ctrl = root.find_child("controller");
+    ASSERT_TRUE(ctrl.readable());
+    EXPECT_TRUE(ctrl.is_map());
+    EXPECT_EQ(ctrl.num_children(), 3U);
+
+    const ryml::ConstNodeRef stages = ctrl.find_child("stages");
+    ASSERT_TRUE(stages.readable());
+    EXPECT_TRUE(stages.is_seq());
+    std::vector<std::string> stage_names;
+    for (const ryml::ConstNodeRef item: stages.children())
+    {
+        const ryml::csubstr val = item["name"].val();
+        stage_names.emplace_back(val.str, val.len);
+    }
+    EXPECT_EQ(stage_names, (std::vector<std::string> { "coarse", "fine" }));
+
+    const ryml::ConstNodeRef dotted = ctrl["dotted"].find_child("a.b");
+    ASSERT_TRUE(dotted.readable());
+    EXPECT_TRUE(dotted.is_val_quoted());
+    EXPECT_EQ(std::string_view(dotted.val().str, dotted.val().len), "99");
+
+    EXPECT_FALSE(ctrl.find_child("absent").readable());
+    EXPECT_THROW((void)ctrl.at("absent"), std::runtime_error);
+}
+
+TEST(YamlParserMutationTest, OverwriteNullFlagsEraseClearAndAutoCompaction)
+{
+    /* overwriting parsed empty null (VALNIL) must clear null status cleanly */
+    YamlConfig from_null = YamlConfig::fromString("empty_null:\nexplicit_null: ~\n");
+    EXPECT_TRUE(from_null.isNull("empty_null"));
+    EXPECT_TRUE(from_null.isNull("explicit_null"));
+    from_null.set("empty_null", 42);
+    from_null.set("explicit_null", "active");
+    EXPECT_FALSE(from_null.isNull("empty_null"));
+    EXPECT_FALSE(from_null.isNull("explicit_null"));
+    EXPECT_EQ(from_null.get<int>("empty_null"), 42);
+    EXPECT_EQ(from_null.get<std::string>("explicit_null"), "active");
+
+    /* writing null via std::nullopt and std::optional */
+    from_null.set("empty_null", std::nullopt);
+    EXPECT_TRUE(from_null.isNull("empty_null"));
+    from_null.set("empty_null", std::optional<int>(77));
+    EXPECT_FALSE(from_null.isNull("empty_null"));
+    EXPECT_EQ(from_null.get<int>("empty_null"), 77);
+    from_null.set("empty_null", std::optional<int> {});
+    EXPECT_TRUE(from_null.isNull("empty_null"));
+
     YamlConfig cfg;
     cfg.set("control.pid.kp", 1.25);
     cfg.set("control.pid.ki", 0.05);
@@ -266,45 +348,48 @@ TEST(YamlParserMutationTest, SetEraseClearAndArenaLifetime)
     EXPECT_EQ(cfg.get<std::string>("control.mode"), "velocity");
     EXPECT_EQ(cfg.get<std::vector<std::string>>("control.joints").size(), 3U);
 
-    /* overwrite type transitions: scalar -> vector -> scalar, map -> scalar */
+    /* overwrite type transitions: scalar -> vector -> scalar */
     cfg.set("control.mode", std::vector<int> { 10, 20 });
     EXPECT_EQ(cfg.get<std::vector<int>>("control.mode"), (std::vector<int> { 10, 20 }));
     cfg.set("control.mode", 7);
     EXPECT_EQ(cfg.get<int>("control.mode"), 7);
 
-    /* intermediate scalar cannot be traversed as mapping */
+    /* intermediate scalar and null pointers inside containers fail with strong exception safety */
     EXPECT_THROW(cfg.set("control.mode.child", 1), std::runtime_error);
     EXPECT_EQ(cfg.get<int>("control.mode"), 7);
+    const char* null_cstr = nullptr;
+    EXPECT_THROW(cfg.set("control.mode", null_cstr), std::invalid_argument);
+    EXPECT_THROW(
+        cfg.set("control.joints", std::vector<const char*> { "ok", nullptr }),
+        std::invalid_argument
+    );
+    EXPECT_EQ(cfg.get<std::vector<std::string>>("control.joints").size(), 3U);
 
-    /* stress arena growth/relocation with temporary strings */
+    /* repeated overwrites trigger automatic internal arena compaction */
+    const std::string payload(512U, 'x');
     for (int i = 0; i < 400; ++i)
     {
-        std::string key = "stress.k" + std::to_string(i);
-        std::string val = "payload_value_" + std::to_string(i) + "_with_padding";
-        cfg.set(key, val);
+        cfg.set("churn.value", payload + std::to_string(i));
     }
-    EXPECT_EQ(cfg.get<std::string>("stress.k0"), "payload_value_0_with_padding");
-    EXPECT_EQ(cfg.get<std::string>("stress.k399"), "payload_value_399_with_padding");
+    EXPECT_EQ(cfg.get<std::string>("churn.value"), payload + "399");
+    ASSERT_TRUE(cfg.getRoot().readable());
+    EXPECT_LT(cfg.getRoot().tree()->arena_size(), 128U * 1024U);
 
     /* erase removes only the targeted leaf or subtree */
     EXPECT_TRUE(cfg.erase("control.pid.ki"));
     EXPECT_FALSE(cfg.has("control.pid.ki"));
     EXPECT_TRUE(cfg.has("control.pid.kp"));
     EXPECT_FALSE(cfg.erase("control.pid.ki"));
-
-    EXPECT_TRUE(cfg.erase("stress"));
-    EXPECT_FALSE(cfg.has("stress"));
-    EXPECT_FALSE(cfg.has("stress.k0"));
-    EXPECT_TRUE(cfg.has("control.pid.kp"));
     EXPECT_THROW((void)cfg.erase(""), std::invalid_argument);
 
-    /* clear removes all root entries */
+    /* clear removes all root entries and resets arena */
     cfg.clear();
     EXPECT_TRUE(cfg.empty());
+    EXPECT_EQ(cfg.getRoot().tree()->arena_size(), 0U);
     EXPECT_FALSE(cfg.has("control.pid.kp"));
 }
 
-TEST(YamlParserPersistenceTest, AtomicSaveAndRoundTrip)
+TEST(YamlParserPersistenceTest, AtomicSaveAndQuotingRoundTrip)
 {
     ScopedTempDir dir("miniawarch_yaml_save");
     const std::filesystem::path file = dir.path() / "robot.yaml";
@@ -324,19 +409,31 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndRoundTrip)
     cfg.set("str_tilde", "~");
     cfg.set("str_bool", "true");
     cfg.set("str_num", "123");
+    cfg.set("str_u64_hex", "0xFFFFFFFFFFFFFFFF");
+    cfg.set("str_dash", "-");
+    cfg.set("str_dash_item", "- item");
+    cfg.set("str_doc_start", "---");
+    cfg.set("str_doc_end", "...");
     cfg.set("str_special", "a: b # c");
+    cfg.set("null_val", std::nullopt);
+    cfg.set("quoted_keys.true", 1);
+    cfg.set("quoted_keys.123", 2);
+    cfg.set("quoted_keys.a:b", 3);
     cfg.set("vec_v", std::vector<int> { 1, 2, 3 });
     cfg.set("arr_v", std::array<double, 3> { 0.1, 0.2, 0.3 });
 
-    /* saving without a bound path fails fast */
+    /* invalid save targets fail fast */
     EXPECT_THROW(cfg.save(), std::runtime_error);
+    EXPECT_THROW(cfg.save(std::filesystem::path {}), std::invalid_argument);
+    EXPECT_THROW(cfg.save(dir.path() / ""), std::invalid_argument);
+    EXPECT_THROW(cfg.save(dir.path()), std::runtime_error);
     EXPECT_THROW(cfg.save(dir.path() / "no_such_subdir" / "x.yaml"), std::runtime_error);
 
     cfg.save(file);
 
     /* verify no stray temp files remain in target directory */
     int file_count = 0;
-    for (const auto& entry : std::filesystem::directory_iterator(dir.path()))
+    for (const auto& entry: std::filesystem::directory_iterator(dir.path()))
     {
         EXPECT_EQ(entry.path().filename(), "robot.yaml");
         ++file_count;
@@ -344,7 +441,7 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndRoundTrip)
     EXPECT_EQ(file_count, 1);
 
     const YamlConfig loaded = YamlConfig::fromFile(file);
-    EXPECT_EQ(loaded.filePath(), file);
+    EXPECT_EQ(loaded.getFilePath(), file);
     EXPECT_TRUE(loaded.get<bool>("bool_t"));
     EXPECT_FALSE(loaded.get<bool>("bool_f"));
     EXPECT_EQ(loaded.get<std::int64_t>("int_v"), -9876543210LL);
@@ -361,7 +458,16 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndRoundTrip)
     EXPECT_EQ(loaded.get<std::string>("str_tilde"), "~");
     EXPECT_EQ(loaded.get<std::string>("str_bool"), "true");
     EXPECT_EQ(loaded.get<std::string>("str_num"), "123");
+    EXPECT_EQ(loaded.get<std::string>("str_u64_hex"), "0xFFFFFFFFFFFFFFFF");
+    EXPECT_EQ(loaded.get<std::string>("str_dash"), "-");
+    EXPECT_EQ(loaded.get<std::string>("str_dash_item"), "- item");
+    EXPECT_EQ(loaded.get<std::string>("str_doc_start"), "---");
+    EXPECT_EQ(loaded.get<std::string>("str_doc_end"), "...");
     EXPECT_EQ(loaded.get<std::string>("str_special"), "a: b # c");
+    EXPECT_TRUE(loaded.isNull("null_val"));
+    EXPECT_EQ(loaded.get<int>("quoted_keys.true"), 1);
+    EXPECT_EQ(loaded.get<int>("quoted_keys.123"), 2);
+    EXPECT_EQ(loaded.get<int>("quoted_keys.a:b"), 3);
     EXPECT_EQ(loaded.get<std::vector<int>>("vec_v"), (std::vector<int> { 1, 2, 3 }));
     const auto arr = loaded.get<std::array<double, 3>>("arr_v");
     EXPECT_DOUBLE_EQ(arr[0], 0.1);
@@ -376,239 +482,61 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndRoundTrip)
     EXPECT_EQ(YamlConfig::fromFile(file).get<int>("int_v"), 777);
 }
 
-TEST(YamlParserReloadAndNotifyTest, OnChangePrefixReloadDiffAndRollback)
+TEST(YamlParserValueSemanticsTest, CopyMoveAndConcurrentConstReads)
 {
-    ScopedTempDir dir("miniawarch_yaml_reload");
-    const std::filesystem::path file = dir.path() / "ctrl.yaml";
-    writeFileText(
-        file,
-        "control:\n"
-        "  pid:\n"
-        "    kp: 1.0\n"
-        "    ki: 0.1\n"
-        "  pid2:\n"
-        "    kp: 9.0\n"
-        "camera:\n"
-        "  fps: 30\n"
+    ScopedTempDir dir("miniawarch_yaml_val");
+    const std::filesystem::path file = dir.path() / "val.yaml";
+
+    YamlConfig original = YamlConfig::fromString(
+        "counter: 42\ngains: [1.0, 2.0, 3.0]\npid:\n  kp: 5.0\n  ki: 0.2\n  kd: 0.01\n"
     );
+    original.save(file);
+    YamlConfig loaded = YamlConfig::fromFile(file);
 
-    YamlConfig cfg = YamlConfig::fromFile(file);
+    /* deep copy produces an independent tree */
+    YamlConfig copy = loaded;
+    copy.set("counter", 100);
+    EXPECT_EQ(loaded.get<int>("counter"), 42);
+    EXPECT_EQ(copy.get<int>("counter"), 100);
+    EXPECT_EQ(copy.getFilePath(), file);
 
-    std::vector<std::string> pid_events;
-    std::vector<std::string> all_events;
-    const auto pid_id = cfg.onChange(
-        "control.pid",
-        [&](std::string_view key, const YamlConfig& c) {
-            pid_events.emplace_back(key);
-            /* verify re-entrant read inside callback does not deadlock */
-            EXPECT_TRUE(c.has("camera.fps"));
-        }
-    );
-    const auto all_id = cfg.onChange(
-        "",
-        [&](std::string_view key, const YamlConfig&) { all_events.emplace_back(key); }
-    );
+    /* move transfers state and leaves moved-from instance safely reusable */
+    YamlConfig moved(std::move(loaded));
+    EXPECT_EQ(moved.getFilePath(), file);
+    EXPECT_EQ(moved.get<int>("counter"), 42);
+    EXPECT_TRUE(loaded.empty());
+    EXPECT_FALSE(loaded.getRoot().readable());
+    EXPECT_FALSE(loaded.has("counter"));
+    EXPECT_EQ(loaded.get<int>("counter", -1), -1);
+    EXPECT_EQ(loaded.toString(), "{}\n");
+    EXPECT_TRUE(loaded.getKeys().empty());
+    loaded.set("reused", 9);
+    EXPECT_TRUE(loaded.getRoot().readable());
+    EXPECT_EQ(loaded.get<int>("reused"), 9);
 
-    EXPECT_THROW((void)cfg.onChange("a", YamlConfig::ChangeCallback {}), std::invalid_argument);
-    EXPECT_THROW(
-        (void)cfg.onChange(".bad", [](std::string_view, const YamlConfig&) {}),
-        std::invalid_argument
-    );
-
-    /* setting identical value must not fire callbacks */
-    cfg.set("control.pid.kp", 1.0);
-    EXPECT_TRUE(pid_events.empty());
-    EXPECT_TRUE(all_events.empty());
-
-    /* setting sibling prefix control.pid2 must NOT trigger control.pid listener */
-    cfg.set("control.pid2.kp", 10.0);
-    EXPECT_TRUE(pid_events.empty());
-    ASSERT_EQ(all_events.size(), 1U);
-    EXPECT_EQ(all_events[0], "control.pid2.kp");
-
-    /* updating control.pid.kp triggers both listeners */
-    cfg.set("control.pid.kp", 2.5);
-    ASSERT_EQ(pid_events.size(), 1U);
-    EXPECT_EQ(pid_events[0], "control.pid.kp");
-    ASSERT_EQ(all_events.size(), 2U);
-
-    /* reload with corrupted YAML must throw and keep old state untouched */
-    pid_events.clear();
-    all_events.clear();
-    writeFileText(file, "control: [unterminated\n");
-    EXPECT_THROW((void)cfg.reload(), std::runtime_error);
-    EXPECT_DOUBLE_EQ(cfg.get<double>("control.pid.kp"), 2.5);
-    EXPECT_TRUE(pid_events.empty());
-    EXPECT_TRUE(all_events.empty());
-
-    /* reload with modified kp, removed ki, added kd, unchanged camera.fps */
-    writeFileText(
-        file,
-        "control:\n"
-        "  pid:\n"
-        "    kp: 3.5\n"
-        "    kd: 0.02\n"
-        "  pid2:\n"
-        "    kp: 10.0\n"
-        "camera:\n"
-        "  fps: 30\n"
-    );
-    EXPECT_TRUE(cfg.reload());
-    EXPECT_DOUBLE_EQ(cfg.get<double>("control.pid.kp"), 3.5);
-    EXPECT_DOUBLE_EQ(cfg.get<double>("control.pid.kd"), 0.02);
-    EXPECT_FALSE(cfg.has("control.pid.ki"));
-    EXPECT_EQ(
-        pid_events,
-        (std::vector<std::string> { "control.pid.kd", "control.pid.ki", "control.pid.kp" })
-    );
-
-    /* reload again without file changes returns false and emits no callbacks */
-    pid_events.clear();
-    EXPECT_FALSE(cfg.reload());
-    EXPECT_TRUE(pid_events.empty());
-
-    /* unsubscribe inside callback must not deadlock */
-    bool self_removed = false;
-    YamlConfig::CallbackId self_id = 0;
-    self_id = cfg.onChange("camera.fps", [&](std::string_view, const YamlConfig&) {
-        self_removed = cfg.offChange(self_id);
-    });
-    cfg.set("camera.fps", 60);
-    EXPECT_TRUE(self_removed);
-    EXPECT_FALSE(cfg.offChange(self_id));
-
-    EXPECT_TRUE(cfg.offChange(pid_id));
-    EXPECT_TRUE(cfg.offChange(all_id));
-    EXPECT_FALSE(cfg.offChange(999999U));
-}
-
-TEST(YamlParserReloadAndNotifyTest, LongKeyMultiSubscriberViewDispatch)
-{
-    ScopedTempDir dir("miniawarch_yaml_views");
-    const std::filesystem::path file = dir.path() / "calib.yaml";
-    const std::string long_key = "perception.stereo_camera.left.intrinsics_matrix";
-    writeFileText(
-        file,
-        "perception:\n  stereo_camera:\n    left:\n      intrinsics_matrix: [1.0, 0.0]\n"
-    );
-
-    YamlConfig cfg = YamlConfig::fromFile(file);
-    std::vector<std::string> sub1_keys;
-    std::vector<std::string> sub2_keys;
-    std::vector<std::string> sub3_keys;
-    std::vector<const char*> sub_ptrs;
-
-    (void)cfg.onChange("perception", [&](std::string_view key, const YamlConfig&) {
-        sub1_keys.emplace_back(key);
-        sub_ptrs.push_back(key.data());
-    });
-    (void)cfg.onChange("perception.stereo_camera", [&](std::string_view key, const YamlConfig&) {
-        sub2_keys.emplace_back(key);
-        sub_ptrs.push_back(key.data());
-    });
-    (void)cfg.onChange("", [&](std::string_view key, const YamlConfig&) {
-        sub3_keys.emplace_back(key);
-        sub_ptrs.push_back(key.data());
-    });
-
-    /* set(): all three subscribers receive views pointing directly at caller's key buffer */
-    cfg.set(long_key, std::vector<double> { 2.0, 0.5 });
-    ASSERT_EQ(sub_ptrs.size(), 3U);
-    EXPECT_EQ(sub_ptrs[0], long_key.data());
-    EXPECT_EQ(sub_ptrs[1], long_key.data());
-    EXPECT_EQ(sub_ptrs[2], long_key.data());
-
-    /* reload(): all three subscribers share one diffed key storage without per-subscriber copies */
-    sub_ptrs.clear();
-    writeFileText(
-        file,
-        "perception:\n  stereo_camera:\n    left:\n      intrinsics_matrix: [3.0, 1.5]\n"
-    );
-    EXPECT_TRUE(cfg.reload());
-    ASSERT_EQ(sub_ptrs.size(), 3U);
-    EXPECT_EQ(sub_ptrs[0], sub_ptrs[1]);
-    EXPECT_EQ(sub_ptrs[1], sub_ptrs[2]);
-
-    /* erase(): all three subscribers receive views pointing directly at caller's key buffer */
-    sub_ptrs.clear();
-    EXPECT_TRUE(cfg.erase(long_key));
-    ASSERT_EQ(sub_ptrs.size(), 3U);
-    EXPECT_EQ(sub_ptrs[0], long_key.data());
-    EXPECT_EQ(sub_ptrs[1], long_key.data());
-    EXPECT_EQ(sub_ptrs[2], long_key.data());
-
-    /* clear(): removed keys remain valid across all subscriber callbacks */
-    sub_ptrs.clear();
-    cfg.set(long_key, std::vector<double> { 4.0, 2.5 });
-    sub_ptrs.clear();
-    cfg.clear();
-    ASSERT_EQ(sub_ptrs.size(), 3U);
-    EXPECT_EQ(sub_ptrs[0], sub_ptrs[1]);
-    EXPECT_EQ(sub_ptrs[1], sub_ptrs[2]);
-    EXPECT_EQ(sub1_keys.size(), 5U);
-    EXPECT_EQ(sub2_keys.size(), 5U);
-    EXPECT_EQ(sub3_keys.size(), 5U);
-    for (const auto& k : sub1_keys)
-    {
-        EXPECT_EQ(k, long_key);
-    }
-}
-
-TEST(YamlParserConcurrencyTest, MoveSemanticsAndMultiThreadStress)
-{
-    ScopedTempDir dir("miniawarch_yaml_mt");
-    const std::filesystem::path file = dir.path() / "mt.yaml";
-    writeFileText(file, "counter: 0\ngains: [1.0, 2.0, 3.0]\nname: init\n");
-
-    YamlConfig original = YamlConfig::fromFile(file);
-    std::atomic<int> cb_hits { 0 };
-    (void)original.onChange("counter", [&](std::string_view, const YamlConfig&) {
-        cb_hits.fetch_add(1, std::memory_order_relaxed);
-    });
-
-    YamlConfig cfg(std::move(original));
-    EXPECT_EQ(cfg.filePath(), file);
-    cfg.set("counter", 1);
-    EXPECT_EQ(cb_hits.load(std::memory_order_relaxed), 1);
-
-    std::atomic<bool> stop { false };
+    /* concurrent lock-free reads on const YamlConfig */
+    const YamlConfig& shared_cfg = moved;
     std::vector<std::thread> readers;
+    readers.reserve(4U);
     for (int t = 0; t < 4; ++t)
     {
-        readers.emplace_back([&]() {
-            while (!stop.load(std::memory_order_relaxed))
+        readers.emplace_back([&shared_cfg]() {
+            for (int iter = 0; iter < 500; ++iter)
             {
-                const int c = cfg.get<int>("counter", -1);
-                EXPECT_GE(c, 0);
-                const auto g = cfg.get<std::array<double, 3>>("gains");
+                EXPECT_EQ(shared_cfg.get<int>("counter"), 42);
+                const auto g = shared_cfg.get<std::array<double, 3>>("gains");
                 EXPECT_DOUBLE_EQ(g[0], 1.0);
-                EXPECT_TRUE(cfg.has("name"));
+                EXPECT_DOUBLE_EQ(g[2], 3.0);
+                EXPECT_DOUBLE_EQ(shared_cfg.get<double>("pid.kp"), 5.0);
+                EXPECT_TRUE(shared_cfg.getRoot().readable());
+                EXPECT_EQ(shared_cfg.get<int>("absent", -1), -1);
             }
         });
     }
-
-    std::thread writer([&]() {
-        for (int i = 2; i <= 150; ++i)
-        {
-            cfg.set("counter", i);
-            cfg.set("name", "iter_" + std::to_string(i));
-            if (i % 30 == 0)
-            {
-                cfg.save();
-                (void)cfg.reload();
-            }
-        }
-        stop.store(true, std::memory_order_relaxed);
-    });
-
-    writer.join();
-    for (auto& th : readers)
+    for (auto& th: readers)
     {
         th.join();
     }
-
-    EXPECT_EQ(cfg.get<int>("counter"), 150);
-    EXPECT_GE(cb_hits.load(std::memory_order_relaxed), 150);
 }
 
 } // namespace

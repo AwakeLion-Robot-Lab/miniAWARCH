@@ -123,7 +123,7 @@ namespace utils {
         /***
          * @brief reserve a writable pool slot for zero-copy in-place construction
          * @return `WriteHandle` on success, or `std::nullopt` on pool exhaustion (incrementing
-         *         `droppedCount()`)
+         *         `getDroppedCount()`)
          */
         [[nodiscard]] std::optional<WriteHandle> tryReserve() noexcept;
 
@@ -131,9 +131,9 @@ namespace utils {
          * @brief publish a filled `WriteHandle` slice and retain it in the history window
          * @param handle writable handle previously obtained from `tryReserve()` on this buffer
          * @param size valid payload length in bytes (`size > 0`)
-         * @param offset byte offset from slot start (`offset + size <= slotSize()`)
+         * @param offset byte offset from slot start (`offset + size <= getSlotSize()`)
          * @return `true` when published; `false` on invalid handle or out-of-range slice
-         *         (incrementing `droppedCount()` and reclaiming a valid handle)
+         *         (incrementing `getDroppedCount()` and reclaiming a valid handle)
          */
         bool commit(WriteHandle&& handle, std::size_t size, std::size_t offset = 0) noexcept;
 
@@ -175,13 +175,13 @@ namespace utils {
         tryAcquireSequential(std::uint64_t& idx, std::uint64_t* out_missed = nullptr) noexcept;
 
         /***
-         * @brief get maximum number of historical frames the writer can keep (`slotCount() - 1`)
+         * @brief get maximum number of historical frames the writer can keep (`getSlotCount() - 1`)
          * @details concurrent zero-copy reader pins may cause the writer to shed oldest unpinned
          *          history down to `1` (the latest committed frame) so publishing remains
          *          non-blocking
          * @return upper bound on buffered history frames
          */
-        [[nodiscard]] std::uint32_t historyCapacity() const noexcept;
+        [[nodiscard]] std::uint32_t getHistoryCapacity() const noexcept;
 
         /***
          * @brief install optional `ReadHandle` backing-lifetime callbacks on the underlying pool
@@ -206,31 +206,31 @@ namespace utils {
          * @brief get total frames dropped due to pool saturation or invalid commits
          * @return monotonic dropped counter
          */
-        [[nodiscard]] std::uint64_t droppedCount() const noexcept;
+        [[nodiscard]] std::uint64_t getDroppedCount() const noexcept;
 
         /***
          * @brief get monotonic publish position of the latest committed frame
          * @return publish sequence count (`0` means no frame committed yet)
          */
-        [[nodiscard]] std::uint64_t position() const noexcept;
+        [[nodiscard]] std::uint64_t getPosition() const noexcept;
 
         /***
          * @brief get configured maximum payload size per slot in bytes
          * @return payload size in bytes
          */
-        [[nodiscard]] std::uint32_t slotSize() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotSize() const noexcept;
 
         /***
          * @brief get configured pool slot count
          * @return slot count
          */
-        [[nodiscard]] std::uint32_t slotCount() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotCount() const noexcept;
 
         /***
          * @brief get 64-byte-aligned payload stride per slot in bytes
          * @return aligned stride in bytes
          */
-        [[nodiscard]] std::uint32_t slotStride() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotStride() const noexcept;
 
         /***
          * @brief compute total byte size for the control block, pool, and descriptor ring
@@ -239,7 +239,7 @@ namespace utils {
          * @return total bytes required, or `0` on invalid input or overflow
          */
         [[nodiscard]] static constexpr std::size_t
-        regionSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
+        getRegionSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
 
     private:
         /***

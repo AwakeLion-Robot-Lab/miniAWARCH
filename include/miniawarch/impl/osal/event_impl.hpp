@@ -441,12 +441,12 @@ namespace osal {
         return valid();
     }
 
-    inline int Event::fd() const noexcept
+    inline int Event::getFd() const noexcept
     {
         return fd_;
     }
 
-    inline EventMode Event::mode() const noexcept
+    inline EventMode Event::getMode() const noexcept
     {
         return mode_;
     }
@@ -668,7 +668,7 @@ namespace osal {
         requires(MaxEntries >= 1U)
     inline bool WaitSet<MaxEntries>::add(const Event& event, std::uint64_t tag) noexcept
     {
-        return event.valid() && addFd(event.fd(), EventMask::Readable, tag);
+        return event.valid() && addFd(event.getFd(), EventMask::Readable, tag);
     }
 
     template<std::size_t MaxEntries>
@@ -704,7 +704,7 @@ namespace osal {
         requires(MaxEntries >= 1U)
     inline bool WaitSet<MaxEntries>::remove(const Event& event) noexcept
     {
-        return event.valid() && removeFd(event.fd());
+        return event.valid() && removeFd(event.getFd());
     }
 
     template<std::size_t MaxEntries>
@@ -735,14 +735,14 @@ namespace osal {
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
-    inline std::size_t WaitSet<MaxEntries>::size() const noexcept
+    inline std::size_t WaitSet<MaxEntries>::getSize() const noexcept
     {
         return size_;
     }
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
-    inline constexpr std::size_t WaitSet<MaxEntries>::capacity() noexcept
+    inline constexpr std::size_t WaitSet<MaxEntries>::getCapacity() noexcept
     {
         return MaxEntries;
     }

@@ -214,7 +214,7 @@ TEST(SEAMSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
     );
 
     SEAMSynchronizer<8, BareMsg, BareMsg> sync(Duration::zero());
-    EXPECT_EQ(sync.maxDisparity(), Duration::zero());
+    EXPECT_EQ(sync.getMaxDisparity(), Duration::zero());
     EXPECT_THROW(sync.setMaxDisparity(Duration::fromMilliseconds(-5)), std::invalid_argument);
 
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 1000));
@@ -225,8 +225,8 @@ TEST(SEAMSynchronizerTest, BoundValidationAndZeroBoundExactMatch)
     ASSERT_TRUE(matched.has_value());
     EXPECT_EQ(std::get<0>(*matched).seq, 2U);
     EXPECT_EQ(std::get<1>(*matched).seq, 10U);
-    EXPECT_EQ(sync.discardedCount<0>(), 1U);
-    EXPECT_EQ(sync.syncedCount(), 1U);
+    EXPECT_EQ(sync.getDiscardedCount<0>(), 1U);
+    EXPECT_EQ(sync.getSyncedCount(), 1U);
     EXPECT_FALSE(sync.trySync().has_value());
 }
 
@@ -242,8 +242,8 @@ TEST(SEAMSynchronizerTest, CrossChannelArrivalSkewRespectsDisparityBound)
     ASSERT_TRUE(m.has_value());
     EXPECT_EQ(std::get<0>(*m).frame, 2U);
     EXPECT_EQ(std::get<1>(*m).scan, 1U);
-    EXPECT_EQ(sync.discardedCount<0>(), 1U);
-    EXPECT_EQ(sync.discardedCount<1>(), 0U);
+    EXPECT_EQ(sync.getDiscardedCount<0>(), 1U);
+    EXPECT_EQ(sync.getDiscardedCount<1>(), 0U);
 }
 
 TEST(SEAMSynchronizerTest, ThreeChannelMultiRateOptimalSync)
@@ -279,7 +279,7 @@ TEST(SEAMSynchronizerTest, ThreeChannelMultiRateOptimalSync)
         });
 
     EXPECT_EQ(n, pairs.size());
-    EXPECT_EQ(sync.syncedCount(), pairs.size());
+    EXPECT_EQ(sync.getSyncedCount(), pairs.size());
     /* optimal feasible triples: (0,0,0)@0..5ms, (4,1,1)@40..55ms, (15,4,3)@150..163ms */
     ASSERT_EQ(pairs.size(), 3U);
     EXPECT_EQ(pairs[0], std::make_tuple(0U, 0U, 0U));
@@ -294,15 +294,15 @@ TEST(SEAMSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 10'000'000));
     ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 20'000'000));
     ASSERT_TRUE(sync.push<0>(BareMsg { 3 }, 30'000'000));
-    EXPECT_EQ(sync.size<0>(), 2U);
-    EXPECT_EQ(sync.droppedCount<0>(), 1U);
+    EXPECT_EQ(sync.getSize<0>(), 2U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 1U);
 
     EXPECT_FALSE(sync.push<0>(BareMsg { 99 }, 25'000'000));
-    EXPECT_EQ(sync.outOfOrderCount<0>(), 1U);
+    EXPECT_EQ(sync.getOutOfOrderCount<0>(), 1U);
 
     /* equal timestamp on the same channel is accepted (non-decreasing monotonicity) */
     ASSERT_TRUE(sync.push<0>(BareMsg { 4 }, 30'000'000));
-    EXPECT_EQ(sync.droppedCount<0>(), 2U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 2U);
 
     ASSERT_TRUE(sync.push<1>(BareMsg { 10 }, 31'000'000));
     auto matched = sync.trySync();
@@ -313,12 +313,12 @@ TEST(SEAMSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
     /* exact unsigned disparity rejects INT64_MAX - INT64_MIN even when max_disparity == Duration::max() */
     sync.reset();
     sync.setMaxDisparity(Duration::max());
-    EXPECT_EQ(sync.size<0>(), 0U);
-    EXPECT_EQ(sync.syncedCount(), 0U);
+    EXPECT_EQ(sync.getSize<0>(), 0U);
+    EXPECT_EQ(sync.getSyncedCount(), 0U);
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, std::numeric_limits<std::int64_t>::min()));
     ASSERT_TRUE(sync.push<1>(BareMsg { 2 }, std::numeric_limits<std::int64_t>::max()));
     EXPECT_FALSE(sync.trySync().has_value());
-    EXPECT_EQ(sync.discardedCount<0>(), 1U);
+    EXPECT_EQ(sync.getDiscardedCount<0>(), 1U);
 }
 
 TEST(SEAMSynchronizerTest, MoveOnlyHandlesAndCapacityOne)
@@ -327,7 +327,7 @@ TEST(SEAMSynchronizerTest, MoveOnlyHandlesAndCapacityOne)
 
     ASSERT_TRUE(sync.push<0>(MoveOnlyMsg { std::make_unique<int>(10) }, 1'000'000));
     ASSERT_TRUE(sync.push<0>(MoveOnlyMsg { std::make_unique<int>(20) }, 10'000'000));
-    EXPECT_EQ(sync.droppedCount<0>(), 1U);
+    EXPECT_EQ(sync.getDroppedCount<0>(), 1U);
 
     ASSERT_TRUE(sync.push<1>(WallMsg { RealtimeTimePoint::fromNanoseconds(11'000'000), 5 }));
 
@@ -382,7 +382,7 @@ TEST(SEAMSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
     auto moved = std::move(sync);
     SEAMSynchronizer<4, NarrowSignedMsg, CustomStampMsg> assigned(Duration::zero());
     assigned = std::move(moved);
-    EXPECT_EQ(assigned.maxDisparity(), Duration::fromNanoseconds(100));
+    EXPECT_EQ(assigned.getMaxDisparity(), Duration::fromNanoseconds(100));
 
     auto matched = assigned.trySync();
     ASSERT_TRUE(matched.has_value());
@@ -394,8 +394,8 @@ TEST(SEAMSynchronizerTest, NarrowCustomTraitsMoveAndExceptionSafety)
     ASSERT_TRUE(safe_sync.push<0>(ThrowOnCopyMsg { 11, false }, 1'000'000));
     const ThrowOnCopyMsg poison { 99, true };
     EXPECT_THROW((void)safe_sync.push<0>(poison, 2'000'000), std::runtime_error);
-    EXPECT_EQ(safe_sync.size<0>(), 1U);
-    EXPECT_EQ(safe_sync.droppedCount<0>(), 0U);
+    EXPECT_EQ(safe_sync.getSize<0>(), 1U);
+    EXPECT_EQ(safe_sync.getDroppedCount<0>(), 0U);
 
     ASSERT_TRUE(safe_sync.push<1>(BareMsg { 7 }, 1'000'000));
     auto res = safe_sync.trySync();
@@ -413,13 +413,13 @@ TEST(SEAMSynchronizerTest, ExplicitPruningRejectsDelayedSamplesUntilReset)
     EXPECT_EQ(sync.pruneStale(131), 0U);
     EXPECT_EQ(sync.pruneStale(110), 0U);
     ASSERT_TRUE(sync.push<0>(BareMsg { 1 }, 100));
-    EXPECT_EQ(sync.size<0>(), 0U);
-    EXPECT_EQ(sync.discardedCount<0>(), 1U);
+    EXPECT_EQ(sync.getSize<0>(), 0U);
+    EXPECT_EQ(sync.getDiscardedCount<0>(), 1U);
     ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 101));
-    EXPECT_EQ(sync.size<0>(), 1U);
+    EXPECT_EQ(sync.getSize<0>(), 1U);
     sync.reset();
     ASSERT_TRUE(sync.push<0>(BareMsg { 3 }, 100));
-    EXPECT_EQ(sync.size<0>(), 1U);
+    EXPECT_EQ(sync.getSize<0>(), 1U);
 }
 
 TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndStalePrune)
@@ -441,13 +441,13 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
             ASSERT_TRUE(pub.publish(std::move(*wh)));
             auto rh = sub.tryBorrow();
             ASSERT_TRUE(rh.has_value());
-            EXPECT_EQ(rh->poolSlotCount(), 8U);
+            EXPECT_EQ(rh->getPoolSlotCount(), 8U);
             ASSERT_TRUE(sync.push<0>(std::move(*rh), static_cast<std::int64_t>(i) * 33'333'333LL));
             EXPECT_FALSE(sync.trySync().has_value());
         }
 
-        EXPECT_EQ(sync.size<0>(), 6U);
-        EXPECT_EQ(sync.droppedCount<0>(), 2U);
+        EXPECT_EQ(sync.getSize<0>(), 6U);
+        EXPECT_EQ(sync.getDroppedCount<0>(), 2U);
         for (int i = 0; i < 1000; ++i)
         {
             ASSERT_TRUE(pub.tryLoan().has_value());
@@ -455,7 +455,7 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
                 pub.publish(LargeZeroCopyFrame { static_cast<std::uint64_t>(100 + i), {} })
             );
         }
-        EXPECT_EQ(pub.droppedCount(), 0U);
+        EXPECT_EQ(pub.getDroppedCount(), 0U);
     }
 
     /* 2. small depth=4 pool: caps held handles to 2 so back-to-back publishes never stall */
@@ -476,15 +476,15 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
             ASSERT_TRUE(sync.push<0>(std::move(*rh), static_cast<std::int64_t>(i) * 20'000'000LL));
         }
 
-        EXPECT_EQ(sync.size<0>(), 2U);
-        EXPECT_EQ(sync.droppedCount<0>(), 6U);
+        EXPECT_EQ(sync.getSize<0>(), 2U);
+        EXPECT_EQ(sync.getDroppedCount<0>(), 6U);
         for (int i = 0; i < 1000; ++i)
         {
             ASSERT_TRUE(
                 pub.publish(LargeZeroCopyFrame { static_cast<std::uint64_t>(200 + i), {} })
             );
         }
-        EXPECT_EQ(pub.droppedCount(), 0U);
+        EXPECT_EQ(pub.getDroppedCount(), 0U);
     }
 
     /* 3. minimal depth=2 pool: stalled peer + intermittent polling never blocks active commits */
@@ -500,7 +500,7 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
             Duration::fromMilliseconds(5),
             Duration::fromMilliseconds(50)
         );
-        EXPECT_EQ(sync.maxPendingSpan(), Duration::fromMilliseconds(50));
+        EXPECT_EQ(sync.getMaxPendingSpan(), Duration::fromMilliseconds(50));
 
         /* intermittent polling: 20 rounds x 10 committed frames per poll while peer is stalled */
         std::uint64_t seq = 0;
@@ -523,16 +523,16 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
 
             auto rh0 = sub_active.tryBorrow();
             ASSERT_TRUE(rh0.has_value());
-            EXPECT_EQ(rh0->poolSlotCount(), 2U);
+            EXPECT_EQ(rh0->getPoolSlotCount(), 2U);
             ASSERT_TRUE(
                 sync.push<0>(std::move(*rh0), static_cast<std::int64_t>(seq) * 10'000'000LL)
             );
             EXPECT_FALSE(sub_stalled.tryBorrow().has_value());
             EXPECT_FALSE(sync.trySync().has_value());
-            EXPECT_EQ(sync.size<0>(), 0U);
+            EXPECT_EQ(sync.getSize<0>(), 0U);
         }
-        EXPECT_EQ(pub_active.droppedCount(), 0U);
-        EXPECT_GE(sync.discardedCount<0>(), 20U);
+        EXPECT_EQ(pub_active.getDroppedCount(), 0U);
+        EXPECT_GE(sync.getDiscardedCount<0>(), 20U);
 
         /* verify an independent observer sees the newest committed frame */
         auto obs_rh = observer.tryBorrow();
@@ -562,14 +562,14 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
         auto stale_rh = sub_active.tryBorrow();
         ASSERT_TRUE(stale_rh.has_value());
         ASSERT_TRUE(sync.push<0>(std::move(*stale_rh), sync_ts + 20'000'000LL));
-        EXPECT_EQ(sync.size<0>(), 1U);
+        EXPECT_EQ(sync.getSize<0>(), 1U);
         EXPECT_EQ(sync.pruneStale(sync_ts + 200'000'000LL), 1U);
-        EXPECT_EQ(sync.size<0>(), 0U);
+        EXPECT_EQ(sync.getSize<0>(), 0U);
         for (int i = 0; i < 50; ++i)
         {
             ASSERT_TRUE(pub_active.publish(LargeZeroCopyFrame { ++seq, {} }));
         }
-        EXPECT_EQ(pub_active.droppedCount(), 0U);
+        EXPECT_EQ(pub_active.getDroppedCount(), 0U);
     }
 
     /* 4. config validation, setMaxBuffered<I>(), auto stale prune on push, and Sequential poll */
@@ -591,24 +591,24 @@ TEST(SEAMSynchronizerTest, StalledChannelZeroCopyPoolHeadroomSmallCapacityAndSta
         ASSERT_TRUE(sync.push<0>(BareMsg { 2 }, 20'000'000));
         ASSERT_TRUE(sync.push<0>(BareMsg { 3 }, 30'000'000));
         sync.setMaxBuffered<0>(2U);
-        EXPECT_EQ(sync.maxBuffered<0>(), 2U);
-        EXPECT_EQ(sync.size<0>(), 2U);
-        EXPECT_EQ(sync.droppedCount<0>(), 1U);
+        EXPECT_EQ(sync.getMaxBuffered<0>(), 2U);
+        EXPECT_EQ(sync.getSize<0>(), 2U);
+        EXPECT_EQ(sync.getDroppedCount<0>(), 1U);
 
         sync.setMaxPendingSpan(Duration::fromMilliseconds(15));
         ASSERT_TRUE(sync.push<0>(BareMsg { 4 }, 100'000'000));
-        EXPECT_EQ(sync.size<0>(), 1U);
-        EXPECT_EQ(sync.discardedCount<0>(), 2U);
+        EXPECT_EQ(sync.getSize<0>(), 1U);
+        EXPECT_EQ(sync.getDiscardedCount<0>(), 2U);
 
         /* delayed entry already lagging max_seen_ts_ns_ beyond max_pending_span is discarded */
         ASSERT_TRUE(sync.push<1>(BareMsg { 10 }, 50'000'000));
-        EXPECT_EQ(sync.size<1>(), 0U);
-        EXPECT_EQ(sync.discardedCount<1>(), 1U);
+        EXPECT_EQ(sync.getSize<1>(), 0U);
+        EXPECT_EQ(sync.getDiscardedCount<1>(), 1U);
 
         /* reset preserves configured bounds and max_buffered */
         sync.reset();
-        EXPECT_EQ(sync.maxBuffered<0>(), 2U);
-        EXPECT_EQ(sync.maxPendingSpan(), Duration::fromMilliseconds(15));
+        EXPECT_EQ(sync.getMaxBuffered<0>(), 2U);
+        EXPECT_EQ(sync.getMaxPendingSpan(), Duration::fromMilliseconds(15));
     }
 
     /* 5. SEAMSynchronizer::pollAndSync with Sequential subscribers drains multi-frame bursts */

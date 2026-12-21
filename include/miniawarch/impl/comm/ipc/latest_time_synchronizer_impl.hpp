@@ -55,7 +55,7 @@ namespace comm {
         {
             if constexpr (comm::details::HasPoolSlotCountCpt<MsgT>)
             {
-                if (msg && msg->poolSlotCount() <= 2U)
+                if (msg && msg->getPoolSlotCount() <= 2U)
                 {
                     if (!consumed)
                     {
@@ -251,7 +251,7 @@ namespace comm {
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
         inline const typename LatestTimeSynchronizer<MsgTs...>::RateConfig&
-        LatestTimeSynchronizer<MsgTs...>::rateConfig() const noexcept
+        LatestTimeSynchronizer<MsgTs...>::getRateConfig() const noexcept
         {
             return rate_configs_[I];
         }
@@ -284,7 +284,7 @@ namespace comm {
         template<typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::pivotTimeout() const noexcept
+        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::getPivotTimeout() const noexcept
         {
             return rate_configs_[I].pivot_timeout;
         }
@@ -319,7 +319,7 @@ namespace comm {
         template<typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::maxAge() const noexcept
+        inline osal::Duration LatestTimeSynchronizer<MsgTs...>::getMaxAge() const noexcept
         {
             return rate_configs_[I].max_age;
         }
@@ -327,7 +327,7 @@ namespace comm {
         template<typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline std::uint64_t LatestTimeSynchronizer<MsgTs...>::expiredCount() const noexcept
+        inline std::uint64_t LatestTimeSynchronizer<MsgTs...>::getExpiredCount() const noexcept
         {
             return std::get<I>(slots_).expired;
         }
@@ -363,7 +363,7 @@ namespace comm {
         template<typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline double LatestTimeSynchronizer<MsgTs...>::estimatedRateHz() const noexcept
+        inline double LatestTimeSynchronizer<MsgTs...>::getEstimatedRateHz() const noexcept
         {
             return rates_[I].hz;
         }
@@ -371,14 +371,14 @@ namespace comm {
         template<typename... MsgTs>
         template<std::size_t I>
             requires(I < sizeof...(MsgTs))
-        inline double LatestTimeSynchronizer<MsgTs...>::rateErrorHz() const noexcept
+        inline double LatestTimeSynchronizer<MsgTs...>::getRateErrorHz() const noexcept
         {
             return rates_[I].error;
         }
 
         template<typename... MsgTs>
         inline std::optional<std::size_t>
-        LatestTimeSynchronizer<MsgTs...>::pivotChannel() const noexcept
+        LatestTimeSynchronizer<MsgTs...>::getPivotChannel() const noexcept
         {
             if (last_pivot_ >= Base::kChannelCount)
             {

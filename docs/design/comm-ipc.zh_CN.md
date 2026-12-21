@@ -1,0 +1,288 @@
+# 共享内存 IPC 设计文档（`miniawarch-comm`）
+
+[English](comm-ipc.md) | 简体中文 | [设计文档总览](README.zh_CN.md)
+
+## 术语表
+
+- **主题（Topic）**：按层级命名的单写入端、多读取端通信通道（例如 `imu` 或 `robot/sensors/imu`），底层对应一段 POSIX 共享内存对象。
+- **通道模式（ChannelMode）**：由 `layout::getChannelMode<MsgT>()` 在编译期确定的传输路径：`Inline`（不超过 64 字节的小定长 POD）、`RawPool`（超过 64 字节的大定长或变长 POD）与 `SerializedPool`（FlatBuffers 序列化的非 POD C++ 对象）。
+- **借出与借用句柄（`WriteHandle` / `ReadHandle`）**：进程私有、只允许移动的 RAII 句柄，用于把槽位编号换算为当前进程合法的虚拟地址，并在离开作用域时自动归还所有权。
+- **OFD 锁**：Linux 开放文件描述字节范围锁（`F_OFD_SETLK`），绑定到独立的打开文件描述；进程被 `SIGKILL` 强制终止时由内核立刻释放。
+- **会话（`session_t`）**：订阅端内部带引用计数的映射封装，保存 `SHM`、`TopicHeader`、`PacketBuffer` 与订阅端编号，确保旧 `ReadHandle` 在发布端重启后仍保持旧段映射可读。
+
+## 概览与问题背景
+
+`miniawarch-comm` 在 [osal/shm](osal.zh_CN.md#共享内存osalshm)、[utils/seqlock](utils.zh_CN.md#内存对齐无锁队列与顺序锁utilsseqlock) 与 [utils/mempool + utils/packet_buffer](utils.zh_CN.md#共享内存池utilsmempool与报文缓冲utilspacket_buffer) 之上，构建单写入端、多读取端的本地共享内存主题通信与 FlatBuffers 非 POD 序列化路径。
+
+> [!TIP]
+> **模块亮点**
+>
+> - **大载荷与变长数据采用轻量句柄零拷贝共享**：图像、点云等载荷在物理内存中只存一份，跨进程仅传递 24 字节纯整数描述符，多订阅进程按各自页表并发直接读取，传输耗时不随载荷体积线性增长。
+> - **编译期按消息体积与结构自动分派三类通道**：统一使用 `Publisher<MsgT>` 与 `Subscriber<MsgT>`，不超过 64 字节的小定长 POD 走内联顺序锁环，大定长与变长 POD 走零拷贝内存池，含动态容器的非 POD 走序列化池。
+> - **非 POD 槽内零堆尾对齐编码，兼顾板内读取与跨机外发**：`FixedSlotAllocator` 在共享内存槽位末尾原地编码且无字节搬移，本机可通过 `tryView()` 原地零拷贝校验读取，规划中的 `zenoh-pico` 桥接可直接借用同一句柄转发精确 `(getData(), getSize())` 切片对接 Foxglove 与 MCAP，避免板端二次转码。
+> - **构建期从 `.fbs` 自动生成协议特征并拦截误用**：`rule("miniawarch.flatbuffers")` 与 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) 自动导出通道模式、`file_identifier` 与递归内存对齐约束，按通道裁剪接口并在编译期拦截误传只读视图类 `Foo`。
+> - **定向崩溃回收、发布端重启重连与独立读取策略**：Linux OFD 字节锁与位图定向清理 `SIGKILL` 订阅端占位，`tryReconnect()` 切换新段同时保活旧句柄，每个订阅端独立选择 `Latest` 或 `Sequential`。
+
+框架负责管理映射、槽位、句柄和遗漏计数。下游应用按峰值频率与内存预算决定槽位深度、制定缺失样本应对策略，并在强实时循环之外调度 `tryReconnect()` 与 `cleanupDeadSubscribers()`。
+
+## 设计思考
+
+### 设计思考（一）：定长 POD 的双通道、共享货架与本地视图
+
+通信模块对实时性要求最高，是**整个框架中最核心的部分**。最初设计 `comm/ipc` 时，只面向传感器采样、执行器指令与相机图像这类定长 POD 消息，参考了 Intel DPDK `mbuf` 内存池与共享内存传递坐标的思路，先确立了整套通信框架的四个基础边界：
+
+1. **三层底层角色分工：`SHM`、`MemPool` 与 `PacketBuffer`**
+   - **`osal::SHM`（原始共享字节区）**：向 Linux 申请一段无结构连续物理内存（`/dev/shm`），多个进程各自调用 `mmap(MAP_SHARED)` 建立页表映射。普通读写请求直接经由处理器 MMU 与页表命中同一组物理 RAM 内存页，全程在用户态完成，无需经过内核态缓冲区二次拷贝。
+   - **`utils::MemPool`（共享货架）**：把无结构字节区规范为固定数量、按 64 字节边界对齐的定长槽位区 `SlotData`，并配齐每个槽位的状态表 `SlotMetaTable`，统一记录槽位代次 `generation` 与使用状态。
+   - **`utils::PacketBuffer`（到货公告栏）**：架在内存池之上，通过顺序锁向外公布 24 字节纯整数描述符，告知所有订阅进程当前可用帧位于哪个槽位、属于哪个代次以及有效字节长度。
+
+2. **为什么以 64 字节为界划分编译期双通道**
+   - 处理器在主存与核心私有缓存之间搬运数据的最小单位是一条 64 字节缓存行；不同核心高频修改同一缓存行内的独立变量会反复使对方缓存失效（伪共享）。因此通信层既要求高频原子字段按 `alignas(64)` 独占缓存行，也直接以 64 字节作为编译期双通道分界线：
+     - **不超过 64 字节的小定长 POD（`ChannelMode::Inline`）**：以 800 Hz、每帧 40 字节的 `Imu` 为例，单帧刚好落入一条缓存行，直接在 `/dev/shm` 的内联顺序锁环形数组（默认 64 槽，覆盖 80 毫秒）中通过 `std::atomic_ref` 完成原子读写。如果将这类小消息放入 `MemPool` + `PacketBuffer`，每 1.25 毫秒都要执行槽位分配、代次更新、状态表修改与描述符发布，多个高频订阅端还会聚集在最新槽位的同一条元数据缓存行上互相触发缓存失效，单槽占用体积增加，默认 8 槽容错窗口也会缩窄至 8.75 毫秒。
+     - **超过 64 字节的大定长 POD（`ChannelMode::RawPool`）**：以 2 MB 相机图像为例，如果允许退回内联顺序锁环，每帧整块拷贝会显著拉长顺序锁写入区间，导致订阅端反复校验失败并丢帧。因此编译期按 `sizeof(MsgT) > 64` 严格分流，取消大载荷降级内联路径，非法 `depth`（非 2 的幂或小于 2）在构造函数入口立即抛出 `std::invalid_argument`。
+
+3. **共享物理内存、进程本地视图与进程私有句柄的边界**
+   - **载荷在 `/dev/shm` 物理内存中始终只有一份**：对于 8 个槽位、每帧 2 MB 的图像主题，即使同时连接 10 个订阅进程，物理内存中也只占用 1 份 16 MB 载荷。
+   - **各进程中的 `Publisher` / `Subscriber`、`PacketBuffer` 与 `MemPool` 都是轻量本地视图**：Linux 开启地址空间布局随机化（ASLR）后，同一段 `/dev/shm` 映射到进程 A 的虚拟基址可能是 `0x7f1a0000`，映射到进程 B 可能是 `0x7f820000`。每个进程必须在私有内存中保存几十至两百字节的指针视图对象（类似 `std::span`），才能将槽位编号换算为当前进程合法的虚拟地址。
+   - **跨进程只交换 24 字节整数描述符，`WriteHandle` 与 `ReadHandle` 属于进程私有句柄**：裸指针与句柄对象本身无法跨进程传递。参照 ROS 2 `rclcpp::LoanedMessage` 的所有权转移语义，发布端调用 `tryLoan()` 获取本进程构造的可写 `WriteHandle`，原地写入物理槽位后通过 `publish(std::move(handle))` 移交所有权（未移交的句柄析构时自动归还槽位）；订阅端读取整数描述符后，由本进程 `MemPool` 视图按自身映射基址重建只读 `ReadHandle`，离开作用域自动释放。将可写与只读句柄拆为两个独立类型，可在编译期阻断订阅端误写共享内存。
+
+4. **共享内存介质选择、模块拆分与 CRTP 静态基类**
+   - `memfd_create(2)` 具备进程退出自动回收与尺寸封存优势，但内核不建立全局名称表，独立进程之间必须引入中心守护进程或额外的 `AF_UNIX` + `SCM_RIGHTS` 监听线程传递文件描述符。为了保持无中心守护进程与零额外后台线程，`SHMType::Normal` 继续采用 `shm_open()` 搭配 `SHMOpenMode` 三元打开模式（`CreateExclusive`、`CreateOrRecover`、`OpenExisting`）与发布端独占 `flock` 实现异常退出后自动清理重建（订阅端不持有 `flock`，避免阻断发布端重启恢复）；`SHMType::Anonymous` 采用 `memfd_create()` 加尺寸封存服务父子进程共享；`SHMType::Persistent` 依托磁盘文件持久化。
+   - 线格式契约与 `<namespace>/<topic>` 编码拆分至 [layout.hpp](../../include/miniawarch/comm/layout.hpp)，通用 `PacketBuffer` 放在 [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)，发布端与订阅端建立 CRTP 静态基类 `BasePublisher` 与 `BaseSubscriber`，在零虚函数表开销下支撑本地 IPC、实时通道与未来远程桥接复用，并在编译期按通道类型裁剪不适用接口。
+
+### 设计思考（二）：从定长 POD 到变长 POD、非 POD 与编译期特征生成
+
+定长 POD 双通道定型之后，把场景往感知、规划方向延伸，马上遇到两个绕不开的现实问题：一是实际数据经常是变长的（例如点云点数或图像特征点数逐帧变化），二是很多上层算法直接使用 `pcl::PointCloud` 这类包含 `std::vector`、`std::string` 的非 POD 对象，不可能要求所有业务代码全部改为定长数组。
+
+把这两类需求拆开来看，各自的数据路径其实很清楚：
+
+- **变长 POD 大消息**：底层沿用固定步长 `MemPool`。创建内存池时按单帧上限 `capacity` 划分槽位，发布端在槽位里先写入定长头，再紧跟着写入连续元素字节，提交时在描述符中记录从槽位起点算起的实际有效字节数 `size`。订阅端获取 `ReadHandle` 后直接按这段长度原地读取，全程不需要序列化。
+- **非 POD 消息**：对象内部持有发布进程的私有堆指针，跨进程地址空间无法直接读取。写入共享内存前必须先做一次扁平化编码，读取端再按需原地视图读取或还原回 C++ 对象。
+
+顺着这个思路，最初想给板内非 POD 搭配一个极速的纯 C++ 二进制序列化器（如 `zpp_bits`），编解码几乎可以接近内存带宽上限；也考虑过直接在 `MemPool` 上增加枚举区分通道类型。后来仔细核对发现，内存池在所有池模式下承担的工作完全相同，只是管理原始字节块和所有权状态，通道模式、序列化器标识与容量校验留在协议层的 `TopicHeader` 才合适，底层 `utils` 应该保持单纯。
+
+真正需要权衡的地方，出现在把本机 IPC 和跨机 TCP（`zenoh-pico`）放在一起考量的时候。极致 IPC 看重零拷贝和最低延迟，跨机通信则要照顾主机端（Foxglove、PlotJuggler、`rqt` 等工具）的直接解码和易用性。如果板内非 POD 槽位里存放的是只有 C++ 能够解码的私有格式，等到需要向主机发送数据时，板上的桥接进程就得先反序列化重建对象，再重新编码成跨语言格式发往 TCP，主机端还要再解码一次。整个传输过程经历两次编码和两次解码，主机观测延时和板卡 CPU 开销都会明显升高。
+
+中间还设想过“双句柄分发”的做法：数据写入共享内存后，如果存在 `zenoh_pub` 订阅，就直接给出两个 `ReadHandle`，一个给本地 IPC，一个给 Zenoh 外发，以为这样只多占用一个句柄的内存就能同时兼顾两边。按物理内存仔细核对后发现，这套办法只对两类载荷成立：一是定长 POD 或槽内连续布局的变长 POD（`MemPool` 本身带有原子所有权追踪，本地订阅端和 `zenoh_pub` 各自借出 `ReadHandle` 指向同一块物理内存，本地零拷贝读取，外发端单独编码一次）；二是本地 IPC 和 Zenoh 共用同一份跨进程与跨设备通用的线格式的非 POD 载荷。只要板内和外发采用两套不同的字节排布，就必须执行两次编码、占用两份槽位内存，这笔开销省不掉。
+
+顺着这个结论继续思考，能够优化的方向只剩一条：在统一跨进程与跨设备线格式的前提下，直接选用更快的通用序列化器。为了拿到真实对比依据，在同一台机器环境（AMD Ryzen 9 7945HX、MSVC 14.50 `/O2` Release、预分配 512 KB 固定槽位、7 轮中位数）下实测了 `zpp_bits v4.7.7`、`flatbuffers v25.12.19`、`fast-cdr v2.4.0` 与 `protobuf-cpp 36.2` 在 40 字节 `Imu`、4 KB 嵌套 `PathPlan` 与 160 KB 变长 `PointCloud` 三类载荷下的往返耗时：
+
+![miniAWARCH 序列化器往返耗时实测对比](../assets/diagrams/comm-serializer-benchmark.zh_CN.svg)
+
+实测结果表明，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时仅 `380.3 ns`（读取仅 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原地写入加零拷贝读取总耗时 `2.65 μs`（单次读取 `18.9 ns`），同时原生对接 Foxglove 与 MCAP，板卡桥接进程不再产生二次转码。因此 [serializer.hpp](../../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，并借助 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 在不增加句柄体积的前提下保存尾对齐 `(offset, size)` 切片。
+
+通道与线格式确定后，实际使用 `.fbs` 消息时又遇到另一层工程问题：如何把通道分派与元信息维护前移到构建期和编译期，减少手写样板并规避调用方配置失误。如果每次发布或订阅变长 POD 都需要手工套用 `RawVariable<HeaderT>` 或补写 `is_raw_variable_v<HeaderT>`，每次新增非 POD 表都要手工特化 `SerializerTraits<FooT>`、重复填写 `file_identifier` 与 `force_align` 内存对齐要求，或者不小心把 `flatc` 生成的线格式只读视图类 `Foo` 误传进 `Publisher<Foo>`，业务代码与 `.fbs` 模式定义之间就很容易出现脱节。
+
+最初考虑过在 `.fbs` 的 `struct` 中直接加一个 `bool` 字段，期待由 `flatc` 生成头文件后让 C++ 编译器直接推导变长通道。顺着 `flatc --cpp` 的代码生成机制仔细核对后，会遇到两处明确限制：一方面，FlatBuffers 语法不允许为 `struct` 字段设置默认值，普通 `bool` 成员既无法在编译期按值求值，还会真实占用消息载荷字节；另一方面，标准 `flatc --cpp` 不会把自定义 `.fbs` 属性（如 `(raw_variable)`）、根表 `file_identifier` 以及嵌套表递归引入的 `force_align` 内存对齐要求导出为 C++ 编译期特征。
+
+参考 ROS 2 `rosidl_generator_traits` 在构建期直接从模式语法树生成配对特征头文件的思路，并结合编译期概念自动识别机制，最终在保持现有头文件边界清晰的前提下将整个流程拆分为两层协作：
+
+- **构建期反射生成配对特征头文件**：[xmake.lua](../../xmake.lua) 中的 `rule("miniawarch.flatbuffers")` 对每个 `.fbs` 同步运行 `flatc --cpp --gen-object-api --gen-name-strings` 与 `flatc -b --schema --bfbs-filenames`，并由纯头文件宿主机工具 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) 读取 `.bfbs` 二进制反射模式自动生成 `*_traits.hpp`，统一输出 `is_raw_variable_v<T>`、`channel_mode_v<T>`、携带根表 `file_identifier` 与递归 `force_align` 的 `FlatBuffersTableMeta<FooT>` 以及交叉校验 `static_assert`；一旦在 `table` 上标注 `(raw_variable)` 或声明超过 64 字节的内存对齐，构建阶段即直接报错终止。
+- **编译期统一读取与自动适配**：[layout.hpp](../../include/miniawarch/comm/layout.hpp) 提供 `consteval layout::getChannelMode<MsgT>()` 统一读取 `channel_mode_v<MsgT>`，并让 `TypeTag<MsgT>` 自动读取 `GetFullyQualifiedName()` 以保证跨编译器类型标识一致；[serializer.hpp](../../include/miniawarch/comm/serializer.hpp) 通过 `FlatBuffersNativeTableCpt<MsgT>` 偏特化自动适配所有生成的原生表对象（解包时先写入全新临时对象再移动赋值，兼顾默认字段重置与强异常安全），同时在 `TopicContract<MsgT>` 中拦截误传视图类 `Foo` 或矛盾通道特化。
+
+### 设计思考（三）：从实验室跑通到真机长期运行，协议为何从 v3 演进到 v4
+
+三类通道全部跑通后，如果把这套通信放进真机里长时间运行，会发生什么？设想一台正在工作的机器人：相机进程持续往一个 8 槽共享内存池里发布图像，感知、录包和监控进程各自连上来读取；同时，IMU 以 800 Hz 往内联通道发送采样。在所有进程按预期启动和退出的实验室环境里，v3 协议（`TopicHeader` v3、`PacketBuffer` v3、`MemPool` v2）可以平稳运行。把真机里常见的进程崩溃、重启和采样积压逐一放进去推演并用多进程实验验证，单条通信链路立刻暴露出三处底层缺陷（多路同步器层面的两处问题见[多通道同步器设计文档](comm-synchronizer.zh_CN.md#设计思考)）：
+
+1. **订阅进程持有图像句柄期间被 `SIGKILL` 强制终止，共享内存池会怎样？**
+   - 在 v3（`MemPool` v2）里，`SlotMetaTable` 为每个槽位保存一个汇总引用计数 `ref`，另外维护一条无锁环形队列 `FreeSlotRing` 存放空闲槽位编号。假设发布端、进程 B 和进程 C 同时在使用 0 号槽位，该槽位的 `ref` 为 `3`；每当一个持有方销毁句柄，就把 `ref` 减 1，减到 `0` 再把槽位编号推回 `FreeSlotRing`。一旦进程 B 在持有 `ReadHandle` 期间被 `SIGKILL` 强制终止，它的析构函数根本来不及运行，它占用的那份引用就永远留在 `ref` 中。在默认 8 槽 `RawPool` 上连续启动 7 个订阅进程，各自借用不同帧后依次被 `SIGKILL` 强制终止，7 个槽位的 `ref` 全部停在 `1`，加上发布端本地保留的最新 1 帧，8 个槽位瞬间占满，发布端随后的 **1,000 次发布全部失败**（`getDroppedCount() == 1000`）。
+   - 看到这个现象，很自然会想到让发布端检查哪个订阅进程退出了，把对应的 `ref` 减 1。顺着这个思路往下推，马上会撞上两道墙：第一，`ref = 3` 只记录了总数，无法分辨哪一份来自已终止的进程 B，强行扣减可能会把正在读取同一帧的进程 C 的引用减掉；第二，“把 `ref` 减到 `0`”和“把槽位编号推回 `FreeSlotRing`”分两步执行，进程恰好卡在两步之间被终止会让该槽位永久失踪，`FreeSlotRing` 入队做到一半崩溃还会阻塞后续所有槽位分配。
+   - **最终方案（`MemPool` v3 与 `TopicHeader` v4）**：把“谁在占用”与“槽位是否空闲”合二为一。`MemPool` v3 取消汇总计数 `ref` 和 `FreeSlotRing`，把每个槽位的元数据拆成 8 字节代次 `generation` 与 8 字节所有权位图 `owners`：第 0 位固定属于发布端，第 1 至 62 位分别属于最多 62 个读取端，第 63 位标记正在分配（发布端、进程 B 和进程 C 同时占用 0 号槽位时，`owners = 0b111 = 7`）。只要 `owners == 0`，该槽位自然空闲，仅保留一个 64 字节的 `FreeAllocRing` 保存轮询起点索引 `idx`。进程存活判定交给 Linux 内核：`TopicHeader` v4 在字节 `192..253` 划出 62 个锁坐标（配合 `active_sub` 掩码），每个订阅映射用独立打开的文件描述符加上 Linux 开放文件描述锁（OFD 锁，`F_OFD_SETLK`）。进程被 `SIGKILL` 终止时（哪怕还停留在僵尸态），内核立刻释放对应字节锁；存活的订阅进程即使被 `SIGSTOP` 挂起，这把锁依然归它持有。发布端在常规收发之外调用 `cleanupDeadSubscribers()`，取得已释放的字节锁后，只需一条原子 `fetch_and(~bit)` 就能幂等清零异常退出订阅端的占位。同一订阅进程内部可能同时借出同一槽位的多份 `ReadHandle`，因此在本地维护无锁原子数组 `local_handles_[slot]`（高 48 位代次、低 16 位计数），仅在本地计数从 `0` 变 `1` 时设置共享位、从 `1` 变 `0` 时清除共享位，全程不使用自旋锁。
+
+2. **如果崩溃重启的是相机驱动（发布端），一直运行着的原订阅进程会发生什么？**
+   - 在 v3 里，新启动的相机进程清理旧名称后，在 `/dev/shm` 下以相同主题名创建了全新的共享内存对象（在内核中对应新的 inode），并连续发出第 201、202、203 帧共 1,000 帧图像。此时新打开的监控程序可以收齐全部 1,000 帧，一直运行的原订阅端收到的却是 **0 / 1,000 帧**，因为它只在构造时打开过一次共享内存，此后一直停留在已解绑目录名的旧内核对象上。
+   - 接着可能会想：发现旧发布端退出，直接解除旧映射并重新打开同名共享内存就行。再往前推一步就能看到风险：如果算法线程还持有重启前借出的第 103 帧 `ReadHandle` 正在计算，此刻直接解除旧映射，后续访问像素指针会立刻触发非法内存访问并导致进程崩溃。
+   - **最终方案**：把“新帧去哪里读取”与“旧映射保留多久”分开管理。v4 在 `osal::SHM` 中增加 `(st_dev, st_ino)` 对象身份与非阻塞探测 `probeId()`，在 `TopicHeader` v4 缓存行 2 加入 `topic_state`（正常退出时写入 `Closed`）并把字节 `191` 划作发布端 OFD 锁，让 `isSessionOk()` 准确识别发布端退出或对象已被替换。同时，`Subscriber` 将共享内存映射、`header`、`PacketBuffer` 与订阅端编号打包进带引用计数的 `session_t`，并向 `MemPool` 注册句柄获取与释放回调（`addRef()` 与 `releaseRef()`）。应用在维护周期调用 `tryReconnect()` 后，新的读取立即转向新对象；手里尚未释放的第 103 帧旧句柄依然持有旧 `session_t` 的引用，哪怕原 `Subscriber` 本身已经析构，旧像素数据仍然完整可读，直到最后一个旧句柄销毁后才解除旧映射。
+
+3. **假设全程零崩溃，把 800 Hz 的 IMU 采样送给预积分或录包程序，是否就能一帧不漏地收齐？**
+   - 实测中连续发布 10 帧 IMU，v3 订阅端第一次读取直接拿到第 10 帧，再次读取返回空；上次读到序号 9、发布端接着提交 10 至 14 后，下一次读取直接跳到 14，且发布端 `getDroppedCount()` 始终为 `0`。原因在于 `PacketBuffer` v3 在 `ControlBlock` 缓存行 1 内仅存 1 组最新描述符，写入端本地只保留单个 `prev_` 句柄；`Inline` 通道的 `subscribe()` 也只跳转读取最新槽位。
+   - **最终方案（`PacketBuffer` v4）**：为保持 `MemPool` 起始偏移恒定为 448 字节并满足 64 字节边界对齐，`ControlBlock` 缓存行 1 只保留递增发布进度 `head`，把长度为 `slot_count` 的 8 字节顺序号数组 `ring_seq_` 与 24 字节描述符数组 `ring_desc_` 放到 `MemPool` 末尾，记录最近 `depth` 帧历史坐标。写入端本地 `pos_` 保存下一帧将要写入的从 0 开始的帧号，本地 `handles_`（`handle_ring_t`）最多保留 `depth - 1` 帧；池槽位紧张时，发布端按先进先出顺序释放最旧历史句柄并调用 `pool_.tryAllocSlot(slot)` 直接复用，至少保留最新 1 帧。订阅端游标统一命名为 `next_pos_`，构造 `Subscriber` 时选择 `ReceivePolicy::Latest`（默认）或 `ReceivePolicy::Sequential`，并通过 `ReceiveInfo { sequence, missed, reconnected }`、`getMissedCount()` 与 `getHistoryCapacity()`（`Inline` 为 `depth`，池通道为 `depth - 1`）准确汇报跳过数量。当单进程本地句柄达到 `kMaxRefCount` 上限导致暂时借用失败时，通过 `pool_.isSlotInUse()` 确认该帧仍在池中后保持 `next_pos_` 不变等待重试。
+
+| 演进维度 | 协议 v3（`TopicHeader` v3 / `PacketBuffer` v3 / `MemPool` v2） | 协议 v4（`TopicHeader` v4 / `PacketBuffer` v4 / `MemPool` v3） |
+| --- | --- | --- |
+| 槽位占用与空闲管理 | 汇总计数 `ref` + 无锁队列 `FreeSlotRing` | 64 位所有权位图 `owners` + 64 字节轮转起点 `FreeAllocRing` + 本地无锁 `local_handles_` |
+| 进程存活检测与异常回收 | 依赖析构函数；`SIGKILL` 导致槽位永久占满 | 发布端（字节 `191`）与 62 路订阅端（字节 `192..253`）Linux OFD 字节锁 + 幂等 `cleanupDeadSubscribers()` |
+| 订阅端重连与旧句柄 | 构造时单次映射，发布端重启后原订阅端收不到新帧 | `SharedObjectIdentity` + `topic_state` + 引用计数 `session_t` + 显式 `tryReconnect()` |
+| 描述符与历史窗口 | `ControlBlock` CL1 仅存 1 组最新描述符 + 写入端单个 `prev_` | `ControlBlock` CL1 只存 `head` + 池末尾 `ring_seq_` / `ring_desc_` + 写入端弹性 `handles_`（最多 `depth - 1` 帧） |
+| 订阅策略 | 仅读取最新帧 | 每个订阅端独立选择 `Latest` / `Sequential` + `ReceiveInfo::missed` + `getMissedCount()` |
+
+## 需求与实时边界
+
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01` 至 `R-RT-06`、`R-COMM-01` 至 `R-COMM-04`、`R-COMM-06`。
+
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`publish()`、`tryLoan()`、`tryBorrow()`、`Inline` 与 `RawPool` 的 `subscribe()`、`Serializer<MsgT>::tryView()` 以及所有 `get*` 计数接口均无堆分配且无锁。`SerializedPool` 调用 `subscribe(out)` 解包动态字符串或数组时可能分配堆内存，实时循环中直接通过 `tryView(*handle)` 原地读取。
+- **冷路径（出错即抛出异常）**：`Publisher` 与 `Subscriber` 构造函数、`tryReconnect()` 和 `cleanupDeadSubscribers()` 安排在实时循环之外。构造函数严格校验主题名、深度（大于等于 2 的二次幂）、容量、`TopicHeader` 版本、类型标识、内存对齐和序列化器标识，不匹配时立即抛出类型化异常。
+- **进程边界**：在 `fork()` 或 `exec()` 之后由各进程独立创建发布端和订阅端，避免子进程继承文件描述符延长 OFD 锁持有时间；销毁发布端前须释放所有 `WriteHandle`。
+
+## 使用场景
+
+### 场景 1：同一 IMU 主题同时服务状态估计与监控
+
+- **作为** 同时运行 1 kHz 状态估计与 50 Hz 监控界面的机器人开发者
+- **我希望** 两个进程订阅同一 `sensors/imu` 主题且互不影响
+- **以便** 状态估计按顺序读取每个样本，监控界面始终拿到最新数据
+- **已知** `Publisher<ImuSample>("sensors/imu")` 以 800 Hz 持续发布
+- **当** 状态估计使用 `ReceivePolicy::Sequential`、监控进程使用 `ReceivePolicy::Latest`
+- **那么** 状态估计按顺序消费历史槽位且 `ReceiveInfo::missed == 0`，监控进程直接读取最新提交并在 `ReceiveInfo::missed` 中看到跳过的条数
+
+### 场景 2：相机图像零拷贝共享并抵御重启与强杀
+
+- **作为** 感知流水线开发者
+- **我希望** 感知与录包进程零拷贝共享 2 MB 图像，并在驱动重启或进程被强杀后继续工作
+- **以便** 节省内存带宽且单个进程异常不会阻塞相机发布
+- **已知** 深度为 8 的 `RawPool` 主题 `camera/left`
+- **当** 某个订阅端在持有句柄期间被 `SIGKILL` 强制终止，或相机驱动重启重建同名主题
+- **那么** `pub.cleanupDeadSubscribers()` 清理终止进程占位且不干扰存活读取端，`sub.tryReconnect()` 把存活订阅端切至新驱动同时让旧 `ReadHandle` 安全读完旧帧
+
+## 接口与用法
+
+头文件：
+- [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)
+- [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
+- [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp)、[subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
+
+定长消息使用 `Publisher<MsgT>(topic, depth)`（默认深度：`Inline` 为 64，池通道为 8）；变长 `RawPool` 与 `SerializedPool` 使用 `Publisher<MsgT>(topic, capacity, depth)`。订阅端通过 `Subscriber<MsgT>(topic, policy)` 连接并从 `TopicHeader` 读取配置。
+
+```cpp
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+
+struct Frame {
+    std::uint64_t timestamp_ns;
+    std::byte pixels[640 * 480];
+};
+
+// 超过 64 字节的定长 POD 自动分派至零拷贝 RawPool
+miniawarch::comm::ipc::Publisher<Frame> pub("camera/left", 8);
+miniawarch::comm::ipc::Subscriber<Frame> sub("camera/left", miniawarch::comm::ReceivePolicy::Sequential);
+
+if (auto loan = pub.tryLoan())
+{
+    loan->as<Frame>()->timestamp_ns = 1'000'000ULL;
+    pub.publish(std::move(*loan));
+}
+
+miniawarch::comm::ReceiveInfo info {};
+if (auto frame = sub.tryBorrow(info))
+{
+    const auto ts = frame->as<Frame>()->timestamp_ns;
+    (void)ts;
+}
+```
+
+对于 FlatBuffers 原生表对象（例如 `miniawarch-comm-msgs` 生成的 `miniawarch::msg::LogT`），订阅端借用句柄后直接原地校验访问：
+
+```cpp
+if (auto loan = log_sub.tryBorrow())
+{
+    if (const auto* view = miniawarch::comm::Serializer<miniawarch::msg::LogT>::tryView(*loan))
+    {
+        // 读取 view 字段期间保持 loan 存活
+        (void)view;
+    }
+}
+```
+
+## 实现与内存布局
+
+### 主题名称编码
+
+主题支持 `imu` 这类单段名称或 `robot/sensors/imu` 这类层级路径。`layout::encodeTopicShmName()` 逐段校验名称，将前 200 个字符内的 `/` 替换为 `_`，并在末尾附上完整名称的 16 位十六进制 FNV-1a 校验值。`SHMType::Normal` 在 `/dev/shm` 下加 `aw_` 前缀，使 `robot/imu` 与 `robot_imu` 映射到各自独立的共享内存对象。
+
+### 定长 POD 流水线（`Inline` 与定长 `RawPool`）
+
+![miniAWARCH 定长 POD 共享内存跨进程通信流水线](../assets/diagrams/comm-ipc-pipeline.zh_CN.svg)
+
+### 变长与非 POD 流水线（变长 `RawPool` 与 `SerializedPool`）
+
+![miniAWARCH 变长与非 POD 共享内存跨进程通信流水线](../assets/diagrams/comm-ipc-variable-pipeline.zh_CN.svg)
+
+### 共享内存字节布局
+
+偏移量均从主题映射起点算起。内联通道在主题头部后直接排列顺序号与数据区；池通道依次放置 `PacketBuffer` 控制块、`MemPool` 与尾部描述符环。
+
+| 区域 | 所在头文件 | 内存布局与职责 |
+| --- | --- | --- |
+| 主题头部 `TopicHeader` | [layout.hpp](../../include/miniawarch/comm/layout.hpp) | 版本 4，大小 256 字节，按 64 字节对齐。缓存行 0 保存 `AWIPC` 标记、版本、`type_size`（序列化对象为 0）、`type_align`（序列化对象取 `Serializer::kSlotAlignment`）、`depth`、`type_id`（来自 `getTypeId`、`getRawVariableTypeId` 或 `getSerializedTypeId`）、`total_bytes`、`inline_stride`、`channel_mode`、`serializer_id` 与 `capacity`。缓存行 1 隔离内联 `head`，缓存行 2 保存 `topic_state` 与 `active_sub`。字节 191 为发布端 OFD 锁，字节 `192..253` 分配给 62 个订阅端。 |
+| `PacketBuffer` 控制块 | [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp) | 版本 4，位于偏移量 `256..447`。三条 64 字节缓存行依次存放配置、池通道 `head` 与 `dropped`。`tryReserve()` 借出写入句柄，`commit()` 将其存入发布端本地 `handles_` 环，`discard()` 释放中止写入的槽位并递增 `dropped`。 |
+| `MemPool` 与数据槽位 | [mempool.hpp](../../include/miniawarch/utils/mempool.hpp) | 版本 3，起始偏移 448。池头部与 `FreeAllocRing` 各占 64 字节，每个槽位的元数据占 64 字节（`generation`、`owners`），数据步长为 `alignUp(capacity, 64)`。 |
+| 描述符环 | [packet_buffer_impl.hpp](../../include/miniawarch/impl/utils/packet_buffer_impl.hpp) | 紧接 `MemPool` 之后存放 `depth` 个 8 字节顺序号和 `depth` 个 24 字节描述符（`slot`、`generation`、`(offset << 32) \| size`）。发布端写完条目后推进 `head`。 |
+| 内联环 | [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp) | 默认深度 64，`TopicHeader` 后依次是 512 字节顺序号与 4096 字节数据区（槽位 0 位于偏移 768，总计 4864 字节）。订阅端用 `std::atomic_ref` 复制样本。 |
+
+### 连续采样与遗漏统计
+
+订阅端接入时从当前最新消息开始。读取当前状态使用默认的 `ReceivePolicy::Latest`；要获取接入后的全部连续样本，在采集开始前以 `ReceivePolicy::Sequential` 创建订阅端。
+
+假设订阅端上次读到序号 9，随后发布端提交 10 至 14。样本仍在缓冲区内时，`Sequential` 依次读出 10 至 14（`missed == 0`）；`Latest` 直接读出序号 14 并汇报 `ReceiveInfo::missed == 4`。
+
+- `subscribe(out, info)` 与 `tryBorrow(info)` 返回从 0 开始的发布序号和本次跳过条数；`getMissedCount()` 累计该订阅端跳过的提交，与应用消息内的 `seq` 字段相互独立。
+- `Publisher::getDroppedCount()` 统计发布端未成功提交的数量；`Subscriber::getMissedCount()` 统计已提交但被后续写入覆盖的数量。
+- `Inline` 的 `getHistoryCapacity()` 等于 `depth`（800 Hz 下 64 槽覆盖 80 毫秒，并发写入期间最多可读 63 条完整样本）；池通道的 `getHistoryCapacity()` 为 `depth - 1`，槽位紧张时发布端可能提前释放最旧历史引用。
+
+### 进程退出后的通信恢复
+
+应用在实时循环之外定期调度 `tryReconnect()` 与 `cleanupDeadSubscribers()`，并与同一订阅端的读取顺序执行。`isConnected()` 检查是否持有本地会话；`isSessionOk()` 核对 `topic_state`、发布端 OFD 锁和同名对象的 `(st_dev, st_ino)`。
+
+#### 跨越发布端重启读取帧
+
+```mermaid
+sequenceDiagram
+    participant A as 旧对象 A
+    participant S as 原订阅进程
+    participant B as 同名新对象 B
+    S->>A: tryBorrow()
+    A-->>S: 第 103 帧的 ReadHandle
+    Note over A,S: 发布端退出，句柄保留 A 的映射
+    Note over B: 新发布端提交 201、202、203
+    S->>B: tryReconnect() 校验布局并登记订阅端
+    B-->>S: Reconnected
+    alt Latest
+        B-->>S: 203（sequence = 2）
+    else Sequential
+        B-->>S: 依次读取 201、202、203（sequence = 0、1、2）
+    end
+    S->>A: 通过旧句柄读取 103，随后释放句柄
+    Note over A,S: 最后一个旧引用释放后解除 A 的映射
+```
+
+| `sub.tryReconnect()` 返回值 | 应用处理方式 |
+| --- | --- |
+| `UpToDate` | 继续读取当前映射。 |
+| `Unavailable` | 在下一个维护周期重试（发布端正在初始化，或 62 个订阅登记项已满）。 |
+| `ContractMismatch` | 检查协议版本、消息类型、序列化器或内存布局差异（`getContractErrorCount()` 递增）。 |
+| `Reconnected` | `Latest` 从新发布端最新提交开始，`Sequential` 从新发布端序号 0 开始追赶。`getReconnectCount()` 递增，首条消息标记 `ReceiveInfo::reconnected = true`。 |
+
+`getMissedCount()` 统计单次连接内的遗漏数，跨越发布端重启的采样间隔请结合样本时间戳核对。释放最后一个指向旧映射的 `ReadHandle` 可能触发视图析构和解除映射，请安排在实时循环之外。
+
+#### 回收异常退出订阅端留下的引用
+
+每个池主题支持 62 个订阅端登记项（OFD 锁字节 `192..253`）。同一映射内多次借用同一槽位共用 `owners` 中的同一位，最后一个本地句柄释放时清零该位。
+
+```mermaid
+sequenceDiagram
+    participant R as 订阅端 0
+    participant P as 发布端
+    participant L as 订阅端 1
+    Note over R,L: 两个订阅端持有同一帧（owners = 0b110）
+    Note over R: SIGKILL 终止订阅端 0，内核释放其 OFD 锁
+    P->>P: cleanupDeadSubscribers() 取得登记项 0 的锁
+    P->>P: 清除第 1 位（owners = 0b100）
+    Note over P,L: 订阅端 1 即使被 SIGSTOP 挂起也继续持有锁
+    L->>L: 释放最后一个本地句柄
+    Note over P,L: owners = 0，槽位可再次分配
+```
+
+`pub.cleanupDeadSubscribers()` 返回 `CleanupResult { subscribers, cleared_pins, freed_slots }`。图中这次调用返回 `subscribers = 1`、`cleared_pins = 1`、`freed_slots = 0`。
+
+### 内置标准消息、安装导出与规划扩展
+
+- **内置标准消息（`miniawarch-comm-msgs`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`）。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
+- **阶段一规划扩展**：集成 `zenoh-pico` C++ 封装与 `IpcLogAppender`，复用本机主题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `rt_publisher.hpp`、`rt_subscriber.hpp` 与 `blackboard.hpp`。
+
+## 验证方案
+
+由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) 与 [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) 覆盖：
+
+- 编译期概念检查（`PublisherLikeCpt`、`SubscriberLikeCpt`）、三通道自动分派与误传只读视图类拦截。
+- `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端反射测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`），验证 `force_align: 16`、根表 `file_identifier` 及 `subscribe(out)` 字段清空。
+- 基于 `fork()` 的跨进程零拷贝传输、发布端反复 `SIGKILL` 重启且旧 `ReadHandle` 保持可读、`SIGKILL` 与 `SIGSTOP` 订阅端清理（含 8 槽池中 7 个终止订阅端各自占用不同槽位），以及顺序读取遗漏计数验证。

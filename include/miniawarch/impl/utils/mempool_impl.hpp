@@ -117,12 +117,12 @@ namespace utils {
         generation_ = 0;
     }
 
-    inline std::byte* MemPool::WriteHandle::data() noexcept
+    inline std::byte* MemPool::WriteHandle::getData() noexcept
     {
         return *this ? pool_->slotDataPtr(slot_) : nullptr;
     }
 
-    inline const std::byte* MemPool::WriteHandle::data() const noexcept
+    inline const std::byte* MemPool::WriteHandle::getData() const noexcept
     {
         return *this ? pool_->slotDataPtr(slot_) : nullptr;
     }
@@ -130,26 +130,26 @@ namespace utils {
     template<typename T>
     inline T* MemPool::WriteHandle::as() noexcept
     {
-        return details::castSlotPayload<T>(data(), capacity());
+        return details::castSlotPayload<T>(getData(), getCapacity());
     }
 
     template<typename T>
     inline const T* MemPool::WriteHandle::as() const noexcept
     {
-        return details::castSlotPayload<T>(data(), capacity());
+        return details::castSlotPayload<T>(getData(), getCapacity());
     }
 
-    inline std::size_t MemPool::WriteHandle::capacity() const noexcept
+    inline std::size_t MemPool::WriteHandle::getCapacity() const noexcept
     {
         return *this ? static_cast<std::size_t>(pool_->slot_size_) : 0;
     }
 
-    inline std::uint64_t MemPool::WriteHandle::slot() const noexcept
+    inline std::uint64_t MemPool::WriteHandle::getSlot() const noexcept
     {
         return slot_;
     }
 
-    inline std::uint64_t MemPool::WriteHandle::generation() const noexcept
+    inline std::uint64_t MemPool::WriteHandle::getGeneration() const noexcept
     {
         return generation_;
     }
@@ -218,7 +218,7 @@ namespace utils {
         }
     }
 
-    inline const std::byte* MemPool::ReadHandle::data() const noexcept
+    inline const std::byte* MemPool::ReadHandle::getData() const noexcept
     {
         return *this ? (pool_->slotDataPtr(slot_) + offset_) : nullptr;
     }
@@ -226,30 +226,30 @@ namespace utils {
     template<typename T>
     inline const T* MemPool::ReadHandle::as() const noexcept
     {
-        return details::castSlotPayload<T>(data(), size());
+        return details::castSlotPayload<T>(getData(), getSize());
     }
 
-    inline std::size_t MemPool::ReadHandle::size() const noexcept
+    inline std::size_t MemPool::ReadHandle::getSize() const noexcept
     {
         return static_cast<std::size_t>(size_);
     }
 
-    inline std::size_t MemPool::ReadHandle::offset() const noexcept
+    inline std::size_t MemPool::ReadHandle::getOffset() const noexcept
     {
         return static_cast<std::size_t>(offset_);
     }
 
-    inline std::uint64_t MemPool::ReadHandle::slot() const noexcept
+    inline std::uint64_t MemPool::ReadHandle::getSlot() const noexcept
     {
         return slot_;
     }
 
-    inline std::uint64_t MemPool::ReadHandle::generation() const noexcept
+    inline std::uint64_t MemPool::ReadHandle::getGeneration() const noexcept
     {
         return generation_;
     }
 
-    inline std::uint32_t MemPool::ReadHandle::poolSlotCount() const noexcept
+    inline std::uint32_t MemPool::ReadHandle::getPoolSlotCount() const noexcept
     {
         return *this ? pool_->slot_count_ : 0U;
     }
@@ -303,8 +303,8 @@ namespace utils {
             throw std::invalid_argument("MemPool: sub_owner_id out of range");
         }
 
-        const std::uint32_t stride = alignedSlotStride(slot_size);
-        const std::size_t required_bytes = totalSize(slot_count, slot_size);
+        const std::uint32_t stride = getAlignedSlotStride(slot_size);
+        const std::size_t required_bytes = getTotalSize(slot_count, slot_size);
         if (stride == 0 || required_bytes == 0)
         {
             throw std::invalid_argument("MemPool: region size calculation overflow");
@@ -557,22 +557,22 @@ namespace utils {
         );
     }
 
-    inline std::uint32_t MemPool::slotCount() const noexcept
+    inline std::uint32_t MemPool::getSlotCount() const noexcept
     {
         return slot_count_;
     }
 
-    inline std::uint32_t MemPool::slotSize() const noexcept
+    inline std::uint32_t MemPool::getSlotSize() const noexcept
     {
         return slot_size_;
     }
 
-    inline std::uint32_t MemPool::slotStride() const noexcept
+    inline std::uint32_t MemPool::getSlotStride() const noexcept
     {
         return slot_stride_;
     }
 
-    inline constexpr std::uint32_t MemPool::alignedSlotStride(std::uint32_t slot_size) noexcept
+    inline constexpr std::uint32_t MemPool::getAlignedSlotStride(std::uint32_t slot_size) noexcept
     {
         if (slot_size == 0)
         {
@@ -587,13 +587,13 @@ namespace utils {
     }
 
     inline constexpr std::size_t
-    MemPool::totalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
+    MemPool::getTotalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
     {
         if (!isPow2Capacity(slot_count) || slot_size == 0)
         {
             return 0;
         }
-        const std::uint32_t stride = alignedSlotStride(slot_size);
+        const std::uint32_t stride = getAlignedSlotStride(slot_size);
         const std::size_t data_off = slotDataOffset(slot_count);
         if (stride == 0 || data_off == 0)
         {

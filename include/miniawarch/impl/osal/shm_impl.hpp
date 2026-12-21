@@ -524,19 +524,19 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline std::byte* SHM<Type>::data() noexcept
+    inline std::byte* SHM<Type>::getData() noexcept
     {
         return static_cast<std::byte*>(ptr_);
     }
 
     template<SHMType Type>
-    inline const std::byte* SHM<Type>::data() const noexcept
+    inline const std::byte* SHM<Type>::getData() const noexcept
     {
         return static_cast<const std::byte*>(ptr_);
     }
 
     template<SHMType Type>
-    inline std::size_t SHM<Type>::size() const noexcept
+    inline std::size_t SHM<Type>::getSize() const noexcept
     {
         return size_;
     }
@@ -554,19 +554,19 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline std::string_view SHM<Type>::name() const noexcept
+    inline std::string_view SHM<Type>::getName() const noexcept
     {
         return name_;
     }
 
     template<SHMType Type>
-    inline int SHM<Type>::fd() const noexcept
+    inline int SHM<Type>::getFd() const noexcept
     {
         return fd_;
     }
 
     template<SHMType Type>
-    inline SharedObjectIdentity SHM<Type>::identity() const noexcept
+    inline SharedObjectIdentity SHM<Type>::getId() const noexcept
     {
         return identity_;
     }
@@ -674,7 +674,7 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline std::optional<SharedObjectIdentity> SHM<Type>::probeIdentity(std::string_view name)
+    inline std::optional<SharedObjectIdentity> SHM<Type>::probeId(std::string_view name)
     {
         if constexpr (Type == SHMType::Anonymous)
         {

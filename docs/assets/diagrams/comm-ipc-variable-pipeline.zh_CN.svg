@@ -100,7 +100,7 @@
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
     <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. 切片的起点和有效长度 (offset, size)</text>
     <text x="1024" y="162" class="sans body">• 24 字节 PacketBuffer::Descriptor 打包 (offset &lt;&lt; 32) | size</text>
-    <text x="1024" y="181" class="sans body">• MemPool::ReadHandle 维持 32 字节，data() 返回 slot_base + offset</text>
+    <text x="1024" y="181" class="sans body">• MemPool::ReadHandle 维持 32 字节，getData() 返回 slot_base + offset</text>
     <text x="1024" y="200" class="sans muted">• 统一承载首对齐变长原始字节与尾对齐 FlatBuffers 线格式帧</text>
   </g>
 
@@ -139,7 +139,7 @@
     <text x="176" y="535" text-anchor="middle" class="mono badge-text">模式 2 · 非 POD SerializedPool</text>
     <rect x="336" y="521" width="142" height="20" rx="4" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1"/>
     <text x="407" y="535" text-anchor="middle" class="sans view-pill" fill="#4C1D95">FlatBuffers 槽内直写</text>
-    <text x="50" y="558" class="mono code" font-weight="700" fill="#4C1D95">API: publish(const MsgT&amp;)  |  serializeErrorCount()</text>
+    <text x="50" y="558" class="mono code" font-weight="700" fill="#4C1D95">API: publish(const MsgT&amp;)  |  getSerializeErrorCount()</text>
     <text x="50" y="577" class="sans body">① 内部申请槽位并将 FixedSlotAllocator 绑定至 [slot, slot + cap)</text>
     <text x="50" y="596" class="sans body">② FlatBufferBuilder 使用预分配槽位，从末尾向前编码</text>
     <text x="50" y="615" class="sans body">③ 核验 kSlotAlignment 与 file_id，提交 (offset, serialized_size)</text>
@@ -198,7 +198,7 @@
     <text x="902" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">本地视图 · 映射 [3]</text>
     <text x="548" y="578" class="sans body">• 防溢出边界校验：offset &lt;= capacity 且 size &lt;= capacity - offset</text>
     <text x="548" y="597" class="sans body">• 核对代次，设置读取者 0 的持有位，再次核对代次 10</text>
-    <text x="548" y="616" class="mono code" fill="#4C1D95">• data() = VA_B + slot_data_off + slot*stride + offset</text>
+    <text x="548" y="616" class="mono code" fill="#4C1D95">• getData() = VA_B + slot_data_off + slot*stride + offset</text>
 
     <line x1="761" y1="630" x2="761" y2="660" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="628" y="635" width="266" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
@@ -211,7 +211,7 @@
     <rect x="836" y="669" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="906" y="683" text-anchor="middle" class="sans view-pill" fill="#065F46">32 B · 切片视图</text>
     <text x="548" y="706" class="mono code">本地状态 (32 B): { pool_, #0, gen=10, offset, size }</text>
-    <text x="548" y="725" class="sans body" font-weight="700" fill="#065F46">• 模式 1：as&lt;HeaderT&gt;() 读取头，data() 读连续尾随字节</text>
+    <text x="548" y="725" class="sans body" font-weight="700" fill="#065F46">• 模式 1：as&lt;HeaderT&gt;() 读取头，getData() 读连续尾随字节</text>
     <text x="548" y="744" class="sans body" font-weight="700" fill="#4C1D95">• 模式 2：Serializer&lt;T&gt;::tryView(*h) 原地读取或 subscribe(out)</text>
     <text x="548" y="760" class="sans muted" fill="#5B21B6">⑥ 最后一个本地句柄释放时清除读取者 0 的持有位</text>
 
@@ -257,7 +257,7 @@
     <text x="1400" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">本地视图 · 映射 [3]</text>
     <text x="1046" y="578" class="sans body">• 核对代次并设置读取者 1 的持有位，此时 owners = 0b111</text>
     <text x="1046" y="597" class="sans body">• 在网络发送完成前保持物理页不被发布端复用覆写</text>
-    <text x="1046" y="616" class="mono code" fill="#4C1D95">• data() = VA_C + slot_data_off + slot*stride + offset</text>
+    <text x="1046" y="616" class="mono code" fill="#4C1D95">• getData() = VA_C + slot_data_off + slot*stride + offset</text>
 
     <line x1="1258" y1="630" x2="1258" y2="660" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="1126" y="635" width="264" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
@@ -269,7 +269,7 @@
     <text x="1168" y="683" text-anchor="middle" class="mono badge-text">ReadHandle · 进程 C 私有句柄</text>
     <rect x="1334" y="669" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
     <text x="1403" y="683" text-anchor="middle" class="sans view-pill" fill="#115E59">读取者 1</text>
-    <text x="1046" y="706" class="mono code">tx_slice = { handle.data(), handle.size() }</text>
+    <text x="1046" y="706" class="mono code">tx_slice = { handle.getData(), handle.getSize() }</text>
     <text x="1046" y="725" class="sans body" font-weight="700" fill="#115E59">• 模式 2：直接经 TCP / zenoh 外发精确 FlatBuffers 字节切片</text>
     <text x="1046" y="744" class="sans body">• 主机使用相应的模式和适配器读取数据并提供给观测工具</text>
     <text x="1046" y="760" class="sans muted">• 模式 1：按需在桥接进程边缘将原始 POD 切片编码外发</text>
@@ -441,7 +441,7 @@
 
       <text x="76" y="1604" class="sans body">• 自槽位起点 offset = 0 顺序写入，全程无需序列化、零拷贝读取。</text>
       <text x="76" y="1624" class="sans body">• 提交时强制校验 sizeof(HeaderT) &lt;= size &lt;= capacity，拦截越界长度。</text>
-      <text x="76" y="1642" class="sans muted">• 订阅端用 handle.as&lt;HeaderT&gt;() 解析头部，结合 size() 访问尾随数据。</text>
+      <text x="76" y="1642" class="sans muted">• 订阅端用 handle.as&lt;HeaderT&gt;() 解析头部，结合 getSize() 访问尾随数据。</text>
 
       <!-- Right: Non-POD SerializedPool Slot -->
       <rect x="764" y="1438" width="684" height="214" rx="8" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1.8"/>
@@ -464,7 +464,7 @@
 
       <text x="780" y="1604" class="sans body">• FixedSlotAllocator 绑定 [slot, slot + capacity)，编码完成无须搬移字节。</text>
       <text x="780" y="1624" class="sans body">• 校验 kSlotAlignment（支持 force_align 16..64 B）与最大帧长上界。</text>
-      <text x="780" y="1642" class="sans muted">• 本地经 Serializer::tryView(*h) 原地零拷贝读取，远程桥接原样外发 (data(), size())。</text>
+      <text x="780" y="1642" class="sans muted">• 本地经 Serializer::tryView(*h) 原地零拷贝读取，远程桥接原样外发 (getData(), getSize())。</text>
     </g>
 
     <!-- Contiguous Physical Byte-Offset Strip -->

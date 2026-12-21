@@ -164,19 +164,19 @@ namespace osal {
          * @brief get mutable pointer to the mapped memory region
          * @return pointer to mapped bytes, or `nullptr` if moved-from
          */
-        [[nodiscard]] std::byte* data() noexcept;
+        [[nodiscard]] std::byte* getData() noexcept;
 
         /***
          * @brief get read-only pointer to the mapped memory region
          * @return const pointer to mapped bytes, or `nullptr` if moved-from
          */
-        [[nodiscard]] const std::byte* data() const noexcept;
+        [[nodiscard]] const std::byte* getData() const noexcept;
 
         /***
          * @brief get mapped byte size of the shared memory region
          * @return mapped size in bytes
          */
-        [[nodiscard]] std::size_t size() const noexcept;
+        [[nodiscard]] std::size_t getSize() const noexcept;
 
         /***
          * @brief check whether this instance holds owner lifecycle rights
@@ -195,19 +195,19 @@ namespace osal {
          * @brief get resolved backing name or filesystem path of the segment
          * @return resolved segment name
          */
-        [[nodiscard]] std::string_view name() const noexcept;
+        [[nodiscard]] std::string_view getName() const noexcept;
 
         /***
          * @brief get underlying file descriptor for inspection or descriptor passing
          * @return native file descriptor, or `-1` if moved-from
          */
-        [[nodiscard]] int fd() const noexcept;
+        [[nodiscard]] int getFd() const noexcept;
 
         /***
          * @brief get `(st_dev, st_ino)` kernel identity captured when this segment was mapped
          * @return shared object identity, or invalid identity if moved-from
          */
-        [[nodiscard]] SharedObjectIdentity identity() const noexcept;
+        [[nodiscard]] SharedObjectIdentity getId() const noexcept;
 
         /***
          * @brief check whether this named backing inode has been unlinked (`st_nlink == 0`)
@@ -265,9 +265,7 @@ namespace osal {
          * @return identity when an existing non-empty backing segment is present, or `std::nullopt`
          * @throw std::invalid_argument malformed segment name
          */
-        [[nodiscard]] static std::optional<SharedObjectIdentity> probeIdentity(
-            std::string_view name
-        );
+        [[nodiscard]] static std::optional<SharedObjectIdentity> probeId(std::string_view name);
 
         /***
          * @brief non-blocking attach to an existing named segment without sleeping

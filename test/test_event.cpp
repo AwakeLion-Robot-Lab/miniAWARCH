@@ -65,7 +65,7 @@ static_assert(!std::is_copy_constructible_v<WaitSet<8>>);
 static_assert(!std::is_copy_assignable_v<WaitSet<8>>);
 static_assert(std::is_nothrow_move_constructible_v<WaitSet<8>>);
 static_assert(std::is_nothrow_move_assignable_v<WaitSet<8>>);
-static_assert(WaitSet<>::capacity() == 32U);
+static_assert(WaitSet<>::getCapacity() == 32U);
 static_assert(hasAny(EventMask::Readable | EventMask::Priority, EventMask::Priority));
 static_assert(!hasAny(EventMask::Readable, EventMask::Writable));
 static_assert(std::atomic<Event*>::is_always_lock_free);
@@ -198,11 +198,11 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     Event ev(EventMode::Nonblock, 3U);
     ASSERT_TRUE(ev.valid());
     ASSERT_TRUE(static_cast<bool>(ev));
-    EXPECT_EQ(ev.mode(), EventMode::Nonblock);
-    EXPECT_GE(ev.fd(), 0);
+    EXPECT_EQ(ev.getMode(), EventMode::Nonblock);
+    EXPECT_GE(ev.getFd(), 0);
 
-    const int fl = ::fcntl(ev.fd(), F_GETFL);
-    const int fd_flags = ::fcntl(ev.fd(), F_GETFD);
+    const int fl = ::fcntl(ev.getFd(), F_GETFL);
+    const int fd_flags = ::fcntl(ev.getFd(), F_GETFD);
     ASSERT_NE(fl, -1);
     ASSERT_NE(fd_flags, -1);
     EXPECT_NE(fl & O_NONBLOCK, 0);
@@ -211,34 +211,34 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     const auto invalid_mode = static_cast<EventMode>(99);
     EXPECT_THROW((void)Event(invalid_mode), std::invalid_argument);
     EXPECT_THROW((void)Event::adoptFd(-1, EventMode::Nonblock), std::invalid_argument);
-    EXPECT_THROW((void)Event::adoptFd(ev.fd(), invalid_mode), std::invalid_argument);
+    EXPECT_THROW((void)Event::adoptFd(ev.getFd(), invalid_mode), std::invalid_argument);
 
     const int raw_blocking_efd = ::eventfd(2U, 0);
     ASSERT_GE(raw_blocking_efd, 0);
     Event adopted = Event::adoptFd(raw_blocking_efd, EventMode::Nonblock);
-    EXPECT_NE(::fcntl(adopted.fd(), F_GETFL) & O_NONBLOCK, 0);
-    EXPECT_NE(::fcntl(adopted.fd(), F_GETFD) & FD_CLOEXEC, 0);
+    EXPECT_NE(::fcntl(adopted.getFd(), F_GETFL) & O_NONBLOCK, 0);
+    EXPECT_NE(::fcntl(adopted.getFd(), F_GETFD) & FD_CLOEXEC, 0);
     EXPECT_EQ(adopted.tryWait(), std::optional<std::uint64_t>(2ULL));
 
     Event sem_src(EventMode::Semaphore, 3U);
     Event sem_dup = sem_src.duplicate();
-    EXPECT_EQ(sem_dup.mode(), EventMode::Semaphore);
-    EXPECT_NE(sem_dup.fd(), sem_src.fd());
-    EXPECT_NE(::fcntl(sem_dup.fd(), F_GETFL) & O_NONBLOCK, 0);
-    EXPECT_NE(::fcntl(sem_dup.fd(), F_GETFD) & FD_CLOEXEC, 0);
+    EXPECT_EQ(sem_dup.getMode(), EventMode::Semaphore);
+    EXPECT_NE(sem_dup.getFd(), sem_src.getFd());
+    EXPECT_NE(::fcntl(sem_dup.getFd(), F_GETFL) & O_NONBLOCK, 0);
+    EXPECT_NE(::fcntl(sem_dup.getFd(), F_GETFD) & FD_CLOEXEC, 0);
     EXPECT_EQ(sem_dup.reset(), 3ULL);
     EXPECT_EQ(sem_src.reset(), 0ULL);
 
     Event nb_src(EventMode::Nonblock, 3U);
     Event nb_dup = nb_src.duplicate();
-    EXPECT_EQ(nb_dup.mode(), EventMode::Nonblock);
+    EXPECT_EQ(nb_dup.getMode(), EventMode::Nonblock);
     EXPECT_EQ(nb_dup.wait(), 3ULL);
     EXPECT_EQ(nb_src.reset(), 0ULL);
 
-    const int raw_fd = ev.fd();
+    const int raw_fd = ev.getFd();
     Event moved_ctor(std::move(ev));
     EXPECT_FALSE(ev.valid());
-    EXPECT_EQ(ev.fd(), -1);
+    EXPECT_EQ(ev.getFd(), -1);
     EXPECT_FALSE(ev.notify());
     EXPECT_FALSE(ev.tryWait().has_value());
     EXPECT_EQ(ev.wait(), 0ULL);
@@ -248,18 +248,18 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
     EXPECT_THROW((void)ev.duplicate(), std::invalid_argument);
 
     EXPECT_TRUE(moved_ctor.valid());
-    EXPECT_EQ(moved_ctor.fd(), raw_fd);
+    EXPECT_EQ(moved_ctor.getFd(), raw_fd);
 
     Event moved_assign(EventMode::Semaphore);
     moved_assign = std::move(moved_ctor);
     EXPECT_FALSE(moved_ctor.valid());
-    EXPECT_EQ(moved_assign.fd(), raw_fd);
-    EXPECT_EQ(moved_assign.mode(), EventMode::Nonblock);
+    EXPECT_EQ(moved_assign.getFd(), raw_fd);
+    EXPECT_EQ(moved_assign.getMode(), EventMode::Nonblock);
     EXPECT_EQ(moved_assign.tryWait(), std::optional<std::uint64_t>(3ULL));
     EXPECT_FALSE(moved_assign.tryWait().has_value());
 
     Event closed_source;
-    const int closed_fd = closed_source.fd();
+    const int closed_fd = closed_source.getFd();
     {
         Event sink(std::move(closed_source));
     }
@@ -296,7 +296,7 @@ TEST(EventTest, NonblockCoalescingSaturationErrnoPreservationAndReset)
 TEST(EventTest, SemaphoreUnitConsumptionAndReset)
 {
     Event ev(EventMode::Semaphore, 1U);
-    EXPECT_EQ(ev.mode(), EventMode::Semaphore);
+    EXPECT_EQ(ev.getMode(), EventMode::Semaphore);
     EXPECT_TRUE(ev.notify(2ULL));
 
     EXPECT_EQ(ev.tryWait(), std::optional<std::uint64_t>(1ULL));
@@ -496,7 +496,7 @@ TEST(EventTest, CrossProcessForkAndScmRightsAdoptFd)
         try
         {
             Event adopted_sem = Event::receiveFrom(socks[1]);
-            if (adopted_sem.mode() != EventMode::Semaphore || adopted_sem.reset() != 3ULL
+            if (adopted_sem.getMode() != EventMode::Semaphore || adopted_sem.reset() != 3ULL
                 || !adopted_sem.notify(2ULL))
             {
                 code = 2;
@@ -504,7 +504,7 @@ TEST(EventTest, CrossProcessForkAndScmRightsAdoptFd)
             if (code == 0)
             {
                 Event adopted_nb = Event::receiveFrom(socks[1], EventMode::Nonblock);
-                if (adopted_nb.mode() != EventMode::Nonblock || adopted_nb.wait() != 5ULL
+                if (adopted_nb.getMode() != EventMode::Nonblock || adopted_nb.wait() != 5ULL
                     || !adopted_nb.notify(4ULL))
                 {
                     code = 3;
@@ -546,16 +546,16 @@ TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
         Event sem(EventMode::Semaphore, 3U);
         ASSERT_NO_THROW(sem.sendTo(socks[0]));
         Event recv_sem = Event::receiveFrom(socks[1]);
-        EXPECT_EQ(recv_sem.mode(), EventMode::Semaphore);
-        EXPECT_NE(::fcntl(recv_sem.fd(), F_GETFL) & O_NONBLOCK, 0);
-        EXPECT_NE(::fcntl(recv_sem.fd(), F_GETFD) & FD_CLOEXEC, 0);
+        EXPECT_EQ(recv_sem.getMode(), EventMode::Semaphore);
+        EXPECT_NE(::fcntl(recv_sem.getFd(), F_GETFL) & O_NONBLOCK, 0);
+        EXPECT_NE(::fcntl(recv_sem.getFd(), F_GETFD) & FD_CLOEXEC, 0);
         EXPECT_EQ(recv_sem.reset(), 3ULL);
         EXPECT_EQ(sem.reset(), 0ULL);
 
         Event nb(EventMode::Nonblock, 3U);
         ASSERT_NO_THROW(nb.sendTo(socks[0]));
         Event recv_nb = Event::receiveFrom(socks[1], EventMode::Nonblock);
-        EXPECT_EQ(recv_nb.mode(), EventMode::Nonblock);
+        EXPECT_EQ(recv_nb.getMode(), EventMode::Nonblock);
         EXPECT_EQ(recv_nb.wait(), 3ULL);
         EXPECT_EQ(nb.reset(), 0ULL);
 
@@ -580,7 +580,7 @@ TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
     EXPECT_THROW((void)Event::receiveFrom(socks[1], invalid_mode), std::invalid_argument);
     {
         Event still_queued = Event::receiveFrom(socks[1], EventMode::Semaphore);
-        EXPECT_EQ(still_queued.mode(), EventMode::Semaphore);
+        EXPECT_EQ(still_queued.getMode(), EventMode::Semaphore);
     }
 
     const int baseline_fd = probeLowestAvailableFd(socks[0]);
@@ -596,7 +596,7 @@ TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
     EXPECT_EQ(nb.reset(), 3ULL);
     ASSERT_TRUE(nb.notify(3ULL));
 
-    const int one_fd[1] { sem.fd() };
+    const int one_fd[1] { sem.getFd() };
     EventTransferHeader bad_magic {};
     bad_magic.magic = 0x12345678U;
     ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_magic, sizeof(bad_magic), one_fd, 1U));
@@ -622,11 +622,11 @@ TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
     ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), nullptr, 0U));
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
-    const int two_fds[2] { sem.fd(), nb.fd() };
+    const int two_fds[2] { sem.getFd(), nb.getFd() };
     ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), two_fds, 2U));
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
-    const int three_fds[3] { sem.fd(), nb.fd(), sem.fd() };
+    const int three_fds[3] { sem.getFd(), nb.getFd(), sem.getFd() };
     ASSERT_TRUE(sendRawTransferFrame(socks[0], &good_header, sizeof(good_header), three_fds, 3U));
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
@@ -670,7 +670,7 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
     WaitSet<2> ws;
     EXPECT_TRUE(ws.empty());
     EXPECT_FALSE(ws.full());
-    EXPECT_EQ(ws.capacity(), 2U);
+    EXPECT_EQ(ws.getCapacity(), 2U);
 
     const WaitResult empty_res = ws.wait();
     EXPECT_EQ(empty_res.status, WaitStatus::Empty);
@@ -692,8 +692,8 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
     EXPECT_TRUE(ws.full());
     EXPECT_FALSE(ws.add(e3, 30U));
 
-    EXPECT_TRUE(ws.modifyFd(e1.fd(), EventMask::Readable, 100U));
-    EXPECT_FALSE(ws.modifyFd(e3.fd(), EventMask::Readable, 300U));
+    EXPECT_TRUE(ws.modifyFd(e1.getFd(), EventMask::Readable, 100U));
+    EXPECT_FALSE(ws.modifyFd(e3.getFd(), EventMask::Readable, 300U));
     ASSERT_TRUE(e1.notify());
     const WaitResult mod_res = ws.tryWait();
     ASSERT_TRUE(mod_res.ready());
@@ -703,17 +703,17 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
 
     EXPECT_TRUE(ws.remove(e1));
     EXPECT_FALSE(ws.remove(e1));
-    EXPECT_EQ(ws.size(), 1U);
+    EXPECT_EQ(ws.getSize(), 1U);
     EXPECT_TRUE(ws.add(e3, 300U));
 
     WaitSet<2> moved_ws(std::move(ws));
     EXPECT_TRUE(ws.empty());
-    EXPECT_EQ(moved_ws.size(), 2U);
+    EXPECT_EQ(moved_ws.getSize(), 2U);
 
     WaitSet<2> assigned_ws;
     assigned_ws = std::move(moved_ws);
     EXPECT_TRUE(moved_ws.empty());
-    EXPECT_EQ(assigned_ws.size(), 2U);
+    EXPECT_EQ(assigned_ws.getSize(), 2U);
 
     ASSERT_TRUE(e2.notify());
     ASSERT_TRUE(e3.notify());
@@ -723,9 +723,9 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
     ASSERT_TRUE(res.ready());
     ASSERT_EQ(res.events.size(), 2U);
     EXPECT_EQ(res.events[0].tag, 20U);
-    EXPECT_EQ(res.events[0].fd, e2.fd());
+    EXPECT_EQ(res.events[0].fd, e2.getFd());
     EXPECT_EQ(res.events[1].tag, 300U);
-    EXPECT_EQ(res.events[1].fd, e3.fd());
+    EXPECT_EQ(res.events[1].fd, e3.getFd());
 
     assigned_ws.clear();
     EXPECT_TRUE(assigned_ws.empty());
@@ -774,7 +774,7 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
     }
     EXPECT_TRUE(saw_ev1);
     EXPECT_TRUE(saw_pipe);
-    EXPECT_EQ(ws.size(), 2U);
+    EXPECT_EQ(ws.getSize(), 2U);
 
     ASSERT_TRUE(ws.addFd(pipe_fds[1], EventMask::Writable, 4U));
     const WaitResult wr_res = ws.tryWait();

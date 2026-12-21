@@ -34,13 +34,13 @@ static_assert(layout::kMaxPoolSubscribers <= utils::MemPool::kMaxReaderOwners);
 {
     for (std::uint32_t id = 0; id < layout::kMaxPoolSubscribers; ++id)
     {
-        if (!region.tryLockRange(layout::subscriberLockOffset(id), 1U))
+        if (!region.tryLockRange(layout::getSubscriberLockOffset(id), 1U))
         {
             continue;
         }
         buffer.emplace(
-            region.data() + layout::poolOffset(),
-            region.size() - layout::poolOffset(),
+            region.getData() + layout::getPoolOffset(),
+            region.getSize() - layout::getPoolOffset(),
             header.depth,
             header.capacity,
             false,
@@ -64,7 +64,7 @@ inline void releasePoolSubscriberSlot(
 ) noexcept
 {
     header.active_sub.fetch_and(~(1ULL << id), std::memory_order_release);
-    (void)region.unlockRange(layout::subscriberLockOffset(id), 1U);
+    (void)region.unlockRange(layout::getSubscriberLockOffset(id), 1U);
 }
 } // namespace miniawarch::comm::ipc::details
 

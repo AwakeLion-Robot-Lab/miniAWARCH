@@ -238,7 +238,7 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] const RateConfig& rateConfig() const noexcept;
+            [[nodiscard]] const RateConfig& getRateConfig() const noexcept;
 
             /***
              * @brief set hard late-pivot timeout for every channel
@@ -264,7 +264,7 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] osal::Duration pivotTimeout() const noexcept;
+            [[nodiscard]] osal::Duration getPivotTimeout() const noexcept;
 
             /***
              * @brief set maximum cached message age for every channel
@@ -290,7 +290,7 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] osal::Duration maxAge() const noexcept;
+            [[nodiscard]] osal::Duration getMaxAge() const noexcept;
 
             /***
              * @brief get count of cached or arriving messages expired by `max_age` on channel `I`
@@ -299,10 +299,10 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::uint64_t expiredCount() const noexcept;
+            [[nodiscard]] std::uint64_t getExpiredCount() const noexcept;
 
             /***
-             * @brief advance the age reference and evict samples older than `maxAge<I>()`
+             * @brief advance the age reference and evict samples older than `getMaxAge<I>()`
              * @details Earlier timestamps cannot move this reference back. `reset()` clears it.
              * @param now_ns reference timestamp in signed nanoseconds
              * @return number of cached channel slots cleared
@@ -310,14 +310,14 @@ namespace comm {
             std::size_t pruneExpired(std::int64_t now_ns) noexcept;
 
             /***
-             * @brief evict cached channel slots older than `now - maxAge<I>()`
+             * @brief evict cached channel slots older than `now - getMaxAge<I>()`
              * @param now monotonic reference time point
              * @return number of cached channel slots cleared
              */
             std::size_t pruneExpired(osal::MonotonicTimePoint now) noexcept;
 
             /***
-             * @brief evict cached channel slots older than `now - maxAge<I>()`
+             * @brief evict cached channel slots older than `now - getMaxAge<I>()`
              * @param now realtime reference time point
              * @return number of cached channel slots cleared
              */
@@ -330,7 +330,7 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] double estimatedRateHz() const noexcept;
+            [[nodiscard]] double getEstimatedRateHz() const noexcept;
 
             /***
              * @brief get current smoothed rate error estimate in Hz for channel `I`
@@ -339,13 +339,13 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] double rateErrorHz() const noexcept;
+            [[nodiscard]] double getRateErrorHz() const noexcept;
 
             /***
              * @brief get the most recently selected fastest active pivot channel index
              * @return zero-based pivot channel index, or `std::nullopt` before any pivot trigger
              */
-            [[nodiscard]] std::optional<std::size_t> pivotChannel() const noexcept;
+            [[nodiscard]] std::optional<std::size_t> getPivotChannel() const noexcept;
 
             /***
              * @brief check whether a synchronized zero-order-hold snapshot is pending emission

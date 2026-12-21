@@ -512,7 +512,7 @@ namespace utils {
          * @brief enable or disable ANSI severity coloring
          * @param enable true to emit ANSI color prefixes and resets
          */
-        void enableColor(bool enable = true) noexcept;
+        void setColorEnabled(bool enable = true) noexcept;
 
         /***
          * @brief check whether ANSI severity coloring is enabled
@@ -919,7 +919,7 @@ namespace utils {
          * @brief minimum valid non-zero page-aligned POSIX worker stack size on this host
          * @return minimum stack size in bytes (`>= PTHREAD_STACK_MIN` and `>= page size`)
          */
-        [[nodiscard]] static std::size_t minWorkerStackSize() noexcept;
+        [[nodiscard]] static std::size_t getMinWorkerStackSize() noexcept;
 
         /***
          * @brief construct logger with default options (`normal=256`, `critical=64`, `async=true`)
@@ -937,7 +937,7 @@ namespace utils {
          * @param lvl initial global severity threshold
          * @param options queue capacities, bounded worker stack size, and async execution setting
          * @throw std::invalid_argument when queue capacities are invalid (< 2 or overflow) or
-         *        `worker_stack_size` is non-zero and below `minWorkerStackSize()` or overflows
+         *        `worker_stack_size` is non-zero and below `getMinWorkerStackSize()` or overflows
          */
         explicit Logger(
             std::string_view name,

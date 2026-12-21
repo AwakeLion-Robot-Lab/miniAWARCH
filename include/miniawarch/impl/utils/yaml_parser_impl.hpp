@@ -17,6 +17,7 @@
 
 // POSIX library
 #include <fcntl.h>
+#include <unistd.h>
 
 // C++ standard library
 #include <algorithm>
@@ -26,15 +27,21 @@
 #include <charconv>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
-#include <map>
-#include <mutex>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
+#include <system_error>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 // Third-party libraries
 #include <c4/yml/std/string.hpp>
@@ -45,6 +52,12 @@
 namespace miniawarch {
 namespace utils {
     namespace details {
+        inline constexpr std::size_t kAutoCompactMinArenaBytes = 64U * 1024U;
+        inline constexpr std::size_t kAutoCompactGrowthFactor = 4U;
+
+        template<typename T>
+        inline constexpr bool always_false_v = false;
+
         template<typename T>
         struct is_std_vector: std::false_type {};
 
@@ -63,29 +76,31 @@ namespace utils {
         template<typename T>
         inline constexpr bool is_std_array_v = is_std_array<T>::value;
 
+        template<typename T>
+        struct is_std_optional: std::false_type {};
+
+        template<typename InnerT>
+        struct is_std_optional<std::optional<InnerT>>: std::true_type {};
+
+        template<typename T>
+        inline constexpr bool is_std_optional_v = is_std_optional<T>::value;
+
         /* excludes bool and char types while retaining signed/unsigned char (int8_t/uint8_t) */
         template<typename T>
-        inline constexpr bool is_yaml_int_v =
-            std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>
+        inline constexpr bool is_yaml_int_v = std::is_same_v<T, std::remove_cv_t<T>>
+            && std::is_integral_v<T> && !std::is_same_v<T, bool> && !std::is_same_v<T, char>
             && !std::is_same_v<T, wchar_t> && !std::is_same_v<T, char8_t>
             && !std::is_same_v<T, char16_t> && !std::is_same_v<T, char32_t>;
+
+        template<typename T>
+        inline constexpr bool is_yaml_float_v =
+            std::is_same_v<T, std::remove_cv_t<T>> && std::is_floating_point_v<T>;
 
         template<typename T>
         inline constexpr bool is_yaml_string_write_v = std::is_same_v<std::decay_t<T>, std::string>
             || std::is_same_v<std::decay_t<T>, std::string_view>
             || std::is_same_v<std::decay_t<T>, const char*>
             || std::is_same_v<std::decay_t<T>, char*>;
-
-        template<typename T>
-        inline constexpr bool is_yaml_readable_v = std::is_same_v<T, bool> || is_yaml_int_v<T>
-            || std::is_floating_point_v<T> || std::is_same_v<T, std::string>
-            || is_std_vector_v<T> || is_std_array_v<T>;
-
-        template<typename T>
-        inline constexpr bool is_yaml_writable_v = std::is_same_v<std::decay_t<T>, bool>
-            || is_yaml_int_v<std::decay_t<T>> || std::is_floating_point_v<std::decay_t<T>>
-            || is_yaml_string_write_v<T> || is_std_vector_v<std::decay_t<T>>
-            || is_std_array_v<std::decay_t<T>>;
 
         inline ryml::csubstr toCsubstr(std::string_view sv) noexcept
         {
@@ -117,6 +132,11 @@ namespace utils {
                 && (!tree.has_val(id) || (!tree.is_val_quoted(id) && tree.val(id).empty()));
         }
 
+        inline bool isNullNode(const ryml::Tree& tree, ryml::id_type id) noexcept
+        {
+            return !tree.is_container(id) && (!tree.has_val(id) || tree.val_is_null(id));
+        }
+
         inline bool isUnquotedScalar(const ryml::Tree& tree, ryml::id_type id) noexcept
         {
             return !tree.is_container(id) && tree.has_val(id) && !tree.is_val_quoted(id)
@@ -134,6 +154,34 @@ namespace utils {
                 }
             }
             return std::string_view(value);
+        }
+
+        template<typename T>
+        inline void validateWritableValue(const T& value)
+        {
+            using DecayedT = std::decay_t<T>;
+            if constexpr (is_yaml_string_write_v<T>)
+            {
+                (void)extractStringView(value);
+            }
+            else if constexpr (is_std_optional_v<DecayedT>)
+            {
+                if (value.has_value())
+                {
+                    validateWritableValue(*value);
+                }
+            }
+            else if constexpr (is_std_vector_v<DecayedT> || is_std_array_v<DecayedT>)
+            {
+                for (const auto& elem: value)
+                {
+                    validateWritableValue(elem);
+                }
+            }
+            else
+            {
+                (void)value;
+            }
         }
 
         [[noreturn]] inline void onRymlErrorBasic(
@@ -194,7 +242,7 @@ namespace utils {
             throw std::runtime_error(text);
         }
 
-        inline std::vector<std::string_view> splitPath(std::string_view path)
+        inline void validatePathSyntax(std::string_view path)
         {
             if (path.empty())
             {
@@ -206,30 +254,15 @@ namespace utils {
                     "YAML path must not start or end with '.': " + std::string(path)
                 );
             }
-
-            std::vector<std::string_view> segments;
-            std::size_t start = 0;
-            while (start < path.size())
+            if (path.find("..") != std::string_view::npos)
             {
-                const std::size_t dot = path.find('.', start);
-                const std::size_t end = (dot == std::string_view::npos) ? path.size() : dot;
-                if (end == start)
-                {
-                    throw std::invalid_argument(
-                        "YAML path contains empty segment: " + std::string(path)
-                    );
-                }
-                segments.push_back(path.substr(start, end - start));
-                if (dot == std::string_view::npos)
-                {
-                    break;
-                }
-                start = dot + 1;
+                throw std::invalid_argument(
+                    "YAML path contains empty segment: " + std::string(path)
+                );
             }
-            return segments;
         }
 
-        inline bool parseSeqIndex(std::string_view segment, std::size_t& out) noexcept
+        inline bool parseSeqIndex(std::string_view segment, ryml::id_type& out) noexcept
         {
             if (segment.empty())
             {
@@ -249,7 +282,11 @@ namespace utils {
             {
                 return false;
             }
-            out = value;
+            if (value >= static_cast<std::size_t>(std::numeric_limits<ryml::id_type>::max()))
+            {
+                return false;
+            }
+            out = static_cast<ryml::id_type>(value);
             return true;
         }
 
@@ -260,7 +297,7 @@ namespace utils {
             std::string_view full_path
         )
         {
-            std::size_t idx = 0;
+            ryml::id_type idx = 0;
             if (!parseSeqIndex(seg, idx))
             {
                 throw std::runtime_error(
@@ -268,7 +305,7 @@ namespace utils {
                     + std::string(full_path) + "'"
                 );
             }
-            const ryml::id_type child = tree.child(parent, static_cast<ryml::id_type>(idx));
+            const ryml::id_type child = tree.child(parent, idx);
             if (child == ryml::NONE)
             {
                 throw std::out_of_range(
@@ -280,15 +317,19 @@ namespace utils {
         }
 
         inline ryml::id_type
-        findNode(const ryml::Tree& tree, const std::vector<std::string_view>& segments) noexcept
+        findNodeFrom(const ryml::Tree& tree, ryml::id_type start, std::string_view path) noexcept
         {
-            if (tree.empty())
+            if (tree.empty() || start == ryml::NONE)
             {
                 return ryml::NONE;
             }
-            ryml::id_type curr = tree.root_id();
-            for (const std::string_view seg: segments)
+            ryml::id_type curr = start;
+            std::size_t pos = 0;
+            while (pos < path.size())
             {
+                const std::size_t dot = path.find('.', pos);
+                const std::size_t end = (dot == std::string_view::npos) ? path.size() : dot;
+                const std::string_view seg = path.substr(pos, end - pos);
                 if (tree.is_map(curr))
                 {
                     curr = tree.find_child(curr, toCsubstr(seg));
@@ -299,12 +340,12 @@ namespace utils {
                 }
                 else if (tree.is_seq(curr))
                 {
-                    std::size_t idx = 0;
+                    ryml::id_type idx = 0;
                     if (!parseSeqIndex(seg, idx))
                     {
                         return ryml::NONE;
                     }
-                    curr = tree.child(curr, static_cast<ryml::id_type>(idx));
+                    curr = tree.child(curr, idx);
                     if (curr == ryml::NONE)
                     {
                         return ryml::NONE;
@@ -314,8 +355,59 @@ namespace utils {
                 {
                     return ryml::NONE;
                 }
+                if (dot == std::string_view::npos)
+                {
+                    break;
+                }
+                pos = dot + 1;
             }
             return curr;
+        }
+
+        /* reconstruct dot-separated path lazily when formatting error messages */
+        inline std::string formatNodePath(const ryml::Tree& tree, ryml::id_type id)
+        {
+            if (tree.empty() || id == ryml::NONE || tree.is_root(id))
+            {
+                return "<root>";
+            }
+            std::vector<std::string> parts;
+            ryml::id_type curr = id;
+            while (curr != ryml::NONE && !tree.is_root(curr))
+            {
+                const ryml::id_type parent = tree.parent(curr);
+                if (tree.has_key(curr))
+                {
+                    const std::string_view key = toStringView(tree.key(curr));
+                    parts.emplace_back(key.data(), key.size());
+                }
+                else if (parent != ryml::NONE && tree.is_seq(parent))
+                {
+                    parts.push_back(std::to_string(tree.child_pos(parent, curr)));
+                }
+                curr = parent;
+            }
+            if (parts.empty())
+            {
+                return "<root>";
+            }
+            std::reverse(parts.begin(), parts.end());
+            std::size_t total_len = parts.size() - 1U;
+            for (const auto& part: parts)
+            {
+                total_len += part.size();
+            }
+            std::string path;
+            path.reserve(total_len);
+            for (std::size_t i = 0; i < parts.size(); ++i)
+            {
+                if (i > 0U)
+                {
+                    path.push_back('.');
+                }
+                path.append(parts[i]);
+            }
+            return path;
         }
 
         inline bool parseBoolScalar(std::string_view sv, bool& out) noexcept
@@ -341,7 +433,7 @@ namespace utils {
                 return false;
             }
 
-            /* handle optional leading '+' which YAML 1.2 allows but std::from_chars rejects */
+            /* handle optional leading '+' which YAML 1.2 allows and std::from_chars rejects */
             bool negative = false;
             std::size_t offset = 0;
             if (sv[0] == '+')
@@ -384,7 +476,6 @@ namespace utils {
                 {
                     return false;
                 }
-                /* reject leading '+'/'-' followed by another sign */
                 const char first_digit = negative ? slice[1] : slice[0];
                 if (first_digit < '0' || first_digit > '9')
                 {
@@ -401,7 +492,6 @@ namespace utils {
                 return true;
             }
 
-            /* hex / octal parsing */
             const std::string_view digits = body.substr(digits_offset);
             if (digits.empty())
             {
@@ -471,7 +561,6 @@ namespace utils {
                 return true;
             }
 
-            /* strip leading '+' which YAML 1.2 allows but std::from_chars rejects */
             std::string_view slice = sv;
             if (slice[0] == '+')
             {
@@ -482,13 +571,13 @@ namespace utils {
                 }
             }
 
-            /* reject non-YAML C++ hexfloat and bare inf/nan forms */
-            if (slice.size() >= 2 && (slice[0] == '0' && (slice[1] == 'x' || slice[1] == 'X')))
+            /* reject C++ hexfloat and bare inf/nan spellings outside YAML 1.2 */
+            if (slice.size() >= 2 && slice[0] == '0' && (slice[1] == 'x' || slice[1] == 'X'))
             {
                 return false;
             }
-            if (slice.size() >= 3
-                && (slice[0] == '-' && slice[1] == '0' && (slice[2] == 'x' || slice[2] == 'X')))
+            if (slice.size() >= 3 && slice[0] == '-' && slice[1] == '0'
+                && (slice[2] == 'x' || slice[2] == 'X'))
             {
                 return false;
             }
@@ -509,14 +598,15 @@ namespace utils {
             return true;
         }
 
-        /* quote strings that YAML 1.2 would otherwise parse as null, bool, number, or syntax */
+        /* quote strings that YAML 1.2 would parse as null, bool, number, or block syntax */
         inline bool stringNeedsQuoting(std::string_view sv) noexcept
         {
             if (sv.empty())
             {
                 return true;
             }
-            if (sv.front() == ' ' || sv.back() == ' ' || sv.front() == '\t' || sv.back() == '\t')
+            if (sv.front() == ' ' || sv.back() == ' ' || sv.front() == '\t' || sv.back() == '\t'
+                || sv.front() == '-' || sv.starts_with("..."))
             {
                 return true;
             }
@@ -534,6 +624,11 @@ namespace utils {
             {
                 return true;
             }
+            std::uint64_t u = 0;
+            if (parseIntScalar(sv, u))
+            {
+                return true;
+            }
             double d = 0.0;
             if (parseFloatScalar(sv, d))
             {
@@ -541,10 +636,11 @@ namespace utils {
             }
             for (const char ch: sv)
             {
-                if (static_cast<unsigned char>(ch) < 0x20 || ch == ':' || ch == '#' || ch == '"'
-                    || ch == '\'' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == ','
-                    || ch == '&' || ch == '*' || ch == '!' || ch == '|' || ch == '>' || ch == '%'
-                    || ch == '@' || ch == '`' || ch == '?' || ch == '\\')
+                const auto uc = static_cast<unsigned char>(ch);
+                if (uc < 0x20U || uc == 0x7FU || ch == ':' || ch == '#' || ch == '"' || ch == '\''
+                    || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == ',' || ch == '&'
+                    || ch == '*' || ch == '!' || ch == '|' || ch == '>' || ch == '%' || ch == '@'
+                    || ch == '`' || ch == '?' || ch == '\\')
                 {
                     return true;
                 }
@@ -552,27 +648,218 @@ namespace utils {
             return false;
         }
 
-        template<typename T>
-        inline T decodeNode(const ryml::Tree& tree, ryml::id_type id, std::string_view path)
+        inline void setMapKey(ryml::Tree& tree, ryml::id_type id, std::string_view key)
         {
-            static_assert(
-                is_yaml_readable_v<T>,
-                "Unsupported YAML target type for YamlConfig::get<T>"
-            );
+            tree.set_key(id, copyToArena(tree, toCsubstr(key)));
+            if (stringNeedsQuoting(key))
+            {
+                tree.set_key_style(id, ryml::KEY_DQUO);
+            }
+        }
 
-            if constexpr (std::is_same_v<T, bool>)
+        inline void prepareValNode(ryml::Tree& tree, ryml::id_type id)
+        {
+            if (tree.is_container(id))
+            {
+                tree.remove_children(id);
+            }
+            if (ryml::NodeData* d = tree.get(id); d != nullptr)
+            {
+                d->m_type.rem(
+                    static_cast<ryml::type_bits>(
+                        ryml::MAP | ryml::SEQ | ryml::VALNIL | ryml::CONTAINER_STYLE
+                        | ryml::VAL_STYLE
+                    )
+                );
+                d->m_type.add(ryml::VAL);
+            }
+        }
+
+        inline void prepareMapNode(ryml::Tree& tree, ryml::id_type id)
+        {
+            if (tree.is_container(id))
+            {
+                tree.remove_children(id);
+            }
+            if (ryml::NodeData* d = tree.get(id); d != nullptr)
+            {
+                d->m_type.rem(
+                    static_cast<ryml::type_bits>(
+                        ryml::SEQ | ryml::VAL | ryml::VALNIL | ryml::CONTAINER_STYLE
+                        | ryml::VAL_STYLE
+                    )
+                );
+                d->m_type.add(ryml::MAP);
+                d->m_val.clear();
+            }
+        }
+
+        inline void prepareSeqNode(ryml::Tree& tree, ryml::id_type id)
+        {
+            if (tree.is_container(id))
+            {
+                tree.remove_children(id);
+            }
+            if (ryml::NodeData* d = tree.get(id); d != nullptr)
+            {
+                d->m_type.rem(
+                    static_cast<ryml::type_bits>(
+                        ryml::MAP | ryml::VAL | ryml::VALNIL | ryml::CONTAINER_STYLE
+                        | ryml::VAL_STYLE
+                    )
+                );
+                d->m_type.add(ryml::SEQ);
+                d->m_val.clear();
+            }
+        }
+
+        inline void setNullNode(ryml::Tree& tree, ryml::id_type id)
+        {
+            prepareValNode(tree, id);
+            tree.set_val(id, copyToArena(tree, toCsubstr("~")));
+            tree.set_val_style(id, ryml::VAL_PLAIN);
+        }
+
+        inline void
+        probePathForWrite(const ryml::Tree& tree, ryml::id_type start, std::string_view path)
+        {
+            ryml::id_type probe = start;
+            std::size_t pos = 0;
+            while (pos < path.size())
+            {
+                const std::size_t dot = path.find('.', pos);
+                const bool is_last = (dot == std::string_view::npos);
+                const std::size_t end = is_last ? path.size() : dot;
+                const std::string_view seg = path.substr(pos, end - pos);
+
+                if (!is_last)
+                {
+                    if (tree.is_map(probe))
+                    {
+                        const ryml::id_type next = tree.find_child(probe, toCsubstr(seg));
+                        if (next == ryml::NONE)
+                        {
+                            return;
+                        }
+                        if (!tree.is_container(next))
+                        {
+                            throw std::runtime_error(
+                                "YAML intermediate node '" + std::string(seg) + "' along '"
+                                + std::string(path) + "' is not a container"
+                            );
+                        }
+                        probe = next;
+                    }
+                    else if (tree.is_seq(probe))
+                    {
+                        const ryml::id_type next = resolveSeqChildOrThrow(tree, probe, seg, path);
+                        if (!tree.is_container(next))
+                        {
+                            throw std::runtime_error(
+                                "YAML intermediate sequence element '" + std::string(seg)
+                                + "' along '" + std::string(path) + "' is not a container"
+                            );
+                        }
+                        probe = next;
+                    }
+                    else
+                    {
+                        throw std::runtime_error(
+                            "YAML intermediate node '" + std::string(seg) + "' along '"
+                            + std::string(path) + "' is not a container"
+                        );
+                    }
+                    pos = dot + 1;
+                }
+                else
+                {
+                    if (tree.is_seq(probe))
+                    {
+                        (void)resolveSeqChildOrThrow(tree, probe, seg, path);
+                    }
+                    return;
+                }
+            }
+        }
+
+        inline ryml::id_type
+        resolveOrCreateLeaf(ryml::Tree& tree, ryml::id_type start, std::string_view path)
+        {
+            ryml::id_type curr = start;
+            std::size_t pos = 0;
+            while (pos < path.size())
+            {
+                const std::size_t dot = path.find('.', pos);
+                const bool is_last = (dot == std::string_view::npos);
+                const std::size_t end = is_last ? path.size() : dot;
+                const std::string_view seg = path.substr(pos, end - pos);
+
+                if (!is_last)
+                {
+                    if (tree.is_map(curr))
+                    {
+                        ryml::id_type next = tree.find_child(curr, toCsubstr(seg));
+                        if (next == ryml::NONE)
+                        {
+                            next = tree.append_child(curr);
+                            setMapKey(tree, next, seg);
+                            tree.set_map(next);
+                        }
+                        curr = next;
+                    }
+                    else
+                    {
+                        ryml::id_type idx = 0;
+                        (void)parseSeqIndex(seg, idx);
+                        curr = tree.child(curr, idx);
+                    }
+                    pos = dot + 1;
+                }
+                else
+                {
+                    if (tree.is_map(curr))
+                    {
+                        ryml::id_type target = tree.find_child(curr, toCsubstr(seg));
+                        if (target == ryml::NONE)
+                        {
+                            target = tree.append_child(curr);
+                            setMapKey(tree, target, seg);
+                        }
+                        return target;
+                    }
+                    ryml::id_type idx = 0;
+                    (void)parseSeqIndex(seg, idx);
+                    return tree.child(curr, idx);
+                }
+            }
+            return curr;
+        }
+
+        template<typename T>
+        inline T decodeNode(const ryml::Tree& tree, ryml::id_type id)
+        {
+            if constexpr (is_std_optional_v<T>)
+            {
+                using InnerT = typename T::value_type;
+                if (isNullNode(tree, id))
+                {
+                    return std::nullopt;
+                }
+                return decodeNode<InnerT>(tree, id);
+            }
+            else if constexpr (std::is_same_v<T, bool>)
             {
                 if (!isUnquotedScalar(tree, id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path) + "': expected bool"
+                        "YAML type mismatch at '" + formatNodePath(tree, id) + "': expected bool"
                     );
                 }
                 bool out = false;
                 if (!parseBoolScalar(toStringView(tree.val(id)), out))
                 {
                     throw std::runtime_error(
-                        "YAML invalid bool value at '" + std::string(path) + "': '"
+                        "YAML invalid bool value at '" + formatNodePath(tree, id) + "': '"
                         + std::string(toStringView(tree.val(id))) + "'"
                     );
                 }
@@ -583,25 +870,25 @@ namespace utils {
                 if (!isUnquotedScalar(tree, id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path) + "': expected integer"
+                        "YAML type mismatch at '" + formatNodePath(tree, id) + "': expected integer"
                     );
                 }
                 T out = 0;
                 if (!parseIntScalar(toStringView(tree.val(id)), out))
                 {
                     throw std::runtime_error(
-                        "YAML invalid integer value at '" + std::string(path) + "': '"
+                        "YAML invalid integer value at '" + formatNodePath(tree, id) + "': '"
                         + std::string(toStringView(tree.val(id))) + "'"
                     );
                 }
                 return out;
             }
-            else if constexpr (std::is_floating_point_v<T>)
+            else if constexpr (is_yaml_float_v<T>)
             {
                 if (!isUnquotedScalar(tree, id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path)
+                        "YAML type mismatch at '" + formatNodePath(tree, id)
                         + "': expected floating-point number"
                     );
                 }
@@ -609,7 +896,7 @@ namespace utils {
                 if (!parseFloatScalar(toStringView(tree.val(id)), out))
                 {
                     throw std::runtime_error(
-                        "YAML invalid floating-point value at '" + std::string(path) + "': '"
+                        "YAML invalid floating-point value at '" + formatNodePath(tree, id) + "': '"
                         + std::string(toStringView(tree.val(id))) + "'"
                     );
                 }
@@ -620,7 +907,7 @@ namespace utils {
                 if (tree.is_container(id) || !tree.has_val(id) || tree.val_is_null(id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path) + "': expected string"
+                        "YAML type mismatch at '" + formatNodePath(tree, id) + "': expected string"
                     );
                 }
                 const std::string_view sv = toStringView(tree.val(id));
@@ -632,18 +919,16 @@ namespace utils {
                 if (!tree.is_seq(id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path) + "': expected sequence"
+                        "YAML type mismatch at '" + formatNodePath(tree, id)
+                        + "': expected sequence"
                     );
                 }
                 T out;
                 out.reserve(static_cast<std::size_t>(tree.num_children(id)));
-                std::size_t idx = 0;
                 for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
-                     ch = tree.next_sibling(ch), ++idx)
+                     ch = tree.next_sibling(ch))
                 {
-                    out.push_back(
-                        decodeNode<ElemT>(tree, ch, std::string(path) + "." + std::to_string(idx))
-                    );
+                    out.push_back(decodeNode<ElemT>(tree, ch));
                 }
                 return out;
             }
@@ -654,15 +939,17 @@ namespace utils {
                 if (!tree.is_seq(id))
                 {
                     throw std::runtime_error(
-                        "YAML type mismatch at '" + std::string(path) + "': expected sequence"
+                        "YAML type mismatch at '" + formatNodePath(tree, id)
+                        + "': expected sequence"
                     );
                 }
                 const std::size_t count = static_cast<std::size_t>(tree.num_children(id));
                 if (count != kExpected)
                 {
                     throw std::runtime_error(
-                        "YAML sequence length mismatch at '" + std::string(path) + "': expected "
-                        + std::to_string(kExpected) + ", got " + std::to_string(count)
+                        "YAML sequence length mismatch at '" + formatNodePath(tree, id)
+                        + "': expected " + std::to_string(kExpected) + ", got "
+                        + std::to_string(count)
                     );
                 }
                 T out {};
@@ -670,38 +957,16 @@ namespace utils {
                 for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
                      ch = tree.next_sibling(ch), ++idx)
                 {
-                    out[idx] =
-                        decodeNode<ElemT>(tree, ch, std::string(path) + "." + std::to_string(idx));
+                    out[idx] = decodeNode<ElemT>(tree, ch);
                 }
                 return out;
             }
-        }
-
-        inline void prepareValNode(ryml::Tree& tree, ryml::id_type id)
-        {
-            if (tree.is_container(id))
-            {
-                tree.change_type(id, ryml::VAL);
-            }
-            else if (!tree.has_val(id))
-            {
-                tree.set_val(id, ryml::csubstr {});
-            }
-        }
-
-        inline void prepareSeqNode(ryml::Tree& tree, ryml::id_type id)
-        {
-            if (tree.is_seq(id))
-            {
-                tree.remove_children(id);
-            }
-            else if (tree.has_val(id) || tree.is_map(id))
-            {
-                tree.change_type(id, ryml::SEQ);
-            }
             else
             {
-                tree.set_seq(id);
+                static_assert(
+                    always_false_v<T>,
+                    "Unsupported YAML target type for YamlConfig::get<T>"
+                );
             }
         }
 
@@ -709,12 +974,24 @@ namespace utils {
         inline void encodeNode(ryml::Tree& tree, ryml::id_type id, const T& value)
         {
             using DecayedT = std::decay_t<T>;
-            static_assert(
-                is_yaml_writable_v<T>,
-                "Unsupported YAML value type for YamlConfig::set<T>"
-            );
 
-            if constexpr (std::is_same_v<DecayedT, bool>)
+            if constexpr (std::is_same_v<DecayedT, std::nullopt_t>)
+            {
+                (void)value;
+                setNullNode(tree, id);
+            }
+            else if constexpr (is_std_optional_v<DecayedT>)
+            {
+                if (!value.has_value())
+                {
+                    setNullNode(tree, id);
+                }
+                else
+                {
+                    encodeNode(tree, id, *value);
+                }
+            }
+            else if constexpr (std::is_same_v<DecayedT, bool>)
             {
                 prepareValNode(tree, id);
                 tree.set_val(id, copyToArena(tree, toCsubstr(value ? "true" : "false")));
@@ -735,7 +1012,7 @@ namespace utils {
                 );
                 tree.set_val_style(id, ryml::VAL_PLAIN);
             }
-            else if constexpr (std::is_floating_point_v<DecayedT>)
+            else if constexpr (is_yaml_float_v<DecayedT>)
             {
                 prepareValNode(tree, id);
                 if (std::isnan(value))
@@ -778,209 +1055,13 @@ namespace utils {
                     encodeNode(tree, ch, elem);
                 }
             }
-        }
-
-        template<typename T>
-        inline bool valuesEqual(const T& lhs, const T& rhs) noexcept
-        {
-            if constexpr (std::is_floating_point_v<T>)
-            {
-                if (std::isnan(lhs) && std::isnan(rhs))
-                {
-                    return true;
-                }
-                return lhs == rhs;
-            }
-            else if constexpr (is_std_vector_v<T> || is_std_array_v<T>)
-            {
-                if (lhs.size() != rhs.size())
-                {
-                    return false;
-                }
-                for (std::size_t i = 0; i < lhs.size(); ++i)
-                {
-                    if (!valuesEqual(lhs[i], rhs[i]))
-                    {
-                        return false;
-                    }
-                }
-                return true;
-            }
             else
             {
-                return lhs == rhs;
+                static_assert(
+                    always_false_v<DecayedT>,
+                    "Unsupported YAML value type for YamlConfig::set<T>"
+                );
             }
-        }
-
-        template<typename T>
-        inline bool
-        nodeAlreadyEquals(const ryml::Tree& tree, ryml::id_type id, const T& value) noexcept
-        {
-            using DecayedT = std::decay_t<T>;
-            try
-            {
-                if constexpr (is_yaml_string_write_v<T>)
-                {
-                    const std::string_view expected = extractStringView(value);
-                    const std::string existing = decodeNode<std::string>(tree, id, "");
-                    if (stringNeedsQuoting(expected) && !tree.is_val_quoted(id))
-                    {
-                        return false;
-                    }
-                    return existing == expected;
-                }
-                else
-                {
-                    return valuesEqual(decodeNode<DecayedT>(tree, id, ""), value);
-                }
-            } catch (...)
-            {
-                return false;
-            }
-        }
-
-        inline std::string emitNodeCanonical(const ryml::Tree& tree, ryml::id_type id)
-        {
-            if (tree.is_container(id))
-            {
-                return ryml::emitrs_yaml<std::string>(tree, id);
-            }
-            /* emit scalar value with quoting distinction so "1" and 1 compare distinct */
-            std::string out;
-            if (tree.has_val(id))
-            {
-                if (tree.val_is_null(id))
-                {
-                    return "~";
-                }
-                out.push_back(tree.is_val_quoted(id) ? 'Q' : 'P');
-                out.push_back(':');
-                out.append(toStringView(tree.val(id)));
-            }
-            return out;
-        }
-
-        inline void collectTreeLeaves(
-            const ryml::Tree& tree,
-            ryml::id_type id,
-            const std::string& prefix,
-            std::map<std::string, std::string>& out
-        )
-        {
-            if (tree.is_map(id))
-            {
-                if (!tree.has_children(id))
-                {
-                    if (!prefix.empty())
-                    {
-                        out[prefix] = "{}";
-                    }
-                    return;
-                }
-                for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
-                     ch = tree.next_sibling(ch))
-                {
-                    const std::string_view key = toStringView(tree.key(ch));
-                    std::string child_path;
-                    if (prefix.empty())
-                    {
-                        child_path.assign(key.data(), key.size());
-                    }
-                    else
-                    {
-                        child_path.reserve(prefix.size() + 1 + key.size());
-                        child_path.append(prefix);
-                        child_path.push_back('.');
-                        child_path.append(key);
-                    }
-                    collectTreeLeaves(tree, ch, child_path, out);
-                }
-                return;
-            }
-
-            if (tree.is_seq(id))
-            {
-                bool has_nested_container = false;
-                for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
-                     ch = tree.next_sibling(ch))
-                {
-                    if (tree.is_container(ch))
-                    {
-                        has_nested_container = true;
-                        break;
-                    }
-                }
-                if (!has_nested_container)
-                {
-                    out[prefix] = emitNodeCanonical(tree, id);
-                    return;
-                }
-                std::size_t idx = 0;
-                for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
-                     ch = tree.next_sibling(ch), ++idx)
-                {
-                    const std::string child_path = prefix + "." + std::to_string(idx);
-                    collectTreeLeaves(tree, ch, child_path, out);
-                }
-                return;
-            }
-
-            if (!prefix.empty())
-            {
-                out[prefix] = emitNodeCanonical(tree, id);
-            }
-        }
-
-        inline std::vector<std::string>
-        diffTrees(const ryml::Tree& old_tree, const ryml::Tree& new_tree)
-        {
-            std::map<std::string, std::string> old_leaves;
-            std::map<std::string, std::string> new_leaves;
-            if (!old_tree.empty())
-            {
-                collectTreeLeaves(old_tree, old_tree.root_id(), "", old_leaves);
-            }
-            if (!new_tree.empty())
-            {
-                collectTreeLeaves(new_tree, new_tree.root_id(), "", new_leaves);
-            }
-
-            std::vector<std::string> changed;
-            auto it_old = old_leaves.begin();
-            auto it_new = new_leaves.begin();
-            while (it_old != old_leaves.end() && it_new != new_leaves.end())
-            {
-                if (it_old->first < it_new->first)
-                {
-                    changed.push_back(it_old->first);
-                    ++it_old;
-                }
-                else if (it_new->first < it_old->first)
-                {
-                    changed.push_back(it_new->first);
-                    ++it_new;
-                }
-                else
-                {
-                    if (it_old->second != it_new->second)
-                    {
-                        changed.push_back(it_old->first);
-                    }
-                    ++it_old;
-                    ++it_new;
-                }
-            }
-            while (it_old != old_leaves.end())
-            {
-                changed.push_back(it_old->first);
-                ++it_old;
-            }
-            while (it_new != new_leaves.end())
-            {
-                changed.push_back(it_new->first);
-                ++it_new;
-            }
-            return changed;
         }
 
         inline void cloneSubtree(
@@ -992,22 +1073,23 @@ namespace utils {
         {
             if (src.is_map(src_id))
             {
-                if (!dst.is_map(dst_id))
-                {
-                    dst.set_map(dst_id);
-                }
+                prepareMapNode(dst, dst_id);
                 for (ryml::id_type ch = src.first_child(src_id); ch != ryml::NONE;
                      ch = src.next_sibling(ch))
                 {
                     const ryml::id_type dst_ch = dst.append_child(dst_id);
                     dst.set_key(dst_ch, copyToArena(dst, src.key(ch)));
+                    if (src.is_key_quoted(ch))
+                    {
+                        dst.set_key_style(dst_ch, ryml::KEY_DQUO);
+                    }
                     cloneSubtree(src, ch, dst, dst_ch);
                 }
                 return;
             }
             if (src.is_seq(src_id))
             {
-                dst.set_seq(dst_id);
+                prepareSeqNode(dst, dst_id);
                 for (ryml::id_type ch = src.first_child(src_id); ch != ryml::NONE;
                      ch = src.next_sibling(ch))
                 {
@@ -1018,12 +1100,51 @@ namespace utils {
             }
             if (src.has_val(src_id))
             {
-                dst.set_val(dst_id, copyToArena(dst, src.val(src_id)));
-                if (src.is_val_quoted(src_id))
+                prepareValNode(dst, dst_id);
+                if (src.val_is_null(src_id))
                 {
-                    dst.set_val_style(dst_id, ryml::VAL_DQUO);
+                    if (src.val(src_id).empty())
+                    {
+                        dst.set_val(dst_id, ryml::csubstr {}, ryml::VALNIL);
+                    }
+                    else
+                    {
+                        dst.set_val(dst_id, copyToArena(dst, src.val(src_id)));
+                    }
+                    dst.set_val_style(dst_id, ryml::VAL_PLAIN);
+                }
+                else
+                {
+                    dst.set_val(dst_id, copyToArena(dst, src.val(src_id)));
+                    dst.set_val_style(
+                        dst_id,
+                        src.is_val_quoted(src_id) ? ryml::VAL_DQUO : ryml::VAL_PLAIN
+                    );
                 }
             }
+        }
+
+        inline std::size_t
+        measureSubtreeLiveBytes(const ryml::Tree& tree, ryml::id_type id) noexcept
+        {
+            std::size_t total = 0;
+            if (tree.has_key(id))
+            {
+                total += tree.key(id).len;
+            }
+            if (tree.is_container(id))
+            {
+                for (ryml::id_type ch = tree.first_child(id); ch != ryml::NONE;
+                     ch = tree.next_sibling(ch))
+                {
+                    total += measureSubtreeLiveBytes(tree, ch);
+                }
+            }
+            else if (tree.has_val(id))
+            {
+                total += tree.val(id).len;
+            }
+            return total;
         }
 
         inline bool writeAllFd(int fd, const char* data, std::size_t len) noexcept
@@ -1044,7 +1165,24 @@ namespace utils {
             }
             return true;
         }
+
+        inline bool fsyncFd(int fd) noexcept
+        {
+            while (::fsync(fd) != 0)
+            {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                return false;
+            }
+            return true;
+        }
     } // namespace details
+
+    // =========================================================================
+    // YamlConfig
+    // =========================================================================
 
     inline ryml::Callbacks YamlConfig::makeCallbacks() noexcept
     {
@@ -1057,52 +1195,61 @@ namespace utils {
 
     inline YamlConfig::YamlConfig(): tree_(details::makeEmptyMapTree(makeCallbacks())) {}
 
-    inline YamlConfig::YamlConfig(ryml::Tree&& tree, std::filesystem::path file_path):
+    inline YamlConfig::YamlConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept:
         tree_(std::move(tree)),
         file_path_(std::move(file_path))
     {}
 
-    inline void YamlConfig::moveStateFromLocked(YamlConfig&& other)
+    inline void YamlConfig::ensureRootMap()
     {
-        tree_ = std::move(other.tree_);
-        file_path_ = std::move(other.file_path_);
-        subscriptions_ = std::move(other.subscriptions_);
-        next_callback_id_ = other.next_callback_id_;
-        other.tree_ = details::makeEmptyMapTree(makeCallbacks());
-        other.next_callback_id_ = 1;
-    }
-
-    inline YamlConfig::YamlConfig(YamlConfig&& other): tree_(makeCallbacks())
-    {
-        std::unique_lock<std::shared_mutex> lock(other.mutex_);
-        moveStateFromLocked(std::move(other));
-    }
-
-    inline YamlConfig& YamlConfig::operator=(YamlConfig&& other)
-    {
-        if (this == &other)
+        if (tree_.empty())
         {
-            return *this;
+            tree_ = details::makeEmptyMapTree(makeCallbacks());
         }
-        std::scoped_lock lock(mutex_, other.mutex_);
-        moveStateFromLocked(std::move(other));
-        return *this;
     }
 
-    inline std::filesystem::path YamlConfig::requireBoundPath(const char* action) const
+    inline void YamlConfig::compactTree()
     {
-        std::shared_lock<std::shared_mutex> lock(mutex_);
-        if (file_path_.empty())
+        if (tree_.empty() || !tree_.has_children(tree_.root_id()))
         {
-            throw std::runtime_error(
-                std::string("cannot ") + action + " YamlConfig without a bound file path"
-            );
+            tree_ = details::makeEmptyMapTree(makeCallbacks());
+            return;
         }
-        return file_path_;
+        const std::size_t live_bytes = details::measureSubtreeLiveBytes(tree_, tree_.root_id());
+        ryml::Tree compacted(makeCallbacks());
+        compacted.reserve(tree_.size());
+        if (live_bytes > 0U)
+        {
+            compacted.reserve_arena(live_bytes);
+        }
+        compacted.rootref().set_map();
+        details::cloneSubtree(tree_, tree_.root_id(), compacted, compacted.root_id());
+        tree_ = std::move(compacted);
+    }
+
+    inline void YamlConfig::maybeAutoCompact()
+    {
+        const std::size_t used = tree_.arena_size();
+        if (used < details::kAutoCompactMinArenaBytes || tree_.empty())
+        {
+            return;
+        }
+        const std::size_t live = details::measureSubtreeLiveBytes(tree_, tree_.root_id());
+        if (live == 0U || (used / details::kAutoCompactGrowthFactor) > live)
+        {
+            compactTree();
+        }
     }
 
     inline std::string YamlConfig::readFileBytes(const std::filesystem::path& file_path)
     {
+        std::error_code ec;
+        if (std::filesystem::is_directory(file_path, ec))
+        {
+            throw std::runtime_error(
+                "YAML path is a directory, not a regular file: " + file_path.string()
+            );
+        }
         std::ifstream ifs(file_path, std::ios::in | std::ios::binary);
         if (!ifs.is_open())
         {
@@ -1197,55 +1344,72 @@ namespace utils {
         return YamlConfig(std::move(tree), std::filesystem::path {});
     }
 
+    inline ryml::ConstNodeRef YamlConfig::getRoot() const noexcept
+    {
+        const ryml::id_type id = tree_.root_id_maybe();
+        return id != ryml::NONE ? ryml::ConstNodeRef(&tree_, id) : ryml::ConstNodeRef {};
+    }
+
     inline bool YamlConfig::has(std::string_view path) const
     {
-        const auto segments = details::splitPath(path);
-        std::shared_lock<std::shared_mutex> lock(mutex_);
-        return details::findNode(tree_, segments) != ryml::NONE;
+        details::validatePathSyntax(path);
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        if (root_id == ryml::NONE)
+        {
+            return false;
+        }
+        return details::findNodeFrom(tree_, root_id, path) != ryml::NONE;
     }
 
     inline bool YamlConfig::isNull(std::string_view path) const
     {
-        const auto segments = details::splitPath(path);
-        std::shared_lock<std::shared_mutex> lock(mutex_);
-        const ryml::id_type id = details::findNode(tree_, segments);
-        if (id == ryml::NONE || tree_.is_container(id) || !tree_.has_val(id))
+        details::validatePathSyntax(path);
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        if (root_id == ryml::NONE)
         {
             return false;
         }
-        return tree_.val_is_null(id);
+        const ryml::id_type id = details::findNodeFrom(tree_, root_id, path);
+        return id != ryml::NONE && details::isNullNode(tree_, id);
     }
 
-    inline bool YamlConfig::empty() const
+    inline bool YamlConfig::empty() const noexcept
     {
-        std::shared_lock<std::shared_mutex> lock(mutex_);
         return tree_.empty() || !tree_.has_children(tree_.root_id());
     }
 
-    inline std::filesystem::path YamlConfig::filePath() const
+    inline const std::filesystem::path& YamlConfig::getFilePath() const noexcept
     {
-        std::shared_lock<std::shared_mutex> lock(mutex_);
         return file_path_;
     }
 
-    inline std::vector<std::string> YamlConfig::keys(std::string_view path) const
+    inline std::vector<std::string> YamlConfig::getKeys(std::string_view path) const
     {
-        std::vector<std::string_view> segments;
         if (!path.empty())
         {
-            segments = details::splitPath(path);
+            details::validatePathSyntax(path);
+        }
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        if (root_id == ryml::NONE)
+        {
+            if (path.empty())
+            {
+                return {};
+            }
+            throw std::out_of_range("YAML path not found: " + std::string(path));
         }
 
-        std::shared_lock<std::shared_mutex> lock(mutex_);
         const ryml::id_type target =
-            segments.empty() ? tree_.root_id() : details::findNode(tree_, segments);
+            path.empty() ? root_id : details::findNodeFrom(tree_, root_id, path);
         if (target == ryml::NONE)
         {
             throw std::out_of_range("YAML path not found: " + std::string(path));
         }
         if (!tree_.is_map(target))
         {
-            throw std::runtime_error("YAML node at '" + std::string(path) + "' is not a mapping");
+            throw std::runtime_error(
+                "YAML node at '" + details::formatNodePath(tree_, target) + "' is not a mapping"
+            );
         }
 
         std::vector<std::string> result;
@@ -1262,216 +1426,74 @@ namespace utils {
     template<typename T>
     inline T YamlConfig::get(std::string_view path) const
     {
-        const auto segments = details::splitPath(path);
-        std::shared_lock<std::shared_mutex> lock(mutex_);
-        const ryml::id_type id = details::findNode(tree_, segments);
-        if (id == ryml::NONE)
+        details::validatePathSyntax(path);
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        const ryml::id_type target =
+            root_id != ryml::NONE ? details::findNodeFrom(tree_, root_id, path) : ryml::NONE;
+        if (target == ryml::NONE)
         {
             throw std::out_of_range("YAML key not found: " + std::string(path));
         }
-        return details::decodeNode<T>(tree_, id, path);
+        return details::decodeNode<T>(tree_, target);
     }
 
     template<typename T>
     inline T YamlConfig::get(std::string_view path, const T& default_val) const
     {
-        const auto segments = details::splitPath(path);
-        std::shared_lock<std::shared_mutex> lock(mutex_);
-        const ryml::id_type id = details::findNode(tree_, segments);
-        if (id == ryml::NONE)
+        details::validatePathSyntax(path);
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        const ryml::id_type target =
+            root_id != ryml::NONE ? details::findNodeFrom(tree_, root_id, path) : ryml::NONE;
+        if (target == ryml::NONE)
         {
             return default_val;
         }
-        return details::decodeNode<T>(tree_, id, path);
+        return details::decodeNode<T>(tree_, target);
     }
 
     template<typename T>
     inline void YamlConfig::set(std::string_view path, const T& value)
     {
-        static_assert(
-            details::is_yaml_writable_v<T>,
-            "Unsupported YAML value type for YamlConfig::set<T>"
-        );
+        details::validatePathSyntax(path);
+        details::validateWritableValue(value);
+        ensureRootMap();
+        details::probePathForWrite(tree_, tree_.root_id(), path);
 
-        const auto segments = details::splitPath(path);
-        if constexpr (details::is_yaml_string_write_v<T>)
-        {
-            (void)details::extractStringView(value);
-        }
-
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
-        {
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-
-            /* validate traversal before mutating so intermediate type errors leave tree intact */
-            ryml::id_type probe = tree_.root_id();
-            for (std::size_t i = 0; i + 1 < segments.size(); ++i)
-            {
-                const std::string_view seg = segments[i];
-                if (tree_.is_map(probe))
-                {
-                    const ryml::id_type next = tree_.find_child(probe, details::toCsubstr(seg));
-                    if (next == ryml::NONE)
-                    {
-                        probe = ryml::NONE;
-                        break;
-                    }
-                    if (!tree_.is_container(next))
-                    {
-                        throw std::runtime_error(
-                            "YAML intermediate node '" + std::string(seg) + "' along '"
-                            + std::string(path) + "' is not a container"
-                        );
-                    }
-                    probe = next;
-                }
-                else if (tree_.is_seq(probe))
-                {
-                    const ryml::id_type next =
-                        details::resolveSeqChildOrThrow(tree_, probe, seg, path);
-                    if (!tree_.is_container(next))
-                    {
-                        throw std::runtime_error(
-                            "YAML intermediate sequence element '" + std::string(seg) + "' along '"
-                            + std::string(path) + "' is not a container"
-                        );
-                    }
-                    probe = next;
-                }
-            }
-
-            if (probe != ryml::NONE && tree_.is_seq(probe))
-            {
-                (void)details::resolveSeqChildOrThrow(tree_, probe, segments.back(), path);
-            }
-
-            ryml::id_type curr = tree_.root_id();
-            for (std::size_t i = 0; i + 1 < segments.size(); ++i)
-            {
-                const std::string_view seg = segments[i];
-                if (tree_.is_map(curr))
-                {
-                    ryml::id_type next = tree_.find_child(curr, details::toCsubstr(seg));
-                    if (next == ryml::NONE)
-                    {
-                        next = tree_.append_child(curr);
-                        tree_.set_key(next, details::copyToArena(tree_, details::toCsubstr(seg)));
-                        tree_.set_map(next);
-                    }
-                    curr = next;
-                }
-                else
-                {
-                    std::size_t idx = 0;
-                    details::parseSeqIndex(seg, idx);
-                    curr = tree_.child(curr, static_cast<ryml::id_type>(idx));
-                }
-            }
-
-            const std::string_view leaf_seg = segments.back();
-            ryml::id_type target = ryml::NONE;
-            if (tree_.is_map(curr))
-            {
-                target = tree_.find_child(curr, details::toCsubstr(leaf_seg));
-                if (target != ryml::NONE)
-                {
-                    if (details::nodeAlreadyEquals(tree_, target, value))
-                    {
-                        return;
-                    }
-                }
-                else
-                {
-                    target = tree_.append_child(curr);
-                    tree_.set_key(
-                        target,
-                        details::copyToArena(tree_, details::toCsubstr(leaf_seg))
-                    );
-                }
-            }
-            else
-            {
-                std::size_t idx = 0;
-                details::parseSeqIndex(leaf_seg, idx);
-                target = tree_.child(curr, static_cast<ryml::id_type>(idx));
-                if (details::nodeAlreadyEquals(tree_, target, value))
-                {
-                    return;
-                }
-            }
-
-            details::encodeNode(tree_, target, value);
-            notifications = collectNotificationsLocked(path);
-        }
-
-        dispatchNotifications(notifications);
+        const ryml::id_type target = details::resolveOrCreateLeaf(tree_, tree_.root_id(), path);
+        details::encodeNode(tree_, target, value);
+        maybeAutoCompact();
     }
 
     inline bool YamlConfig::erase(std::string_view path)
     {
-        const auto segments = details::splitPath(path);
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
+        details::validatePathSyntax(path);
+        const ryml::id_type root_id = tree_.root_id_maybe();
+        if (root_id == ryml::NONE)
         {
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-            const ryml::id_type id = details::findNode(tree_, segments);
-            if (id == ryml::NONE || tree_.is_root(id))
-            {
-                return false;
-            }
-            tree_.remove(id);
-            notifications = collectNotificationsLocked(path);
+            return false;
         }
-        dispatchNotifications(notifications);
+        const ryml::id_type id = details::findNodeFrom(tree_, root_id, path);
+        if (id == ryml::NONE || tree_.is_root(id))
+        {
+            return false;
+        }
+        tree_.remove(id);
+        maybeAutoCompact();
         return true;
     }
 
     inline void YamlConfig::clear()
     {
-        /* keep removed keys alive past dispatchNotifications() so string_view entries stay valid */
-        std::vector<std::string> removed;
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
-        {
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-            ryml::Tree empty_tree = details::makeEmptyMapTree(makeCallbacks());
-            if (!subscriptions_.empty())
-            {
-                removed = details::diffTrees(tree_, empty_tree);
-                notifications = collectNotificationsLocked(removed);
-            }
-            tree_ = std::move(empty_tree);
-        }
-        dispatchNotifications(notifications);
-    }
-
-    inline bool YamlConfig::reload()
-    {
-        return reload(requireBoundPath("reload"));
-    }
-
-    inline bool YamlConfig::reload(const std::filesystem::path& file_path)
-    {
-        /* read and parse into a staging tree before taking the write lock */
-        const std::string bytes = readFileBytes(file_path);
-        ryml::Tree next_tree = parseTree(bytes, file_path.string());
-
-        /* keep changed keys alive past dispatchNotifications() so string_view entries stay valid */
-        std::vector<std::string> changed;
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
-        {
-            std::unique_lock<std::shared_mutex> lock(mutex_);
-            changed = details::diffTrees(tree_, next_tree);
-            tree_ = std::move(next_tree);
-            file_path_ = file_path;
-            notifications = collectNotificationsLocked(changed);
-        }
-
-        dispatchNotifications(notifications);
-        return !changed.empty();
+        tree_ = details::makeEmptyMapTree(makeCallbacks());
     }
 
     inline void YamlConfig::save() const
     {
-        save(requireBoundPath("save"));
+        if (file_path_.empty())
+        {
+            throw std::runtime_error("cannot save YamlConfig without a bound file path");
+        }
+        save(file_path_);
     }
 
     inline void YamlConfig::save(const std::filesystem::path& file_path) const
@@ -1480,13 +1502,25 @@ namespace utils {
         {
             throw std::invalid_argument("YAML save target path must not be empty");
         }
+        const std::filesystem::path filename = file_path.filename();
+        if (filename.empty() || filename == "." || filename == "..")
+        {
+            throw std::invalid_argument(
+                "YAML save target path must include a file name: " + file_path.string()
+            );
+        }
+        std::error_code ec;
+        if (std::filesystem::is_directory(file_path, ec))
+        {
+            throw std::runtime_error("cannot save YAML to directory path: " + file_path.string());
+        }
 
         const std::string payload = toString();
 
         const std::filesystem::path parent =
             file_path.has_parent_path() ? file_path.parent_path() : std::filesystem::path(".");
         static std::atomic<std::uint64_t> tmp_seq { 0 };
-        const std::string tmp_name = "." + file_path.filename().string() + ".tmp."
+        const std::string tmp_name = "." + filename.string() + ".tmp."
             + std::to_string(static_cast<long>(::getpid())) + "."
             + std::to_string(tmp_seq.fetch_add(1, std::memory_order_relaxed));
         const std::filesystem::path tmp_path = parent / tmp_name;
@@ -1517,7 +1551,7 @@ namespace utils {
         {
             fail_temp("write temporary YAML file", tmp_path, fd);
         }
-        if (::fsync(fd) != 0)
+        if (!details::fsyncFd(fd))
         {
             fail_temp("fsync temporary YAML file", tmp_path, fd);
         }
@@ -1530,137 +1564,39 @@ namespace utils {
             fail_temp("atomically replace YAML file", file_path, -1);
         }
 
-        /* flush parent directory entry metadata when supported by the filesystem */
         const int dir_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir_fd >= 0)
+        if (dir_fd < 0)
         {
-            (void)::fsync(dir_fd);
+            throw std::runtime_error(
+                "failed to open parent directory '" + parent.string()
+                + "' for fsync: " + std::strerror(errno)
+            );
+        }
+        if (!details::fsyncFd(dir_fd))
+        {
+            const int err = errno;
+            ::close(dir_fd);
+            if (err != EINVAL && err != EBADF && err != EROFS)
+            {
+                throw std::runtime_error(
+                    "failed to fsync parent directory '" + parent.string()
+                    + "': " + std::strerror(err)
+                );
+            }
+        }
+        else
+        {
             ::close(dir_fd);
         }
     }
 
     inline std::string YamlConfig::toString() const
     {
-        std::shared_lock<std::shared_mutex> lock(mutex_);
         if (tree_.empty() || !tree_.has_children(tree_.root_id()))
         {
             return "{}\n";
         }
         return ryml::emitrs_yaml<std::string>(tree_);
-    }
-
-    inline bool
-    YamlConfig::matchesPrefix(std::string_view prefix, std::string_view changed_key) noexcept
-    {
-        if (prefix.empty())
-        {
-            return true;
-        }
-        if (changed_key == prefix)
-        {
-            return true;
-        }
-        if (changed_key.size() > prefix.size() && changed_key.starts_with(prefix)
-            && changed_key[prefix.size()] == '.')
-        {
-            return true;
-        }
-        if (prefix.size() > changed_key.size() && prefix.starts_with(changed_key)
-            && prefix[changed_key.size()] == '.')
-        {
-            return true;
-        }
-        return false;
-    }
-
-    inline YamlConfig::CallbackId
-    YamlConfig::onChange(std::string_view key_prefix, ChangeCallback callback)
-    {
-        if (!callback)
-        {
-            throw std::invalid_argument("YAML change callback must not be empty");
-        }
-        if (!key_prefix.empty())
-        {
-            (void)details::splitPath(key_prefix);
-        }
-
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        const CallbackId id = next_callback_id_++;
-        subscriptions_.push_back(
-            subscription_t {
-                id,
-                std::string(key_prefix.data(), key_prefix.size()),
-                std::move(callback),
-            }
-        );
-        return id;
-    }
-
-    inline bool YamlConfig::offChange(CallbackId id)
-    {
-        std::unique_lock<std::shared_mutex> lock(mutex_);
-        const auto it = std::find_if(
-            subscriptions_.begin(),
-            subscriptions_.end(),
-            [id](const subscription_t& sub) { return sub.id == id; }
-        );
-        if (it == subscriptions_.end())
-        {
-            return false;
-        }
-        subscriptions_.erase(it);
-        return true;
-    }
-
-    inline void YamlConfig::appendNotificationsLocked(
-        std::string_view changed_key,
-        std::vector<std::pair<std::string_view, ChangeCallback>>& out
-    ) const
-    {
-        for (const subscription_t& sub: subscriptions_)
-        {
-            if (matchesPrefix(sub.prefix, changed_key))
-            {
-                out.emplace_back(changed_key, sub.callback);
-            }
-        }
-    }
-
-    inline std::vector<std::pair<std::string_view, YamlConfig::ChangeCallback>>
-    YamlConfig::collectNotificationsLocked(std::string_view changed_key) const
-    {
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
-        if (!subscriptions_.empty() && !changed_key.empty())
-        {
-            appendNotificationsLocked(changed_key, notifications);
-        }
-        return notifications;
-    }
-
-    inline std::vector<std::pair<std::string_view, YamlConfig::ChangeCallback>>
-    YamlConfig::collectNotificationsLocked(const std::vector<std::string>& changed_keys) const
-    {
-        std::vector<std::pair<std::string_view, ChangeCallback>> notifications;
-        if (subscriptions_.empty() || changed_keys.empty())
-        {
-            return notifications;
-        }
-        for (const std::string& key: changed_keys)
-        {
-            appendNotificationsLocked(key, notifications);
-        }
-        return notifications;
-    }
-
-    inline void YamlConfig::dispatchNotifications(
-        const std::vector<std::pair<std::string_view, ChangeCallback>>& notifications
-    ) const
-    {
-        for (const auto& [key, cb]: notifications)
-        {
-            cb(key, *this);
-        }
     }
 
 } // namespace utils

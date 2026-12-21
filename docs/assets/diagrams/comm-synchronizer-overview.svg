@@ -151,7 +151,7 @@
     <!-- Output callout -->
     <rect x="58" y="492" width="656" height="98" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
     <text x="72" y="513" class="sans card-title" fill="#005A9E">Algorithm Loop (IEEE RTSS 2023 SEAM)</text>
-    <text x="72" y="534" class="sans body">1) Per-channel monotonic push rejects out-of-order frames (outOfOrderCount) and evicts oldest on full ring (droppedCount).</text>
+    <text x="72" y="534" class="sans body">1) Per-channel monotonic push rejects out-of-order frames (getOutOfOrderCount) and evicts oldest on full ring (getDroppedCount).</text>
     <text x="72" y="554" class="sans body">2) While all N queues are non-empty, compute (t_min, t_max) across queue fronts using exact unsigned nonNegativeDiffNs().</text>
     <text x="72" y="574" class="sans body">3) Emit (32, 34, 37) if t_max - t_min &lt;= max_disparity; else prune fronts with t_max - t_i &gt; max_disparity and drop handles.</text>
 
@@ -171,7 +171,7 @@
     <text x="58" y="822" class="sans body">• VIO / SLAM keyframe construction requiring temporally consistent multi-sensor snapshots.</text>
     <text x="58" y="842" class="sans body">• Multi-sensor calibration and dataset recording where stale reuse corrupts estimation.</text>
     <text x="58" y="866" class="mono muted">Header: comm/ipc/seam_synchronizer.hpp · Supports copyable &amp; move-only ReadHandle</text>
-    <text x="58" y="886" class="mono muted">Telemetry: syncedCount(), droppedCount&lt;I&gt;(), discardedCount&lt;I&gt;(), outOfOrderCount&lt;I&gt;()</text>
+    <text x="58" y="886" class="mono muted">Telemetry: getSyncedCount(), getDroppedCount&lt;I&gt;(), getDiscardedCount&lt;I&gt;(), getOutOfOrderCount&lt;I&gt;()</text>
     <text x="58" y="904" class="mono muted">Memory: fixed inline std::array&lt;entry_t, QueueCapacity&gt; per channel (zero heap)</text>
   </g>
 
@@ -277,7 +277,7 @@
     <text x="806" y="822" class="sans body">• Mixed-rate state fusion where downstream tasks need fresh output even if one sensor stalls.</text>
     <text x="806" y="842" class="sans body">• Telemetry aggregation and status monitors that combine asynchronous topics without stalling.</text>
     <text x="806" y="866" class="mono muted">Header: comm/ipc/latest_time_synchronizer.hpp · Zero-copy syncAll(const MsgTs&amp;...)</text>
-    <text x="806" y="886" class="mono muted">Telemetry: syncedCount(), pivotChannel(), estimatedRateHz&lt;I&gt;(), droppedCount&lt;I&gt;()</text>
+    <text x="806" y="886" class="mono muted">Telemetry: getSyncedCount(), getPivotChannel(), getEstimatedRateHz&lt;I&gt;(), getDroppedCount&lt;I&gt;()</text>
     <text x="806" y="904" class="mono muted">Memory: 1 std::optional&lt;MsgT&gt; + 1 rate_state_t per channel (zero heap)</text>
   </g>
 </svg>

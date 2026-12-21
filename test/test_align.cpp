@@ -130,7 +130,7 @@ TEST(AlignUtilsTest, QueueCapacityRoundingAndValidation)
     );
 
     SpscQueue<int> spsc(5);
-    EXPECT_EQ(spsc.size(), 0U);
+    EXPECT_EQ(spsc.getSize(), 0U);
     for (int i = 0; i < 7; ++i)
     {
         EXPECT_TRUE(spsc.push(i));

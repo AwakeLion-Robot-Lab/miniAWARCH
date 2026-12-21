@@ -133,7 +133,7 @@ namespace comm {
              * @brief get current maximum allowed time disparity
              * @return maximum disparity
              */
-            [[nodiscard]] osal::Duration maxDisparity() const noexcept;
+            [[nodiscard]] osal::Duration getMaxDisparity() const noexcept;
 
             /***
              * @brief update the maximum unmatched retention span across all channels
@@ -146,7 +146,7 @@ namespace comm {
              * @brief get current maximum unmatched retention span
              * @return retention span (`Duration::max()` when disabled)
              */
-            [[nodiscard]] osal::Duration maxPendingSpan() const noexcept;
+            [[nodiscard]] osal::Duration getMaxPendingSpan() const noexcept;
 
             /***
              * @brief set an application occupancy cap for channel `I` within `[1, QueueCapacity]`
@@ -165,10 +165,11 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::size_t maxBuffered() const noexcept;
+            [[nodiscard]] std::size_t getMaxBuffered() const noexcept;
 
             /***
-             * @brief prune buffered fronts across all channels older than `now_ns - maxPendingSpan()`
+             * @brief prune buffered fronts across all channels older than
+             *        `now_ns - getMaxPendingSpan()`
              * @param now_ns reference timestamp in signed nanoseconds. The latest reference
              *               also applies to delayed arrivals until `reset()`.
              * @return total number of stale entries discarded across all channels
@@ -176,14 +177,14 @@ namespace comm {
             std::size_t pruneStale(std::int64_t now_ns) noexcept;
 
             /***
-             * @brief prune buffered fronts older than `now - maxPendingSpan()`
+             * @brief prune buffered fronts older than `now - getMaxPendingSpan()`
              * @param now monotonic reference time point
              * @return total number of stale entries discarded across all channels
              */
             std::size_t pruneStale(osal::MonotonicTimePoint now) noexcept;
 
             /***
-             * @brief prune buffered fronts older than `now - maxPendingSpan()`
+             * @brief prune buffered fronts older than `now - getMaxPendingSpan()`
              * @param now realtime reference time point
              * @return total number of stale entries discarded across all channels
              */
@@ -196,7 +197,7 @@ namespace comm {
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::uint64_t discardedCount() const noexcept;
+            [[nodiscard]] std::uint64_t getDiscardedCount() const noexcept;
 
         private:
             friend class BaseSynchronizer<SEAMSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
@@ -317,7 +318,7 @@ namespace comm {
             ) noexcept;
 
             /***
-             * @brief release unmatched entries backed by 2-slot pools (`poolSlotCount() <= 2`)
+             * @brief release unmatched entries backed by 2-slot pools (`getPoolSlotCount() <= 2`)
              *        so active publishers retain both slots between intermittent polls
              */
             template<std::size_t... Is>

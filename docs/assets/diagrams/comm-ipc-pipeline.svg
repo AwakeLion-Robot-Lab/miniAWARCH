@@ -177,7 +177,7 @@
     <rect x="338" y="645" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
     <text x="408" y="659" text-anchor="middle" class="sans view-pill" fill="#005A9E">RAII · Writable</text>
     <text x="50" y="682" class="mono code">local state (24 B): { pool_ (View), slot=#0, gen=10 }</text>
-    <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">2) as&lt;MsgT&gt;() / data() -&gt; writes RAM SlotData #0 via VA_A</text>
+    <text x="50" y="700" class="sans body" font-weight="700" fill="#065F46">2) as&lt;MsgT&gt;() / getData() -&gt; writes RAM SlotData #0 via VA_A</text>
     <text x="50" y="718" class="sans muted">Commit moves the handle to handles_. Destruction drops an unused loan.</text>
 
     <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
@@ -238,7 +238,7 @@
     <rect x="836" y="645" width="140" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="906" y="659" text-anchor="middle" class="sans view-pill" fill="#065F46">RAII · Read-Only</text>
     <text x="548" y="682" class="mono code">local state (32 B): { pool_, #0, gen=10, off=0, 2MB }</text>
-    <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">5) as&lt;MsgT&gt;() / data() -&gt; reads RAM SlotData #0 via VA_B</text>
+    <text x="548" y="700" class="sans body" font-weight="700" fill="#065F46">5) as&lt;MsgT&gt;() / getData() -&gt; reads RAM SlotData #0 via VA_B</text>
     <text x="548" y="718" class="sans muted" fill="#5B21B6">6) The last local handle clears subscriber 0’s bit on release.</text>
 
     <!-- ========== PROCESS C: SUBSCRIBER 2 / ZENOH BRIDGE ========== -->
@@ -354,7 +354,7 @@
 
       <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="64" y="1178" class="mono code">type_size | type_align</text>
-      <text x="64" y="1197" class="mono code">type_id = typeId&lt;T&gt;()</text>
+      <text x="64" y="1197" class="mono code">type_id = getTypeId&lt;T&gt;()</text>
       <text x="64" y="1218" class="sans muted">Compile-time type verification</text>
 
       <rect x="54" y="1238" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
@@ -590,7 +590,7 @@
       <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
 
       <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1877" class="mono code">typeId&lt;T&gt;() | total_bytes</text>
+      <text x="80" y="1877" class="mono code">getTypeId&lt;T&gt;() | total_bytes</text>
 
       <rect x="70" y="1895" width="228" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="80" y="1911" class="mono code">channel_mode=0 | depth=64</text>

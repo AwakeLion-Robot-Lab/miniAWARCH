@@ -156,18 +156,19 @@ namespace utils {
              * @brief get mutable pointer to slot payload in the calling process address space
              * @return pointer to payload bytes, or `nullptr` if empty
              */
-            [[nodiscard]] std::byte* data() noexcept;
+            [[nodiscard]] std::byte* getData() noexcept;
 
             /***
              * @brief get read-only pointer to slot payload in the calling process address space
              * @return const pointer to payload bytes, or `nullptr` if empty
              */
-            [[nodiscard]] const std::byte* data() const noexcept;
+            [[nodiscard]] const std::byte* getData() const noexcept;
 
             /***
              * @brief reinterpret writable slot payload as an implicit-lifetime object
              * @tparam T trivially copyable type (`alignof(T) <= 64`)
-             * @return typed pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > capacity()`
+             * @return typed pointer, or `nullptr` if empty, misaligned, or `sizeof(T) >
+             *         getCapacity()`
              */
             template<typename T>
             [[nodiscard]] T* as() noexcept;
@@ -175,7 +176,8 @@ namespace utils {
             /***
              * @brief reinterpret slot payload as a read-only implicit-lifetime object
              * @tparam T trivially copyable type (`alignof(T) <= 64`)
-             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > capacity()`
+             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) >
+             *         getCapacity()`
              */
             template<typename T>
             [[nodiscard]] const T* as() const noexcept;
@@ -184,19 +186,19 @@ namespace utils {
              * @brief get maximum writable payload capacity in bytes
              * @return slot payload size in bytes, or `0` if empty
              */
-            [[nodiscard]] std::size_t capacity() const noexcept;
+            [[nodiscard]] std::size_t getCapacity() const noexcept;
 
             /***
              * @brief get slot index within the pool
              * @return slot index, or `kInvalidSlot` if empty
              */
-            [[nodiscard]] std::uint64_t slot() const noexcept;
+            [[nodiscard]] std::uint64_t getSlot() const noexcept;
 
             /***
              * @brief get slot generation captured at allocation
              * @return non-zero generation, or `0` if empty
              */
-            [[nodiscard]] std::uint64_t generation() const noexcept;
+            [[nodiscard]] std::uint64_t getGeneration() const noexcept;
 
             /***
              * @brief check whether this handle belongs to the given pool view
@@ -283,14 +285,15 @@ namespace utils {
 
             /***
              * @brief get read-only pointer to committed payload slice in the calling process
-             * @return const pointer to payload slice bytes (`slot_base + offset()`), or `nullptr`
+             * @return const pointer to payload slice bytes (`slot_base + getOffset()`), or
+             *         `nullptr`
              */
-            [[nodiscard]] const std::byte* data() const noexcept;
+            [[nodiscard]] const std::byte* getData() const noexcept;
 
             /***
              * @brief reinterpret pinned payload as a read-only implicit-lifetime object
              * @tparam T trivially copyable type (`alignof(T) <= 64`)
-             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > size()`
+             * @return const pointer, or `nullptr` if empty, misaligned, or `sizeof(T) > getSize()`
              */
             template<typename T>
             [[nodiscard]] const T* as() const noexcept;
@@ -299,31 +302,31 @@ namespace utils {
              * @brief get valid payload byte length carried by the descriptor
              * @return payload size in bytes, or `0` if empty
              */
-            [[nodiscard]] std::size_t size() const noexcept;
+            [[nodiscard]] std::size_t getSize() const noexcept;
 
             /***
              * @brief get byte offset from the start of the slot to the valid payload slice
              * @return byte offset (`0` for left-aligned raw slots), or `0` if empty
              */
-            [[nodiscard]] std::size_t offset() const noexcept;
+            [[nodiscard]] std::size_t getOffset() const noexcept;
 
             /***
              * @brief get pinned slot index within the pool
              * @return slot index, or `kInvalidSlot` if empty
              */
-            [[nodiscard]] std::uint64_t slot() const noexcept;
+            [[nodiscard]] std::uint64_t getSlot() const noexcept;
 
             /***
              * @brief get generation pinned by this handle
              * @return non-zero generation, or `0` if empty
              */
-            [[nodiscard]] std::uint64_t generation() const noexcept;
+            [[nodiscard]] std::uint64_t getGeneration() const noexcept;
 
             /***
              * @brief get total slot count of the originating memory pool
              * @return pool slot count, or `0` if empty
              */
-            [[nodiscard]] std::uint32_t poolSlotCount() const noexcept;
+            [[nodiscard]] std::uint32_t getPoolSlotCount() const noexcept;
 
         private:
             /***
@@ -417,7 +420,7 @@ namespace utils {
          * @param slot slot index from descriptor
          * @param generation expected generation from descriptor
          * @param size valid payload byte length (`> 0`)
-         * @param offset byte offset from slot start (`offset + size <= slotSize()`)
+         * @param offset byte offset from slot start (`offset + size <= getSlotSize()`)
          * @return a pinned slice, or `std::nullopt` on a stale descriptor or contention
          */
         [[nodiscard]] std::optional<ReadHandle> tryAcquire(
@@ -448,19 +451,19 @@ namespace utils {
          * @brief get configured slot count
          * @return slot count
          */
-        [[nodiscard]] std::uint32_t slotCount() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotCount() const noexcept;
 
         /***
          * @brief get configured maximum payload size per slot in bytes
          * @return payload size in bytes
          */
-        [[nodiscard]] std::uint32_t slotSize() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotSize() const noexcept;
 
         /***
          * @brief get 64-byte-aligned payload stride per slot in bytes
          * @return aligned stride in bytes
          */
-        [[nodiscard]] std::uint32_t slotStride() const noexcept;
+        [[nodiscard]] std::uint32_t getSlotStride() const noexcept;
 
         /***
          * @brief compute total byte size required for a `MemPool` region
@@ -469,14 +472,14 @@ namespace utils {
          * @return total bytes required, or `0` on invalid input or arithmetic overflow
          */
         [[nodiscard]] static constexpr std::size_t
-        totalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
+        getTotalSize(std::uint32_t slot_count, std::uint32_t slot_size) noexcept;
 
         /***
          * @brief compute 64-byte-aligned stride for a slot payload size
          * @param slot_size payload size in bytes
          * @return aligned stride, or `0` on zero input or overflow
          */
-        [[nodiscard]] static constexpr std::uint32_t alignedSlotStride(
+        [[nodiscard]] static constexpr std::uint32_t getAlignedSlotStride(
             std::uint32_t slot_size
         ) noexcept;
 

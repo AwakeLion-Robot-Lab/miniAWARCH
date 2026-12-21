@@ -58,7 +58,7 @@ namespace utils {
          * @brief get the available size of the queue
          * @return the available size of the queue
          */
-        std::size_t size() const noexcept;
+        std::size_t getSize() const noexcept;
 
         /***
          * @brief push an element into the queue

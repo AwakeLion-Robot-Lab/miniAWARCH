@@ -104,7 +104,7 @@ namespace comm {
          * @param subscriber_id zero-based pool subscriber index in `[0, kMaxPoolSubscribers)`
          * @return byte offset inside `TopicHeader`
          */
-        [[nodiscard]] inline constexpr std::size_t subscriberLockOffset(
+        [[nodiscard]] inline constexpr std::size_t getSubscriberLockOffset(
             std::uint32_t subscriber_id
         ) noexcept
         {
@@ -379,7 +379,7 @@ namespace comm {
              * @brief default compile-time type identifier from schema name or compiler signature
              * @return compile-time type identifier view
              */
-            static constexpr std::string_view name() noexcept
+            static constexpr std::string_view getName() noexcept
             {
                 if constexpr (details::HasConstexprFullyQualifiedNameCpt<MsgT>)
                 {
@@ -434,10 +434,10 @@ namespace comm {
          * @return non-zero 64-bit type hash
          */
         template<typename MsgT>
-        [[nodiscard]] constexpr std::uint64_t typeId() noexcept
+        [[nodiscard]] constexpr std::uint64_t getTypeId() noexcept
         {
             return details::mixSizeAndAlign(
-                fnv1a64(TypeTag<MsgT>::name()),
+                fnv1a64(TypeTag<MsgT>::getName()),
                 sizeof(MsgT),
                 alignof(MsgT)
             );
@@ -446,29 +446,29 @@ namespace comm {
         /***
          * @brief compute compile-time 64-bit identity for a variable-length `RawPool` header
          * @tparam HeaderT fixed POD header type at offset 0 of each slot
-         * @return non-zero 64-bit type hash distinct from fixed `typeId<HeaderT>()`
+         * @return non-zero 64-bit type hash distinct from fixed `getTypeId<HeaderT>()`
          */
         template<typename HeaderT>
-        [[nodiscard]] constexpr std::uint64_t rawVariableTypeId() noexcept
+        [[nodiscard]] constexpr std::uint64_t getRawVariableTypeId() noexcept
         {
             std::uint64_t hash = fnv1a64("raw_var:");
-            hash = fnv1a64(TypeTag<HeaderT>::name(), hash);
+            hash = fnv1a64(TypeTag<HeaderT>::getName(), hash);
             return details::mixSizeAndAlign(hash, sizeof(HeaderT), alignof(HeaderT));
         }
 
         /***
          * @brief compute compile-time 64-bit identity for a serialized non-POD message schema
          * @tparam MsgT non-POD C++ message type
-         * @param schema wire schema name returned by `SerializerTraits<MsgT>::schema()`
+         * @param schema wire schema name returned by `SerializerTraits<MsgT>::getSchema()`
          * @param file_id optional 4-byte FlatBuffers file identifier
          * @return non-zero 64-bit contract hash
          */
         template<typename MsgT>
         [[nodiscard]] constexpr std::uint64_t
-        serializedTypeId(std::string_view schema, std::string_view file_id = {}) noexcept
+        getSerializedTypeId(std::string_view schema, std::string_view file_id = {}) noexcept
         {
             std::uint64_t hash = fnv1a64("ser:");
-            hash = fnv1a64(TypeTag<MsgT>::name(), hash);
+            hash = fnv1a64(TypeTag<MsgT>::getName(), hash);
             hash = fnv1a64(":", hash);
             hash = fnv1a64(schema, hash);
             if (!file_id.empty())
@@ -515,8 +515,8 @@ namespace comm {
             std::uint32_t depth;
 
             /***
-             * @brief compile-time wire contract digest (`typeId`, `rawVariableTypeId`, or
-             *        `serializedTypeId`)
+             * @brief compile-time wire contract digest (`getTypeId`, `getRawVariableTypeId`, or
+             *        `getSerializedTypeId`)
              */
             std::uint64_t type_id;
 
@@ -624,7 +624,7 @@ namespace comm {
          * @return aligned slot stride, or `0` on invalid input or overflow
          */
         [[nodiscard]] inline constexpr std::size_t
-        inlineStride(std::size_t type_size, std::size_t type_align) noexcept
+        getInlineStride(std::size_t type_size, std::size_t type_align) noexcept
         {
             const std::size_t align = details::effectiveAlign(type_align);
             if (type_size == 0 || align == 0)
@@ -638,7 +638,7 @@ namespace comm {
          * @brief byte offset of the inline seqlock sequence array right after `TopicHeader`
          * @return `kHeaderSize` (256 bytes)
          */
-        [[nodiscard]] inline constexpr std::size_t inlineSeqOffset() noexcept
+        [[nodiscard]] inline constexpr std::size_t getInlineSeqOffset() noexcept
         {
             return kHeaderSize;
         }
@@ -650,7 +650,7 @@ namespace comm {
          * @return byte offset, or `0` on invalid input or overflow
          */
         [[nodiscard]] inline constexpr std::size_t
-        inlineDataOffset(std::size_t depth, std::size_t type_align) noexcept
+        getInlineDataOffset(std::size_t depth, std::size_t type_align) noexcept
         {
             const std::size_t align = details::effectiveAlign(type_align);
             if (!utils::isPow2Capacity(depth) || align == 0)
@@ -672,11 +672,14 @@ namespace comm {
          * @param type_align message alignment in bytes
          * @return total byte length, or `0` on invalid input or overflow
          */
-        [[nodiscard]] inline constexpr std::size_t
-        inlineRegionSize(std::size_t depth, std::size_t type_size, std::size_t type_align) noexcept
+        [[nodiscard]] inline constexpr std::size_t getInlineRegionSize(
+            std::size_t depth,
+            std::size_t type_size,
+            std::size_t type_align
+        ) noexcept
         {
-            const std::size_t data_off = inlineDataOffset(depth, type_align);
-            const std::size_t stride = inlineStride(type_size, type_align);
+            const std::size_t data_off = getInlineDataOffset(depth, type_align);
+            const std::size_t stride = getInlineStride(type_size, type_align);
             if (data_off == 0 || stride == 0)
             {
                 return 0;
@@ -692,26 +695,27 @@ namespace comm {
          * @brief byte offset of `PacketBuffer` inside a pool topic segment
          * @return `kHeaderSize` (256 bytes)
          */
-        [[nodiscard]] inline constexpr std::size_t poolOffset() noexcept
+        [[nodiscard]] inline constexpr std::size_t getPoolOffset() noexcept
         {
             return kHeaderSize;
         }
 
         /***
          * @brief compute total segment byte length for a pool topic given `PacketBuffer` size
-         * @param packet_buffer_bytes byte length returned by `PacketBuffer::regionSize()`
-         * @return `poolOffset() + packet_buffer_bytes`, or `0` on invalid input or overflow
+         * @param packet_buffer_bytes byte length returned by `PacketBuffer::getRegionSize()`
+         * @return `getPoolOffset() + packet_buffer_bytes`, or `0` on invalid input or overflow
          */
-        [[nodiscard]] inline constexpr std::size_t poolTopicRegionSize(
+        [[nodiscard]] inline constexpr std::size_t getPoolTopicRegionSize(
             std::size_t packet_buffer_bytes
         ) noexcept
         {
             if (packet_buffer_bytes == 0
-                || packet_buffer_bytes > std::numeric_limits<std::size_t>::max() - poolOffset())
+                || packet_buffer_bytes
+                    > std::numeric_limits<std::size_t>::max() - getPoolOffset())
             {
                 return 0;
             }
-            return poolOffset() + packet_buffer_bytes;
+            return getPoolOffset() + packet_buffer_bytes;
         }
 
         /***

@@ -51,21 +51,21 @@ TEST(ShmNormalTest, CreateAttachAndReadWrite)
 
     EXPECT_TRUE(owner.isOwner());
     EXPECT_TRUE(owner.isCreated());
-    EXPECT_EQ(owner.size(), 4096U);
-    EXPECT_EQ(owner.name(), "/aw_" + seg);
-    ASSERT_NE(owner.data(), nullptr);
-    EXPECT_GE(owner.fd(), 0);
+    EXPECT_EQ(owner.getSize(), 4096U);
+    EXPECT_EQ(owner.getName(), "/aw_" + seg);
+    ASSERT_NE(owner.getData(), nullptr);
+    EXPECT_GE(owner.getFd(), 0);
 
     const std::uint64_t payload = 0x1122334455667788ULL;
-    std::memcpy(owner.data(), &payload, sizeof(payload));
+    std::memcpy(owner.getData(), &payload, sizeof(payload));
 
     SHM<SHMType::Normal> joiner(seg, 0);
     EXPECT_FALSE(joiner.isOwner());
     EXPECT_FALSE(joiner.isCreated());
-    EXPECT_EQ(joiner.size(), 4096U);
+    EXPECT_EQ(joiner.getSize(), 4096U);
 
     std::uint64_t observed = 0;
-    std::memcpy(&observed, joiner.data(), sizeof(observed));
+    std::memcpy(&observed, joiner.getData(), sizeof(observed));
     EXPECT_EQ(observed, payload);
 
     EXPECT_THROW((SHM<SHMType::Normal>(seg, 8192, SHMOpenMode::OpenExisting)), std::runtime_error);
@@ -102,33 +102,33 @@ TEST(ShmNormalTest, MoveSemanticsResetMovedFrom)
 {
     const std::string seg = uniqueTestName("move_test");
     SHM<SHMType::Normal> a(seg, 2048);
-    const std::byte* orig_ptr = a.data();
+    const std::byte* orig_ptr = a.getData();
 
     SHM<SHMType::Normal> b(std::move(a));
-    EXPECT_EQ(a.data(), nullptr);
-    EXPECT_EQ(a.size(), 0U);
+    EXPECT_EQ(a.getData(), nullptr);
+    EXPECT_EQ(a.getSize(), 0U);
     EXPECT_FALSE(a.isOwner());
     EXPECT_FALSE(a.isCreated());
-    EXPECT_EQ(a.fd(), -1);
+    EXPECT_EQ(a.getFd(), -1);
 
-    EXPECT_EQ(b.data(), orig_ptr);
-    EXPECT_EQ(b.size(), 2048U);
+    EXPECT_EQ(b.getData(), orig_ptr);
+    EXPECT_EQ(b.getSize(), 2048U);
     EXPECT_TRUE(b.isOwner());
     EXPECT_TRUE(b.isCreated());
 
     const std::string seg2 = uniqueTestName("move_assign");
     SHM<SHMType::Normal> c(seg2, 1024);
     c = std::move(b);
-    EXPECT_EQ(b.data(), nullptr);
-    EXPECT_EQ(b.size(), 0U);
+    EXPECT_EQ(b.getData(), nullptr);
+    EXPECT_EQ(b.getSize(), 0U);
     EXPECT_FALSE(b.isOwner());
-    EXPECT_EQ(c.data(), orig_ptr);
-    EXPECT_EQ(c.size(), 2048U);
+    EXPECT_EQ(c.getData(), orig_ptr);
+    EXPECT_EQ(c.getSize(), 2048U);
     EXPECT_TRUE(c.isOwner());
 
     SHM<SHMType::Normal>& self_ref = c;
     c = std::move(self_ref);
-    EXPECT_EQ(c.data(), orig_ptr);
+    EXPECT_EQ(c.getData(), orig_ptr);
     EXPECT_TRUE(c.isOwner());
 }
 
@@ -149,7 +149,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
         {
             (void)::close(ready_pipe[0]);
             SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
-            std::memcpy(owner.data(), &kOldStamp, sizeof(kOldStamp));
+            std::memcpy(owner.getData(), &kOldStamp, sizeof(kOldStamp));
             const char ok = 'R';
             (void)::write(ready_pipe[1], &ok, 1);
             (void)::close(ready_pipe[1]);
@@ -171,7 +171,7 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
 
     SHM<SHMType::Normal> surviving_sub(seg, 0, SHMOpenMode::OpenExisting);
     std::uint64_t sub_val = 0;
-    std::memcpy(&sub_val, surviving_sub.data(), sizeof(sub_val));
+    std::memcpy(&sub_val, surviving_sub.getData(), sizeof(sub_val));
     EXPECT_EQ(sub_val, kOldStamp);
 
     /* SIGKILL leaves the /dev/shm entry orphaned while kernel releases child's LOCK_EX */
@@ -183,14 +183,14 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
     SHM<SHMType::Normal> recovered(seg, 4096, SHMOpenMode::CreateOrRecover);
     EXPECT_TRUE(recovered.isOwner());
     EXPECT_TRUE(recovered.isCreated());
-    std::memcpy(recovered.data(), &kNewStamp, sizeof(kNewStamp));
+    std::memcpy(recovered.getData(), &kNewStamp, sizeof(kNewStamp));
 
-    std::memcpy(&sub_val, surviving_sub.data(), sizeof(sub_val));
+    std::memcpy(&sub_val, surviving_sub.getData(), sizeof(sub_val));
     EXPECT_EQ(sub_val, kOldStamp);
 
     SHM<SHMType::Normal> fresh_sub(seg, 0, SHMOpenMode::OpenExisting);
     std::uint64_t fresh_val = 0;
-    std::memcpy(&fresh_val, fresh_sub.data(), sizeof(fresh_val));
+    std::memcpy(&fresh_val, fresh_sub.getData(), sizeof(fresh_val));
     EXPECT_EQ(fresh_val, kNewStamp);
 }
 
@@ -204,7 +204,7 @@ TEST(ShmPersistentTest, SurvivesRestartAndTakeoverPreservesBytes)
         SHM<SHMType::Persistent> first(path, 4096, SHMOpenMode::CreateExclusive);
         EXPECT_TRUE(first.isOwner());
         EXPECT_TRUE(first.isCreated());
-        std::memcpy(first.data(), &kMagic, sizeof(kMagic));
+        std::memcpy(first.getData(), &kMagic, sizeof(kMagic));
     }
 
     EXPECT_TRUE(std::filesystem::exists(path));
@@ -220,14 +220,14 @@ TEST(ShmPersistentTest, SurvivesRestartAndTakeoverPreservesBytes)
     SHM<SHMType::Persistent> reopened(path, 4096, SHMOpenMode::CreateOrRecover);
     EXPECT_TRUE(reopened.isOwner());
     EXPECT_FALSE(reopened.isCreated());
-    EXPECT_EQ(reopened.size(), 4096U);
+    EXPECT_EQ(reopened.getSize(), 4096U);
 
     SHM<SHMType::Persistent> reader(path, 0, SHMOpenMode::OpenExisting);
     EXPECT_FALSE(reader.isOwner());
     EXPECT_FALSE(reader.isCreated());
 
     std::uint64_t observed = 0;
-    std::memcpy(&observed, reader.data(), sizeof(observed));
+    std::memcpy(&observed, reader.getData(), sizeof(observed));
     EXPECT_EQ(observed, kMagic);
 }
 
@@ -236,12 +236,12 @@ TEST(ShmAnonymousTest, MemfdSizeSealingAndForkSharing)
     SHM<SHMType::Anonymous> anon("fork_ring", 4096);
     EXPECT_TRUE(anon.isOwner());
     EXPECT_TRUE(anon.isCreated());
-    EXPECT_EQ(anon.size(), 4096U);
-    ASSERT_GE(anon.fd(), 0);
+    EXPECT_EQ(anon.getSize(), 4096U);
+    ASSERT_GE(anon.getFd(), 0);
 
-    EXPECT_EQ(::ftruncate(anon.fd(), 128), -1);
+    EXPECT_EQ(::ftruncate(anon.getFd(), 128), -1);
     EXPECT_EQ(errno, EPERM);
-    EXPECT_EQ(::ftruncate(anon.fd(), 8192), -1);
+    EXPECT_EQ(::ftruncate(anon.getFd(), 8192), -1);
     EXPECT_EQ(errno, EPERM);
 
     constexpr std::uint64_t kChildWord = 0x55AA66BB77CC88DDULL;
@@ -249,7 +249,7 @@ TEST(ShmAnonymousTest, MemfdSizeSealingAndForkSharing)
     ASSERT_GE(child, 0);
     if (child == 0)
     {
-        std::memcpy(anon.data(), &kChildWord, sizeof(kChildWord));
+        std::memcpy(anon.getData(), &kChildWord, sizeof(kChildWord));
         ::_exit(0);
     }
 
@@ -259,11 +259,11 @@ TEST(ShmAnonymousTest, MemfdSizeSealingAndForkSharing)
     ASSERT_EQ(WEXITSTATUS(status), 0);
 
     std::uint64_t observed = 0;
-    std::memcpy(&observed, anon.data(), sizeof(observed));
+    std::memcpy(&observed, anon.getData(), sizeof(observed));
     EXPECT_EQ(observed, kChildWord);
 
     SHM<SHMType::Anonymous> unnamed("", 1024);
-    EXPECT_EQ(unnamed.name(), "aw_anon");
+    EXPECT_EQ(unnamed.getName(), "aw_anon");
 }
 
 TEST(ShmValidationTest, InvalidArgumentsFailFast)
@@ -290,27 +290,27 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
 TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
 {
     const std::string seg = uniqueTestName("identity_ofd");
-    EXPECT_FALSE(SHM<SHMType::Normal>::probeIdentity(seg).has_value());
+    EXPECT_FALSE(SHM<SHMType::Normal>::probeId(seg).has_value());
     EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 64U).has_value());
-    EXPECT_THROW((void)SHM<SHMType::Normal>::probeIdentity("bad/name"), std::invalid_argument);
+    EXPECT_THROW((void)SHM<SHMType::Normal>::probeId("bad/name"), std::invalid_argument);
     EXPECT_THROW((void)SHM<SHMType::Normal>::tryOpenExisting("bad/name"), std::invalid_argument);
 
     SharedObjectIdentity first_id {};
     {
         SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
-        first_id = owner.identity();
+        first_id = owner.getId();
         EXPECT_TRUE(first_id.valid());
         EXPECT_FALSE(owner.isBackingUnlinked());
         EXPECT_FALSE(owner.isBackingReplaced());
 
-        const auto probed = SHM<SHMType::Normal>::probeIdentity(seg);
+        const auto probed = SHM<SHMType::Normal>::probeId(seg);
         ASSERT_TRUE(probed.has_value());
         EXPECT_EQ(*probed, first_id);
 
         EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 8192U).has_value());
         auto attached = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
         ASSERT_TRUE(attached.has_value());
-        EXPECT_EQ(attached->identity(), first_id);
+        EXPECT_EQ(attached->getId(), first_id);
         EXPECT_FALSE(attached->isOwner());
 
         /* independent mappings in the same process conflict on OFD byte locks */
@@ -336,8 +336,8 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         if (child == 0)
         {
             (void)::close(ready_pipe[0]);
-            (void)::close(owner.fd());
-            (void)::close(attached->fd());
+            (void)::close(owner.getFd());
+            (void)::close(attached->getFd());
             auto child_shm = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
             if (!child_shm || !child_shm->tryLockRange(195U, 1U))
             {
@@ -391,8 +391,8 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         EXPECT_TRUE(old_reader.isBackingReplaced());
 
         SHM<SHMType::Normal> replacement(seg, 4096, SHMOpenMode::CreateExclusive);
-        EXPECT_TRUE(replacement.identity().valid());
-        EXPECT_NE(replacement.identity(), first_id);
+        EXPECT_TRUE(replacement.getId().valid());
+        EXPECT_NE(replacement.getId(), first_id);
         EXPECT_TRUE(old_reader.isBackingReplaced());
     }
 }

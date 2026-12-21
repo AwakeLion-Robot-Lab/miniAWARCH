@@ -58,8 +58,8 @@ namespace comm {
 
             if constexpr (kPoolMode)
             {
-                const std::size_t bytes = layout::poolTopicRegionSize(
-                    utils::PacketBuffer::regionSize(
+                const std::size_t bytes = layout::getPoolTopicRegionSize(
+                    utils::PacketBuffer::getRegionSize(
                         static_cast<std::uint32_t>(depth),
                         static_cast<std::uint32_t>(capacity)
                     )
@@ -73,7 +73,7 @@ namespace comm {
             else
             {
                 const std::size_t bytes =
-                    layout::inlineRegionSize(depth, sizeof(MsgT), alignof(MsgT));
+                    layout::getInlineRegionSize(depth, sizeof(MsgT), alignof(MsgT));
                 if (bytes == 0)
                 {
                     throw std::invalid_argument("Publisher: inline region size overflow");
@@ -108,8 +108,8 @@ namespace comm {
             }
 
             /* create the shared memory region */
-            std::byte* base = region_.data();
-            const std::size_t total_bytes = region_.size();
+            std::byte* base = region_.getData();
+            const std::size_t total_bytes = region_.getSize();
 
             /* create the topic header and put it into the shared memory via placement new */
             std::memset(base, 0, layout::kHeaderSize);
@@ -135,8 +135,8 @@ namespace comm {
                 /* pool mode to create packetbuffer */
                 header_->inline_stride = 0;
                 pkt_.emplace(
-                    base + layout::poolOffset(),
-                    total_bytes - layout::poolOffset(),
+                    base + layout::getPoolOffset(),
+                    total_bytes - layout::getPoolOffset(),
                     static_cast<std::uint32_t>(depth_),
                     static_cast<std::uint32_t>(capacity_),
                     true
@@ -145,13 +145,13 @@ namespace comm {
             else
             {
                 /* while we do not need handle transitions in inline mode, just seqlock array and data array */
-                stride_ = layout::inlineStride(sizeof(MsgT), alignof(MsgT));
+                stride_ = layout::getInlineStride(sizeof(MsgT), alignof(MsgT));
                 mask_ = static_cast<std::uint64_t>(depth_) - 1ULL;
                 header_->inline_stride = static_cast<std::uint32_t>(stride_);
 
-                std::byte* seq_base = base + layout::inlineSeqOffset();
+                std::byte* seq_base = base + layout::getInlineSeqOffset();
                 seq_array_ = reinterpret_cast<std::atomic<std::uint64_t>*>(seq_base);
-                data_ = base + layout::inlineDataOffset(depth_, alignof(MsgT));
+                data_ = base + layout::getInlineDataOffset(depth_, alignof(MsgT));
 
                 for (std::size_t i = 0; i < depth_; ++i)
                 {
@@ -192,29 +192,29 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::size_t Publisher<MsgT>::depth() const noexcept
+        inline std::size_t Publisher<MsgT>::getDepth() const noexcept
         {
             return depth_;
         }
 
         template<typename MsgT>
-        inline std::size_t Publisher<MsgT>::historyCapacity() const noexcept
+        inline std::size_t Publisher<MsgT>::getHistoryCapacity() const noexcept
         {
             if constexpr (kPoolMode)
             {
-                return static_cast<std::size_t>(pkt_->historyCapacity());
+                return static_cast<std::size_t>(pkt_->getHistoryCapacity());
             }
             return depth_;
         }
 
         template<typename MsgT>
-        inline std::size_t Publisher<MsgT>::capacity() const noexcept
+        inline std::size_t Publisher<MsgT>::getCapacity() const noexcept
         {
             return capacity_;
         }
 
         template<typename MsgT>
-        inline constexpr layout::ChannelMode Publisher<MsgT>::channelMode() noexcept
+        inline constexpr layout::ChannelMode Publisher<MsgT>::getChannelMode() noexcept
         {
             return kChannelMode;
         }
@@ -226,7 +226,7 @@ namespace comm {
         }
 
         template<typename MsgT>
-        inline std::uint64_t Publisher<MsgT>::serializeErrorCount() const noexcept
+        inline std::uint64_t Publisher<MsgT>::getSerializeErrorCount() const noexcept
         {
             return serialize_errors_;
         }
@@ -243,7 +243,7 @@ namespace comm {
                 {
                     const auto id = static_cast<std::uint32_t>(std::countr_zero(active));
                     active &= active - 1;
-                    if (!region_.tryLockRange(layout::subscriberLockOffset(id), 1U))
+                    if (!region_.tryLockRange(layout::getSubscriberLockOffset(id), 1U))
                     {
                         continue;
                     }
@@ -292,7 +292,7 @@ namespace comm {
                 }
                 const auto slice = Serializer<MsgT>::serialize(
                     msg,
-                    std::span<std::byte>(handle->data(), handle->capacity())
+                    std::span<std::byte>(handle->getData(), handle->getCapacity())
                 );
                 if (!slice)
                 {
@@ -308,7 +308,7 @@ namespace comm {
                 {
                     return false;
                 }
-                std::memcpy(handle->data(), &msg, sizeof(MsgT));
+                std::memcpy(handle->getData(), &msg, sizeof(MsgT));
                 return pkt_->commit(std::move(*handle), sizeof(MsgT));
             }
         }
@@ -346,11 +346,11 @@ namespace comm {
         {
             if constexpr (kSerializedMode)
             {
-                return pkt_->droppedCount() + serialize_errors_;
+                return pkt_->getDroppedCount() + serialize_errors_;
             }
             else if constexpr (kPoolMode)
             {
-                return pkt_->droppedCount();
+                return pkt_->getDroppedCount();
             }
             return 0;
         }

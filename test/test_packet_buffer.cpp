@@ -52,7 +52,7 @@ static_assert(sizeof(PacketBuffer::Descriptor) == 24);
 
 TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
 {
-    const std::size_t bytes = PacketBuffer::regionSize(4, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(4, sizeof(LargePacket));
     ASSERT_GT(bytes, PacketBuffer::kControlSize);
     AlignedBuffer reg(bytes);
 
@@ -71,14 +71,14 @@ TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
     );
 
     PacketBuffer writer(reg.data(), bytes, 4, sizeof(LargePacket), true);
-    EXPECT_EQ(writer.slotCount(), 4U);
-    EXPECT_EQ(writer.slotSize(), sizeof(LargePacket));
-    EXPECT_EQ(writer.slotStride(), 256U);
-    EXPECT_EQ(writer.position(), 0U);
-    EXPECT_EQ(writer.droppedCount(), 0U);
+    EXPECT_EQ(writer.getSlotCount(), 4U);
+    EXPECT_EQ(writer.getSlotSize(), sizeof(LargePacket));
+    EXPECT_EQ(writer.getSlotStride(), 256U);
+    EXPECT_EQ(writer.getPosition(), 0U);
+    EXPECT_EQ(writer.getDroppedCount(), 0U);
 
     PacketBuffer reader(reg.data(), bytes, 4, sizeof(LargePacket), false);
-    EXPECT_EQ(reader.slotCount(), 4U);
+    EXPECT_EQ(reader.getSlotCount(), 4U);
     EXPECT_FALSE(reader.tryAcquire().has_value());
 
     namespace layout = miniawarch::comm::layout;
@@ -98,7 +98,7 @@ TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
 
 TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
 {
-    const std::size_t bytes = PacketBuffer::regionSize(2, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(2, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
     PacketBuffer writer(reg.data(), bytes, 2, sizeof(LargePacket), true);
     PacketBuffer reader(reg.data(), bytes, 2, sizeof(LargePacket), false);
@@ -108,43 +108,43 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
     auto foreign = other.tryReserve();
     ASSERT_TRUE(foreign.has_value());
     EXPECT_FALSE(writer.commit(std::move(*foreign), sizeof(LargePacket)));
-    EXPECT_EQ(writer.droppedCount(), 1U);
+    EXPECT_EQ(writer.getDroppedCount(), 1U);
 
     auto bad_zero = writer.tryReserve();
     ASSERT_TRUE(bad_zero.has_value());
     EXPECT_FALSE(writer.commit(std::move(*bad_zero), 0));
-    EXPECT_EQ(writer.droppedCount(), 2U);
+    EXPECT_EQ(writer.getDroppedCount(), 2U);
 
     auto bad_over = writer.tryReserve();
     ASSERT_TRUE(bad_over.has_value());
     EXPECT_FALSE(writer.commit(std::move(*bad_over), sizeof(LargePacket) + 1));
-    EXPECT_EQ(writer.droppedCount(), 3U);
+    EXPECT_EQ(writer.getDroppedCount(), 3U);
 
     EXPECT_FALSE(writer.commit(PacketBuffer::WriteHandle {}, sizeof(LargePacket)));
-    EXPECT_EQ(writer.droppedCount(), 4U);
+    EXPECT_EQ(writer.getDroppedCount(), 4U);
 
     auto h1 = writer.tryReserve();
     ASSERT_TRUE(h1.has_value());
     h1->as<LargePacket>()->seq = 101;
     h1->as<LargePacket>()->tag = 0x1111ULL;
     ASSERT_TRUE(writer.commit(std::move(*h1), sizeof(LargePacket)));
-    EXPECT_EQ(writer.position(), 1U);
+    EXPECT_EQ(writer.getPosition(), 1U);
 
     std::uint64_t pos = 0;
     auto r1 = reader.tryAcquire(&pos);
     ASSERT_TRUE(r1.has_value());
     EXPECT_EQ(pos, 1U);
-    EXPECT_EQ(r1->size(), sizeof(LargePacket));
+    EXPECT_EQ(r1->getSize(), sizeof(LargePacket));
     EXPECT_EQ(r1->as<LargePacket>()->seq, 101U);
 
     auto h2 = writer.tryReserve();
     ASSERT_TRUE(h2.has_value());
     h2->as<LargePacket>()->seq = 202;
     ASSERT_TRUE(writer.commit(std::move(*h2), sizeof(LargePacket)));
-    EXPECT_EQ(writer.position(), 2U);
+    EXPECT_EQ(writer.getPosition(), 2U);
 
     EXPECT_FALSE(writer.tryReserve().has_value());
-    EXPECT_EQ(writer.droppedCount(), 5U);
+    EXPECT_EQ(writer.getDroppedCount(), 5U);
 
     r1->reset();
     auto h3 = writer.tryReserve();
@@ -155,7 +155,7 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
     auto r3 = reader.tryAcquire(&pos);
     ASSERT_TRUE(r3.has_value());
     EXPECT_EQ(pos, 3U);
-    EXPECT_EQ(r3->offset(), 0U);
+    EXPECT_EQ(r3->getOffset(), 0U);
     EXPECT_EQ(r3->as<LargePacket>()->seq, 303U);
     r3->reset();
 
@@ -163,27 +163,27 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
     auto bad_slice = writer.tryReserve();
     ASSERT_TRUE(bad_slice.has_value());
     EXPECT_FALSE(writer.commit(std::move(*bad_slice), 16, sizeof(LargePacket) - 8));
-    EXPECT_EQ(writer.droppedCount(), 6U);
+    EXPECT_EQ(writer.getDroppedCount(), 6U);
 
     auto bad_max = writer.tryReserve();
     ASSERT_TRUE(bad_max.has_value());
     EXPECT_FALSE(writer.commit(std::move(*bad_max), 16, std::numeric_limits<std::size_t>::max()));
-    EXPECT_EQ(writer.droppedCount(), 7U);
+    EXPECT_EQ(writer.getDroppedCount(), 7U);
 
     auto h4 = writer.tryReserve();
     ASSERT_TRUE(h4.has_value());
     constexpr std::size_t kTailSize = 48;
     constexpr std::size_t kTailOffset = sizeof(LargePacket) - kTailSize;
-    std::memset(h4->data() + kTailOffset, 0xAB, kTailSize);
+    std::memset(h4->getData() + kTailOffset, 0xAB, kTailSize);
     ASSERT_TRUE(writer.commit(std::move(*h4), kTailSize, kTailOffset));
 
     auto r4 = reader.tryAcquire(&pos);
     ASSERT_TRUE(r4.has_value());
     EXPECT_EQ(pos, 4U);
-    EXPECT_EQ(r4->offset(), kTailOffset);
-    EXPECT_EQ(r4->size(), kTailSize);
-    EXPECT_EQ(static_cast<unsigned char>(r4->data()[0]), 0xABU);
-    EXPECT_EQ(static_cast<unsigned char>(r4->data()[kTailSize - 1U]), 0xABU);
+    EXPECT_EQ(r4->getOffset(), kTailOffset);
+    EXPECT_EQ(r4->getSize(), kTailSize);
+    EXPECT_EQ(static_cast<unsigned char>(r4->getData()[0]), 0xABU);
+    EXPECT_EQ(static_cast<unsigned char>(r4->getData()[kTailSize - 1U]), 0xABU);
     r4->reset();
 
     /* version mismatch on control block rejects attach */
@@ -197,7 +197,7 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
 
 TEST(PacketBufferTest, DestructorReleasesLatestPinnedSlot)
 {
-    const std::size_t bytes = PacketBuffer::regionSize(2, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(2, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
 
     {
@@ -224,7 +224,7 @@ TEST(PacketBufferTest, DestructorReleasesLatestPinnedSlot)
 TEST(PacketBufferTest, SingleWriterMultiReaderConcurrentConsistency)
 {
     constexpr std::uint32_t kSlots = 8;
-    const std::size_t bytes = PacketBuffer::regionSize(kSlots, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(kSlots, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
     PacketBuffer writer(reg.data(), bytes, kSlots, sizeof(LargePacket), true);
 
@@ -293,16 +293,16 @@ TEST(PacketBufferTest, SingleWriterMultiReaderConcurrentConsistency)
 TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
 {
     constexpr std::uint32_t kSlots = 8;
-    const std::size_t bytes = PacketBuffer::regionSize(kSlots, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(kSlots, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
     PacketBuffer writer(reg.data(), bytes, kSlots, sizeof(LargePacket), true);
     PacketBuffer reader_seq(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
     PacketBuffer reader_latest(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
 
-    EXPECT_EQ(writer.historyCapacity(), 7U);
-    EXPECT_EQ(reader_seq.historyCapacity(), 7U);
+    EXPECT_EQ(writer.getHistoryCapacity(), 7U);
+    EXPECT_EQ(reader_seq.getHistoryCapacity(), 7U);
 
-    /* burst historyCapacity() = 7 frames: sequential reads all 7 with 0 misses */
+    /* burst getHistoryCapacity() = 7 frames: sequential reads all 7 with 0 misses */
     for (std::uint64_t seq = 1; seq <= 7; ++seq)
     {
         auto wh = writer.tryReserve();
@@ -311,7 +311,7 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
         wh->as<LargePacket>()->tag = seq * 13ULL;
         ASSERT_TRUE(writer.commit(std::move(*wh), sizeof(LargePacket)));
     }
-    EXPECT_EQ(writer.droppedCount(), 0U);
+    EXPECT_EQ(writer.getDroppedCount(), 0U);
 
     std::uint64_t seq_idx = 0;
     for (std::uint64_t expected = 1; expected <= 7; ++expected)
@@ -344,7 +344,7 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
         wh->as<LargePacket>()->tag = seq * 13ULL;
         ASSERT_TRUE(writer.commit(std::move(*wh), sizeof(LargePacket)));
     }
-    EXPECT_EQ(writer.droppedCount(), 0U);
+    EXPECT_EQ(writer.getDroppedCount(), 0U);
 
     std::uint64_t first_missed = 0;
     auto catchup = reader_seq.tryAcquireSequential(seq_idx, &first_missed);
@@ -362,11 +362,11 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
     EXPECT_FALSE(reader_seq.tryAcquireSequential(seq_idx).has_value());
 
     /* elastic history shedding under live reader pins in a small depth=4 pool */
-    const std::size_t small_bytes = PacketBuffer::regionSize(4, sizeof(LargePacket));
+    const std::size_t small_bytes = PacketBuffer::getRegionSize(4, sizeof(LargePacket));
     AlignedBuffer small_reg(small_bytes);
     PacketBuffer small_writer(small_reg.data(), small_bytes, 4, sizeof(LargePacket), true);
     PacketBuffer small_reader(small_reg.data(), small_bytes, 4, sizeof(LargePacket), false);
-    EXPECT_EQ(small_writer.historyCapacity(), 3U);
+    EXPECT_EQ(small_writer.getHistoryCapacity(), 3U);
 
     std::uint64_t small_idx = 0;
     std::vector<PacketBuffer::ReadHandle> pinned;
@@ -391,7 +391,7 @@ TEST(PacketBufferTest, SequentialAcquireElasticHistoryOverrunAndShedding)
         wh->as<LargePacket>()->tag = 0xAA00ULL + seq;
         ASSERT_TRUE(small_writer.commit(std::move(*wh), sizeof(LargePacket)));
     }
-    EXPECT_EQ(small_writer.droppedCount(), 0U);
+    EXPECT_EQ(small_writer.getDroppedCount(), 0U);
     EXPECT_EQ(pinned[0].as<LargePacket>()->seq, 1U);
     EXPECT_EQ(pinned[0].as<LargePacket>()->tag, 0xAA01ULL);
     EXPECT_EQ(pinned[1].as<LargePacket>()->seq, 2U);
@@ -576,7 +576,7 @@ TEST(PacketBufferTest, SequentialReadMakesProgressUnderContinuousWriterOverrun)
 
 TEST(PacketBufferTest, SequentialReaderRetriesRetainedFrameAtLocalHandleLimit)
 {
-    const auto bytes = PacketBuffer::regionSize(4, sizeof(LargePacket));
+    const auto bytes = PacketBuffer::getRegionSize(4, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
     PacketBuffer writer(reg.data(), bytes, 4, sizeof(LargePacket), true);
     PacketBuffer reader(reg.data(), bytes, 4, sizeof(LargePacket), false);
@@ -607,7 +607,7 @@ TEST(PacketBufferTest, SequentialReaderRetriesRetainedFrameAtLocalHandleLimit)
 TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
 {
     constexpr std::uint32_t kSlots = 8;
-    const std::size_t bytes = PacketBuffer::regionSize(kSlots, sizeof(LargePacket));
+    const std::size_t bytes = PacketBuffer::getRegionSize(kSlots, sizeof(LargePacket));
     AlignedBuffer reg(bytes);
     PacketBuffer writer(reg.data(), bytes, kSlots, sizeof(LargePacket), true);
 

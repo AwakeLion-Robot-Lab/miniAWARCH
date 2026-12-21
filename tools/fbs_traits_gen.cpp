@@ -836,7 +836,7 @@ std::string renderTraitsHeader(
         out << "struct FlatBuffersTableMeta<" << t.cpp_native_type << "> {\n";
         if (!t.file_ident.empty())
         {
-            out << "    static constexpr const char* fileIdentifier() noexcept\n";
+            out << "    static constexpr const char* getFileId() noexcept\n";
             out << "    {\n";
             out << "        return \"" << escapeCppString(t.file_ident) << "\";\n";
             out << "    }\n";

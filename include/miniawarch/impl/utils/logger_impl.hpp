@@ -469,7 +469,7 @@ namespace utils {
         return threshold_level_.load(std::memory_order_acquire);
     }
 
-    inline void BaseAppender::enableColor(bool enable) noexcept
+    inline void BaseAppender::setColorEnabled(bool enable) noexcept
     {
         color_enabled_.store(enable, std::memory_order_release);
     }
@@ -980,7 +980,7 @@ namespace utils {
         file_size_.store(0U, std::memory_order_relaxed);
     }
 
-    inline std::size_t Logger::minWorkerStackSize() noexcept
+    inline std::size_t Logger::getMinWorkerStackSize() noexcept
     {
         const std::size_t page_size = details::pageSizeBytes();
         std::size_t min_size = page_size > 16384U ? page_size : 16384U;
@@ -1024,10 +1024,10 @@ namespace utils {
         {
             if (options_.worker_stack_size != 0U)
             {
-                if (options_.worker_stack_size < minWorkerStackSize())
+                if (options_.worker_stack_size < getMinWorkerStackSize())
                 {
                     throw std::invalid_argument(
-                        "Logger worker_stack_size must be 0 or >= Logger::minWorkerStackSize()"
+                        "Logger worker_stack_size must be 0 or >= Logger::getMinWorkerStackSize()"
                     );
                 }
                 const std::size_t aligned_stack = details::roundUpToMultiple(

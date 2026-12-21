@@ -1,0 +1,1310 @@
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+#ifndef IMPL__OSAL__THREAD_IMPL_HPP
+#define IMPL__OSAL__THREAD_IMPL_HPP
+
+// C++ standard library
+#include <algorithm>
+#include <cerrno>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <functional>
+#include <limits>
+#include <optional>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <thread>
+#include <tuple>
+#include <type_traits>
+#include <utility>
+
+// POSIX headers
+#include <pthread.h>
+#include <sched.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+// miniAWARCH library
+#include "miniawarch/osal/thread.hpp"
+
+namespace miniawarch {
+namespace osal {
+    namespace details {
+#ifdef SCHED_BATCH
+        inline constexpr int kSchedBatch = SCHED_BATCH;
+#else
+        inline constexpr int kSchedBatch = 3;
+#endif
+#ifdef SCHED_IDLE
+        inline constexpr int kSchedIdle = SCHED_IDLE;
+#else
+        inline constexpr int kSchedIdle = 5;
+#endif
+#ifdef SCHED_RESET_ON_FORK
+        inline constexpr int kSchedResetOnFork = SCHED_RESET_ON_FORK;
+#else
+        inline constexpr int kSchedResetOnFork = 0x40000000;
+#endif
+#ifdef RUSAGE_THREAD
+        inline constexpr int kRusageThread = RUSAGE_THREAD;
+#else
+        inline constexpr int kRusageThread = 1;
+#endif
+
+        inline constexpr int kMinNiceValue = -20;
+        inline constexpr int kMaxNiceValue = 19;
+        inline constexpr std::size_t kSmallPrefaultChunkBytes = 4096U;
+        inline constexpr std::size_t kLargePrefaultChunkBytes = 16384U;
+
+        inline constexpr bool isValidSchedPolicy(SchedPolicy policy) noexcept
+        {
+            return policy == SchedPolicy::Other || policy == SchedPolicy::Batch
+                || policy == SchedPolicy::Idle || policy == SchedPolicy::Fifo
+                || policy == SchedPolicy::RR;
+        }
+
+        inline constexpr bool isRealtimePolicy(SchedPolicy policy) noexcept
+        {
+            return policy == SchedPolicy::Fifo || policy == SchedPolicy::RR;
+        }
+
+        inline constexpr int toPosixSchedPolicy(SchedPolicy policy) noexcept
+        {
+            switch (policy)
+            {
+                case SchedPolicy::Other:
+                    return SCHED_OTHER;
+                case SchedPolicy::Batch:
+                    return kSchedBatch;
+                case SchedPolicy::Idle:
+                    return kSchedIdle;
+                case SchedPolicy::Fifo:
+                    return SCHED_FIFO;
+                case SchedPolicy::RR:
+                    return SCHED_RR;
+            }
+            return SCHED_OTHER;
+        }
+
+        inline std::optional<SchedPolicy> fromPosixSchedPolicy(int raw_policy) noexcept
+        {
+            const int masked = raw_policy & ~kSchedResetOnFork;
+            if (masked == SCHED_OTHER)
+            {
+                return SchedPolicy::Other;
+            }
+            if (masked == kSchedBatch)
+            {
+                return SchedPolicy::Batch;
+            }
+            if (masked == kSchedIdle)
+            {
+                return SchedPolicy::Idle;
+            }
+            if (masked == SCHED_FIFO)
+            {
+                return SchedPolicy::Fifo;
+            }
+            if (masked == SCHED_RR)
+            {
+                return SchedPolicy::RR;
+            }
+            return std::nullopt;
+        }
+
+        inline std::size_t pageSizeBytes() noexcept
+        {
+#if defined(_SC_PAGESIZE)
+            const long ps = ::sysconf(_SC_PAGESIZE);
+            if (ps > 0)
+            {
+                return static_cast<std::size_t>(ps);
+            }
+#endif
+            return 4096U;
+        }
+
+        inline std::size_t roundUpToPage(std::size_t value, std::size_t page_size) noexcept
+        {
+            if (page_size <= 1U)
+            {
+                return value;
+            }
+            const std::size_t rem = value % page_size;
+            if (rem == 0U)
+            {
+                return value;
+            }
+            const std::size_t add = page_size - rem;
+            if (value > std::numeric_limits<std::size_t>::max() - add)
+            {
+                return 0U;
+            }
+            return value + add;
+        }
+
+        inline std::size_t getEffectivePrefaultGuard() noexcept
+        {
+            return std::max(ThreadConfig::kPrefaultGuardMargin, Thread::getMinStackSize());
+        }
+
+        class pthread_attr_guard_t {
+        public:
+            pthread_attr_guard_t()
+            {
+                const int rc = ::pthread_attr_init(&attr_);
+                if (rc != 0)
+                {
+                    throw std::system_error(
+                        rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_attr_init failed"
+                    );
+                }
+                initialized_ = true;
+            }
+
+            explicit pthread_attr_guard_t(pthread_t target)
+            {
+                const int rc = ::pthread_getattr_np(target, &attr_);
+                if (rc != 0)
+                {
+                    throw std::system_error(
+                        rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_getattr_np failed"
+                    );
+                }
+                initialized_ = true;
+            }
+
+            ~pthread_attr_guard_t()
+            {
+                if (initialized_)
+                {
+                    (void)::pthread_attr_destroy(&attr_);
+                }
+            }
+
+            pthread_attr_guard_t(const pthread_attr_guard_t&) = delete;
+            pthread_attr_guard_t& operator=(const pthread_attr_guard_t&) = delete;
+
+            [[nodiscard]] pthread_attr_t* get() noexcept
+            {
+                return &attr_;
+            }
+
+        private:
+            pthread_attr_t attr_ {};
+            bool initialized_ { false };
+        };
+
+        class handshake_sync_guard_t {
+        public:
+            handshake_sync_guard_t(pthread_mutex_t& mtx, pthread_cond_t& cv): mtx_(mtx), cv_(cv)
+            {
+                const int mtx_rc = ::pthread_mutex_init(&mtx_, nullptr);
+                if (mtx_rc != 0)
+                {
+                    throw std::system_error(
+                        mtx_rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_mutex_init failed"
+                    );
+                }
+                mtx_ready_ = true;
+
+                const int cv_rc = ::pthread_cond_init(&cv_, nullptr);
+                if (cv_rc != 0)
+                {
+                    (void)::pthread_mutex_destroy(&mtx_);
+                    mtx_ready_ = false;
+                    throw std::system_error(
+                        cv_rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_cond_init failed"
+                    );
+                }
+                cv_ready_ = true;
+            }
+
+            ~handshake_sync_guard_t()
+            {
+                if (cv_ready_)
+                {
+                    (void)::pthread_cond_destroy(&cv_);
+                }
+                if (mtx_ready_)
+                {
+                    (void)::pthread_mutex_destroy(&mtx_);
+                }
+            }
+
+            handshake_sync_guard_t(const handshake_sync_guard_t&) = delete;
+            handshake_sync_guard_t& operator=(const handshake_sync_guard_t&) = delete;
+
+        private:
+            pthread_mutex_t& mtx_;
+            pthread_cond_t& cv_;
+            bool mtx_ready_ { false };
+            bool cv_ready_ { false };
+        };
+
+        inline int queryCurrentThreadStackSize(std::size_t& out_size) noexcept
+        {
+            pthread_attr_t attr {};
+            const int attr_rc = ::pthread_getattr_np(::pthread_self(), &attr);
+            if (attr_rc != 0)
+            {
+                return attr_rc;
+            }
+            std::size_t size = 0U;
+            const int size_rc = ::pthread_attr_getstacksize(&attr, &size);
+            (void)::pthread_attr_destroy(&attr);
+            if (size_rc != 0)
+            {
+                return size_rc;
+            }
+            out_size = size;
+            return 0;
+        }
+
+        [[gnu::noinline]] inline void prefaultStackSmall(std::size_t remaining) noexcept
+        {
+            if (remaining == 0U)
+            {
+                return;
+            }
+            volatile std::byte chunk[kSmallPrefaultChunkBytes];
+            chunk[0] = std::byte { 0 };
+            chunk[kSmallPrefaultChunkBytes - 1U] = std::byte { 0 };
+            if (remaining > kSmallPrefaultChunkBytes)
+            {
+                prefaultStackSmall(remaining - kSmallPrefaultChunkBytes);
+            }
+            /* post-call volatile write inhibits tail-call elimination so frames stay live */
+            chunk[0] = std::byte { 1 };
+        }
+
+        [[gnu::noinline]] inline void prefaultStackLarge(std::size_t remaining) noexcept
+        {
+            if (remaining < kLargePrefaultChunkBytes)
+            {
+                prefaultStackSmall(remaining);
+                return;
+            }
+            volatile std::byte chunk[kLargePrefaultChunkBytes];
+            for (std::size_t offset = 0U; offset < kLargePrefaultChunkBytes;
+                 offset += kSmallPrefaultChunkBytes)
+            {
+                chunk[offset] = std::byte { 0 };
+            }
+            chunk[kLargePrefaultChunkBytes - 1U] = std::byte { 0 };
+            prefaultStackLarge(remaining - kLargePrefaultChunkBytes);
+            /* post-call volatile write inhibits tail-call elimination so frames stay live */
+            chunk[0] = std::byte { 1 };
+        }
+
+        inline int checkAndPrefaultCurrentThread(
+            std::size_t prefault_bytes,
+            bool& out_invalid_arg,
+            const char*& out_stage
+        ) noexcept
+        {
+            out_invalid_arg = false;
+            if (prefault_bytes == 0U)
+            {
+                return 0;
+            }
+            std::size_t actual_stack_size = 0U;
+            const int query_rc = queryCurrentThreadStackSize(actual_stack_size);
+            if (query_rc != 0)
+            {
+                out_stage = "osal::Thread: pthread_getattr_np failed";
+                return query_rc;
+            }
+            const std::size_t guard = getEffectivePrefaultGuard();
+            if (actual_stack_size <= guard || prefault_bytes > actual_stack_size - guard)
+            {
+                out_invalid_arg = true;
+                out_stage = "osal::Thread: prefault_bytes exceeds available stack headroom";
+                return EINVAL;
+            }
+            prefaultStackLarge(prefault_bytes);
+            return 0;
+        }
+
+        inline int applyCurrentThreadSchedule(
+            const ThreadConfig& config,
+            bool force_other_syscall,
+            const char*& out_stage
+        ) noexcept
+        {
+            if (isRealtimePolicy(config.policy))
+            {
+                struct sched_param sp {};
+                sp.sched_priority = config.priority;
+                const int posix_policy = toPosixSchedPolicy(config.policy) | kSchedResetOnFork;
+                if (::sched_setscheduler(0, posix_policy, &sp) != 0)
+                {
+                    out_stage = "osal::Thread: sched_setscheduler failed";
+                    return errno;
+                }
+                return 0;
+            }
+
+            if (force_other_syscall || config.policy != SchedPolicy::Other)
+            {
+                struct sched_param sp {};
+                sp.sched_priority = 0;
+                if (::sched_setscheduler(0, toPosixSchedPolicy(config.policy), &sp) != 0)
+                {
+                    out_stage = "osal::Thread: sched_setscheduler failed";
+                    return errno;
+                }
+            }
+
+            if (config.nice.has_value())
+            {
+                if (::setpriority(PRIO_PROCESS, 0, *config.nice) != 0)
+                {
+                    out_stage = "osal::Thread: setpriority failed";
+                    return errno;
+                }
+            }
+            return 0;
+        }
+    } // namespace details
+
+    inline CPUSet::CPUSet() noexcept
+    {
+        CPU_ZERO(&set_);
+    }
+
+    inline CPUSet CPUSet::single(std::size_t cpu)
+    {
+        CPUSet result;
+        result.add(cpu);
+        return result;
+    }
+
+    inline CPUSet& CPUSet::add(std::size_t cpu)
+    {
+        if (cpu >= kMaxCpus)
+        {
+            throw std::out_of_range("osal::CPUSet::add: cpu index out of range");
+        }
+        CPU_SET(static_cast<int>(cpu), &set_);
+        return *this;
+    }
+
+    inline bool CPUSet::contains(std::size_t cpu) const noexcept
+    {
+        if (cpu >= kMaxCpus)
+        {
+            return false;
+        }
+        return CPU_ISSET(static_cast<int>(cpu), &set_) != 0;
+    }
+
+    inline std::size_t CPUSet::getCount() const noexcept
+    {
+        return static_cast<std::size_t>(CPU_COUNT(&set_));
+    }
+
+    inline bool CPUSet::empty() const noexcept
+    {
+        return getCount() == 0U;
+    }
+
+    inline const cpu_set_t& CPUSet::getNativeHandle() const noexcept
+    {
+        return set_;
+    }
+
+    inline bool CPUSet::operator==(const CPUSet& other) const noexcept
+    {
+        return CPU_EQUAL(&set_, &other.set_) != 0;
+    }
+
+    inline int ThreadConfig::getMinPriority(SchedPolicy policy)
+    {
+        if (!details::isValidSchedPolicy(policy))
+        {
+            throw std::invalid_argument("osal::ThreadConfig::getMinPriority: invalid SchedPolicy");
+        }
+        const int prio = ::sched_get_priority_min(details::toPosixSchedPolicy(policy));
+        if (prio < 0)
+        {
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "osal::ThreadConfig::getMinPriority: sched_get_priority_min failed"
+            );
+        }
+        return prio;
+    }
+
+    inline int ThreadConfig::getMaxPriority(SchedPolicy policy)
+    {
+        if (!details::isValidSchedPolicy(policy))
+        {
+            throw std::invalid_argument("osal::ThreadConfig::getMaxPriority: invalid SchedPolicy");
+        }
+        const int prio = ::sched_get_priority_max(details::toPosixSchedPolicy(policy));
+        if (prio < 0)
+        {
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "osal::ThreadConfig::getMaxPriority: sched_get_priority_max failed"
+            );
+        }
+        return prio;
+    }
+
+    inline void ThreadConfig::validate() const
+    {
+        if (name.size() > kMaxNameLength)
+        {
+            throw std::invalid_argument("osal::ThreadConfig::validate: name exceeds 15 bytes");
+        }
+        if (name.find('\0') != std::string::npos)
+        {
+            throw std::invalid_argument(
+                "osal::ThreadConfig::validate: name contains embedded NUL byte"
+            );
+        }
+        if (!details::isValidSchedPolicy(policy))
+        {
+            throw std::invalid_argument("osal::ThreadConfig::validate: invalid SchedPolicy");
+        }
+
+        if (details::isRealtimePolicy(policy))
+        {
+            if (nice.has_value())
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: nice is invalid for real-time policies"
+                );
+            }
+            const int min_prio = getMinPriority(policy);
+            const int max_prio = getMaxPriority(policy);
+            if (priority < min_prio || priority > max_prio)
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: real-time priority out of kernel range"
+                );
+            }
+        }
+        else
+        {
+            if (priority != 0)
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: priority must be 0 for non-real-time policies"
+                );
+            }
+            if (nice.has_value())
+            {
+                if (policy == SchedPolicy::Idle)
+                {
+                    throw std::invalid_argument(
+                        "osal::ThreadConfig::validate: nice is not supported for SchedPolicy::Idle"
+                    );
+                }
+                if (*nice < details::kMinNiceValue || *nice > details::kMaxNiceValue)
+                {
+                    throw std::invalid_argument(
+                        "osal::ThreadConfig::validate: nice must be within [-20, 19]"
+                    );
+                }
+            }
+        }
+
+        if (affinity.has_value() && affinity->empty())
+        {
+            throw std::invalid_argument(
+                "osal::ThreadConfig::validate: affinity CPUSet must not be empty"
+            );
+        }
+
+        const std::size_t min_stack = Thread::getMinStackSize();
+        if (stack_size != 0U)
+        {
+            if (stack_size < min_stack)
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: stack_size is below minimum thread stack size"
+                );
+            }
+            if (details::roundUpToPage(stack_size, details::pageSizeBytes()) == 0U)
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: stack_size overflowed page alignment"
+                );
+            }
+        }
+
+        if (prefault_bytes > 0U && stack_size != 0U)
+        {
+            const std::size_t guard = details::getEffectivePrefaultGuard();
+            if (stack_size <= guard || prefault_bytes > stack_size - guard)
+            {
+                throw std::invalid_argument(
+                    "osal::ThreadConfig::validate: prefault_bytes exceeds stack headroom"
+                );
+            }
+        }
+    }
+
+    inline bool ThreadConfig::operator==(const ThreadConfig& other) const noexcept
+    {
+        return name == other.name && policy == other.policy && priority == other.priority
+            && nice.has_value() == other.nice.has_value()
+            && (!nice.has_value() || *nice == *other.nice)
+            && affinity.has_value() == other.affinity.has_value()
+            && (!affinity.has_value() || *affinity == *other.affinity)
+            && stack_size == other.stack_size && prefault_bytes == other.prefault_bytes;
+    }
+
+    inline void lockProcessMemory(int flags)
+    {
+        int allowed = MCL_CURRENT | MCL_FUTURE;
+#ifdef MCL_ONFAULT
+        allowed |= MCL_ONFAULT;
+#endif
+        if (flags == 0 || (flags & ~allowed) != 0)
+        {
+            throw std::invalid_argument("osal::lockProcessMemory: invalid mlockall flags");
+        }
+        if (::mlockall(flags) != 0)
+        {
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "osal::lockProcessMemory: mlockall failed"
+            );
+        }
+    }
+
+    inline void unlockProcessMemory()
+    {
+        if (::munlockall() != 0)
+        {
+            throw std::system_error(
+                errno,
+                std::generic_category(),
+                "osal::unlockProcessMemory: munlockall failed"
+            );
+        }
+    }
+
+    template<typename Fn>
+        requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
+                 && std::constructible_from<std::decay_t<Fn>, Fn&&>
+                 && std::invocable<std::decay_t<Fn>>)
+    inline Thread::Thread(Fn&& fn, const ThreadConfig& config)
+    {
+        start(config, std::forward<Fn>(fn));
+    }
+
+    template<typename Fn, typename... Args>
+        requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
+                 && !details::kIsSingleConfigForZeroArg<Fn, Args...>
+                 && (details::kHasTrailingThreadConfig<Fn, Args...>
+                     || details::kIsDirectThreadCall<Fn, Args...>))
+    inline Thread::Thread(Fn&& fn, Args&&... args)
+    {
+        if constexpr (details::kHasTrailingThreadConfig<Fn, Args...>)
+        {
+            startWithTrailingConfig(
+                std::forward<Fn>(fn),
+                std::forward_as_tuple(std::forward<Args>(args)...),
+                std::make_index_sequence<sizeof...(Args) - 1U> {}
+            );
+        }
+        else
+        {
+            start(ThreadConfig {}, std::forward<Fn>(fn), std::forward<Args>(args)...);
+        }
+    }
+
+    inline Thread::~Thread() noexcept
+    {
+        joinForDestroy();
+    }
+
+    inline Thread::Thread(Thread&& other) noexcept:
+        handle_(other.handle_),
+        tid_(std::exchange(other.tid_, 0)),
+        joinable_(std::exchange(other.joinable_, false))
+    {
+        other.handle_ = pthread_t {};
+    }
+
+    inline Thread& Thread::operator=(Thread&& other) noexcept
+    {
+        if (this == &other)
+        {
+            return *this;
+        }
+        joinForDestroy();
+        handle_ = other.handle_;
+        tid_ = std::exchange(other.tid_, 0);
+        joinable_ = std::exchange(other.joinable_, false);
+        other.handle_ = pthread_t {};
+        return *this;
+    }
+
+    inline void Thread::joinForDestroy() noexcept
+    {
+        if (!joinable_)
+        {
+            return;
+        }
+        if (::pthread_equal(::pthread_self(), handle_) != 0
+            || ::pthread_join(handle_, nullptr) != 0)
+        {
+            std::terminate();
+        }
+        joinable_ = false;
+        tid_ = 0;
+        handle_ = pthread_t {};
+    }
+
+    inline void Thread::join()
+    {
+        if (!joinable_)
+        {
+            throw std::logic_error("osal::Thread::join: thread is not joinable");
+        }
+        if (::pthread_equal(::pthread_self(), handle_) != 0)
+        {
+            throw std::system_error(
+                EDEADLK,
+                std::generic_category(),
+                "osal::Thread::join: thread cannot join itself"
+            );
+        }
+        const int rc = ::pthread_join(handle_, nullptr);
+        if (rc != 0)
+        {
+            throw std::system_error(
+                rc,
+                std::generic_category(),
+                "osal::Thread::join: pthread_join failed"
+            );
+        }
+        joinable_ = false;
+        tid_ = 0;
+        handle_ = pthread_t {};
+    }
+
+    inline void Thread::swap(Thread& other) noexcept
+    {
+        std::swap(handle_, other.handle_);
+        std::swap(tid_, other.tid_);
+        std::swap(joinable_, other.joinable_);
+    }
+
+    inline bool Thread::joinable() const noexcept
+    {
+        return joinable_;
+    }
+
+    inline pid_t Thread::getTid() const noexcept
+    {
+        return joinable_ ? tid_ : 0;
+    }
+
+    inline pthread_t Thread::getNativeHandle() const noexcept
+    {
+        return handle_;
+    }
+
+    inline std::size_t Thread::getMinStackSize() noexcept
+    {
+        const std::size_t page_size = details::pageSizeBytes();
+        std::size_t min_size = page_size > 16384U ? page_size : 16384U;
+#if defined(_SC_THREAD_STACK_MIN)
+        const long sc = ::sysconf(_SC_THREAD_STACK_MIN);
+        if (std::cmp_greater(sc, min_size))
+        {
+            min_size = static_cast<std::size_t>(sc);
+        }
+#elif defined(PTHREAD_STACK_MIN)
+        const auto macro_min = PTHREAD_STACK_MIN;
+        if (std::cmp_greater(macro_min, min_size))
+        {
+            min_size = static_cast<std::size_t>(macro_min);
+        }
+#endif
+        const std::size_t aligned = details::roundUpToPage(min_size, page_size);
+        return aligned != 0U ? aligned : min_size;
+    }
+
+    inline unsigned int Thread::getHardwareConcurrency() noexcept
+    {
+        return std::thread::hardware_concurrency();
+    }
+
+    template<typename Fn, typename Tuple, std::size_t... Is>
+    inline void
+    Thread::startWithTrailingConfig(Fn&& fn, Tuple&& arg_tuple, std::index_sequence<Is...>)
+    {
+        const ThreadConfig& config = std::get<sizeof...(Is)>(arg_tuple);
+        start(
+            config,
+            std::forward<Fn>(fn),
+            std::forward<std::tuple_element_t<Is, std::remove_reference_t<Tuple>>>(
+                std::get<Is>(arg_tuple)
+            )...
+        );
+    }
+
+    template<typename Fn, typename... CallArgs>
+    inline void Thread::start(const ThreadConfig& config, Fn&& fn, CallArgs&&... args)
+    {
+        config.validate();
+
+        details::pthread_attr_guard_t attr_guard;
+        if (config.stack_size != 0U)
+        {
+            const std::size_t aligned_stack =
+                details::roundUpToPage(config.stack_size, details::pageSizeBytes());
+            const int stack_rc = ::pthread_attr_setstacksize(attr_guard.get(), aligned_stack);
+            if (stack_rc != 0)
+            {
+                throw std::system_error(
+                    stack_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_attr_setstacksize failed"
+                );
+            }
+        }
+
+        if (config.affinity.has_value())
+        {
+            const int aff_rc = ::pthread_attr_setaffinity_np(
+                attr_guard.get(),
+                sizeof(cpu_set_t),
+                &config.affinity->getNativeHandle()
+            );
+            if (aff_rc != 0)
+            {
+                throw std::system_error(
+                    aff_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_attr_setaffinity_np failed"
+                );
+            }
+        }
+
+        const int inherit_rc =
+            ::pthread_attr_setinheritsched(attr_guard.get(), PTHREAD_EXPLICIT_SCHED);
+        if (inherit_rc != 0)
+        {
+            throw std::system_error(
+                inherit_rc,
+                std::generic_category(),
+                "osal::Thread: pthread_attr_setinheritsched failed"
+            );
+        }
+
+        /* pthread_attr_setschedpolicy rejects SCHED_RESET_ON_FORK; trampoline adds it later */
+        const int attr_policy =
+            details::isRealtimePolicy(config.policy) ? details::toPosixSchedPolicy(config.policy)
+                                                     : SCHED_OTHER;
+        const int policy_rc = ::pthread_attr_setschedpolicy(attr_guard.get(), attr_policy);
+        if (policy_rc != 0)
+        {
+            throw std::system_error(
+                policy_rc,
+                std::generic_category(),
+                "osal::Thread: pthread_attr_setschedpolicy failed"
+            );
+        }
+
+        struct sched_param sp {};
+        sp.sched_priority = details::isRealtimePolicy(config.policy) ? config.priority : 0;
+        const int param_rc = ::pthread_attr_setschedparam(attr_guard.get(), &sp);
+        if (param_rc != 0)
+        {
+            throw std::system_error(
+                param_rc,
+                std::generic_category(),
+                "osal::Thread: pthread_attr_setschedparam failed"
+            );
+        }
+
+        using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
+        using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
+
+        struct launch_context_t {
+            const ThreadConfig* config { nullptr };
+            RawTuple raw_args;
+            pthread_mutex_t mtx {};
+            pthread_cond_t cv {};
+            pid_t tid { 0 };
+            int sys_errno { 0 };
+            bool invalid_arg { false };
+            const char* error_stage { nullptr };
+            std::exception_ptr copy_exception {};
+            bool ready { false };
+
+            template<std::size_t... Is>
+            void emplaceTask(std::optional<TaskTuple>& dst, std::index_sequence<Is...>)
+            {
+                dst.emplace(
+                    std::forward<std::tuple_element_t<Is, RawTuple>>(std::get<Is>(raw_args))...
+                );
+            }
+
+            static void* trampoline(void* raw) noexcept
+            {
+                auto* ctx = static_cast<launch_context_t*>(raw);
+                const ThreadConfig& cfg = *ctx->config;
+
+                const pid_t self_tid = static_cast<pid_t>(::syscall(SYS_gettid));
+                int err = 0;
+                bool is_invalid_arg = false;
+                const char* stage = nullptr;
+
+                if (!cfg.name.empty())
+                {
+                    const int name_rc = ::pthread_setname_np(::pthread_self(), cfg.name.c_str());
+                    if (name_rc != 0)
+                    {
+                        err = name_rc;
+                        stage = "osal::Thread: pthread_setname_np failed";
+                    }
+                }
+
+                if (err == 0)
+                {
+                    err = details::applyCurrentThreadSchedule(cfg, false, stage);
+                }
+
+                if (err == 0 && cfg.prefault_bytes > 0U)
+                {
+                    err = details::checkAndPrefaultCurrentThread(
+                        cfg.prefault_bytes,
+                        is_invalid_arg,
+                        stage
+                    );
+                }
+
+                std::optional<TaskTuple> task;
+                std::exception_ptr copy_ex;
+                if (err == 0)
+                {
+                    try
+                    {
+                        ctx->emplaceTask(
+                            task,
+                            std::make_index_sequence<1U + sizeof...(CallArgs)> {}
+                        );
+                    } catch (...)
+                    {
+                        copy_ex = std::current_exception();
+                    }
+                }
+
+                const bool ok = (err == 0 && !copy_ex);
+                /* signal under mtx so parent cannot destroy ctx before pthread_cond_signal returns
+                 */
+                (void)::pthread_mutex_lock(&ctx->mtx);
+                ctx->tid = self_tid;
+                ctx->sys_errno = err;
+                ctx->invalid_arg = is_invalid_arg;
+                ctx->error_stage = stage;
+                ctx->copy_exception = std::move(copy_ex);
+                ctx->ready = true;
+                (void)::pthread_cond_signal(&ctx->cv);
+                (void)::pthread_mutex_unlock(&ctx->mtx);
+
+                if (!ok)
+                {
+                    return nullptr;
+                }
+
+                try
+                {
+                    std::apply(
+                        [](auto&& fn_obj, auto&&... call_args) {
+                            (void)std::invoke(
+                                std::forward<decltype(fn_obj)>(fn_obj),
+                                std::forward<decltype(call_args)>(call_args)...
+                            );
+                        },
+                        std::move(*task)
+                    );
+                } catch (...)
+                {
+                    std::terminate();
+                }
+                return nullptr;
+            }
+        };
+
+        launch_context_t ctx {
+            &config,
+            std::forward_as_tuple(std::forward<Fn>(fn), std::forward<CallArgs>(args)...),
+            pthread_mutex_t {},
+            pthread_cond_t {},
+            0,
+            0,
+            false,
+            nullptr,
+            nullptr,
+            false,
+        };
+        details::handshake_sync_guard_t sync_guard(ctx.mtx, ctx.cv);
+
+        pthread_t created {};
+        const int create_rc =
+            ::pthread_create(&created, attr_guard.get(), &launch_context_t::trampoline, &ctx);
+        if (create_rc != 0)
+        {
+            throw std::system_error(
+                create_rc,
+                std::generic_category(),
+                "osal::Thread: pthread_create failed"
+            );
+        }
+
+        (void)::pthread_mutex_lock(&ctx.mtx);
+        while (!ctx.ready)
+        {
+            (void)::pthread_cond_wait(&ctx.cv, &ctx.mtx);
+        }
+        const pid_t child_tid = ctx.tid;
+        const int child_errno = ctx.sys_errno;
+        const bool child_invalid_arg = ctx.invalid_arg;
+        const char* child_stage = ctx.error_stage;
+        std::exception_ptr child_copy_ex = std::move(ctx.copy_exception);
+        (void)::pthread_mutex_unlock(&ctx.mtx);
+
+        if (child_errno != 0 || child_copy_ex)
+        {
+            if (::pthread_join(created, nullptr) != 0)
+            {
+                std::terminate();
+            }
+            if (child_copy_ex)
+            {
+                std::rethrow_exception(child_copy_ex);
+            }
+            if (child_invalid_arg)
+            {
+                throw std::invalid_argument(
+                    child_stage != nullptr ? child_stage : "osal::Thread: invalid startup argument"
+                );
+            }
+            throw std::system_error(
+                child_errno,
+                std::generic_category(),
+                child_stage != nullptr ? child_stage : "osal::Thread: startup configuration failed"
+            );
+        }
+
+        handle_ = created;
+        tid_ = child_tid;
+        joinable_ = true;
+    }
+
+    inline void swap(Thread& lhs, Thread& rhs) noexcept
+    {
+        lhs.swap(rhs);
+    }
+
+    namespace this_thread {
+        inline void setConfig(const ThreadConfig& config)
+        {
+            config.validate();
+
+            if (config.prefault_bytes > 0U)
+            {
+                std::size_t current_stack_size = 0U;
+                const int stack_rc = details::queryCurrentThreadStackSize(current_stack_size);
+                if (stack_rc != 0)
+                {
+                    throw std::system_error(
+                        stack_rc,
+                        std::generic_category(),
+                        "osal::this_thread::setConfig: pthread_getattr_np failed"
+                    );
+                }
+                const std::size_t guard = details::getEffectivePrefaultGuard();
+                if (current_stack_size <= guard
+                    || config.prefault_bytes > current_stack_size - guard)
+                {
+                    throw std::invalid_argument(
+                        "osal::this_thread::setConfig: prefault_bytes exceeds available stack "
+                        "headroom"
+                    );
+                }
+            }
+
+            /* snapshot affinity and schedule so a failed syscall leaves the thread unchanged */
+            cpu_set_t prev_affinity {};
+            bool has_prev_affinity = false;
+            if (config.affinity.has_value())
+            {
+                CPU_ZERO(&prev_affinity);
+                has_prev_affinity = ::pthread_getaffinity_np(
+                                        ::pthread_self(),
+                                        sizeof(prev_affinity),
+                                        &prev_affinity
+                                    )
+                    == 0;
+            }
+
+            const int prev_policy = ::sched_getscheduler(0);
+            struct sched_param prev_param {};
+            const bool has_prev_sched =
+                (prev_policy >= 0) && (::sched_getparam(0, &prev_param) == 0);
+            std::optional<int> prev_nice {};
+            if (has_prev_sched)
+            {
+                const auto parsed_prev = details::fromPosixSchedPolicy(prev_policy);
+                if (parsed_prev.has_value()
+                    && (*parsed_prev == SchedPolicy::Other || *parsed_prev == SchedPolicy::Batch))
+                {
+                    errno = 0;
+                    const int cur_nice = ::getpriority(PRIO_PROCESS, 0);
+                    if (!(cur_nice == -1 && errno != 0))
+                    {
+                        prev_nice = cur_nice;
+                    }
+                }
+            }
+
+            bool affinity_changed = false;
+            bool schedule_changed = false;
+            auto rollback = [&]() noexcept {
+                if (schedule_changed && has_prev_sched)
+                {
+                    (void)::sched_setscheduler(0, prev_policy, &prev_param);
+                    if (prev_nice.has_value())
+                    {
+                        (void)::setpriority(PRIO_PROCESS, 0, *prev_nice);
+                    }
+                }
+                if (affinity_changed && has_prev_affinity)
+                {
+                    (void)::pthread_setaffinity_np(
+                        ::pthread_self(),
+                        sizeof(prev_affinity),
+                        &prev_affinity
+                    );
+                }
+            };
+
+            if (config.affinity.has_value())
+            {
+                const int aff_rc = ::pthread_setaffinity_np(
+                    ::pthread_self(),
+                    sizeof(cpu_set_t),
+                    &config.affinity->getNativeHandle()
+                );
+                if (aff_rc != 0)
+                {
+                    throw std::system_error(
+                        aff_rc,
+                        std::generic_category(),
+                        "osal::this_thread::setConfig: pthread_setaffinity_np failed"
+                    );
+                }
+                affinity_changed = true;
+            }
+
+            const char* sched_stage = nullptr;
+            const int sched_rc = details::applyCurrentThreadSchedule(config, true, sched_stage);
+            if (sched_rc != 0)
+            {
+                schedule_changed = true;
+                rollback();
+                throw std::system_error(
+                    sched_rc,
+                    std::generic_category(),
+                    sched_stage != nullptr ? sched_stage
+                                           : "osal::this_thread::setConfig: schedule update failed"
+                );
+            }
+            schedule_changed = true;
+
+            if (!config.name.empty())
+            {
+                const int name_rc = ::pthread_setname_np(::pthread_self(), config.name.c_str());
+                if (name_rc != 0)
+                {
+                    rollback();
+                    throw std::system_error(
+                        name_rc,
+                        std::generic_category(),
+                        "osal::this_thread::setConfig: pthread_setname_np failed"
+                    );
+                }
+            }
+
+            if (config.prefault_bytes > 0U)
+            {
+                details::prefaultStackLarge(config.prefault_bytes);
+            }
+        }
+
+        inline ThreadConfig getConfig()
+        {
+            ThreadConfig config {};
+
+            char name_buf[ThreadConfig::kMaxNameLength + 1U] {};
+            const int name_rc = ::pthread_getname_np(::pthread_self(), name_buf, sizeof(name_buf));
+            if (name_rc != 0)
+            {
+                throw std::system_error(
+                    name_rc,
+                    std::generic_category(),
+                    "osal::this_thread::getConfig: pthread_getname_np failed"
+                );
+            }
+            config.name.assign(name_buf);
+
+            const int raw_policy = ::sched_getscheduler(0);
+            if (raw_policy < 0)
+            {
+                throw std::system_error(
+                    errno,
+                    std::generic_category(),
+                    "osal::this_thread::getConfig: sched_getscheduler failed"
+                );
+            }
+            const auto parsed_policy = details::fromPosixSchedPolicy(raw_policy);
+            if (!parsed_policy.has_value())
+            {
+                throw std::runtime_error(
+                    "osal::this_thread::getConfig: unsupported kernel scheduling policy"
+                );
+            }
+            config.policy = *parsed_policy;
+
+            struct sched_param sp {};
+            if (::sched_getparam(0, &sp) != 0)
+            {
+                throw std::system_error(
+                    errno,
+                    std::generic_category(),
+                    "osal::this_thread::getConfig: sched_getparam failed"
+                );
+            }
+            config.priority = sp.sched_priority;
+
+            if (config.policy == SchedPolicy::Other || config.policy == SchedPolicy::Batch)
+            {
+                errno = 0;
+                const int nice_val = ::getpriority(PRIO_PROCESS, 0);
+                if (nice_val == -1 && errno != 0)
+                {
+                    throw std::system_error(
+                        errno,
+                        std::generic_category(),
+                        "osal::this_thread::getConfig: getpriority failed"
+                    );
+                }
+                config.nice = nice_val;
+            }
+
+            cpu_set_t raw_set {};
+            CPU_ZERO(&raw_set);
+            const int aff_rc =
+                ::pthread_getaffinity_np(::pthread_self(), sizeof(raw_set), &raw_set);
+            if (aff_rc != 0)
+            {
+                throw std::system_error(
+                    aff_rc,
+                    std::generic_category(),
+                    "osal::this_thread::getConfig: pthread_getaffinity_np failed"
+                );
+            }
+            CPUSet parsed_affinity;
+            std::size_t remaining = static_cast<std::size_t>(CPU_COUNT(&raw_set));
+            for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCpus && remaining > 0U; ++cpu)
+            {
+                if (CPU_ISSET(static_cast<int>(cpu), &raw_set) != 0)
+                {
+                    parsed_affinity.add(cpu);
+                    --remaining;
+                }
+            }
+            if (!parsed_affinity.empty())
+            {
+                config.affinity = parsed_affinity;
+            }
+
+            details::pthread_attr_guard_t attr_guard(::pthread_self());
+            std::size_t stack_size = 0U;
+            const int stack_rc = ::pthread_attr_getstacksize(attr_guard.get(), &stack_size);
+            if (stack_rc != 0)
+            {
+                throw std::system_error(
+                    stack_rc,
+                    std::generic_category(),
+                    "osal::this_thread::getConfig: pthread_attr_getstacksize failed"
+                );
+            }
+            config.stack_size = stack_size;
+            config.prefault_bytes = 0U;
+
+            return config;
+        }
+
+        inline pid_t getTid() noexcept
+        {
+            return static_cast<pid_t>(::syscall(SYS_gettid));
+        }
+
+        inline int getCurrentCpu() noexcept
+        {
+            return ::sched_getcpu();
+        }
+
+        inline PageFaultStats getPageFaultsNum() noexcept
+        {
+            struct rusage ru {};
+            if (::getrusage(details::kRusageThread, &ru) != 0)
+            {
+                return PageFaultStats {};
+            }
+            return PageFaultStats {
+                static_cast<std::int64_t>(ru.ru_minflt),
+                static_cast<std::int64_t>(ru.ru_majflt),
+            };
+        }
+
+        inline void yield() noexcept
+        {
+            (void)::sched_yield();
+        }
+    } // namespace this_thread
+
+} // namespace osal
+} // namespace miniawarch
+
+#endif //! IMPL__OSAL__THREAD_IMPL_HPP

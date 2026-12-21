@@ -178,29 +178,30 @@ namespace comm {
              * @brief get configured ring or pool slot count
              * @return slot count
              */
-            [[nodiscard]] std::size_t depth() const noexcept;
+            [[nodiscard]] std::size_t getDepth() const noexcept;
 
             /***
              * @brief get upper bound on historical frames buffered by this topic's backing storage
-             * @details returns `depth()` in `Inline` mode (`depth() - 1` under concurrent writing)
-             *          and `depth() - 1` in pool modes (concurrent subscriber slot pinning may shed
-             *          oldest history down to `1` so publishing remains non-blocking)
+             * @details returns `getDepth()` in `Inline` mode (`getDepth() - 1` under concurrent
+             *          writing) and `getDepth() - 1` in pool modes (concurrent subscriber slot
+             *          pinning may shed oldest history down to `1` so publishing remains
+             *          non-blocking)
              * @return finite history upper bound in frames
              */
-            [[nodiscard]] std::size_t historyCapacity() const noexcept;
+            [[nodiscard]] std::size_t getHistoryCapacity() const noexcept;
 
             /***
              * @brief get configured maximum payload byte capacity per slot
              * @return single-slot payload capacity in bytes
              */
-            [[nodiscard]] std::size_t capacity() const noexcept;
+            [[nodiscard]] std::size_t getCapacity() const noexcept;
 
             /***
              * @brief get compile-time channel mode for this publisher
              * @return `ChannelMode::Inline`, `ChannelMode::RawPool`, or
              *         `ChannelMode::SerializedPool`
              */
-            [[nodiscard]] static constexpr layout::ChannelMode channelMode() noexcept;
+            [[nodiscard]] static constexpr layout::ChannelMode getChannelMode() noexcept;
 
             /***
              * @brief query whether this topic uses `PacketBuffer` + `MemPool`
@@ -212,7 +213,7 @@ namespace comm {
              * @brief get total frames dropped due to serialization overflow or invalid output
              * @return monotonic serialization error counter (`0` in raw modes)
              */
-            [[nodiscard]] std::uint64_t serializeErrorCount() const noexcept;
+            [[nodiscard]] std::uint64_t getSerializeErrorCount() const noexcept;
 
             /***
              * @brief explicitly clear pool slots pinned by abnormally terminated subscribers

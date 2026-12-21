@@ -225,7 +225,7 @@ namespace comm {
          * @brief get logical topic name associated with this subscriber
          * @return topic name string view
          */
-        [[nodiscard]] std::string_view topic() const noexcept
+        [[nodiscard]] std::string_view getTopic() const noexcept
         {
             return this->topic_;
         }
@@ -239,7 +239,7 @@ namespace comm {
             requires requires(const Self& s) {
                 { s.receivePolicyImpl() } -> std::same_as<ReceivePolicy>;
             }
-        [[nodiscard]] ReceivePolicy receivePolicy() const noexcept(
+        [[nodiscard]] ReceivePolicy getReceivePolicy() const noexcept(
             noexcept(std::declval<const Self&>().receivePolicyImpl())
         )
         {
@@ -253,7 +253,7 @@ namespace comm {
             requires requires(const Self& s) {
                 { s.missedCountImpl() } -> std::convertible_to<std::uint64_t>;
             }
-        [[nodiscard]] std::uint64_t missedCount() const noexcept(
+        [[nodiscard]] std::uint64_t getMissedCount() const noexcept(
             noexcept(std::declval<const Self&>().missedCountImpl())
         )
         {
@@ -267,7 +267,7 @@ namespace comm {
             requires requires(const Self& s) {
                 { s.historyCapacityImpl() } -> std::convertible_to<std::size_t>;
             }
-        [[nodiscard]] std::size_t historyCapacity() const noexcept(
+        [[nodiscard]] std::size_t getHistoryCapacity() const noexcept(
             noexcept(std::declval<const Self&>().historyCapacityImpl())
         )
         {
@@ -327,7 +327,7 @@ namespace comm {
             requires requires(const Self& s) {
                 { s.reconnectCountImpl() } -> std::convertible_to<std::uint64_t>;
             }
-        [[nodiscard]] std::uint64_t reconnectCount() const noexcept(
+        [[nodiscard]] std::uint64_t getReconnectCount() const noexcept(
             noexcept(std::declval<const Self&>().reconnectCountImpl())
         )
         {
@@ -341,7 +341,7 @@ namespace comm {
             requires requires(const Self& s) {
                 { s.contractErrorCountImpl() } -> std::convertible_to<std::uint64_t>;
             }
-        [[nodiscard]] std::uint64_t contractErrorCount() const noexcept(
+        [[nodiscard]] std::uint64_t getContractErrorCount() const noexcept(
             noexcept(std::declval<const Self&>().contractErrorCountImpl())
         )
         {
@@ -387,14 +387,14 @@ namespace comm {
     };
 
     /***
-     * @brief concept matching any subscriber supporting `subscribe(MsgT&)` and `topic()`
+     * @brief concept matching any subscriber supporting `subscribe(MsgT&)` and `getTopic()`
      * @tparam T candidate subscriber type
      * @tparam MsgT expected message type (defaults to `T::message_type`)
      */
     template<typename T, typename MsgT = typename details::SubscriberMessageType<T>::type>
     concept SubscriberLikeCpt = !std::is_void_v<MsgT> && requires(T& sub, const T& csub, MsgT& out) {
         { sub.subscribe(out) } -> std::convertible_to<bool>;
-        { csub.topic() } -> std::convertible_to<std::string_view>;
+        { csub.getTopic() } -> std::convertible_to<std::string_view>;
     };
 
     /***
