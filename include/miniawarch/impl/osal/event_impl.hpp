@@ -179,9 +179,19 @@ namespace osal {
                 }
 
                 const int rc = ::ppoll(fds, nfds, ts_ptr, nullptr);
-                if (rc >= 0)
+                if (rc > 0)
                 {
                     return rc;
+                }
+                if (rc == 0)
+                {
+                    /* Continue if a clamped timeout or kernel timer woke before deadline. */
+                    if (block && deadline != nullptr && !probed_at_zero
+                        && MonotonicTimePoint::now() < *deadline)
+                    {
+                        continue;
+                    }
+                    return 0;
                 }
                 if (errno == EINTR)
                 {

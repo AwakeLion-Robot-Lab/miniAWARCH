@@ -834,15 +834,18 @@ TEST(WaitSetTest, BlockingWakeupPeriodicTimerDeadlineAndSignalRetry)
     EXPECT_EQ(block_res.events[0].tag, 42U);
     EXPECT_EQ(ev.tryWait(), std::optional<std::uint64_t>(3ULL));
 
-    PeriodicTimer timer(Duration::fromMilliseconds(30));
     g_usr1_hits.store(0, std::memory_order_relaxed);
     const pthread_t main_tid = ::pthread_self();
     {
         ScopedSignalStorm storm(main_tid, SIGUSR1, Duration::fromMilliseconds(4));
         const auto start = MonotonicTimePoint::now();
-        const WaitResult res = ws.waitUntil(timer.nextWakeup());
+        PeriodicTimer timer(Duration::fromMilliseconds(30));
+        const auto deadline = timer.nextWakeup();
+        const WaitResult res = ws.waitUntil(deadline);
+        const auto done = MonotonicTimePoint::now();
         EXPECT_TRUE(res.timedOut());
-        EXPECT_GE(MonotonicTimePoint::now() - start, Duration::fromMilliseconds(25));
+        EXPECT_GE(done.nanoseconds(), deadline.nanoseconds());
+        EXPECT_GE((done - start).nanoseconds(), Duration::fromMilliseconds(25).nanoseconds());
     }
     EXPECT_GT(g_usr1_hits.load(std::memory_order_relaxed), 0);
 }
