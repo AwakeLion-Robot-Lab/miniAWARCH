@@ -74,7 +74,7 @@ namespace utils {
         /***
          * @brief sentinel indicating automatic or unassigned reader owner slot
          */
-        static constexpr std::uint32_t kInvalidOwnerId = ~0U;
+        static constexpr std::uint32_t kInvalidOwnerID = ~0U;
 
         /***
          * @brief maximum local in-process handles pinning the same slot simultaneously
@@ -378,7 +378,7 @@ namespace utils {
          *                   `false` validates `kMagic` and layout fields
          * @param sub_owner_id subscriber owner index in `[0, kMaxReaderOwners)` allocated from
          *                     `TopicHeader` (via `TopicHeader::active_sub` and OFD byte lock), or
-         *                     `kInvalidOwnerId` to auto-allocate from `PoolHeader::owner_mask`
+         *                     `kInvalidOwnerID` to auto-allocate from `PoolHeader::owner_mask`
          *                     when `MemPool` is used standalone
          * @throw std::invalid_argument null or misaligned base, invalid counts, invalid owner id,
          *                              or insufficient region size
@@ -391,7 +391,7 @@ namespace utils {
             std::uint32_t slot_count,
             std::uint32_t slot_size,
             bool initialize = true,
-            std::uint32_t sub_owner_id = kInvalidOwnerId
+            std::uint32_t sub_owner_id = kInvalidOwnerID
         );
 
         /***
@@ -559,12 +559,12 @@ namespace utils {
         /***
          * @brief auto-allocate an unused standalone subscriber owner bit from `PoolHeader::owner_mask`
          */
-        [[nodiscard]] std::uint32_t autoAllocSubId() noexcept;
+        [[nodiscard]] std::uint32_t autoAllocSubID() noexcept;
 
         /***
          * @brief ensure this local view has an assigned subscriber owner bit before `tryAcquire()`
          */
-        [[nodiscard]] std::uint32_t ensureSubOwnerId() noexcept;
+        [[nodiscard]] std::uint32_t ensureSubOwnerID() noexcept;
 
         /***
          * @brief clear writer ownership bit on `(slot, generation)`
@@ -639,9 +639,9 @@ namespace utils {
 
         /***
          * @brief subscriber owner index in `[0, kMaxReaderOwners)` (allocated from `TopicHeader`
-         *        or auto-allocated from `PoolHeader::owner_mask`), or `kInvalidOwnerId`
+         *        or auto-allocated from `PoolHeader::owner_mask`), or `kInvalidOwnerID`
          */
-        std::atomic<std::uint32_t> sub_owner_id_ { kInvalidOwnerId };
+        std::atomic<std::uint32_t> sub_owner_id_ { kInvalidOwnerID };
 
         /***
          * @brief whether destructor must release `sub_owner_id_` back to `PoolHeader::owner_mask`

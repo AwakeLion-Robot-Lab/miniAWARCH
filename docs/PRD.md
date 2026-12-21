@@ -56,7 +56,7 @@ Design reference: [docs/design/osal.md](design/osal.md).
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
-| `R-OSAL-01` | `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` for POSIX `/dev/shm`, persistent files, and size-sealed `memfd_create()` anonymous mappings with `SHMOpenMode`, `(st_dev, st_ino)` `getId()`/`probeId()`, OFD byte locks, and stale publisher recovery. |
+| `R-OSAL-01` | `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` for POSIX `/dev/shm`, persistent files, and size-sealed `memfd_create()` anonymous mappings with `SHMOpenMode`, `(st_dev, st_ino)` `getID()`/`probeID()`, OFD byte locks, and stale publisher recovery. |
 | `R-OSAL-02` | `osal/time` | Implemented | Provide saturating 8-byte `Duration`, compile-time isolated `MonotonicTimePoint` and `RealtimeTimePoint`, exact 64-bit `timespec` round-trips, `EINTR`-safe sleeps and spin waits, phase-locked `PeriodicTimer` with O(1) overrun skipping, and `Stopwatch`. |
 | `R-OSAL-03` | `osal/event` | Implemented | Provide RAII Linux `eventfd` (`EventMode::Nonblock` and `Semaphore`), explicit-mode `adoptFd(fd, mode)`, `duplicate()`, `SCM_RIGHTS` `sendTo()`/`receiveFrom()` with `EventTransferHeader`, async-signal-safe `notify()`, monotonic timed waits, and zero-allocation `WaitSet<MaxEntries>`. |
 | `R-OSAL-04` | `osal/thread` | Implemented | Provide auto-joining RAII `Thread` with zero-heap startup handshake, `SchedPolicy` (`Other`, `Batch`, `Idle`, `Fifo`, `RR` with automatic `SCHED_RESET_ON_FORK`), `CPUSet`, `ThreadConfig`, `PageFaultStats`, `this_thread` helpers, and `lockProcessMemory()`/`unlockProcessMemory()`. |

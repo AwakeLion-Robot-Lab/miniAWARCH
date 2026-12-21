@@ -84,7 +84,7 @@ namespace comm {
         {
             if constexpr (kPoolMode)
             {
-                if (this->subscriber_id != utils::MemPool::kInvalidOwnerId)
+                if (this->subscriber_id != utils::MemPool::kInvalidOwnerID)
                 {
                     this->pkt.reset();
                     details::releasePoolSubscriberSlot(region, *header, this->subscriber_id);
@@ -123,7 +123,7 @@ namespace comm {
             {
                 return "Subscriber: topic channel mode mismatch";
             }
-            if (header->serializer_id != Contract::serializerId())
+            if (header->serializer_id != Contract::serializerID())
             {
                 return "Subscriber: topic serializer identity mismatch";
             }
@@ -135,7 +135,7 @@ namespace comm {
             {
                 return "Subscriber: message alignment mismatch";
             }
-            if (header->type_id != Contract::typeId())
+            if (header->type_id != Contract::typeID())
             {
                 return "Subscriber: message type identity mismatch";
             }
@@ -193,7 +193,7 @@ namespace comm {
             {
                 session->subscriber_id =
                     details::acquirePoolSubscriberSlot(session->region, *header, session->pkt);
-                if (session->subscriber_id == utils::MemPool::kInvalidOwnerId)
+                if (session->subscriber_id == utils::MemPool::kInvalidOwnerID)
                 {
                     return false;
                 }
@@ -381,7 +381,7 @@ namespace comm {
             }
 
             const osal::SharedObjectIdentity old_id =
-                session_ != nullptr ? session_->region.getId() : osal::SharedObjectIdentity {};
+                session_ != nullptr ? session_->region.getID() : osal::SharedObjectIdentity {};
             const bool old_unlinked =
                 session_ == nullptr ? true : session_->region.isBackingUnlinked();
             detachSession();
@@ -394,7 +394,7 @@ namespace comm {
             {
                 return ReconnectStatus::Unavailable;
             }
-            if (!old_unlinked && old_id.valid() && candidate->getId() == old_id)
+            if (!old_unlinked && old_id.valid() && candidate->getID() == old_id)
             {
                 return ReconnectStatus::Unavailable;
             }

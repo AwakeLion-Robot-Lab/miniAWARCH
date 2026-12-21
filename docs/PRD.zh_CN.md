@@ -56,7 +56,7 @@
 
 | 编号 | 模块 | 状态 | 功能需求 |
 | --- | --- | --- | --- |
-| `R-OSAL-01` | `osal/shm` | 已实现 | 提供 RAII `SHM<SHMType>` 覆盖 POSIX `/dev/shm`、持久文件与 `memfd_create()` 尺寸封存匿名映射，支持 `SHMOpenMode`、`(st_dev, st_ino)` `getId()`/`probeId()`、OFD 字节锁与发布端崩溃残留恢复。 |
+| `R-OSAL-01` | `osal/shm` | 已实现 | 提供 RAII `SHM<SHMType>` 覆盖 POSIX `/dev/shm`、持久文件与 `memfd_create()` 尺寸封存匿名映射，支持 `SHMOpenMode`、`(st_dev, st_ino)` `getID()`/`probeID()`、OFD 字节锁与发布端崩溃残留恢复。 |
 | `R-OSAL-02` | `osal/time` | 已实现 | 提供 8 字节饱和 `Duration`、编译期隔离的 `MonotonicTimePoint` 与 `RealtimeTimePoint`、64 位极值 `timespec` 互转、`EINTR` 重试等待与自旋等待、O(1) 跳过超时的相位锁定 `PeriodicTimer` 与 `Stopwatch`。 |
 | `R-OSAL-03` | `osal/event` | 已实现 | 提供 RAII Linux `eventfd`（`EventMode::Nonblock` 与 `Semaphore`）、显式模式 `adoptFd(fd, mode)`、`duplicate()`、携带 `EventTransferHeader` 的 `SCM_RIGHTS` `sendTo()`/`receiveFrom()`、异步信号安全 `notify()`、单调限时等待以及零堆分配 `WaitSet<MaxEntries>`。 |
 | `R-OSAL-04` | `osal/thread` | 已实现 | 提供带零堆分配启动握手的自动回收 RAII `Thread`、`SchedPolicy`（`Other`、`Batch`、`Idle`、`Fifo`、`RR`，实时策略自动启用 `SCHED_RESET_ON_FORK`）、`CPUSet`、`ThreadConfig`、`PageFaultStats`、`this_thread` 辅助函数及 `lockProcessMemory()`/`unlockProcessMemory()`。 |

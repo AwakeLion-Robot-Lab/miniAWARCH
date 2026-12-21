@@ -27,7 +27,7 @@
 - `SHMType::Normal` 采用 POSIX `shm_open()` 映射到 `/dev/shm/aw_<name>`，搭配 `SHMOpenMode`（`CreateExclusive`、`CreateOrRecover`、`OpenExisting`）与创建者独占的非阻塞 `flock`。发布端崩溃后以 `CreateOrRecover` 重启时，能立即拿到 `flock`，解绑旧名称并重建同名对象，同时 POSIX 语义让仍在读取旧物理页的存活订阅端继续安全运行。订阅端以 `OpenExisting` 接入且不持有 `flock`，不会阻断发布端恢复。
 - `SHMType::Anonymous` 使用带尺寸封存的 `memfd_create()`，服务父子进程 `fork()` 共享。
 - `SHMType::Persistent` 映射常规磁盘文件，跨重启保留字节内容。
-- `SharedObjectIdentity`（`getId()`、`probeId()`）提供内核 `(st_dev, st_ino)` 对象身份，`tryLockRange()` / `unlockRange()` / `isRangeLocked()` 封装 Linux OFD 字节锁，为 `comm/ipc` 识别发布端替换和清理异常退出订阅端提供底层依据。
+- `SharedObjectIdentity`（`getID()`、`probeID()`）提供内核 `(st_dev, st_ino)` 对象身份，`tryLockRange()` / `unlockRange()` / `isRangeLocked()` 封装 Linux OFD 字节锁，为 `comm/ipc` 识别发布端替换和清理异常退出订阅端提供底层依据。
 
 ### 时钟与周期等待（`osal/time`）：编译期时钟隔离与 O(1) 绝对周期网格
 
@@ -62,7 +62,7 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-07`、`R-OSAL-01` 至 `R-OSAL-05`。
 
 - **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()` 以及 `SHM` OFD 字节锁操作。
-- **冷路径（出错即抛出异常）**：`SHM` 构造与 `probeId()`/`tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadConfig::validate()`、`this_thread::setConfig()`/`getConfig()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
+- **冷路径（出错即抛出异常）**：`SHM` 构造与 `probeID()`/`tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadConfig::validate()`、`this_thread::setConfig()`/`getConfig()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
 
 ## 使用场景
 
@@ -126,8 +126,8 @@ worker.join();
 ### 共享内存（`osal/shm`）
 
 - `SHM<SHMType>` 覆盖 `Normal`、`Persistent` 与 `Anonymous`（`memfd_create` 加 `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。
-- 查询方法：`getData()`、`getSize()`、`getName()`、`getFd()`、`getId()`、`isOwner()`、`isCreated()`、`isBackingUnlinked()`、`isBackingReplaced()`。
-- 非阻塞静态接口：`probeId(name)` 与 `tryOpenExisting(name, min_size)`。
+- 查询方法：`getData()`、`getSize()`、`getName()`、`getFd()`、`getID()`、`isOwner()`、`isCreated()`、`isBackingUnlinked()`、`isBackingReplaced()`。
+- 非阻塞静态接口：`probeID(name)` 与 `tryOpenExisting(name, min_size)`。
 - OFD 字节锁：`tryLockRange(offset, length)`、`unlockRange(offset, length)`、`isRangeLocked(offset, length)`。
 
 ### 时钟与周期等待（`osal/time`）

@@ -54,7 +54,7 @@ static_assert(layout::kMaxPoolSubscribers <= utils::MemPool::kMaxReaderOwners);
         }
         return id;
     }
-    return utils::MemPool::kInvalidOwnerId;
+    return utils::MemPool::kInvalidOwnerID;
 }
 
 inline void releasePoolSubscriberSlot(

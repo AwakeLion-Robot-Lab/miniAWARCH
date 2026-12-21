@@ -434,7 +434,7 @@ namespace comm {
          * @return non-zero 64-bit type hash
          */
         template<typename MsgT>
-        [[nodiscard]] constexpr std::uint64_t getTypeId() noexcept
+        [[nodiscard]] constexpr std::uint64_t getTypeID() noexcept
         {
             return details::mixSizeAndAlign(
                 fnv1a64(TypeTag<MsgT>::getName()),
@@ -446,10 +446,10 @@ namespace comm {
         /***
          * @brief compute compile-time 64-bit identity for a variable-length `RawPool` header
          * @tparam HeaderT fixed POD header type at offset 0 of each slot
-         * @return non-zero 64-bit type hash distinct from fixed `getTypeId<HeaderT>()`
+         * @return non-zero 64-bit type hash distinct from fixed `getTypeID<HeaderT>()`
          */
         template<typename HeaderT>
-        [[nodiscard]] constexpr std::uint64_t getRawVariableTypeId() noexcept
+        [[nodiscard]] constexpr std::uint64_t getRawVariableTypeID() noexcept
         {
             std::uint64_t hash = fnv1a64("raw_var:");
             hash = fnv1a64(TypeTag<HeaderT>::getName(), hash);
@@ -465,7 +465,7 @@ namespace comm {
          */
         template<typename MsgT>
         [[nodiscard]] constexpr std::uint64_t
-        getSerializedTypeId(std::string_view schema, std::string_view file_id = {}) noexcept
+        getSerializedTypeID(std::string_view schema, std::string_view file_id = {}) noexcept
         {
             std::uint64_t hash = fnv1a64("ser:");
             hash = fnv1a64(TypeTag<MsgT>::getName(), hash);
@@ -515,8 +515,8 @@ namespace comm {
             std::uint32_t depth;
 
             /***
-             * @brief compile-time wire contract digest (`getTypeId`, `getRawVariableTypeId`, or
-             *        `getSerializedTypeId`)
+             * @brief compile-time wire contract digest (`getTypeID`, `getRawVariableTypeID`, or
+             *        `getSerializedTypeID`)
              */
             std::uint64_t type_id;
 
@@ -542,7 +542,7 @@ namespace comm {
             std::uint8_t pad0[3];
 
             /***
-             * @brief wire serializer identifier (`0` in raw modes, `Serializer::kSerializerId` in
+             * @brief wire serializer identifier (`0` in raw modes, `Serializer::kSerializerID` in
              *        `SerializedPool`)
              */
             std::uint32_t serializer_id;

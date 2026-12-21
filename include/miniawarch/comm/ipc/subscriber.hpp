@@ -220,7 +220,7 @@ namespace comm {
 
             struct pool_view_t {
                 std::optional<utils::PacketBuffer> pkt {};
-                std::uint32_t subscriber_id { utils::MemPool::kInvalidOwnerId };
+                std::uint32_t subscriber_id { utils::MemPool::kInvalidOwnerID };
             };
 
             struct inline_view_t {

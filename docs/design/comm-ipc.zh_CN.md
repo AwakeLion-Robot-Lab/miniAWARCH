@@ -92,7 +92,7 @@
 2. **如果崩溃重启的是相机驱动（发布端），一直运行着的原订阅进程会发生什么？**
    - 在 v3 里，新启动的相机进程清理旧名称后，在 `/dev/shm` 下以相同主题名创建了全新的共享内存对象（在内核中对应新的 inode），并连续发出第 201、202、203 帧共 1,000 帧图像。此时新打开的监控程序可以收齐全部 1,000 帧，一直运行的原订阅端收到的却是 **0 / 1,000 帧**，因为它只在构造时打开过一次共享内存，此后一直停留在已解绑目录名的旧内核对象上。
    - 接着可能会想：发现旧发布端退出，直接解除旧映射并重新打开同名共享内存就行。再往前推一步就能看到风险：如果算法线程还持有重启前借出的第 103 帧 `ReadHandle` 正在计算，此刻直接解除旧映射，后续访问像素指针会立刻触发非法内存访问并导致进程崩溃。
-   - **最终方案**：把“新帧去哪里读取”与“旧映射保留多久”分开管理。v4 在 `osal::SHM` 中增加 `(st_dev, st_ino)` 对象身份与非阻塞探测 `probeId()`，在 `TopicHeader` v4 缓存行 2 加入 `topic_state`（正常退出时写入 `Closed`）并把字节 `191` 划作发布端 OFD 锁，让 `isSessionOk()` 准确识别发布端退出或对象已被替换。同时，`Subscriber` 将共享内存映射、`header`、`PacketBuffer` 与订阅端编号打包进带引用计数的 `session_t`，并向 `MemPool` 注册句柄获取与释放回调（`addRef()` 与 `releaseRef()`）。应用在维护周期调用 `tryReconnect()` 后，新的读取立即转向新对象；手里尚未释放的第 103 帧旧句柄依然持有旧 `session_t` 的引用，哪怕原 `Subscriber` 本身已经析构，旧像素数据仍然完整可读，直到最后一个旧句柄销毁后才解除旧映射。
+   - **最终方案**：把“新帧去哪里读取”与“旧映射保留多久”分开管理。v4 在 `osal::SHM` 中增加 `(st_dev, st_ino)` 对象身份与非阻塞探测 `probeID()`，在 `TopicHeader` v4 缓存行 2 加入 `topic_state`（正常退出时写入 `Closed`）并把字节 `191` 划作发布端 OFD 锁，让 `isSessionOk()` 准确识别发布端退出或对象已被替换。同时，`Subscriber` 将共享内存映射、`header`、`PacketBuffer` 与订阅端编号打包进带引用计数的 `session_t`，并向 `MemPool` 注册句柄获取与释放回调（`addRef()` 与 `releaseRef()`）。应用在维护周期调用 `tryReconnect()` 后，新的读取立即转向新对象；手里尚未释放的第 103 帧旧句柄依然持有旧 `session_t` 的引用，哪怕原 `Subscriber` 本身已经析构，旧像素数据仍然完整可读，直到最后一个旧句柄销毁后才解除旧映射。
 
 3. **假设全程零崩溃，把 800 Hz 的 IMU 采样送给预积分或录包程序，是否就能一帧不漏地收齐？**
    - 实测中连续发布 10 帧 IMU，v3 订阅端第一次读取直接拿到第 10 帧，再次读取返回空；上次读到序号 9、发布端接着提交 10 至 14 后，下一次读取直接跳到 14，且发布端 `getDroppedCount()` 始终为 `0`。原因在于 `PacketBuffer` v3 在 `ControlBlock` 缓存行 1 内仅存 1 组最新描述符，写入端本地只保留单个 `prev_` 句柄；`Inline` 通道的 `subscribe()` 也只跳转读取最新槽位。
@@ -203,7 +203,7 @@ if (auto loan = log_sub.tryBorrow())
 
 | 区域 | 所在头文件 | 内存布局与职责 |
 | --- | --- | --- |
-| 主题头部 `TopicHeader` | [layout.hpp](../../include/miniawarch/comm/layout.hpp) | 版本 4，大小 256 字节，按 64 字节对齐。缓存行 0 保存 `AWIPC` 标记、版本、`type_size`（序列化对象为 0）、`type_align`（序列化对象取 `Serializer::kSlotAlignment`）、`depth`、`type_id`（来自 `getTypeId`、`getRawVariableTypeId` 或 `getSerializedTypeId`）、`total_bytes`、`inline_stride`、`channel_mode`、`serializer_id` 与 `capacity`。缓存行 1 隔离内联 `head`，缓存行 2 保存 `topic_state` 与 `active_sub`。字节 191 为发布端 OFD 锁，字节 `192..253` 分配给 62 个订阅端。 |
+| 主题头部 `TopicHeader` | [layout.hpp](../../include/miniawarch/comm/layout.hpp) | 版本 4，大小 256 字节，按 64 字节对齐。缓存行 0 保存 `AWIPC` 标记、版本、`type_size`（序列化对象为 0）、`type_align`（序列化对象取 `Serializer::kSlotAlignment`）、`depth`、`type_id`（来自 `getTypeID`、`getRawVariableTypeID` 或 `getSerializedTypeID`）、`total_bytes`、`inline_stride`、`channel_mode`、`serializer_id` 与 `capacity`。缓存行 1 隔离内联 `head`，缓存行 2 保存 `topic_state` 与 `active_sub`。字节 191 为发布端 OFD 锁，字节 `192..253` 分配给 62 个订阅端。 |
 | `PacketBuffer` 控制块 | [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp) | 版本 4，位于偏移量 `256..447`。三条 64 字节缓存行依次存放配置、池通道 `head` 与 `dropped`。`tryReserve()` 借出写入句柄，`commit()` 将其存入发布端本地 `handles_` 环，`discard()` 释放中止写入的槽位并递增 `dropped`。 |
 | `MemPool` 与数据槽位 | [mempool.hpp](../../include/miniawarch/utils/mempool.hpp) | 版本 3，起始偏移 448。池头部与 `FreeAllocRing` 各占 64 字节，每个槽位的元数据占 64 字节（`generation`、`owners`），数据步长为 `alignUp(capacity, 64)`。 |
 | 描述符环 | [packet_buffer_impl.hpp](../../include/miniawarch/impl/utils/packet_buffer_impl.hpp) | 紧接 `MemPool` 之后存放 `depth` 个 8 字节顺序号和 `depth` 个 24 字节描述符（`slot`、`generation`、`(offset << 32) \| size`）。发布端写完条目后推进 `head`。 |

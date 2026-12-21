@@ -26,7 +26,7 @@ All notable changes to miniAWARCH are documented here. The format follows [Keep 
 - `MemPool` and `PacketBuffer` use move-only handles that track slot generations and byte ranges. Queues check capacity rounding for overflow, and sequence locks copy payloads with atomic accesses.
 - The asynchronous logger separates critical events from regular traffic and reports drops and completions through `getStats()`. Synchronous mode skips queue allocation.
 - `xmake install` exports generated headers, CMake components, and `pkg-config` metadata. Cross-builds run the schema tools on the host.
-- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and unifying identity queries on `getId()` / `probeId()` / `getFileId()`).
+- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and unifying identity queries on `getID()` / `probeID()` / `getFileID()`).
 - The [setup guide](docs/DEV_SETUP.md) covers native testing and deployment of cross-compiled tests. The modular [design guide](docs/design/README.md) documents layer boundaries, design walkthroughs, data ownership, and timing limits across `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
 
 ### Removed

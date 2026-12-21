@@ -67,12 +67,12 @@ namespace comm {
         struct IsFlatBuffersOffset<flatbuffers::Offset<TableT>>: std::true_type {};
 
         /***
-         * @brief concept detecting optional `getFileId()` on `SerializerTraits`
+         * @brief concept detecting optional `getFileID()` on `SerializerTraits`
          * @tparam TraitsT specialized `SerializerTraits<MsgT>` type
          */
         template<typename TraitsT>
         concept HasFileIdentifierCpt = requires {
-            { TraitsT::getFileId() } noexcept -> std::convertible_to<const char*>;
+            { TraitsT::getFileID() } noexcept -> std::convertible_to<const char*>;
         };
 
         /***
@@ -237,26 +237,26 @@ namespace comm {
      */
     namespace details {
         /***
-         * @brief empty base when `FlatBuffersTableMeta<MsgT>` omits `getFileId()`
+         * @brief empty base when `FlatBuffersTableMeta<MsgT>` omits `getFileID()`
          * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
-        struct FlatBuffersMetaFileIdBase {};
+        struct FlatBuffersMetaFileIDBase {};
 
         /***
-         * @brief forwarding base exposing `getFileId()` from `FlatBuffersTableMeta<MsgT>`
+         * @brief forwarding base exposing `getFileID()` from `FlatBuffersTableMeta<MsgT>`
          * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
             requires HasFileIdentifierCpt<FlatBuffersTableMeta<MsgT>>
-        struct FlatBuffersMetaFileIdBase<MsgT> {
+        struct FlatBuffersMetaFileIDBase<MsgT> {
             /***
              * @brief forward 4-character FlatBuffers file identifier from schema metadata
              * @return null-terminated 4-character file identifier literal
              */
-            static constexpr const char* getFileId() noexcept
+            static constexpr const char* getFileID() noexcept
             {
-                return FlatBuffersTableMeta<MsgT>::getFileId();
+                return FlatBuffersTableMeta<MsgT>::getFileID();
             }
         };
 
@@ -290,7 +290,7 @@ namespace comm {
      *          - `static flatbuffers::Offset<RootT> pack(FlatBufferBuilder&, const MyMsg&)`
      *          - `static bool unpack(std::span<const std::byte>, MyMsg&)`
      *          Optional members:
-     *          - `static constexpr const char* getFileId() noexcept` (exact 4-char string)
+     *          - `static constexpr const char* getFileID() noexcept` (exact 4-char string)
      *          - `static constexpr std::size_t kMinAlignment` (power of 2 in `[8, 64]`, for
      *            schemas using `force_align > 8`)
      *          - `using view_type = ...;` and
@@ -306,7 +306,7 @@ namespace comm {
      */
     template<FlatBuffersNativeTableCpt MsgT>
     struct SerializerTraits<MsgT>:
-        details::FlatBuffersMetaFileIdBase<MsgT>,
+        details::FlatBuffersMetaFileIDBase<MsgT>,
         details::FlatBuffersMetaAlignBase<MsgT> {
         /***
          * @brief FlatBuffers root wire table view paired with `MsgT`
@@ -364,7 +364,7 @@ namespace comm {
             const char* file_id = nullptr;
             if constexpr (details::HasFileIdentifierCpt<FlatBuffersTableMeta<MsgT>>)
             {
-                file_id = FlatBuffersTableMeta<MsgT>::getFileId();
+                file_id = FlatBuffersTableMeta<MsgT>::getFileID();
             }
             if (!verifyFlatBuffer<view_type>(bytes, file_id))
             {
@@ -431,11 +431,11 @@ namespace comm {
         /***
          * @brief resolve compile-time optional 4-character FlatBuffers file identifier
          */
-        static constexpr std::string_view resolveFileId() noexcept
+        static constexpr std::string_view resolveFileID() noexcept
         {
             if constexpr (details::HasFileIdentifierCpt<SerializerTraits<MsgT>>)
             {
-                const char* id = SerializerTraits<MsgT>::getFileId();
+                const char* id = SerializerTraits<MsgT>::getFileID();
                 return id != nullptr ? std::string_view(id) : std::string_view {};
             }
             else
@@ -448,7 +448,7 @@ namespace comm {
         /***
          * @brief 32-bit FNV-1a wire identifier recorded in `TopicHeader::serializer_id`
          */
-        static constexpr std::uint32_t kSerializerId = layout::fnv1a32("flatbuffers");
+        static constexpr std::uint32_t kSerializerID = layout::fnv1a32("flatbuffers");
 
         /***
          * @brief required slot capacity alignment in bytes for tail-aligned FlatBuffers writes
@@ -472,8 +472,8 @@ namespace comm {
         );
         static_assert(
             !details::HasFileIdentifierCpt<SerializerTraits<MsgT>>
-                || resolveFileId().size() == flatbuffers::kFileIdentifierLength,
-            "SerializerTraits<MsgT>::getFileId() must be a compile-time 4-character string"
+                || resolveFileID().size() == flatbuffers::kFileIdentifierLength,
+            "SerializerTraits<MsgT>::getFileID() must be a compile-time 4-character string"
         );
 
         /***
@@ -504,9 +504,9 @@ namespace comm {
          * @brief optional 4-byte FlatBuffers file identifier (`""` when unspecified)
          * @return file identifier string view
          */
-        [[nodiscard]] static constexpr std::string_view getFileId() noexcept
+        [[nodiscard]] static constexpr std::string_view getFileID() noexcept
         {
-            return resolveFileId();
+            return resolveFileID();
         }
 
         /***
@@ -537,7 +537,7 @@ namespace comm {
                 }
                 if constexpr (details::HasFileIdentifierCpt<SerializerTraits<MsgT>>)
                 {
-                    builder.Finish(root, SerializerTraits<MsgT>::getFileId());
+                    builder.Finish(root, SerializerTraits<MsgT>::getFileID());
                 }
                 else
                 {
@@ -720,33 +720,33 @@ namespace comm {
             /***
              * @brief compute `TopicHeader::type_id` matching the selected channel mode
              */
-            static constexpr std::uint64_t typeId() noexcept
+            static constexpr std::uint64_t typeID() noexcept
             {
                 if constexpr (kSerializedMode)
                 {
-                    return layout::getSerializedTypeId<MsgT>(
+                    return layout::getSerializedTypeID<MsgT>(
                         Serializer<MsgT>::getSchema(),
-                        Serializer<MsgT>::getFileId()
+                        Serializer<MsgT>::getFileID()
                     );
                 }
                 else if constexpr (kRawVariable)
                 {
-                    return layout::getRawVariableTypeId<RawHeader>();
+                    return layout::getRawVariableTypeID<RawHeader>();
                 }
                 else
                 {
-                    return layout::getTypeId<MsgT>();
+                    return layout::getTypeID<MsgT>();
                 }
             }
 
             /***
              * @brief compute `TopicHeader::serializer_id` (`0` for raw channels)
              */
-            static constexpr std::uint32_t serializerId() noexcept
+            static constexpr std::uint32_t serializerID() noexcept
             {
                 if constexpr (kSerializedMode)
                 {
-                    return Serializer<MsgT>::kSerializerId;
+                    return Serializer<MsgT>::kSerializerID;
                 }
                 else
                 {

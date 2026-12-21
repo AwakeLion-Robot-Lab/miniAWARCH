@@ -293,27 +293,27 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
 TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
 {
     const std::string seg = uniqueTestName("identity_ofd");
-    EXPECT_FALSE(SHM<SHMType::Normal>::probeId(seg).has_value());
+    EXPECT_FALSE(SHM<SHMType::Normal>::probeID(seg).has_value());
     EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 64U).has_value());
-    EXPECT_THROW((void)SHM<SHMType::Normal>::probeId("bad/name"), std::invalid_argument);
+    EXPECT_THROW((void)SHM<SHMType::Normal>::probeID("bad/name"), std::invalid_argument);
     EXPECT_THROW((void)SHM<SHMType::Normal>::tryOpenExisting("bad/name"), std::invalid_argument);
 
     SharedObjectIdentity first_id {};
     {
         SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
-        first_id = owner.getId();
+        first_id = owner.getID();
         EXPECT_TRUE(first_id.valid());
         EXPECT_FALSE(owner.isBackingUnlinked());
         EXPECT_FALSE(owner.isBackingReplaced());
 
-        const auto probed = SHM<SHMType::Normal>::probeId(seg);
+        const auto probed = SHM<SHMType::Normal>::probeID(seg);
         ASSERT_TRUE(probed.has_value());
         EXPECT_EQ(*probed, first_id);
 
         EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 8192U).has_value());
         auto attached = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
         ASSERT_TRUE(attached.has_value());
-        EXPECT_EQ(attached->getId(), first_id);
+        EXPECT_EQ(attached->getID(), first_id);
         EXPECT_FALSE(attached->isOwner());
 
         /* independent mappings in the same process conflict on OFD byte locks */
@@ -397,8 +397,8 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         EXPECT_TRUE(old_reader.isBackingReplaced());
 
         SHM<SHMType::Normal> replacement(seg, 4096, SHMOpenMode::CreateExclusive);
-        EXPECT_TRUE(replacement.getId().valid());
-        EXPECT_NE(replacement.getId(), first_id);
+        EXPECT_TRUE(replacement.getID().valid());
+        EXPECT_NE(replacement.getID(), first_id);
         EXPECT_TRUE(old_reader.isBackingReplaced());
     }
 }

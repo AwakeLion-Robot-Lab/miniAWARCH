@@ -318,7 +318,7 @@ struct SerializerTraits<PathPlanMsg> {
         return "test.PathPlan";
     }
 
-    static constexpr const char* getFileId() noexcept
+    static constexpr const char* getFileID() noexcept
     {
         return "AWPP";
     }
@@ -331,7 +331,7 @@ struct SerializerTraits<PathPlanMsg> {
 
     static const PathPlanTable* tryView(std::span<const std::byte> bytes) noexcept
     {
-        if (!verifyFlatBuffer<PathPlanTable>(bytes, getFileId()))
+        if (!verifyFlatBuffer<PathPlanTable>(bytes, getFileID()))
         {
             return nullptr;
         }
@@ -757,7 +757,7 @@ TEST(IpcPubSubTest, ProtocolMismatchAndInvalidConfigRejected)
     const std::string topic = uniqueTopic("contract");
     Publisher<SmallImuMsg> pub(topic);
 
-    /* SmallImuTwin matches sizeof(SmallImuMsg) but carries a distinct compile-time TypeId */
+    /* SmallImuTwin matches sizeof(SmallImuMsg) but carries a distinct compile-time TypeID */
     EXPECT_THROW((Subscriber<SmallImuTwin>(topic)), std::runtime_error);
     EXPECT_THROW((Subscriber<LargeImageMsg>(topic)), std::runtime_error);
 

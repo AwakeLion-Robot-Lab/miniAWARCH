@@ -27,7 +27,7 @@ A first instinct is `memfd_create(2)`: the kernel frees memory automatically on 
 - `SHMType::Normal` uses POSIX `shm_open()` under `/dev/shm/aw_<name>` paired with `SHMOpenMode` (`CreateExclusive`, `CreateOrRecover`, `OpenExisting`) and an owner-only non-blocking `flock`. When a publisher crashes and restarts with `CreateOrRecover`, acquiring `flock` succeeds immediately, unlinking and recreating the named object while POSIX keeps existing subscriber mappings attached to the old pages safely. Subscribers open with `OpenExisting` and never hold `flock`, so live readers never block publisher recovery.
 - `SHMType::Anonymous` uses size-sealed `memfd_create()` for parent-child `fork()` sharing.
 - `SHMType::Persistent` maps regular disk files retained across reboots.
-- `SharedObjectIdentity` (`getId()`, `probeId()`) exposes kernel `(st_dev, st_ino)` identity, while `tryLockRange()` / `unlockRange()` / `isRangeLocked()` expose Linux OFD byte locks so `comm/ipc` can detect replaced publishers and dead subscribers reliably.
+- `SharedObjectIdentity` (`getID()`, `probeID()`) exposes kernel `(st_dev, st_ino)` identity, while `tryLockRange()` / `unlockRange()` / `isRangeLocked()` expose Linux OFD byte locks so `comm/ipc` can detect replaced publishers and dead subscribers reliably.
 
 ### Clocks and periodic waiting (`osal/time`): isolated domains and O(1) phase grids
 
@@ -62,7 +62,7 @@ Spawning a real-time thread with `std::thread` and configuring scheduling inside
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-07`, `R-OSAL-01` through `R-OSAL-05`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `Duration` and time-point arithmetic, `sleepUntil()`, `sleepFor()`, `spinUntil()`, `PeriodicTimer::wait()`, `Stopwatch::elapsed()`/`lap()`, `Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`, `WaitSet` registration and wait methods, `CPUSet` queries, `this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()`, and `SHM` OFD range locks.
-- **Cold path (fail-fast)**: `SHM` construction and `probeId()`/`tryOpenExisting()`, `Event` construction/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`, `Thread` construction/`join()`, `ThreadConfig::validate()`, `this_thread::setConfig()`/`getConfig()`, and `lockProcessMemory()`/`unlockProcessMemory()` validate arguments and throw typed `std::invalid_argument`, `std::out_of_range`, `std::logic_error`, `std::runtime_error`, or `std::system_error`.
+- **Cold path (fail-fast)**: `SHM` construction and `probeID()`/`tryOpenExisting()`, `Event` construction/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`, `Thread` construction/`join()`, `ThreadConfig::validate()`, `this_thread::setConfig()`/`getConfig()`, and `lockProcessMemory()`/`unlockProcessMemory()` validate arguments and throw typed `std::invalid_argument`, `std::out_of_range`, `std::logic_error`, `std::runtime_error`, or `std::system_error`.
 
 ## Use Cases
 
@@ -126,8 +126,8 @@ worker.join();
 ### Shared memory (`osal/shm`)
 
 - `SHM<SHMType>` supports `Normal`, `Persistent`, and `Anonymous` (`memfd_create` with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
-- Accessors: `getData()`, `getSize()`, `getName()`, `getFd()`, `getId()`, `isOwner()`, `isCreated()`, `isBackingUnlinked()`, `isBackingReplaced()`.
-- Static non-blocking helpers: `probeId(name)` and `tryOpenExisting(name, min_size)`.
+- Accessors: `getData()`, `getSize()`, `getName()`, `getFd()`, `getID()`, `isOwner()`, `isCreated()`, `isBackingUnlinked()`, `isBackingReplaced()`.
+- Static non-blocking helpers: `probeID(name)` and `tryOpenExisting(name, min_size)`.
 - OFD byte locks: `tryLockRange(offset, length)`, `unlockRange(offset, length)`, `isRangeLocked(offset, length)`.
 
 ### Clocks and periodic waiting (`osal/time`)

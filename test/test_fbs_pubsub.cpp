@@ -125,7 +125,7 @@ static_assert(getChannelMode<LogT>() == ChannelMode::SerializedPool);
 static_assert(HasSerializerTraitsCpt<LogT>);
 static_assert(HasZeroCopyViewTraitsCpt<LogT>);
 static_assert(Serializer<LogT>::getSchema() == "miniawarch.msg.Log");
-static_assert(Serializer<LogT>::getFileId() == "MLOG");
+static_assert(Serializer<LogT>::getFileID() == "MLOG");
 static_assert(IsFlatBuffersTableViewCpt<Log>);
 
 static_assert(RawPodMessageCpt<SamplePoint>);
@@ -153,15 +153,15 @@ static_assert(TypeTag<DynamicEnvelopeT>::getName() == "miniawarch.test_fbs.Dynam
 static_assert(HasSerializerTraitsCpt<DynamicEnvelopeT>);
 static_assert(HasZeroCopyViewTraitsCpt<DynamicEnvelopeT>);
 static_assert(Serializer<DynamicEnvelopeT>::getSchema() == "miniawarch.test_fbs.DynamicEnvelope");
-static_assert(Serializer<DynamicEnvelopeT>::getFileId() == "FENV");
+static_assert(Serializer<DynamicEnvelopeT>::getFileID() == "FENV");
 static_assert(Serializer<DynamicEnvelopeT>::kSlotAlignment == 16U);
 
 static_assert(HasSerializerTraitsCpt<NestedAlignedPayloadT>);
-static_assert(Serializer<NestedAlignedPayloadT>::getFileId().empty());
+static_assert(Serializer<NestedAlignedPayloadT>::getFileID().empty());
 static_assert(Serializer<NestedAlignedPayloadT>::kSlotAlignment == 16U);
 
 static_assert(HasSerializerTraitsCpt<PlainRecordT>);
-static_assert(Serializer<PlainRecordT>::getFileId().empty());
+static_assert(Serializer<PlainRecordT>::getFileID().empty());
 static_assert(Serializer<PlainRecordT>::kSlotAlignment == 8U);
 
 static_assert(IsFlatBuffersTableViewCpt<DynamicEnvelope>);
@@ -326,7 +326,7 @@ TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
     EXPECT_FLOAT_EQ(rx_pt.z(), 9.0F);
 }
 
-TEST(FbsPubSubTest, SerializedRootTableWithFileIdAndRecursiveAlign16)
+TEST(FbsPubSubTest, SerializedRootTableWithFileIDAndRecursiveAlign16)
 {
     const std::string topic = "fbs/" + uniqueTestName("serialized_root");
 

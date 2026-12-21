@@ -354,7 +354,7 @@
 
       <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="64" y="1178" class="mono code">type_size | type_align</text>
-      <text x="64" y="1197" class="mono code">type_id = getTypeId&lt;T&gt;()</text>
+      <text x="64" y="1197" class="mono code">type_id = getTypeID&lt;T&gt;()</text>
       <text x="64" y="1218" class="sans muted">按类型哈希核验消息结构</text>
 
       <rect x="54" y="1238" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
@@ -590,7 +590,7 @@
       <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
 
       <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1877" class="mono code">getTypeId&lt;T&gt;() | total_bytes</text>
+      <text x="80" y="1877" class="mono code">getTypeID&lt;T&gt;() | total_bytes</text>
 
       <rect x="70" y="1895" width="228" height="36" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="80" y="1911" class="mono code">channel_mode=0 | depth=64</text>

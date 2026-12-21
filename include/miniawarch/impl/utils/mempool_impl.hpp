@@ -298,7 +298,7 @@ namespace utils {
         {
             throw std::invalid_argument("MemPool: slot_size must be greater than 0");
         }
-        if (sub_owner_id != kInvalidOwnerId && sub_owner_id >= kMaxReaderOwners)
+        if (sub_owner_id != kInvalidOwnerID && sub_owner_id >= kMaxReaderOwners)
         {
             throw std::invalid_argument("MemPool: sub_owner_id out of range");
         }
@@ -371,11 +371,11 @@ namespace utils {
             }
         }
 
-        auto_allocated_sub_en_ = sub_owner_id == kInvalidOwnerId;
+        auto_allocated_sub_en_ = sub_owner_id == kInvalidOwnerID;
         if (auto_allocated_sub_en_ && !initialize)
         {
-            sub_owner_id = autoAllocSubId();
-            if (sub_owner_id == kInvalidOwnerId)
+            sub_owner_id = autoAllocSubID();
+            if (sub_owner_id == kInvalidOwnerID)
             {
                 throw std::runtime_error("MemPool: reader owner capacity exhausted");
             }
@@ -495,7 +495,7 @@ namespace utils {
             return std::nullopt;
         }
 
-        const std::uint32_t owner_id = ensureSubOwnerId();
+        const std::uint32_t owner_id = ensureSubOwnerID();
         if (owner_id >= kMaxReaderOwners)
         {
             return std::nullopt;
@@ -631,7 +631,7 @@ namespace utils {
         return kSlotMetaOffset + count * sizeof(slot_meta_t);
     }
 
-    inline std::uint32_t MemPool::autoAllocSubId() noexcept
+    inline std::uint32_t MemPool::autoAllocSubID() noexcept
     {
         std::uint64_t mask = header_->owner_mask.load(std::memory_order_acquire);
         for (std::uint32_t attempt = 0; attempt < kMaxReaderOwners; ++attempt)
@@ -639,7 +639,7 @@ namespace utils {
             const auto free_id = static_cast<std::uint32_t>(std::countr_one(mask));
             if (free_id >= kMaxReaderOwners)
             {
-                return kInvalidOwnerId;
+                return kInvalidOwnerID;
             }
             if (header_->owner_mask.compare_exchange_strong(
                     mask,
@@ -651,18 +651,18 @@ namespace utils {
                 return free_id;
             }
         }
-        return kInvalidOwnerId;
+        return kInvalidOwnerID;
     }
 
-    inline std::uint32_t MemPool::ensureSubOwnerId() noexcept
+    inline std::uint32_t MemPool::ensureSubOwnerID() noexcept
     {
         std::uint32_t existing = sub_owner_id_.load(std::memory_order_acquire);
         if (existing < kMaxReaderOwners)
         {
             return existing;
         }
-        const std::uint32_t allocated_id = autoAllocSubId();
-        if (allocated_id == kInvalidOwnerId)
+        const std::uint32_t allocated_id = autoAllocSubID();
+        if (allocated_id == kInvalidOwnerID)
         {
             return sub_owner_id_.load(std::memory_order_acquire);
         }

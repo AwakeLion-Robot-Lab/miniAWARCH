@@ -566,7 +566,7 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline SharedObjectIdentity SHM<Type>::getId() const noexcept
+    inline SharedObjectIdentity SHM<Type>::getID() const noexcept
     {
         return identity_;
     }
@@ -674,7 +674,7 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline std::optional<SharedObjectIdentity> SHM<Type>::probeId(std::string_view name)
+    inline std::optional<SharedObjectIdentity> SHM<Type>::probeID(std::string_view name)
     {
         if constexpr (Type == SHMType::Anonymous)
         {

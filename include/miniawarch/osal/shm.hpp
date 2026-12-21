@@ -207,7 +207,7 @@ namespace osal {
          * @brief get `(st_dev, st_ino)` kernel identity captured when this segment was mapped
          * @return shared object identity, or invalid identity if moved-from
          */
-        [[nodiscard]] SharedObjectIdentity getId() const noexcept;
+        [[nodiscard]] SharedObjectIdentity getID() const noexcept;
 
         /***
          * @brief check whether this named backing inode has been unlinked (`st_nlink == 0`)
@@ -265,7 +265,7 @@ namespace osal {
          * @return identity when an existing non-empty backing segment is present, or `std::nullopt`
          * @throw std::invalid_argument malformed segment name
          */
-        [[nodiscard]] static std::optional<SharedObjectIdentity> probeId(std::string_view name);
+        [[nodiscard]] static std::optional<SharedObjectIdentity> probeID(std::string_view name);
 
         /***
          * @brief non-blocking attach to an existing named segment without sleeping

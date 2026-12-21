@@ -120,10 +120,10 @@ namespace comm {
             header_->type_size = Contract::typeSize();
             header_->type_align = Contract::typeAlign();
             header_->depth = static_cast<std::uint32_t>(depth_);
-            header_->type_id = Contract::typeId();
+            header_->type_id = Contract::typeID();
             header_->total_bytes = static_cast<std::uint64_t>(total_bytes);
             header_->channel_mode = static_cast<std::uint8_t>(kChannelMode);
-            header_->serializer_id = Contract::serializerId();
+            header_->serializer_id = Contract::serializerID();
             header_->capacity = static_cast<std::uint32_t>(capacity_);
             header_->head.store(0, std::memory_order_relaxed);
             header_->topic_state.store(layout::TopicState::Active, std::memory_order_relaxed);

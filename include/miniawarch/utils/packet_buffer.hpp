@@ -92,7 +92,7 @@ namespace utils {
          *                   `false` validates backing `MemPool` and control metadata
          * @param sub_owner_id optional subscriber owner index in `[0, MemPool::kMaxReaderOwners)`
          *                     allocated from `TopicHeader` (via `TopicHeader::active_sub` and OFD
-         *                     byte lock), or `MemPool::kInvalidOwnerId` to auto-allocate from
+         *                     byte lock), or `MemPool::kInvalidOwnerID` to auto-allocate from
          *                     `PoolHeader::owner_mask`
          * @throw std::invalid_argument null or misaligned base, invalid counts, or insufficient
          *                              region size
@@ -104,7 +104,7 @@ namespace utils {
             std::uint32_t slot_count,
             std::uint32_t slot_size,
             bool initialize = true,
-            std::uint32_t sub_owner_id = MemPool::kInvalidOwnerId
+            std::uint32_t sub_owner_id = MemPool::kInvalidOwnerID
         );
 
         /***
