@@ -448,7 +448,7 @@ TEST(ThreadTest, StartupFailureReapsChildAndPreservesStrongExceptionSafety)
     // 2. Invalid stack prefault when stack_size == 0 (detected inside child trampoline)
     ThreadConfig huge_prefault {};
     huge_prefault.stack_size = 0U;
-    huge_prefault.prefault_bytes = 64U * 1024U * 1024U;
+    huge_prefault.prefault_bytes = std::numeric_limits<std::size_t>::max() / 2U;
     EXPECT_THROW((void)Thread([]() {}, huge_prefault), std::invalid_argument);
 }
 
@@ -592,6 +592,10 @@ TEST(ThreadTest, StackPrefaultPreventsMinorFaultsInsideCriticalWindow)
     constexpr std::size_t kPrefaultBytes = 128U * 1024U;
     constexpr std::size_t kTouchBytes = 64U * 1024U;
 
+    // Warm code pages and PLT bindings before measuring per-thread faults in the critical window
+    touchStackWindow(4096U);
+    (void)osal_this_thread::getPageFaultsNum();
+
     ThreadConfig cfg {};
     cfg.name = "prefault_test";
     cfg.stack_size = std::max(ThreadConfig::kDefaultStackSize, Thread::getMinStackSize() * 4U);
@@ -688,7 +692,7 @@ TEST(ThreadTest, RealtimePoliciesAndMemoryLockBehavior)
         {
             exit_code = 3;
         }
-        _exit(exit_code);
+        ::_exit(exit_code);
     }
 
     int status = 0;

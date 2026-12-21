@@ -800,7 +800,10 @@ TEST(IpcPubSubTest, ForkMultiProcessZeroCopyAndPublisherRestartRecovery)
                 (void)pub.publish(std::move(*wh));
             }
             const char ok = 'K';
-            (void)::write(ready_pipe[1], &ok, 1);
+            if (::write(ready_pipe[1], &ok, 1) != 1)
+            {
+                ::_exit(1);
+            }
             (void)::close(ready_pipe[1]);
             for (;;)
             {
@@ -1205,7 +1208,10 @@ TEST(IpcPubSubTest, ForkMultiProcessSerializedPoolAndRecovery)
             };
             (void)pub.publish(msg);
             const char ok = 'S';
-            (void)::write(ready_pipe[1], &ok, 1);
+            if (::write(ready_pipe[1], &ok, 1) != 1)
+            {
+                ::_exit(1);
+            }
             (void)::close(ready_pipe[1]);
             for (;;)
             {

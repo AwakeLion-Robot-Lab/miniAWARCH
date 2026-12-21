@@ -151,7 +151,10 @@ TEST(ShmNormalTest, CrashRecoveryKeepsSurvivingSubscriberMappingValid)
             SHM<SHMType::Normal> owner(seg, 4096, SHMOpenMode::CreateExclusive);
             std::memcpy(owner.getData(), &kOldStamp, sizeof(kOldStamp));
             const char ok = 'R';
-            (void)::write(ready_pipe[1], &ok, 1);
+            if (::write(ready_pipe[1], &ok, 1) != 1)
+            {
+                ::_exit(1);
+            }
             (void)::close(ready_pipe[1]);
             for (;;)
             {
@@ -344,7 +347,10 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
                 ::_exit(2);
             }
             const char ok = 'L';
-            (void)::write(ready_pipe[1], &ok, 1);
+            if (::write(ready_pipe[1], &ok, 1) != 1)
+            {
+                ::_exit(2);
+            }
             (void)::close(ready_pipe[1]);
             for (;;)
             {

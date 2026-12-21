@@ -390,6 +390,114 @@ namespace osal {
             }
             return 0;
         }
+
+        template<typename Fn, typename... CallArgs>
+        struct thread_launch_context_t {
+            using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
+            using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
+
+            const ThreadConfig* config { nullptr };
+            RawTuple raw_args;
+            pthread_mutex_t mtx {};
+            pthread_cond_t cv {};
+            pid_t tid { 0 };
+            int sys_errno { 0 };
+            bool invalid_arg { false };
+            const char* error_stage { nullptr };
+            std::exception_ptr copy_exception {};
+            bool ready { false };
+
+            template<std::size_t... Is>
+            void emplaceTask(std::optional<TaskTuple>& dst, std::index_sequence<Is...>)
+            {
+                dst.emplace(
+                    std::forward<std::tuple_element_t<Is, RawTuple>>(std::get<Is>(raw_args))...
+                );
+            }
+
+            template<std::size_t... Is>
+            static void invokeTask(TaskTuple&& task, std::index_sequence<Is...>)
+            {
+                (void)std::invoke(
+                    std::move(std::get<0U>(task)),
+                    std::move(std::get<Is + 1U>(task))...
+                );
+            }
+
+            static void* trampoline(void* raw) noexcept
+            {
+                auto* ctx = static_cast<thread_launch_context_t*>(raw);
+                const ThreadConfig& cfg = *ctx->config;
+
+                const pid_t self_tid = static_cast<pid_t>(::syscall(SYS_gettid));
+                int err = 0;
+                bool is_invalid_arg = false;
+                const char* stage = nullptr;
+
+                if (!cfg.name.empty())
+                {
+                    const int name_rc = ::pthread_setname_np(::pthread_self(), cfg.name.c_str());
+                    if (name_rc != 0)
+                    {
+                        err = name_rc;
+                        stage = "osal::Thread: pthread_setname_np failed";
+                    }
+                }
+
+                if (err == 0)
+                {
+                    err = applyCurrentThreadSchedule(cfg, false, stage);
+                }
+
+                if (err == 0 && cfg.prefault_bytes > 0U)
+                {
+                    err = checkAndPrefaultCurrentThread(cfg.prefault_bytes, is_invalid_arg, stage);
+                }
+
+                std::optional<TaskTuple> task;
+                std::exception_ptr copy_ex;
+                if (err == 0)
+                {
+                    try
+                    {
+                        ctx->emplaceTask(
+                            task,
+                            std::make_index_sequence<1U + sizeof...(CallArgs)> {}
+                        );
+                    } catch (...)
+                    {
+                        copy_ex = std::current_exception();
+                    }
+                }
+
+                const bool ok = (err == 0 && !copy_ex);
+                /* signal under mtx so parent cannot destroy ctx before pthread_cond_signal returns
+                 */
+                (void)::pthread_mutex_lock(&ctx->mtx);
+                ctx->tid = self_tid;
+                ctx->sys_errno = err;
+                ctx->invalid_arg = is_invalid_arg;
+                ctx->error_stage = stage;
+                ctx->copy_exception = std::move(copy_ex);
+                ctx->ready = true;
+                (void)::pthread_cond_signal(&ctx->cv);
+                (void)::pthread_mutex_unlock(&ctx->mtx);
+
+                if (!ok)
+                {
+                    return nullptr;
+                }
+
+                try
+                {
+                    invokeTask(std::move(*task), std::make_index_sequence<sizeof...(CallArgs)> {});
+                } catch (...)
+                {
+                    std::terminate();
+                }
+                return nullptr;
+            }
+        };
     } // namespace details
 
     inline CPUSet::CPUSet() noexcept
@@ -854,117 +962,8 @@ namespace osal {
             );
         }
 
-        using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
-        using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
-
-        struct launch_context_t {
-            const ThreadConfig* config { nullptr };
-            RawTuple raw_args;
-            pthread_mutex_t mtx {};
-            pthread_cond_t cv {};
-            pid_t tid { 0 };
-            int sys_errno { 0 };
-            bool invalid_arg { false };
-            const char* error_stage { nullptr };
-            std::exception_ptr copy_exception {};
-            bool ready { false };
-
-            template<std::size_t... Is>
-            void emplaceTask(std::optional<TaskTuple>& dst, std::index_sequence<Is...>)
-            {
-                dst.emplace(
-                    std::forward<std::tuple_element_t<Is, RawTuple>>(std::get<Is>(raw_args))...
-                );
-            }
-
-            static void* trampoline(void* raw) noexcept
-            {
-                auto* ctx = static_cast<launch_context_t*>(raw);
-                const ThreadConfig& cfg = *ctx->config;
-
-                const pid_t self_tid = static_cast<pid_t>(::syscall(SYS_gettid));
-                int err = 0;
-                bool is_invalid_arg = false;
-                const char* stage = nullptr;
-
-                if (!cfg.name.empty())
-                {
-                    const int name_rc = ::pthread_setname_np(::pthread_self(), cfg.name.c_str());
-                    if (name_rc != 0)
-                    {
-                        err = name_rc;
-                        stage = "osal::Thread: pthread_setname_np failed";
-                    }
-                }
-
-                if (err == 0)
-                {
-                    err = details::applyCurrentThreadSchedule(cfg, false, stage);
-                }
-
-                if (err == 0 && cfg.prefault_bytes > 0U)
-                {
-                    err = details::checkAndPrefaultCurrentThread(
-                        cfg.prefault_bytes,
-                        is_invalid_arg,
-                        stage
-                    );
-                }
-
-                std::optional<TaskTuple> task;
-                std::exception_ptr copy_ex;
-                if (err == 0)
-                {
-                    try
-                    {
-                        ctx->emplaceTask(
-                            task,
-                            std::make_index_sequence<1U + sizeof...(CallArgs)> {}
-                        );
-                    } catch (...)
-                    {
-                        copy_ex = std::current_exception();
-                    }
-                }
-
-                const bool ok = (err == 0 && !copy_ex);
-                /* signal under mtx so parent cannot destroy ctx before pthread_cond_signal returns
-                 */
-                (void)::pthread_mutex_lock(&ctx->mtx);
-                ctx->tid = self_tid;
-                ctx->sys_errno = err;
-                ctx->invalid_arg = is_invalid_arg;
-                ctx->error_stage = stage;
-                ctx->copy_exception = std::move(copy_ex);
-                ctx->ready = true;
-                (void)::pthread_cond_signal(&ctx->cv);
-                (void)::pthread_mutex_unlock(&ctx->mtx);
-
-                if (!ok)
-                {
-                    return nullptr;
-                }
-
-                try
-                {
-                    std::apply(
-                        [](auto&& fn_obj, auto&&... call_args) {
-                            (void)std::invoke(
-                                std::forward<decltype(fn_obj)>(fn_obj),
-                                std::forward<decltype(call_args)>(call_args)...
-                            );
-                        },
-                        std::move(*task)
-                    );
-                } catch (...)
-                {
-                    std::terminate();
-                }
-                return nullptr;
-            }
-        };
-
-        launch_context_t ctx {
+        using LaunchContext = details::thread_launch_context_t<Fn, CallArgs...>;
+        LaunchContext ctx {
             &config,
             std::forward_as_tuple(std::forward<Fn>(fn), std::forward<CallArgs>(args)...),
             pthread_mutex_t {},
@@ -980,7 +979,7 @@ namespace osal {
 
         pthread_t created {};
         const int create_rc =
-            ::pthread_create(&created, attr_guard.get(), &launch_context_t::trampoline, &ctx);
+            ::pthread_create(&created, attr_guard.get(), &LaunchContext::trampoline, &ctx);
         if (create_rc != 0)
         {
             throw std::system_error(
