@@ -278,18 +278,18 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndConfigArg)
     }
     EXPECT_EQ(flag.load(std::memory_order_acquire), 1);
 
-    // 2. Zero-arg callable with braced-init-list ThreadConfig
+    // 2. Zero-arg callable with inline ThreadConfig
     std::string observed_name;
     {
         Thread t(
             [&observed_name]() { observed_name = osal_this_thread::getConfig().name; },
-            { .name = "braced_cfg" }
+            ThreadConfig { .name = "inline_cfg" }
         );
         t.join();
         EXPECT_FALSE(t.joinable());
         EXPECT_EQ(t.getTid(), 0);
     }
-    EXPECT_EQ(observed_name, "braced_cfg");
+    EXPECT_EQ(observed_name, "inline_cfg");
 
     // 3. Variadic arguments + std::ref + move-only argument without trailing config
     int output = 0;
@@ -327,7 +327,7 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndConfigArg)
     std::atomic<int> move_fn_out { 0 };
     Thread t_move_fn(
         [p = std::move(cap), &move_fn_out]() { move_fn_out.store(*p, std::memory_order_release); },
-        { .name = "move_fn" }
+        ThreadConfig { .name = "move_fn" }
     );
     t_move_fn.join();
     EXPECT_EQ(move_fn_out.load(std::memory_order_acquire), 99);

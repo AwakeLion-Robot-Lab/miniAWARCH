@@ -724,18 +724,8 @@ namespace osal {
         }
     }
 
-    template<typename Fn>
-        requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                 && std::constructible_from<std::decay_t<Fn>, Fn&&>
-                 && std::invocable<std::decay_t<Fn>>)
-    inline Thread::Thread(Fn&& fn, const ThreadConfig& config)
-    {
-        start(config, std::forward<Fn>(fn));
-    }
-
     template<typename Fn, typename... Args>
         requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                 && !details::kIsSingleConfigForZeroArg<Fn, Args...>
                  && (details::kHasTrailingThreadConfig<Fn, Args...>
                      || details::kIsDirectThreadCall<Fn, Args...>))
     inline Thread::Thread(Fn&& fn, Args&&... args)

@@ -302,21 +302,6 @@ namespace osal {
             std::constructible_from<std::decay_t<Fn>, Fn&&>
             && (std::constructible_from<std::decay_t<Args>, Args&&> && ...)
             && std::invocable<std::decay_t<Fn>, std::decay_t<Args>...>;
-
-        template<typename Fn, typename... Args>
-        inline constexpr bool kIsSingleConfigForZeroArg = []() constexpr {
-            if constexpr (sizeof...(Args) == 1U)
-            {
-                using FirstArg = std::tuple_element_t<0U, std::tuple<Args...>>;
-                return std::same_as<std::remove_cvref_t<FirstArg>, ThreadConfig>
-                    && std::constructible_from<std::decay_t<Fn>, Fn&&>
-                    && std::invocable<std::decay_t<Fn>>;
-            }
-            else
-            {
-                return false;
-            }
-        }();
     } // namespace details
 
     /***
@@ -335,20 +320,6 @@ namespace osal {
         Thread() noexcept = default;
 
         /***
-         * @brief spawn a thread invoking a zero-argument callable with an explicit configuration
-         * @tparam Fn invocable target type
-         * @param fn callable moved or copied into the new thread
-         * @param config thread scheduling, affinity, naming, and stack configuration
-         * @throw std::invalid_argument invalid `config` or insufficient stack for `prefault_bytes`
-         * @throw std::system_error pthread or kernel scheduling setup failure
-         */
-        template<typename Fn>
-            requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                     && std::constructible_from<std::decay_t<Fn>, Fn&&>
-                     && std::invocable<std::decay_t<Fn>>)
-        explicit Thread(Fn&& fn, const ThreadConfig& config);
-
-        /***
          * @brief spawn a thread invoking `fn` with `args...` and an optional trailing
          *        `ThreadConfig`
          * @tparam Fn callable target type
@@ -360,7 +331,6 @@ namespace osal {
          */
         template<typename Fn, typename... Args>
             requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                     && !details::kIsSingleConfigForZeroArg<Fn, Args...>
                      && (details::kHasTrailingThreadConfig<Fn, Args...>
                          || details::kIsDirectThreadCall<Fn, Args...>))
         explicit Thread(Fn&& fn, Args&&... args);

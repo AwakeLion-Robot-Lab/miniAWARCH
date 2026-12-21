@@ -147,7 +147,7 @@ worker.join();
 
 - `CPUSet`：零堆内存 `cpu_set_t` 封装（`kMaxCpus`、`single()`、`add()`、`contains()`、`getCount()`、`empty()`、`getNativeHandle()`）。
 - `ThreadConfig`：`name`（最多 15 字节）、`policy`（`SchedPolicy::Other`、`Batch`、`Idle`、`Fifo`、`RR`）、`priority`、`std::optional<int> nice`、`std::optional<CPUSet> affinity`、`stack_size`（默认 `512 KiB`）、`prefault_bytes`（保留 `kPrefaultGuardMargin = 64 KiB` 余量）、`getMinPriority()`、`getMaxPriority()` 与 `validate()`。
-- `Thread`：支持 `Thread(fn, config)` 与变参 `Thread(fn, args..., [config])` 零堆启动握手，自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTid()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
+- `Thread`：支持变参 `Thread(fn, args..., [config])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTid()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
 - `this_thread` 与内存锁定：`setConfig()`、`getConfig()`、`getTid()`、`getCurrentCpu()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
 
 ### 规划中的通用 Linux HAL（阶段三）

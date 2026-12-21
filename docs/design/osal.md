@@ -147,7 +147,7 @@ worker.join();
 
 - `CPUSet`: zero-heap `cpu_set_t` wrapper (`kMaxCpus`, `single()`, `add()`, `contains()`, `getCount()`, `empty()`, `getNativeHandle()`).
 - `ThreadConfig`: `name` (`<= 15 B`), `policy` (`SchedPolicy::Other`, `Batch`, `Idle`, `Fifo`, `RR`), `priority`, `std::optional<int> nice`, `std::optional<CPUSet> affinity`, `stack_size` (default `512 KiB`), `prefault_bytes` (`kPrefaultGuardMargin = 64 KiB`), `getMinPriority()`, `getMaxPriority()`, and `validate()`.
-- `Thread`: zero-heap startup handshake supporting `Thread(fn, config)` and variadic `Thread(fn, args..., [config])`, auto-joining `~Thread()`, `join()`, `swap()`, `joinable()`, `getTid()`, `getNativeHandle()`, `getMinStackSize()`, and `getHardwareConcurrency()`.
+- `Thread`: zero-heap startup handshake via variadic `Thread(fn, args..., [config])`, auto-joining `~Thread()`, `join()`, `swap()`, `joinable()`, `getTid()`, `getNativeHandle()`, `getMinStackSize()`, and `getHardwareConcurrency()`.
 - `this_thread` and process memory locking: `setConfig()`, `getConfig()`, `getTid()`, `getCurrentCpu()` (`int`, `-1` on error), `getPageFaultsNum()` (`PageFaultStats`), `yield()`, `lockProcessMemory(flags)`, and `unlockProcessMemory()`.
 
 ### Planned Linux HAL modules (Phase 3)
