@@ -162,6 +162,8 @@ namespace utils {
         {
             const auto initial = idx;
             auto target = initial;
+            auto window = mask + 1;
+            std::size_t collisions = 0;
             for (std::size_t attempt = 0; attempt < kSeqlockMaxAttempts; ++attempt)
             {
                 const auto end = head->load(std::memory_order_acquire);
@@ -173,9 +175,9 @@ namespace utils {
                 {
                     target = end - 1;
                 }
-                else if (end - target > mask + 1)
+                else if (end - target > window)
                 {
-                    target = end - (mask + 1);
+                    target = end - window;
                 }
 
                 const auto slot_idx = static_cast<std::size_t>(target & mask);
@@ -198,9 +200,14 @@ namespace utils {
                     discard(std::move(value));
                 }
                 // A writer can start overwriting this slot before it advances head.
+                // Repeated collisions shrink the lookback window away from the active write slot.
                 if (!latest && (observed >> 1) > target)
                 {
                     ++target;
+                    if (++collisions >= 2 && window > 1)
+                    {
+                        window >>= 1;
+                    }
                 }
             }
             return std::nullopt;

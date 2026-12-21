@@ -862,8 +862,7 @@ TEST(IpcPubSubTest, ConcurrentInlineMultiSubscriberStress)
             ready_subscribers.fetch_add(1, std::memory_order_release);
             std::uint32_t last_seq = 0;
             SmallImuMsg m {};
-            while (!done.load(std::memory_order_acquire))
-            {
+            auto consume_one = [&]() {
                 if (sub.subscribe(m))
                 {
                     EXPECT_EQ(m.timestamp_ns, static_cast<std::uint64_t>(m.seq) * 1250ULL);
@@ -871,7 +870,12 @@ TEST(IpcPubSubTest, ConcurrentInlineMultiSubscriberStress)
                     last_seq = m.seq;
                     reads.fetch_add(1, std::memory_order_relaxed);
                 }
+            };
+            while (!done.load(std::memory_order_acquire))
+            {
+                consume_one();
             }
+            consume_one();
         });
     }
 
@@ -1256,19 +1260,23 @@ TEST(IpcPubSubTest, ConcurrentSerializedPoolMultiSubscriberStress)
             Subscriber<PathPlanMsg> sub(topic);
             ready_subscribers.fetch_add(1, std::memory_order_release);
             std::int64_t last_ts = 0;
-            while (!done.load(std::memory_order_acquire))
-            {
+            auto consume_one = [&]() {
                 auto rh = sub.tryBorrow();
                 if (!rh)
                 {
-                    continue;
+                    return;
                 }
                 const PathPlanTable* view = Serializer<PathPlanMsg>::tryView(*rh);
                 ASSERT_NE(view, nullptr);
                 EXPECT_GE(view->timestamp_ns(), last_ts);
                 last_ts = view->timestamp_ns();
                 reads.fetch_add(1, std::memory_order_relaxed);
+            };
+            while (!done.load(std::memory_order_acquire))
+            {
+                consume_one();
             }
+            consume_one();
         });
     }
 
@@ -1388,20 +1396,28 @@ TEST(IpcPubSubTest, ReceivePolicySequentialInlineOverrunAndMultiSubscriber)
         ready.fetch_add(1, std::memory_order_release);
         std::uint64_t count = 0;
         std::uint32_t last_id = 0;
-        while (!done.load(std::memory_order_acquire))
-        {
+        auto consume_one = [&]() -> bool {
             SmallImuMsg msg {};
             ReceiveInfo rx {};
             if (!sub.subscribe(msg, rx))
             {
-                continue;
+                return false;
             }
             EXPECT_GT(msg.seq, last_id);
             EXPECT_EQ(msg.seq, static_cast<std::uint32_t>(rx.sequence + 1ULL));
             last_id = msg.seq;
             ++count;
             EXPECT_EQ(count + sub.missedCount(), rx.sequence + 1ULL);
+            return true;
+        };
+        while (!done.load(std::memory_order_acquire))
+        {
+            (void)consume_one();
         }
+        while (consume_one())
+        {}
+        EXPECT_EQ(last_id, 8000U);
+        EXPECT_EQ(count + sub.missedCount(), 8000ULL);
         seq_delivered.store(count, std::memory_order_relaxed);
     });
 

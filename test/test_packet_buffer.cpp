@@ -14,6 +14,7 @@
 
 // C++ standard library
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -240,12 +241,11 @@ TEST(PacketBufferTest, SingleWriterMultiReaderConcurrentConsistency)
             PacketBuffer reader(reg.data(), bytes, kSlots, sizeof(LargePacket), false);
             ready_readers.fetch_add(1, std::memory_order_release);
             std::uint64_t last_seq = 0;
-            while (!done.load(std::memory_order_acquire))
-            {
+            auto consume_one = [&]() {
                 auto rh = reader.tryAcquire();
                 if (!rh)
                 {
-                    continue;
+                    return;
                 }
                 const auto* pkt = rh->as<LargePacket>();
                 ASSERT_NE(pkt, nullptr);
@@ -253,7 +253,12 @@ TEST(PacketBufferTest, SingleWriterMultiReaderConcurrentConsistency)
                 EXPECT_GE(pkt->seq, last_seq);
                 last_seq = pkt->seq;
                 reads.fetch_add(1, std::memory_order_relaxed);
+            };
+            while (!done.load(std::memory_order_acquire))
+            {
+                consume_one();
             }
+            consume_one();
         });
     }
 
@@ -431,6 +436,144 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
     EXPECT_EQ(idx.load(), 2U);
 }
 
+TEST(PacketBufferTest, SequentialReadEscapesContinuousOverrunDeterministically)
+{
+    auto verify_rate =
+        [](unsigned writes_per_attempt, unsigned expected_value, std::size_t expected_discards) {
+            std::atomic<std::uint64_t> seq[8] {};
+            std::atomic<std::uint64_t> head { 0 };
+            std::atomic<std::uint64_t> idx { 0 };
+            unsigned values[8] {};
+            auto publish = [&](unsigned value) {
+                miniawarch::utils::seqlockWrite(seq, value, 7, &head, [&](std::size_t i) {
+                    values[i] = value;
+                });
+            };
+            unsigned next_seq = 0;
+            for (; next_seq < 16U; ++next_seq)
+            {
+                publish(next_seq);
+            }
+
+            std::uint64_t missed = 0;
+            std::size_t discards = 0;
+            const auto value = miniawarch::utils::seqlockReadSequential<unsigned>(
+                seq,
+                7,
+                &head,
+                &idx,
+                [&](std::size_t i) {
+                    const auto snapshot = values[i];
+                    for (unsigned w = 0; w < writes_per_attempt; ++w)
+                    {
+                        publish(next_seq++);
+                    }
+                    return snapshot;
+                },
+                [&](unsigned) { ++discards; },
+                &missed
+            );
+            ASSERT_TRUE(value) << "writes_per_attempt=" << writes_per_attempt;
+            EXPECT_EQ(*value, expected_value);
+            EXPECT_EQ(missed, static_cast<std::uint64_t>(expected_value));
+            EXPECT_EQ(idx.load(), static_cast<std::uint64_t>(expected_value + 1U));
+            EXPECT_EQ(discards, expected_discards);
+        };
+
+    verify_rate(1U, 14U, 2U);
+    verify_rate(2U, 16U, 2U);
+    verify_rate(5U, 29U, 3U);
+}
+
+TEST(PacketBufferTest, SequentialReadMakesProgressUnderContinuousWriterOverrun)
+{
+    struct Frame {
+        std::uint64_t seq;
+        std::uint64_t tag;
+    };
+
+    constexpr std::size_t kDepth = 16;
+    constexpr std::uint64_t kMask = kDepth - 1;
+    std::atomic<std::uint64_t> seq[kDepth] {};
+    std::atomic<std::uint64_t> head { 0 };
+    std::atomic<std::uint64_t> idx { 0 };
+    alignas(64) Frame slots[kDepth] {};
+
+    std::atomic<bool> stop { false };
+    std::atomic<bool> writer_ready { false };
+    std::thread writer([&]() {
+        std::uint64_t next_seq = 0;
+        for (; next_seq < kDepth * 2; ++next_seq)
+        {
+            const Frame frame { next_seq + 1ULL, (next_seq + 1ULL) * 31ULL + 7ULL };
+            miniawarch::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
+                miniawarch::utils::details::seqlockAtomicStoreBytes(
+                    &slots[slot],
+                    &frame,
+                    sizeof(frame)
+                );
+            });
+        }
+        writer_ready.store(true, std::memory_order_release);
+        while (!stop.load(std::memory_order_acquire))
+        {
+            const Frame frame { next_seq + 1ULL, (next_seq + 1ULL) * 31ULL + 7ULL };
+            miniawarch::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
+                miniawarch::utils::details::seqlockAtomicStoreBytes(
+                    &slots[slot],
+                    &frame,
+                    sizeof(frame)
+                );
+            });
+            ++next_seq;
+        }
+    });
+
+    while (!writer_ready.load(std::memory_order_acquire))
+    {
+        std::this_thread::yield();
+    }
+
+    constexpr std::uint64_t kTargetDelivered = 64;
+    std::uint64_t delivered = 0;
+    std::uint64_t total_missed = 0;
+    std::uint64_t last_seq = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (delivered < kTargetDelivered && std::chrono::steady_clock::now() < deadline)
+    {
+        std::uint64_t missed = 0;
+        const auto frame = miniawarch::utils::seqlockReadSequential<Frame>(
+            seq,
+            kMask,
+            &head,
+            &idx,
+            [&](std::size_t slot) {
+                Frame out {};
+                miniawarch::utils::details::seqlockAtomicLoadBytes(&out, &slots[slot], sizeof(out));
+                return out;
+            },
+            [](Frame&&) {},
+            &missed
+        );
+        if (!frame)
+        {
+            std::this_thread::yield();
+            continue;
+        }
+        EXPECT_GT(frame->seq, last_seq);
+        EXPECT_EQ(frame->tag, frame->seq * 31ULL + 7ULL);
+        last_seq = frame->seq;
+        ++delivered;
+        total_missed += missed;
+        EXPECT_EQ(delivered + total_missed, idx.load(std::memory_order_relaxed));
+    }
+
+    stop.store(true, std::memory_order_release);
+    writer.join();
+
+    EXPECT_GE(delivered, kTargetDelivered);
+}
+
 TEST(PacketBufferTest, SequentialReaderRetriesRetainedFrameAtLocalHandleLimit)
 {
     const auto bytes = PacketBuffer::regionSize(4, sizeof(LargePacket));
@@ -480,16 +623,19 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
         std::uint64_t delivered = 0;
         std::uint64_t total_missed = 0;
         std::uint64_t last_seq = 0;
-        while (!done.load(std::memory_order_acquire))
-        {
+        auto consume_one = [&]() -> bool {
             std::uint64_t missed = 0;
             auto rh = reader.tryAcquireSequential(idx, &missed);
             if (!rh)
             {
-                continue;
+                return false;
             }
             const auto* pkt = rh->as<LargePacket>();
-            ASSERT_NE(pkt, nullptr);
+            EXPECT_NE(pkt, nullptr);
+            if (pkt == nullptr)
+            {
+                return false;
+            }
             EXPECT_EQ(pkt->tag, pkt->seq * 31ULL + 7ULL);
             EXPECT_GT(pkt->seq, last_seq);
             last_seq = pkt->seq;
@@ -497,7 +643,14 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
             total_missed += missed;
             EXPECT_EQ(delivered + total_missed, idx);
             seq_reads.fetch_add(1, std::memory_order_relaxed);
+            return true;
+        };
+        while (!done.load(std::memory_order_acquire))
+        {
+            (void)consume_one();
         }
+        while (consume_one())
+        {}
     });
 
     std::thread latest_thread([&]() {
@@ -506,13 +659,12 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
         std::uint64_t idx = 0;
         std::uint64_t delivered = 0;
         std::uint64_t total_missed = 0;
-        while (!done.load(std::memory_order_acquire))
-        {
+        auto consume_one = [&]() {
             std::uint64_t missed = 0;
             auto rh = reader.tryAcquireLatest(idx, &missed);
             if (!rh)
             {
-                continue;
+                return;
             }
             const auto* pkt = rh->as<LargePacket>();
             ASSERT_NE(pkt, nullptr);
@@ -521,7 +673,12 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
             total_missed += missed;
             EXPECT_EQ(delivered + total_missed, idx);
             latest_reads.fetch_add(1, std::memory_order_relaxed);
+        };
+        while (!done.load(std::memory_order_acquire))
+        {
+            consume_one();
         }
+        consume_one();
     });
 
     while (ready.load(std::memory_order_acquire) < 2)
