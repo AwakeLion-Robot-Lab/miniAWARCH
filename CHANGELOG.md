@@ -1,46 +1,48 @@
 # Changelog
 
-All notable changes to miniAWARCH are documented here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The project uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
 ### Added
 
-- Local publishers and subscribers for small inline samples, fixed or variable-length frames in shared memory, and FlatBuffers tables. Pool subscribers can borrow a frame and inspect a verified table in place.
+- Local publishers and subscribers for small inline samples, fixed or variable-length shared-memory frames, and FlatBuffers tables with in-place verification.
 - Hierarchical shared-memory blackboard (`Blackboard` and `BlackboardOption` in `comm/blackboard`) with lock-free zero-allocation reads, per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
-- `ReceivePolicy::Sequential` reads retained samples in order. `ReceiveInfo` reports the sequence, skipped commits, and the first delivery after reconnection. `getMissedCount()` tracks gaps for each subscriber.
-- `setMaxBuffered()` and `setMaxPendingSpan()` bound pending SEAM samples. `setPivotTimeout()` and `setMaxAge()` control trigger selection and sample reuse in `LatestTimeSynchronizer`.
-- `SEAMSynchronizer` groups samples within a specified timestamp spread. `LatestTimeSynchronizer` combines the most recent samples at the rate of a selected input.
-- The `miniawarch.flatbuffers` build rule generates C++ types and channel metadata from `.fbs` files. The `miniawarch-comm-msgs` target provides `Header`, `Imu`, `Servo`, and `Log`.
-- Auto-joining real-time threads (`Thread`) with zero-heap startup, standard and real-time Linux scheduling policies, CPU affinity masks (`CPUSet`), page-fault accounting, and process memory locking (`lockProcessMemory()` / `unlockProcessMemory()`) in `osal/thread`.
-- Event notifications (`Event`, supporting coalescing and semaphore modes, cross-process transfer, signal-safe signaling, and monotonic timed waits) and fixed-capacity zero-allocation wait sets (`WaitSet`) in `osal/event`.
-- Monotonic and wall-clock time types, a periodic timer that reports jitter and missed ticks, and a stopwatch.
+- `ReceivePolicy::Sequential` for ordered consumption of retained samples, `ReceiveInfo` reporting sequence numbers, skipped commits, and reconnection events, and `getMissedCount()` per subscriber.
+- Multi-channel synchronizers: `SEAMSynchronizer` (bounded timestamp disparity with `setMaxBuffered()` and `setMaxPendingSpan()`) and `LatestTimeSynchronizer` (rate-driven synchronization with `setPivotTimeout()` and `setMaxAge()`).
+- Build-time schema generation via `miniawarch.flatbuffers` and built-in standard messages (`Header`, `Imu`, `Servo`, and `Log`) under `miniawarch-comm-msgs`.
+- Auto-joining real-time threads (`Thread`) with zero-heap startup, Linux scheduling policies, CPU affinity masks (`CPUSet`), page-fault accounting, and process memory locking (`lockProcessMemory()` / `unlockProcessMemory()`) in `osal/thread`.
+- Event notifications (`Event` in coalescing and semaphore modes with cross-process transfer, signal-safe signaling, and monotonic timed waits) and fixed-capacity zero-allocation wait sets (`WaitSet`) in `osal/event`.
+- Monotonic and wall-clock time types, a phase-locked periodic timer reporting jitter and missed ticks, and a stopwatch in `osal/time`.
 - Value-semantic YAML 1.2 configuration (`YamlConfig`) with strict typed dot-path access, `std::optional` support, read-only root inspection, and power-loss-safe atomic saves.
-- Checked alignment and capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
-- GoogleTest coverage for shared memory, event notification and wait sets, hierarchical blackboards, concurrent access, generated messages, and synchronization. CI runs release, debug, and ASan/UBSan builds on Ubuntu 22.04 and 24.04.
+- Overflow-checked alignment and power-of-two capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
+- Repository [Agent Skills](skills/README.md) (`miniawarch-explore`, `miniawarch-design-module`, `miniawarch-rt-review`, and `miniawarch-docs-sync`) for navigating, extending, auditing, and documenting the codebase.
+- GoogleTest suites covering OSAL, utilities, local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
 
 ### Changed
 
-- Use `SEAMSynchronizer` with the existing `seam_synchronizer.hpp` header. Both synchronizers share `BaseSynchronizer`, accept generated timestamp accessors, and support subscriber polling.
-- Publishers with explicit slot sizes take `(topic, capacity, depth)`. Subscribers validate the topic layout, type, capacity, and serializer when opening the mapping.
-- Shared-memory topics, `PacketBuffer`, and `MemPool` validate layout and type metadata at attach time. Rebuild and restart all processes sharing a topic together after layout changes. Pool topics support 62 concurrent subscriber registrations.
-- `MemPool` and `PacketBuffer` use move-only handles that track slot generations and byte ranges. Queues check capacity rounding for overflow, and sequence locks copy payloads with atomic accesses.
-- The asynchronous logger separates critical events from regular traffic and reports drops and completions through `getStats()`. Synchronous mode skips queue allocation.
-- `xmake install` exports generated headers, CMake components, and `pkg-config` metadata. Cross-builds run the schema tools on the host.
-- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and unifying identity queries on `getID()` / `probeID()` / `getFileID()`).
-- The [setup guide](docs/DEV_SETUP.md) covers native testing and deployment of cross-compiled tests. The modular [design guide](docs/design/README.md) documents layer boundaries, design walkthroughs, data ownership, and timing limits across `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
+- Unified `SEAMSynchronizer` and `LatestTimeSynchronizer` on `BaseSynchronizer` with generated timestamp accessor support and direct subscriber polling.
+- Standardized variable-capacity publisher constructors on `(topic, capacity, depth)` and enforced layout, type, capacity, and serializer validation at attach time.
+- Updated shared-memory topics, `PacketBuffer`, and `MemPool` to validate layout and type metadata on attach with support for 62 concurrent pool subscribers; rebuild and restart all processes sharing a topic together after layout changes.
+- Switched `MemPool` and `PacketBuffer` to move-only handles tracking slot generations and byte ranges, added capacity-rounding overflow checks to queues, and moved seqlock payload copies onto atomic accesses.
+- Separated critical events from regular traffic in the asynchronous logger, exposed drop and completion counters through `getStats()`, and skipped queue allocation in synchronous mode.
+- Exported public headers, generated message headers, CMake components, and `pkg-config` metadata via `xmake install`, running schema tools on the host during cross-builds.
+- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and standardizing identity queries on `getID()` / `probeID()` / `getFileID()`).
+- Reorganized documentation across the [setup guide](docs/DEV_SETUP.md), [PRD](docs/PRD.md), and modular [design guide](docs/design/README.md) covering `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
 
 ### Removed
 
-- Draft `imu.proto` and `servo.proto` schemas. Use the [FlatBuffers schemas](include/miniawarch/comm/msg/) for generated message types.
+- Draft `imu.proto` and `servo.proto` schemas (replaced by [FlatBuffers schemas](include/miniawarch/comm/msg/)).
 - Unused `maths/pid.hpp` and `maths/rt_eigen.hpp` headers, obsolete hardware diagrams, and the EasyLogger design draft.
 
 ### Fixed
 
-- `Subscriber::tryReconnect()` attaches the original subscriber to a replacement publisher after repeated restarts. Outstanding read handles keep the old mapping alive.
-- `Publisher::cleanupDeadSubscribers()` releases slot references left by terminated subscribers while preserving frames held by live subscribers.
-- A stalled input could exhaust another publisher’s pool. SEAM reserves room for writes. With two slots, `trySync()` releases unmatched SEAM handles and `LatestTimeSynchronizer::syncAll()` releases handles at the end of each batch.
-- Sequential reads now retry the oldest available sample after a concurrent overwrite and preserve the cursor when a retained frame is temporarily unavailable.
-- `LatestTimeSynchronizer` can select another trigger when the fastest input stops during rate initialization or after a rate change. Explicit expiration also bounds the age of delayed arrivals.
+- `Subscriber::tryReconnect()` reattaches surviving subscribers across repeated publisher restarts while outstanding read handles keep prior mappings readable.
+- `Publisher::cleanupDeadSubscribers()` reclaims slot references left by terminated subscribers without disturbing frames held by live subscribers.
+- Pool starvation when one synchronizer input stalls: `SEAMSynchronizer` reserves pool headroom for active writers, and 2-slot pools release unmatched handles per round in `trySync()` and `syncAll()`.
+- Sequential reads retry the oldest retained sample after a concurrent overwrite and preserve the cursor when a retained frame is temporarily unavailable.
+- `LatestTimeSynchronizer` switches pivot channels when the fastest input stalls during initialization or rate shifts, and enforces explicit sample-age expiration on delayed arrivals.
 
 [Unreleased]: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/commits/main

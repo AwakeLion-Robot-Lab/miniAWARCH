@@ -156,7 +156,7 @@ namespace comm {
          * @return handle bound permanently to the child segment and parent chain
          * @throw std::invalid_argument invalid names, self-parenting, or invalid option budget
          * @throw std::length_error `parent_name` exceeds child `key_pool_bytes`
-         * @throw std::runtime_error missing parent, parent mismatch, cyclic hierarchy, or
+         * @throw std::runtime_error inactive parent, parent mismatch, cyclic hierarchy, or
          *                           invalid shared-memory header
          * @throw std::system_error POSIX or Linux shared-memory system call failure
          */
@@ -306,7 +306,7 @@ namespace comm {
         struct scope_t;
 
         /***
-         * @brief zero-allocation typed view binding an `entry_t` to its key and value bytes
+         * @brief zero-allocation typed view binding an `entry_t` to its value bytes
          * @tparam T trivially copyable standard-layout payload type
          */
         template<typename T>
@@ -314,14 +314,9 @@ namespace comm {
         class entry_view_t {
         public:
             /***
-             * @brief construct view over an existing entry slot and its mapped byte buffers
+             * @brief construct view over an existing entry slot and its mapped value bytes
              */
-            entry_view_t(entry_t* entry, const char* key_data, std::byte* value_data) noexcept;
-
-            /***
-             * @brief get immutable key view from `key_pool`
-             */
-            [[nodiscard]] std::string_view getKey() const noexcept;
+            entry_view_t(entry_t* entry, std::byte* value_data) noexcept;
 
             /***
              * @brief verify that the entry is a `Value` matching `T`'s type ID, size, and alignment
@@ -342,21 +337,11 @@ namespace comm {
              */
             [[nodiscard]] std::optional<T> read(osal::MonotonicTimePoint now) const noexcept;
 
-            /***
-             * @brief check whether this entry is expired at monotonic time `now`
-             */
-            [[nodiscard]] bool isExpired(osal::MonotonicTimePoint now) const noexcept;
-
         private:
             /***
              * @brief pointer to the 64-byte-aligned metadata entry in shared memory
              */
             entry_t* entry_;
-
-            /***
-             * @brief pointer to immutable key bytes inside `key_pool`
-             */
-            const char* key_data_;
 
             /***
              * @brief pointer to 64-byte-aligned payload bytes inside `data_pool`

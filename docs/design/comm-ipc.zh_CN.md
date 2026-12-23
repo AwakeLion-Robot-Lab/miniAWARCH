@@ -68,9 +68,9 @@
 
 最初考虑过在 `.fbs` 的 `struct` 中直接加一个 `bool` 字段，期待由 `flatc` 生成头文件后让 C++ 编译器直接推导变长通道。顺着 `flatc --cpp` 的代码生成机制仔细核对后，会遇到两处明确限制：一方面，FlatBuffers 语法不允许为 `struct` 字段设置默认值，普通 `bool` 成员既无法在编译期按值求值，还会真实占用消息载荷字节；另一方面，标准 `flatc --cpp` 不会把自定义 `.fbs` 属性（如 `(raw_variable)`）、根表 `file_identifier` 以及嵌套表递归引入的 `force_align` 内存对齐要求导出为 C++ 编译期特征。
 
-参考 ROS 2 `rosidl_generator_traits` 在构建期直接从Schema 语法树生成配对特征头文件的思路，并结合编译期概念自动识别机制，最终在保持现有头文件边界清晰的前提下将整个流程拆分为两层协作：
+参考 ROS 2 `rosidl_generator_traits` 在构建期直接从 Schema 语法树生成配对特征头文件的思路，并结合编译期概念自动识别机制，最终在保持现有头文件边界清晰的前提下将整个流程拆分为两层协作：
 
-- **构建期反射生成配对特征头文件**：[xmake.lua](../../xmake.lua) 中的 `rule("miniawarch.flatbuffers")` 对每个 `.fbs` 同步运行 `flatc --cpp --gen-object-api --gen-name-strings` 与 `flatc -b --schema --bfbs-filenames`，并由纯头文件宿主机工具 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) 读取 `.bfbs` 二进制反射 Schema自动生成 `*_traits.hpp`，统一输出 `is_raw_variable_v<T>`、`channel_mode_v<T>`、携带根表 `file_identifier` 与递归 `force_align` 的 `FlatBuffersTableMeta<FooT>` 以及交叉校验 `static_assert`；一旦在 `table` 上标注 `(raw_variable)` 或声明超过 64 字节的内存对齐，构建阶段即直接报错终止。
+- **构建期反射生成配对特征头文件**：[xmake.lua](../../xmake.lua) 中的 `rule("miniawarch.flatbuffers")` 对每个 `.fbs` 同步运行 `flatc --cpp --gen-object-api --gen-name-strings` 与 `flatc -b --schema --bfbs-filenames`，并由纯头文件宿主机工具 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) 读取 `.bfbs` 二进制反射 Schema 自动生成 `*_traits.hpp`，统一输出 `is_raw_variable_v<T>`、`channel_mode_v<T>`、携带根表 `file_identifier` 与递归 `force_align` 的 `FlatBuffersTableMeta<FooT>` 以及交叉校验 `static_assert`；一旦在 `table` 上标注 `(raw_variable)` 或声明超过 64 字节的内存对齐，构建阶段即直接报错终止。
 - **编译期统一读取与自动适配**：[layout.hpp](../../include/miniawarch/comm/layout.hpp) 提供 `consteval layout::getChannelMode<MsgT>()` 统一读取 `channel_mode_v<MsgT>`，并让 `TypeTag<MsgT>` 自动读取 `GetFullyQualifiedName()` 以保证跨编译器类型标识一致；[serializer.hpp](../../include/miniawarch/comm/serializer.hpp) 通过 `FlatBuffersNativeTableCpt<MsgT>` 偏特化自动适配所有生成的原生表对象（解包时先写入全新临时对象再移动赋值，兼顾默认字段重置与强异常安全），同时在 `TopicContract<MsgT>` 中拦截误传视图类 `Foo` 或矛盾通道特化。
 
 ### 设计思考（三）：从实验室跑通到真机长期运行
@@ -258,7 +258,7 @@ sequenceDiagram
 
 头文件：[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 与 [blackboard_impl.hpp](../../include/miniawarch/impl/comm/blackboard_impl.hpp)。
 
-`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard::create(name, option)` 创建或接入独立黑板段，`Blackboard::create(name, parent_name, option)` 将子黑板按名称挂接到已有父黑板链（最深支持 `kMaxHierarchyDepth = 16` 层）。私有辅助函数 `attach()` 与 `tryAttach()` 封装在 `create()` 内部，保证父子绑定关系在创建后不可更改。
+`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard::create(name, option)` 创建或接入独立黑板段，`Blackboard::create(name, parent_name, option)` 将子黑板按名称挂接到已有父黑板链（最深支持 `kMaxHierarchyDepth = 16` 层）。私有辅助函数 `attach()` 与 `tryAttach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）校验无环父链并封装在 `create()` 内部，保证父子绑定关系在创建后不可更改。
 
 ```mermaid
 flowchart LR
@@ -276,9 +276,9 @@ flowchart LR
 | `header_t` | 大小 128 字节，按 64 字节对齐。缓存行 0 保存 `AWBB` 魔数（最后以 `memory_order_release` 发布）、`total_bytes`、`max_entries`、`bucket_count`（`roundUpPow2(max_entries * 2)`）、`key_pool_bytes`、`data_pool_bytes` 与各分区偏移量。缓存行 1 保存 `entry_count`、`key_bump`、`data_bump`、`bb_state`（`BBState::Active` / `BBState::Closed`）、`parent_name_offset`、`parent_name_len`，以及所有者存活 OFD 锁字节 `126` 与新增条目表锁字节 `127`。 |
 | `buckets[]` | 只追加开放寻址 `std::atomic<std::uint32_t>` 哈希桶，初始化为 `UINT32_MAX`（负载因子不超过 `0.5`）。写入端以 `memory_order_release` 发布新条目索引，读取端以 `memory_order_acquire` 无锁探测。 |
 | `entry_t` | 单条 64 字节（`key_hash`、`type_id`、`key_offset`、`key_len`、`value_offset`、`value_size`、`value_align`、`entry_kind_t::Value` 或 `Alias`、`seq`、`timestamp_ns`、`expiration_ns`）。值载荷按 64 字节对齐步长存于 `data_pool`；`Alias` 条目将目标父键字节存于 `key_pool`。 |
-| `entry_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图。`check()` 核对 `Value` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。`write()` 结合 16 分片本地互斥锁与条目级 `F_OFD_SETLKW` 字节锁，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `seq`，并经 `seqlockAtomicStoreBytes()` 写入载荷。`read()` 先按 `CLOCK_MONOTONIC` 判定过期，再经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原（支持无默认构造函数的 `RawPodMessageCpt<T>` 类型）。 |
+| `entry_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图（绑定 `entry_` 与 `value_data_`）。`check()` 核对 `Value` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。`write()` 结合 16 分片本地互斥锁与条目级 `F_OFD_SETLKW` 字节锁，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `seq`，并经 `seqlockAtomicStoreBytes()` 写入载荷。`read()` 先按 `CLOCK_MONOTONIC` 判定过期，再经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原（支持无默认构造函数的 `RawPodMessageCpt<T>` 类型）。 |
 
-- **作用域查找与别名转发**：`get()`、`has()` 与 `isExpired()` 先查本地哈希表，命中 `Alias` 时沿 `parent` 跳转，未命中则沿父链向上回查，全程无锁、零堆内存分配且 `noexcept`。`set(key, value, expiration)` 更新已有 `Value`、经已有 `Alias` 透传父黑板，或在当前作用域新增本地 `Value` 而不修改祖先段。`set(key, value, expiration, local_key)` 在 `local_key.empty()` 时直接委托给三参 `set()`；`local_key` 非空时先写入父黑板，再在本地发布不可变 `Alias(local_key -> key)`，保持强异常安全。
+- **作用域查找与别名转发**：`get()`、`has()` 与 `isExpired()` 共用 `scope_t::resolveValue()`，先查本地哈希表，命中 `Alias` 时沿 `parent` 跳转，未命中则沿父链向上回查，全程无锁、零堆内存分配且 `noexcept`。`set(key, value, expiration)` 更新已有 `Value`、经已有 `Alias` 透传父黑板，或在当前作用域新增本地 `Value` 而不修改祖先段。`set(key, value, expiration, local_key)` 在 `local_key.empty()` 时直接委托给三参 `set()`；`local_key` 非空时先写入父黑板，再在本地发布不可变 `Alias(local_key -> key)`，保持强异常安全。
 - **会话活性检测**：`isSessionOk()` 遍历当前段及全部祖先段，逐级检查 `BBState::Active`、所有者 OFD 字节锁 `126` 与 `!shm.isBackingReplaced()`。
 
 ### 内置标准消息、安装导出与规划扩展

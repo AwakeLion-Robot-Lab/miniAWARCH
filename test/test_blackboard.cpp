@@ -163,7 +163,6 @@ TEST(BlackboardTest, BasicSetGetOverwriteAndTypeSafety)
     bb.set("aligned64", a64);
     ASSERT_EQ(bb.get<Aligned64Pod>("aligned64"), a64);
 
-    /* mismatched type fails fast on set() and returns nullopt on get() */
     EXPECT_THROW(bb.set("count", std::uint64_t { 123ULL }), std::runtime_error);
     EXPECT_EQ(bb.get<std::uint64_t>("count"), std::nullopt);
     ASSERT_EQ(bb.get<std::int32_t>("count"), 99);
@@ -179,7 +178,6 @@ TEST(BlackboardTest, CopyMoveAndMovedFromSafety)
     EXPECT_TRUE(copy.isOwner());
     EXPECT_TRUE(copy.isSessionOk());
 
-    /* destroying one copy keeps the shared owner scope alive */
     holder.reset();
     EXPECT_TRUE(copy.isOwner());
     EXPECT_TRUE(copy.isSessionOk());
@@ -190,7 +188,6 @@ TEST(BlackboardTest, CopyMoveAndMovedFromSafety)
     EXPECT_TRUE(moved_to.isSessionOk());
     ASSERT_EQ(moved_to.get<std::uint32_t>("value"), 1234U);
 
-    /* moved-from handle must behave safely on all noexcept queries and throw on set() */
     EXPECT_FALSE(copy.hasParent());
     EXPECT_FALSE(copy.isOwner());
     EXPECT_FALSE(copy.isSessionOk());
@@ -212,53 +209,52 @@ TEST(BlackboardTest, ValidationOpenModesAndBudgetLimits)
     EXPECT_THROW((void)Blackboard::create("a/../b"), std::invalid_argument);
 
     const std::string bad_opt_name = "bb/" + uniqueTestName("bad_opt");
-    {
-        BlackboardOption opt {};
-        opt.max_entries = 1U;
-        EXPECT_THROW((void)Blackboard::create(bad_opt_name, opt), std::invalid_argument);
-    }
-    {
-        BlackboardOption opt {};
-        opt.key_pool_bytes = 0U;
-        EXPECT_THROW((void)Blackboard::create(bad_opt_name, opt), std::invalid_argument);
-    }
-    {
-        BlackboardOption opt {};
-        opt.data_pool_bytes = 0U;
-        EXPECT_THROW((void)Blackboard::create(bad_opt_name, opt), std::invalid_argument);
-    }
-    {
-        BlackboardOption opt {};
-        opt.open_mode = static_cast<SHMOpenMode>(99);
-        EXPECT_THROW((void)Blackboard::create(bad_opt_name, opt), std::invalid_argument);
-    }
+    EXPECT_THROW(
+        (void)Blackboard::create(bad_opt_name, BlackboardOption { .max_entries = 1U }),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        (void)Blackboard::create(bad_opt_name, BlackboardOption { .key_pool_bytes = 0U }),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        (void)Blackboard::create(bad_opt_name, BlackboardOption { .data_pool_bytes = 0U }),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        (void)Blackboard::create(
+            bad_opt_name,
+            BlackboardOption { .open_mode = static_cast<SHMOpenMode>(99) }
+        ),
+        std::invalid_argument
+    );
 
     const std::string missing = "bb/" + uniqueTestName("missing");
-    {
-        BlackboardOption open_opt {};
-        open_opt.open_mode = SHMOpenMode::OpenExisting;
-        EXPECT_THROW((void)Blackboard::create(missing, open_opt), std::system_error);
-    }
+    EXPECT_THROW(
+        (void)Blackboard::create(
+            missing,
+            BlackboardOption { .open_mode = SHMOpenMode::OpenExisting }
+        ),
+        std::system_error
+    );
 
     const std::string active = "bb/" + uniqueTestName("active");
     Blackboard owner = Blackboard::create(active);
     owner.set("k", std::int32_t { 7 });
     EXPECT_THROW(owner.set("", std::int32_t { 1 }), std::invalid_argument);
 
+    try
     {
-        BlackboardOption excl_opt {};
-        excl_opt.open_mode = SHMOpenMode::CreateExclusive;
-        try
-        {
-            (void)Blackboard::create(active, excl_opt);
-            FAIL() << "expected EEXIST for CreateExclusive on active blackboard";
-        } catch (const std::system_error& ex)
-        {
-            EXPECT_EQ(ex.code().value(), EEXIST);
-        }
+        (void)Blackboard::create(
+            active,
+            BlackboardOption { .open_mode = SHMOpenMode::CreateExclusive }
+        );
+        FAIL() << "expected EEXIST for CreateExclusive on active blackboard";
+    } catch (const std::system_error& ex)
+    {
+        EXPECT_EQ(ex.code().value(), EEXIST);
     }
 
-    /* second create() with default CreateOrRecover attaches cleanly to active owner */
     Blackboard joiner = Blackboard::create(active);
     EXPECT_FALSE(joiner.isOwner());
     EXPECT_TRUE(joiner.isSessionOk());
@@ -266,11 +262,11 @@ TEST(BlackboardTest, ValidationOpenModesAndBudgetLimits)
     joiner.set("k", std::int32_t { 11 });
     ASSERT_EQ(owner.get<std::int32_t>("k"), 11);
 
-    /* max_entries exhaustion */
     {
-        BlackboardOption opt {};
-        opt.max_entries = 2U;
-        Blackboard small = Blackboard::create("bb/" + uniqueTestName("max_entries"), opt);
+        Blackboard small = Blackboard::create(
+            "bb/" + uniqueTestName("max_entries"),
+            BlackboardOption { .max_entries = 2U }
+        );
         small.set("k1", 1);
         small.set("k2", 2);
         EXPECT_EQ(small.getEntryCount(), 2U);
@@ -278,23 +274,22 @@ TEST(BlackboardTest, ValidationOpenModesAndBudgetLimits)
         EXPECT_EQ(small.getEntryCount(), 2U);
     }
 
-    /* key_pool_bytes exhaustion (rounds up to 64 B) */
     {
-        BlackboardOption opt {};
-        opt.max_entries = 8U;
-        opt.key_pool_bytes = 64U;
-        Blackboard small_key = Blackboard::create("bb/" + uniqueTestName("key_pool"), opt);
+        Blackboard small_key = Blackboard::create(
+            "bb/" + uniqueTestName("key_pool"),
+            BlackboardOption { .max_entries = 8U, .key_pool_bytes = 64U }
+        );
         small_key.set(std::string(40U, 'a'), 1);
         EXPECT_THROW(small_key.set(std::string(30U, 'b'), 2), std::length_error);
         EXPECT_EQ(small_key.getEntryCount(), 1U);
     }
 
-    /* data_pool_bytes exhaustion (each value slot consumes alignUp(sizeof(T), 64)) */
+    /* each value slot consumes alignUp(sizeof(T), 64), so 64 B holds exactly one value */
     {
-        BlackboardOption opt {};
-        opt.max_entries = 8U;
-        opt.data_pool_bytes = 64U;
-        Blackboard small_data = Blackboard::create("bb/" + uniqueTestName("data_pool"), opt);
+        Blackboard small_data = Blackboard::create(
+            "bb/" + uniqueTestName("data_pool"),
+            BlackboardOption { .max_entries = 8U, .data_pool_bytes = 64U }
+        );
         small_data.set("v1", 1);
         EXPECT_THROW(small_data.set("v2", 2), std::length_error);
         EXPECT_EQ(small_data.getEntryCount(), 1U);
@@ -308,13 +303,11 @@ TEST(BlackboardTest, ExpirationAndMonotonicClock)
 
     EXPECT_TRUE(bb.isExpired("missing"));
 
-    /* Duration::max() never expires */
     bb.set("forever", std::int32_t { 10 }, Duration::max());
     const MonotonicTimePoint far_future = MonotonicTimePoint::now() + Duration::fromSeconds(3600);
     EXPECT_FALSE(bb.isExpired("forever", far_future));
     ASSERT_EQ(bb.get<std::int32_t>("forever", far_future), 10);
 
-    /* zero and negative durations expire immediately while key remains present */
     bb.set("zero_ttl", std::int32_t { 20 }, Duration::zero());
     EXPECT_TRUE(bb.has("zero_ttl"));
     EXPECT_TRUE(bb.isExpired("zero_ttl"));
@@ -325,7 +318,6 @@ TEST(BlackboardTest, ExpirationAndMonotonicClock)
     EXPECT_TRUE(bb.isExpired("neg_ttl"));
     EXPECT_EQ(bb.get<std::int32_t>("neg_ttl"), std::nullopt);
 
-    /* custom TTL evaluated against caller-provided monotonic timestamps */
     const MonotonicTimePoint before_write = MonotonicTimePoint::now();
     bb.set("timed", std::int32_t { 55 }, Duration::fromMilliseconds(200));
     const MonotonicTimePoint after_write = MonotonicTimePoint::now();
@@ -341,7 +333,6 @@ TEST(BlackboardTest, ExpirationAndMonotonicClock)
     EXPECT_TRUE(bb.isExpired("timed", past_ttl));
     EXPECT_EQ(bb.get<std::int32_t>("timed", past_ttl), std::nullopt);
 
-    /* overwriting refreshes timestamp and TTL */
     bb.set("timed", std::int32_t { 88 }, Duration::max());
     EXPECT_FALSE(bb.isExpired("timed", past_ttl));
     ASSERT_EQ(bb.get<std::int32_t>("timed", past_ttl), 88);
@@ -357,7 +348,6 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     Blackboard root = Blackboard::create(root_name);
     Blackboard other_root = Blackboard::create(other_root_name);
 
-    /* invalid parent specifications */
     EXPECT_THROW((void)Blackboard::create(child_name, ""), std::invalid_argument);
     EXPECT_THROW((void)Blackboard::create(root_name, root_name), std::invalid_argument);
     EXPECT_THROW((void)Blackboard::create(child_name, "/invalid"), std::invalid_argument);
@@ -368,11 +358,13 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     {
         const std::string long_parent = "bb/" + std::string(64U, 'p') + "_" + uniqueTestName("lp");
         Blackboard lp = Blackboard::create(long_parent);
-        BlackboardOption tiny_key_opt {};
-        tiny_key_opt.key_pool_bytes = 64U;
         const std::string tiny_child = "bb/" + uniqueTestName("tiny_child");
         EXPECT_THROW(
-            (void)Blackboard::create(tiny_child, long_parent, tiny_key_opt),
+            (void)Blackboard::create(
+                tiny_child,
+                long_parent,
+                BlackboardOption { .key_pool_bytes = 64U }
+            ),
             std::length_error
         );
     }
@@ -386,7 +378,6 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     EXPECT_TRUE(child.isSessionOk());
     EXPECT_TRUE(grandchild.isSessionOk());
 
-    /* parent lookup and local shadowing */
     root.set("mode", std::uint8_t { 1U });
     EXPECT_TRUE(child.has("mode"));
     EXPECT_TRUE(grandchild.has("mode"));
@@ -398,18 +389,15 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     ASSERT_EQ(child.get<std::uint8_t>("mode"), 2U);
     ASSERT_EQ(grandchild.get<std::uint8_t>("mode"), 2U);
 
-    /* empty local_key delegates directly to normal local set() */
     child.set("local_only", std::int32_t { 77 }, Duration::max(), "");
     EXPECT_FALSE(root.has("local_only"));
     ASSERT_EQ(child.get<std::int32_t>("local_only"), 77);
 
-    /* local_key without parent fails fast */
     EXPECT_THROW(
         root.set("k", std::int32_t { 1 }, Duration::max(), "lk"),
         std::invalid_argument
     );
 
-    /* freeze alias local_key -> parent_key and write through to root */
     const PidParams p1 { 1.0, 0.1, 0.01, 1U, 0U };
     const PidParams p2 { 2.0, 0.2, 0.02, 1U, 0U };
     const PidParams p3 { 3.0, 0.3, 0.03, 0U, 0U };
@@ -423,35 +411,28 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     ASSERT_EQ(child.get<PidParams>("pid"), p1);
     ASSERT_EQ(grandchild.get<PidParams>("pid"), p1);
 
-    /* 3-arg set() on alias forwards into parent */
     const std::size_t child_entries_after_alias = child.getEntryCount();
     child.set("pid", p2);
     EXPECT_EQ(child.getEntryCount(), child_entries_after_alias);
     ASSERT_EQ(root.get<PidParams>("control/pid"), p2);
     ASSERT_EQ(child.get<PidParams>("pid"), p2);
 
-    /* 4-arg set() with same local_key -> parent_key target is idempotent */
     child.set("control/pid", p3, Duration::max(), "pid");
     EXPECT_EQ(child.getEntryCount(), child_entries_after_alias);
     ASSERT_EQ(root.get<PidParams>("control/pid"), p3);
 
-    /* multi-hop alias from grandchild -> child alias -> root value */
     grandchild.set("pid", p4, Duration::max(), "g_pid");
     ASSERT_EQ(root.get<PidParams>("control/pid"), p4);
     ASSERT_EQ(child.get<PidParams>("pid"), p4);
     ASSERT_EQ(grandchild.get<PidParams>("g_pid"), p4);
 
-    /* alias conflict detection */
-    EXPECT_THROW(
-        child.set("other/pid", p1, Duration::max(), "pid"),
-        std::logic_error
-    );
+    EXPECT_THROW(child.set("other/pid", p1, Duration::max(), "pid"), std::logic_error);
     EXPECT_THROW(
         child.set("root/key", std::int32_t { 5 }, Duration::max(), "local_only"),
         std::logic_error
     );
 
-    /* strong exception safety: parent type mismatch must not publish a dangling alias */
+    /* parent type rejection must leave child entry table unmodified */
     root.set("typed_u64", std::uint64_t { 999ULL });
     const std::size_t before_bad = child.getEntryCount();
     EXPECT_THROW(
@@ -461,10 +442,8 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     EXPECT_EQ(child.getEntryCount(), before_bad);
     EXPECT_FALSE(child.has("bad_alias"));
 
-    /* attaching existing child with mismatched parent_name must fail */
     EXPECT_THROW((void)Blackboard::create(child_name, other_root_name), std::runtime_error);
 
-    /* attaching existing child with matching parent_name or single-arg create() succeeds */
     Blackboard child_join1 = Blackboard::create(child_name, root_name);
     EXPECT_FALSE(child_join1.isOwner());
     EXPECT_TRUE(child_join1.hasParent());
@@ -655,7 +634,6 @@ TEST(BlackboardTest, CrossProcessSharingAndNormalTeardown)
     EXPECT_TRUE(attached_child.isSessionOk());
     ASSERT_EQ(attached_child.get<std::uint64_t>("counter"), 100ULL);
 
-    /* writing through child's alias updates root visible in creator process */
     attached_child.set("counter", std::uint64_t { 200ULL });
 
     const char done = 'D';
@@ -667,7 +645,6 @@ TEST(BlackboardTest, CrossProcessSharingAndNormalTeardown)
     ASSERT_TRUE(WIFEXITED(status));
     EXPECT_EQ(WEXITSTATUS(status), 0);
 
-    /* creator exited cleanly: session is no longer active */
     EXPECT_FALSE(attached_child.isSessionOk());
 }
 
@@ -714,19 +691,18 @@ TEST(BlackboardTest, CrossProcessSigkillDetectionAndRecovery)
     EXPECT_TRUE(surviving.isSessionOk());
     ASSERT_EQ(surviving.get<std::uint64_t>("stamp"), 0x1111222233334444ULL);
 
+    /* SIGKILL drops the owner's OFD lock in the kernel while leaving the /dev/shm inode orphaned */
     ASSERT_EQ(::kill(pid, SIGKILL), 0);
     int status = 0;
     ASSERT_EQ(::waitpid(pid, &status, 0), pid);
     ASSERT_TRUE(WIFSIGNALED(status));
 
-    /* kernel released owner's OFD lock immediately on SIGKILL */
     EXPECT_FALSE(surviving.isSessionOk());
+    EXPECT_THROW(
+        (void)Blackboard::create(name, BlackboardOption { .open_mode = SHMOpenMode::OpenExisting }),
+        std::runtime_error
+    );
 
-    BlackboardOption open_opt {};
-    open_opt.open_mode = SHMOpenMode::OpenExisting;
-    EXPECT_THROW((void)Blackboard::create(name, open_opt), std::runtime_error);
-
-    /* CreateOrRecover unlinks stale segment and creates a fresh owner */
     Blackboard recovered = Blackboard::create(name);
     EXPECT_TRUE(recovered.isOwner());
     EXPECT_TRUE(recovered.isSessionOk());
@@ -734,7 +710,6 @@ TEST(BlackboardTest, CrossProcessSigkillDetectionAndRecovery)
     recovered.set("stamp", std::uint64_t { 0x5555666677778888ULL });
     ASSERT_EQ(recovered.get<std::uint64_t>("stamp"), 0x5555666677778888ULL);
 
-    /* surviving mapping stays readable on old inode while reporting replaced session */
     EXPECT_FALSE(surviving.isSessionOk());
     ASSERT_EQ(surviving.get<std::uint64_t>("stamp"), 0x1111222233334444ULL);
 }
@@ -746,7 +721,6 @@ TEST(BlackboardTest, OddSeqMidWriteCrashSelfHealsOnNextWrite)
     bb.set("heal", std::uint64_t { 12345ULL });
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
 
-    /* inspect the documented binary header/entry layout to simulate a writer killed mid-write */
     const std::string shm_name = "bb_" + miniawarch::comm::layout::encodeTopicShmName(name);
     SHM<SHMType::Normal> raw(shm_name, 0U, SHMOpenMode::OpenExisting);
     std::byte* base = raw.getData();
@@ -764,12 +738,11 @@ TEST(BlackboardTest, OddSeqMidWriteCrashSelfHealsOnNextWrite)
     const std::uint64_t committed_seq = seq_ptr->load(std::memory_order_acquire);
     ASSERT_EQ(committed_seq & 1ULL, 0ULL);
 
-    /* leave entry seq odd (simulating SIGKILL mid-write after OFD lock dropped) */
+    /* leave entry seq odd to simulate SIGKILL mid-write after kernel releases the OFD lock */
     seq_ptr->store(committed_seq + 1ULL, std::memory_order_release);
     EXPECT_EQ(bb.get<std::uint64_t>("heal"), std::nullopt);
     EXPECT_TRUE(bb.isExpired("heal"));
 
-    /* next set() must advance odd seq to an even committed value */
     bb.set("heal", std::uint64_t { 67890ULL });
     const std::uint64_t healed_seq = seq_ptr->load(std::memory_order_acquire);
     EXPECT_EQ(healed_seq & 1ULL, 0ULL);

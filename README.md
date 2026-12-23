@@ -218,6 +218,7 @@ See [.todo](.todo) and [docs/PRD.md](docs/PRD.md) for numbered requirements and 
 | [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
 | [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, and hardware CRC.      |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
+| [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
 | [Changelog](CHANGELOG.md)                                                                                | All users                     | Notable changes following Keep a Changelog.                                                 |
 

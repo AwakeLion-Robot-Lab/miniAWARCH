@@ -10,7 +10,7 @@ If you are exploring the codebase for the first time, follow the dependency laye
 
 1. [OSAL design](osal.md) — shared memory (`shm`), isolated clocks and periodic timers (`time`), `eventfd` and `WaitSet` (`event`), and real-time threads (`thread`).
 2. [Utilities design](utils.md) — alignment helpers, lock-free rings, `Seqlock`, `MemPool`, `PacketBuffer`, async `Logger`, `YamlConfig`, and hardware-accelerated `Crc`.
-3. [Shared-memory IPC design](comm-ipc.md) — the three-part design walkthrough, serializer benchmarks, wire layouts, sequential delivery, and process crash recovery.
+3. [Shared-memory IPC design](comm-ipc.md) — the three-part design walkthrough, serializer benchmarks, wire layouts, sequential delivery, process crash recovery, and hierarchical blackboards.
 4. [Multi-channel synchronizer design](comm-synchronizer.md) — `BaseSynchronizer`, `SEAMSynchronizer`, `LatestTimeSynchronizer`, pool headroom reservation, and period-domain failover.
 5. [Design document template](template.md) — use this template when proposing a new core module or wire-protocol revision.
 

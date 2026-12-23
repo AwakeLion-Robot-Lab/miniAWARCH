@@ -10,7 +10,7 @@
 
 1. [OSAL 设计文档](osal.zh_CN.md) — 共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）以及实时线程（`thread`）。
 2. [基础工具层设计文档](utils.zh_CN.md) — 对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、异步 `Logger`、`YamlConfig` 与硬件加速 `Crc`。
-3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md) — 三篇完整设计思考、序列化实测对比、共享内存布局、连续采样与进程崩溃恢复。
+3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md) — 三篇完整设计思考、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复与层级共享内存黑板。
 4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md) — `BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
 5. [设计文档模板](template.zh_CN.md) — 新增核心模块或修改共享内存协议时，按这份模板整理设计文档。
 

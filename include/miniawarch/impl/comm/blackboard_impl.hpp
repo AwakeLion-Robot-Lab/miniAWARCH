@@ -33,7 +33,6 @@
 #include <string_view>
 #include <system_error>
 #include <utility>
-#include <vector>
 
 // POSIX headers
 #include <fcntl.h>
@@ -96,19 +95,7 @@ namespace comm {
                 {
                     throw std::invalid_argument("Blackboard: invalid OFD lock range");
                 }
-                struct ::flock fl {};
-                fl.l_type = F_WRLCK;
-                fl.l_whence = SEEK_SET;
-                fl.l_start = static_cast<off_t>(offset_);
-                fl.l_len = static_cast<off_t>(length_);
-                fl.l_pid = 0;
-
-                int rc = 0;
-                do
-                {
-                    rc = ::fcntl(fd_, kBbFOfdSetlkw, &fl);
-                } while (rc == -1 && errno == EINTR);
-                if (rc == -1)
+                if (applyOfdLock(fd_, kBbFOfdSetlkw, F_WRLCK, offset_, length_) == -1)
                 {
                     throw std::system_error(
                         errno,
@@ -121,34 +108,40 @@ namespace comm {
 
             ~bb_ofd_lock_guard_t()
             {
-                unlock();
+                if (locked_ && fd_ >= 0)
+                {
+                    (void)applyOfdLock(fd_, kBbFOfdSetlk, F_UNLCK, offset_, length_);
+                    locked_ = false;
+                }
             }
 
             bb_ofd_lock_guard_t(const bb_ofd_lock_guard_t&) = delete;
             bb_ofd_lock_guard_t& operator=(const bb_ofd_lock_guard_t&) = delete;
 
-            void unlock() noexcept
+        private:
+            static int applyOfdLock(
+                int fd,
+                int cmd,
+                short type,
+                std::size_t offset,
+                std::size_t length
+            ) noexcept
             {
-                if (!locked_ || fd_ < 0)
-                {
-                    return;
-                }
                 struct ::flock fl {};
-                fl.l_type = F_UNLCK;
+                fl.l_type = type;
                 fl.l_whence = SEEK_SET;
-                fl.l_start = static_cast<off_t>(offset_);
-                fl.l_len = static_cast<off_t>(length_);
+                fl.l_start = static_cast<off_t>(offset);
+                fl.l_len = static_cast<off_t>(length);
                 fl.l_pid = 0;
+
                 int rc = 0;
                 do
                 {
-                    rc = ::fcntl(fd_, kBbFOfdSetlk, &fl);
+                    rc = ::fcntl(fd, cmd, &fl);
                 } while (rc == -1 && errno == EINTR);
-                (void)rc;
-                locked_ = false;
+                return rc;
             }
 
-        private:
             int fd_ { -1 };
             std::size_t offset_ { 0U };
             std::size_t length_ { 0U };
@@ -251,10 +244,6 @@ namespace comm {
 
         [[nodiscard]] inline bb_layout_plan_t buildLayoutPlan(const BlackboardOption& option)
         {
-            if (!isValidBlackboardOptionMode(option.open_mode))
-            {
-                throw std::invalid_argument("Blackboard: invalid SHMOpenMode");
-            }
             if (option.max_entries < 2U
                 || option.max_entries > std::numeric_limits<std::size_t>::max() / 2U)
             {
@@ -506,6 +495,13 @@ namespace comm {
             return std::string_view(key_pool + entry->value_offset, entry->value_size);
         }
 
+        [[nodiscard]] bool
+        isMatchingAlias(const entry_t* entry, std::string_view target) const noexcept
+        {
+            return entry != nullptr && entry->kind == entry_kind_t::Alias
+                && aliasTargetView(entry) == target;
+        }
+
         [[nodiscard]] bool isValueRangeValid(const entry_t* entry) const noexcept
         {
             return entry != nullptr && header != nullptr
@@ -542,6 +538,40 @@ namespace comm {
                 return false;
             }
             return !shm.isBackingReplaced();
+        }
+
+        void prepareSlotAllocation(
+            std::size_t bucket_slot,
+            std::size_t key_bytes,
+            std::uint32_t& out_idx,
+            std::uint32_t& out_key_off,
+            std::size_t extra_key_bytes = 0U
+        ) const
+        {
+            const std::uint32_t new_idx = header->entry_count.load(std::memory_order_relaxed);
+            if (new_idx >= header->max_entries)
+            {
+                throw std::length_error("Blackboard: max_entries capacity exhausted");
+            }
+            if (bucket_slot >= header->bucket_count)
+            {
+                throw std::runtime_error("Blackboard: hash table has no available bucket");
+            }
+
+            const std::uint32_t key_off = header->key_bump.load(std::memory_order_relaxed);
+            if (key_off > header->key_pool_bytes)
+            {
+                throw std::runtime_error("Blackboard: corrupted key_bump exceeds key_pool_bytes");
+            }
+            const std::size_t key_avail =
+                static_cast<std::size_t>(header->key_pool_bytes - key_off);
+            if (key_bytes > key_avail || extra_key_bytes > key_avail - key_bytes)
+            {
+                throw std::length_error("Blackboard: key_pool_bytes capacity exhausted");
+            }
+
+            out_idx = new_idx;
+            out_key_off = key_off;
         }
 
         struct lookup_result_t {
@@ -590,6 +620,13 @@ namespace comm {
     };
 
     struct Blackboard::scope_t {
+        using visited_chain_t = std::array<osal::SharedObjectIdentity, kMaxHierarchyDepth + 1U>;
+
+        struct resolved_value_t {
+            const scope_t* scope { nullptr };
+            entry_t* entry { nullptr };
+        };
+
         std::string name;
         std::shared_ptr<scope_t> parent;
         storage_t storage;
@@ -604,11 +641,51 @@ namespace comm {
             storage(std::move(region))
         {}
 
+        [[nodiscard]] resolved_value_t resolveValue(std::string_view key) const noexcept
+        {
+            if (key.empty())
+            {
+                return {};
+            }
+            const scope_t* cur = this;
+            std::string_view cur_key = key;
+            for (std::size_t hop = 0U; cur != nullptr && hop <= kMaxHierarchyDepth; ++hop)
+            {
+                const auto found = cur->storage.findEntry(cur_key, layout::fnv1a64(cur_key));
+                if (found.entry != nullptr)
+                {
+                    if (found.entry->kind == entry_kind_t::Alias)
+                    {
+                        cur_key = cur->storage.aliasTargetView(found.entry);
+                        if (cur_key.empty())
+                        {
+                            return {};
+                        }
+                        cur = cur->parent.get();
+                        continue;
+                    }
+                    return resolved_value_t { cur, found.entry };
+                }
+                cur = cur->parent.get();
+            }
+            return {};
+        }
+
+        static void verifyExpectedParent(const scope_t& attached, std::string_view parent_name)
+        {
+            if (!parent_name.empty() && attached.storage.recordedParentName() != parent_name)
+            {
+                throw std::runtime_error(
+                    "Blackboard: existing segment parent does not match parent_name"
+                );
+            }
+        }
+
         [[nodiscard]] static std::optional<std::shared_ptr<scope_t>> attachImpl(
             std::string_view bb_name,
             std::size_t depth,
             bool blocking_wait,
-            std::vector<osal::SharedObjectIdentity>& visited
+            visited_chain_t& visited
         )
         {
             if (depth > kMaxHierarchyDepth)
@@ -644,9 +721,9 @@ namespace comm {
             }
 
             const osal::SharedObjectIdentity id = region->getID();
-            for (const auto& seen: visited)
+            for (std::size_t i = 0U; i < depth; ++i)
             {
-                if (seen == id)
+                if (visited[i].valid() && visited[i] == id)
                 {
                     throw std::runtime_error("Blackboard: cyclic parent hierarchy detected");
                 }
@@ -724,10 +801,10 @@ namespace comm {
                     key_pool + hdr->parent_name_offset,
                     hdr->parent_name_len
                 );
-                visited.push_back(id);
+                visited[depth] = id;
                 auto attached_parent =
                     attachImpl(recorded_parent, depth + 1U, blocking_wait, visited);
-                visited.pop_back();
+                visited[depth] = osal::SharedObjectIdentity {};
                 if (!attached_parent)
                 {
                     return std::nullopt;
@@ -756,12 +833,12 @@ namespace comm {
             }
 
             const bool has_explicit_parent = !parent_name.empty();
-            if (has_explicit_parent && bb_name == parent_name)
-            {
-                throw std::invalid_argument("Blackboard: segment cannot be its own parent");
-            }
             if (has_explicit_parent)
             {
+                if (bb_name == parent_name)
+                {
+                    throw std::invalid_argument("Blackboard: segment cannot be its own parent");
+                }
                 (void)details::encodeBlackboardShmName(parent_name);
             }
 
@@ -769,12 +846,7 @@ namespace comm {
             if (option.open_mode == osal::SHMOpenMode::OpenExisting)
             {
                 auto attached = Blackboard::attach(bb_name, 0U);
-                if (has_explicit_parent && attached->storage.recordedParentName() != parent_name)
-                {
-                    throw std::runtime_error(
-                        "Blackboard: existing segment parent does not match parent_name"
-                    );
-                }
+                verifyExpectedParent(*attached, parent_name);
                 return attached;
             }
 
@@ -839,8 +911,6 @@ namespace comm {
                     hdr->entries_offset = plan.entries_offset;
                     hdr->key_pool_offset = plan.key_pool_offset;
                     hdr->data_pool_offset = plan.data_pool_offset;
-                    hdr->entry_count.store(0U, std::memory_order_relaxed);
-                    hdr->data_bump.store(0U, std::memory_order_relaxed);
                     hdr->bb_state.store(bb_state_t::Active, std::memory_order_relaxed);
 
                     std::byte* buckets_base =
@@ -868,18 +938,11 @@ namespace comm {
                             base + static_cast<std::size_t>(plan.key_pool_offset)
                         );
                         std::memcpy(key_pool, parent_name.data(), parent_name.size());
-                        hdr->parent_name_offset = 0U;
                         hdr->parent_name_len = static_cast<std::uint32_t>(parent_name.size());
                         hdr->key_bump.store(
                             static_cast<std::uint32_t>(parent_name.size()),
                             std::memory_order_relaxed
                         );
-                    }
-                    else
-                    {
-                        hdr->parent_name_offset = 0U;
-                        hdr->parent_name_len = 0U;
-                        hdr->key_bump.store(0U, std::memory_order_relaxed);
                     }
 
                     /* publish magic last with release so joining processes see the full header */
@@ -902,32 +965,18 @@ namespace comm {
                         throw;
                     }
 
-                    auto fast_attached = Blackboard::tryAttach(bb_name, 0U);
-                    if (fast_attached)
+                    if (auto fast_attached = Blackboard::tryAttach(bb_name, 0U))
                     {
-                        if (has_explicit_parent
-                            && (*fast_attached)->storage.recordedParentName() != parent_name)
-                        {
-                            throw std::runtime_error(
-                                "Blackboard: existing segment parent does not match parent_name"
-                            );
-                        }
+                        verifyExpectedParent(**fast_attached, parent_name);
                         return std::move(*fast_attached);
                     }
 
                     try
                     {
-                        std::vector<osal::SharedObjectIdentity> visited;
-                        auto attached = attachImpl(bb_name, 0U, true, visited);
-                        if (attached)
+                        visited_chain_t visited {};
+                        if (auto attached = attachImpl(bb_name, 0U, true, visited))
                         {
-                            if (has_explicit_parent
-                                && (*attached)->storage.recordedParentName() != parent_name)
-                            {
-                                throw std::runtime_error(
-                                    "Blackboard: existing segment parent does not match parent_name"
-                                );
-                            }
+                            verifyExpectedParent(**attached, parent_name);
                             return std::move(*attached);
                         }
                         /* owner is tearing down concurrently; yield before retrying create */
@@ -1000,7 +1049,6 @@ namespace comm {
                     }
                     entry_view_t<T> view(
                         found.entry,
-                        scope->storage.key_pool + found.entry->key_offset,
                         scope->storage.data_pool + found.entry->value_offset
                     );
                     if (!view.check())
@@ -1022,7 +1070,6 @@ namespace comm {
                     return;
                 }
 
-                /* key not present yet: serialize creation under local and cross-process locks */
                 bool retry_same_scope = false;
                 {
                     std::lock_guard<std::mutex> table_local_guard(
@@ -1042,35 +1089,26 @@ namespace comm {
                     else
                     {
                         auto* hdr = scope->storage.header;
-                        const std::uint32_t new_idx =
-                            hdr->entry_count.load(std::memory_order_relaxed);
-                        if (new_idx >= hdr->max_entries)
-                        {
-                            throw std::length_error("Blackboard: max_entries capacity exhausted");
-                        }
-                        if (found.bucket_slot >= hdr->bucket_count)
-                        {
-                            throw std::runtime_error(
-                                "Blackboard: hash table has no available bucket"
-                            );
-                        }
-
-                        const std::uint32_t key_off =
-                            hdr->key_bump.load(std::memory_order_relaxed);
-                        if (key_off > hdr->key_pool_bytes
-                            || cur_key.size()
-                                > static_cast<std::size_t>(hdr->key_pool_bytes - key_off))
-                        {
-                            throw std::length_error(
-                                "Blackboard: key_pool_bytes capacity exhausted"
-                            );
-                        }
+                        std::uint32_t new_idx = 0U;
+                        std::uint32_t key_off = 0U;
+                        scope->storage.prepareSlotAllocation(
+                            found.bucket_slot,
+                            cur_key.size(),
+                            new_idx,
+                            key_off
+                        );
 
                         const std::size_t val_stride =
                             utils::alignUp(sizeof(T), kCacheLineSize);
                         const std::uint32_t val_off =
                             hdr->data_bump.load(std::memory_order_relaxed);
-                        if (val_off > hdr->data_pool_bytes || val_stride == 0U
+                        if (val_off > hdr->data_pool_bytes)
+                        {
+                            throw std::runtime_error(
+                                "Blackboard: corrupted data_bump exceeds data_pool_bytes"
+                            );
+                        }
+                        if (val_stride == 0U
                             || val_stride
                                 > static_cast<std::size_t>(hdr->data_pool_bytes - val_off))
                         {
@@ -1079,8 +1117,11 @@ namespace comm {
                             );
                         }
 
-                        char* key_dst = scope->storage.key_pool + key_off;
-                        std::memcpy(key_dst, cur_key.data(), cur_key.size());
+                        std::memcpy(
+                            scope->storage.key_pool + key_off,
+                            cur_key.data(),
+                            cur_key.size()
+                        );
 
                         entry_t* entry = &scope->storage.entries[new_idx];
                         entry->key_hash = key_hash;
@@ -1093,8 +1134,7 @@ namespace comm {
                         entry->kind = entry_kind_t::Value;
                         entry->seq.store(0ULL, std::memory_order_relaxed);
 
-                        std::byte* val_dst = scope->storage.data_pool + val_off;
-                        entry_view_t<T> view(entry, key_dst, val_dst);
+                        entry_view_t<T> view(entry, scope->storage.data_pool + val_off);
                         view.write(value, expiration, osal::MonotonicTimePoint::now());
 
                         hdr->key_bump.store(
@@ -1130,24 +1170,11 @@ namespace comm {
         requires layout::RawPodMessageCpt<T>
     inline Blackboard::entry_view_t<T>::entry_view_t(
         entry_t* entry,
-        const char* key_data,
         std::byte* value_data
     ) noexcept:
         entry_(entry),
-        key_data_(key_data),
         value_data_(value_data)
     {}
-
-    template<typename T>
-        requires layout::RawPodMessageCpt<T>
-    inline std::string_view Blackboard::entry_view_t<T>::getKey() const noexcept
-    {
-        if (entry_ == nullptr || key_data_ == nullptr)
-        {
-            return {};
-        }
-        return std::string_view(key_data_, entry_->key_len);
-    }
 
     template<typename T>
         requires layout::RawPodMessageCpt<T>
@@ -1220,13 +1247,6 @@ namespace comm {
         return std::nullopt;
     }
 
-    template<typename T>
-        requires layout::RawPodMessageCpt<T>
-    inline bool Blackboard::entry_view_t<T>::isExpired(osal::MonotonicTimePoint now) const noexcept
-    {
-        return storage_t::isEntryExpired(entry_, now);
-    }
-
     inline Blackboard::Blackboard(std::shared_ptr<scope_t> scope) noexcept:
         scope_(std::move(scope))
     {}
@@ -1234,7 +1254,7 @@ namespace comm {
     inline std::shared_ptr<Blackboard::scope_t>
     Blackboard::attach(std::string_view name, std::size_t depth)
     {
-        std::vector<osal::SharedObjectIdentity> visited;
+        scope_t::visited_chain_t visited {};
         auto attached = scope_t::attachImpl(name, depth, true, visited);
         if (!attached)
         {
@@ -1246,7 +1266,7 @@ namespace comm {
     inline std::optional<std::shared_ptr<Blackboard::scope_t>>
     Blackboard::tryAttach(std::string_view name, std::size_t depth)
     {
-        std::vector<osal::SharedObjectIdentity> visited;
+        scope_t::visited_chain_t visited {};
         return scope_t::attachImpl(name, depth, false, visited);
     }
 
@@ -1311,15 +1331,14 @@ namespace comm {
         const auto fast_found = scope_->storage.findEntry(local_key, local_hash);
         if (fast_found.entry != nullptr)
         {
-            if (fast_found.entry->kind == entry_kind_t::Alias
-                && scope_->storage.aliasTargetView(fast_found.entry) == key)
+            if (!scope_->storage.isMatchingAlias(fast_found.entry, key))
             {
-                scope_t::setInScope(*scope_->parent, key, value, expiration);
-                return;
+                throw std::logic_error(
+                    "Blackboard: local_key conflicts with existing local entry or alias"
+                );
             }
-            throw std::logic_error(
-                "Blackboard: local_key conflicts with existing local entry or alias"
-            );
+            scope_t::setInScope(*scope_->parent, key, value, expiration);
+            return;
         }
 
         bool already_aliased = false;
@@ -1334,52 +1353,33 @@ namespace comm {
             const auto found = scope_->storage.findEntry(local_key, local_hash);
             if (found.entry != nullptr)
             {
-                if (found.entry->kind == entry_kind_t::Alias
-                    && scope_->storage.aliasTargetView(found.entry) == key)
-                {
-                    already_aliased = true;
-                }
-                else
+                if (!scope_->storage.isMatchingAlias(found.entry, key))
                 {
                     throw std::logic_error(
                         "Blackboard: local_key conflicts with existing local entry or alias"
                     );
                 }
+                already_aliased = true;
             }
             else
             {
                 auto* hdr = scope_->storage.header;
-                const std::uint32_t new_idx = hdr->entry_count.load(std::memory_order_relaxed);
-                if (new_idx >= hdr->max_entries)
-                {
-                    throw std::length_error("Blackboard: max_entries capacity exhausted");
-                }
-                if (found.bucket_slot >= hdr->bucket_count)
-                {
-                    throw std::runtime_error("Blackboard: hash table has no available bucket");
-                }
-
-                const std::uint32_t key_off = hdr->key_bump.load(std::memory_order_relaxed);
-                if (key_off > hdr->key_pool_bytes)
-                {
-                    throw std::runtime_error(
-                        "Blackboard: corrupted key_bump exceeds key_pool_bytes"
-                    );
-                }
-                const std::size_t key_avail =
-                    static_cast<std::size_t>(hdr->key_pool_bytes - key_off);
-                if (local_key.size() > key_avail || key.size() > key_avail - local_key.size())
-                {
-                    throw std::length_error("Blackboard: key_pool_bytes capacity exhausted");
-                }
+                std::uint32_t new_idx = 0U;
+                std::uint32_t key_off = 0U;
+                scope_->storage.prepareSlotAllocation(
+                    found.bucket_slot,
+                    local_key.size(),
+                    new_idx,
+                    key_off,
+                    key.size()
+                );
 
                 /* write parent before publishing local alias for strong exception safety */
                 scope_t::setInScope(*scope_->parent, key, value, expiration);
 
                 char* local_dst = scope_->storage.key_pool + key_off;
                 std::memcpy(local_dst, local_key.data(), local_key.size());
-                char* target_dst = local_dst + local_key.size();
-                std::memcpy(target_dst, key.data(), key.size());
+                std::memcpy(local_dst + local_key.size(), key.data(), key.size());
 
                 entry_t* entry = &scope_->storage.entries[new_idx];
                 entry->key_hash = local_hash;
@@ -1418,108 +1418,37 @@ namespace comm {
     inline std::optional<T>
     Blackboard::get(std::string_view key, osal::MonotonicTimePoint now) const noexcept
     {
-        if (scope_ == nullptr || key.empty())
+        if (scope_ == nullptr)
         {
             return std::nullopt;
         }
-
-        const scope_t* cur = scope_.get();
-        std::string_view cur_key = key;
-        for (std::size_t hop = 0U; cur != nullptr && hop <= kMaxHierarchyDepth; ++hop)
+        const auto resolved = scope_->resolveValue(key);
+        if (resolved.entry == nullptr
+            || !resolved.scope->storage.isValueRangeValid(resolved.entry))
         {
-            const std::uint64_t key_hash = layout::fnv1a64(cur_key);
-            const auto found = cur->storage.findEntry(cur_key, key_hash);
-            if (found.entry != nullptr)
-            {
-                if (found.entry->kind == entry_kind_t::Alias)
-                {
-                    cur_key = cur->storage.aliasTargetView(found.entry);
-                    if (cur_key.empty())
-                    {
-                        return std::nullopt;
-                    }
-                    cur = cur->parent.get();
-                    continue;
-                }
-                if (!cur->storage.isValueRangeValid(found.entry))
-                {
-                    return std::nullopt;
-                }
-                const entry_view_t<T> view(
-                    found.entry,
-                    cur->storage.key_pool + found.entry->key_offset,
-                    cur->storage.data_pool + found.entry->value_offset
-                );
-                return view.read(now);
-            }
-            cur = cur->parent.get();
+            return std::nullopt;
         }
-        return std::nullopt;
+        const entry_view_t<T> view(
+            resolved.entry,
+            resolved.scope->storage.data_pool + resolved.entry->value_offset
+        );
+        return view.read(now);
     }
 
     inline bool Blackboard::has(std::string_view key) const noexcept
     {
-        if (scope_ == nullptr || key.empty())
-        {
-            return false;
-        }
-
-        const scope_t* cur = scope_.get();
-        std::string_view cur_key = key;
-        for (std::size_t hop = 0U; cur != nullptr && hop <= kMaxHierarchyDepth; ++hop)
-        {
-            const std::uint64_t key_hash = layout::fnv1a64(cur_key);
-            const auto found = cur->storage.findEntry(cur_key, key_hash);
-            if (found.entry != nullptr)
-            {
-                if (found.entry->kind == entry_kind_t::Alias)
-                {
-                    cur_key = cur->storage.aliasTargetView(found.entry);
-                    if (cur_key.empty())
-                    {
-                        return false;
-                    }
-                    cur = cur->parent.get();
-                    continue;
-                }
-                return true;
-            }
-            cur = cur->parent.get();
-        }
-        return false;
+        return scope_ != nullptr && scope_->resolveValue(key).entry != nullptr;
     }
 
     inline bool
     Blackboard::isExpired(std::string_view key, osal::MonotonicTimePoint now) const noexcept
     {
-        if (scope_ == nullptr || key.empty())
+        if (scope_ == nullptr)
         {
             return true;
         }
-
-        const scope_t* cur = scope_.get();
-        std::string_view cur_key = key;
-        for (std::size_t hop = 0U; cur != nullptr && hop <= kMaxHierarchyDepth; ++hop)
-        {
-            const std::uint64_t key_hash = layout::fnv1a64(cur_key);
-            const auto found = cur->storage.findEntry(cur_key, key_hash);
-            if (found.entry != nullptr)
-            {
-                if (found.entry->kind == entry_kind_t::Alias)
-                {
-                    cur_key = cur->storage.aliasTargetView(found.entry);
-                    if (cur_key.empty())
-                    {
-                        return true;
-                    }
-                    cur = cur->parent.get();
-                    continue;
-                }
-                return storage_t::isEntryExpired(found.entry, now);
-            }
-            cur = cur->parent.get();
-        }
-        return true;
+        const auto resolved = scope_->resolveValue(key);
+        return resolved.entry == nullptr || storage_t::isEntryExpired(resolved.entry, now);
     }
 
     inline bool Blackboard::hasParent() const noexcept
