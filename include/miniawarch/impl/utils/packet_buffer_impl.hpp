@@ -88,11 +88,10 @@ namespace utils {
         if (initialize)
         {
             auto* ctrl = ::new (base_bytes) control_block_t {};
-            ctrl->version = kVersion;
+            ctrl->region_bytes = required;
             ctrl->slot_count = slot_count;
             ctrl->slot_size = slot_size;
             ctrl->slot_stride = MemPool::getAlignedSlotStride(slot_size);
-            ctrl->region_bytes = required;
             for (std::uint32_t i = 0; i < slot_count; ++i)
             {
                 (void)::new (
@@ -129,8 +128,8 @@ namespace utils {
     {
         auto* bytes = static_cast<std::byte*>(base);
         ctrl_ = std::launder(reinterpret_cast<control_block_t*>(bytes));
-        if (ctrl_->version != kVersion || ctrl_->slot_count != slot_count
-            || ctrl_->slot_size != slot_size || ctrl_->slot_stride != pool_.getSlotStride()
+        if (ctrl_->slot_count != slot_count || ctrl_->slot_size != slot_size
+            || ctrl_->slot_stride != pool_.getSlotStride()
             || ctrl_->region_bytes != getRegionSize(slot_count, slot_size))
         {
             throw std::runtime_error("PacketBuffer: region control block mismatch");

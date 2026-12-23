@@ -62,11 +62,6 @@ namespace utils {
         static constexpr std::uint64_t kMagic = 0x504F4F4CULL;
 
         /***
-         * @brief binary wire layout version for `MemPool`
-         */
-        static constexpr std::uint32_t kVersion = 3;
-
-        /***
          * @brief maximum concurrent registered reader owners tracked per pool (`0..61`)
          */
         static constexpr std::uint32_t kMaxReaderOwners = 62;
@@ -501,13 +496,12 @@ namespace utils {
          */
         struct alignas(kCacheLineSize) pool_header_t {
             std::atomic<std::uint64_t> magic;
-            std::uint32_t version;
+            std::uint64_t total_bytes;
+            std::atomic<std::uint64_t> owner_mask;
             std::uint32_t slot_count;
             std::uint32_t slot_size;
             std::uint32_t slot_stride;
-            std::uint64_t total_bytes;
-            std::atomic<std::uint64_t> owner_mask;
-            std::uint8_t reserved[24];
+            std::uint8_t reserved[28];
         };
 
         /***

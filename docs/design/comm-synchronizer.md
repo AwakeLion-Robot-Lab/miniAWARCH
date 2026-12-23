@@ -14,15 +14,10 @@
 
 Robotics pipelines regularly combine asynchronous sensor topics: stereo camera pairs, LiDAR-camera calibration, or an 800 Hz IMU fused with a 30 Hz visual pose. `miniawarch-comm` provides one CRTP foundation ([base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)) backing two heap-free C++20 synchronizers:
 
-- **`SEAMSynchronizer`** ([seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)): Enforces a strict nanosecond `max_disparity` across `N >= 2` channels and uses every frame at most once.
-- **`LatestTimeSynchronizer`** ([latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)): Estimates per-channel arrival rates online, fails over automatically when the fastest channel goes silent, and pairs slower inputs via bounded zero-order hold.
+- **`SEAMSynchronizer`** ([seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)): Enforces a strict nanosecond `max_disparity` across `N >= 2` channels, uses every frame at most once, and reserves pool headroom (with per-round release on 2-slot pools) so a silent input never starves healthy publishers.
+- **`LatestTimeSynchronizer`** ([latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)): Estimates per-channel arrival rates online, fails over via bounded period-domain timeouts when the fastest channel goes silent, and pairs slower inputs via zero-order hold bounded by `setMaxAge<I>()`.
 
-> [!TIP]
-> **Highlights**
->
-> - Both synchronizers store all buffers inline with zero heap allocation and support move-only zero-copy `ReadHandle` objects directly.
-> - Fault isolation protects healthy channels: SEAM detects pool depth to reserve slots for writes (plus per-round release on 2-slot pools), and LatestTime uses bounded period-domain timeouts plus `setMaxAge<I>()` to prevent stalled inputs from blocking output or emitting stale poses.
-> - `TimestampTraits<MsgT>` detects both plain fields and `flatc`-generated `const` accessors (`timestamp_ns()`, `timestamp_us()`, `timestamp()`), plugging built-in schemas straight into both synchronizers.
+Both synchronizers store all buffers inline with zero heap allocation, accept move-only zero-copy `ReadHandle` objects directly, and auto-detect plain timestamp fields or `flatc`-generated `const` accessors (`timestamp_ns()`, `timestamp_us()`, `timestamp()`) through `TimestampTraits<MsgT>`.
 
 ## Design Thinking
 
@@ -40,7 +35,7 @@ Why did that happen? The synchronizer consumed the final two slots a `MemPool` p
 
 Now picture fusing a high-rate IMU (the trigger channel) with a low-rate visual pose through `LatestTimeSynchronizer`.
 
-In the initial port (v3), pivot timeout lived in frequency space: $f_{\mathrm{estimated}} - 1 / \Delta t > k \cdot e$ (with default $k = 10$). Feeding three timestamps at `0 ms`, `1 ms`, and `2.2 ms` — just 0.2 ms of normal jitter — before stopping produced an estimated rate of `850 Hz` and an error of `166.7 Hz`. That pushed $k \cdot e = 1666.7\text{ Hz}$ above `850 Hz`. No matter how long the fast channel stayed silent afterward, the inequality could never become true: pivot failover never triggered, and 100 subsequent slow-channel frames produced **0 synced outputs**.
+In the initial port, pivot timeout lived in frequency space: $f_{\mathrm{estimated}} - 1 / \Delta t > k \cdot e$ (with default $k = 10$). Feeding three timestamps at `0 ms`, `1 ms`, and `2.2 ms` — just 0.2 ms of normal jitter — before stopping produced an estimated rate of `850 Hz` and an error of `166.7 Hz`. That pushed $k \cdot e = 1666.7\text{ Hz}$ above `850 Hz`. No matter how long the fast channel stayed silent afterward, the inequality could never become true: pivot failover never triggered, and 100 subsequent slow-channel frames produced **0 synced outputs**.
 
 Walking the same state machine exposed three related edge cases:
 1. A fastest channel stopping after a single frame never initialized a rate estimate and kept pivot ownership indefinitely.
@@ -55,7 +50,7 @@ Synchronizers need to work identically for 40-byte `Imu` values and move-only `M
 
 ## Requirements and Real-Time Boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-05`, and P0/P1 synchronizer acceptance criteria.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer acceptance criteria.
 
 - **Hot path (`noexcept`, zero heap)**: `push<I>()`, `trySync()`, `syncAll()`, `poll()`, `pollAndSync()`, `pruneStale()`, `pruneExpired()`, and all `get*` counters allocate zero heap memory.
 - **Cold path (fail-fast)**: Constructors and `setMaxDisparity()`, `setMaxPendingSpan()`, `setMaxBuffered<I>()`, `setRateConfig<I>()`, `setPivotTimeout<I>()`, and `setMaxAge<I>()` validate bounds immediately and throw `std::invalid_argument` on invalid parameters.
@@ -63,23 +58,10 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-05`, and P0/P1 synchronizer ac
 
 ## Use Cases
 
-### Use Case 1: Stereo camera geometric matching (`SEAMSynchronizer`)
-
-- **As a** vision developer computing stereo disparity
-- **I want** left and right `ReadHandle` frames matched strictly within 2 ms, with each frame used at most once
-- **So that** moving objects do not suffer geometric distortion and one disconnected camera never starves the other camera's memory pool
-- **Given** two 8-slot `RawPool` subscribers polled into `SEAMSynchronizer<8, ReadHandle, ReadHandle>(Duration::fromMilliseconds(2))`
-- **When** the right camera stops publishing
-- **Then** the synchronizer buffers at most 6 left handles, pauses output, and lets the left camera keep publishing cleanly
-
-### Use Case 2: High-rate IMU plus low-rate pose control fusion (`LatestTimeSynchronizer`)
-
-- **As a** flight or mobile-robot control engineer
-- **I want** 500 Hz IMU updates to pair with the latest 30 Hz visual pose, fail over if IMU stops, and stop emitting if pose expires past 100 ms
-- **So that** control loops run at IMU rate while refusing stale pose estimates
-- **Given** `LatestTimeSynchronizer<Imu, Pose>` configured with `setPivotTimeout<0>(5 ms)` and `setMaxAge<1>(100 ms)`
-- **When** visual pose stays silent past 100 ms
-- **Then** `getExpiredCount<1>()` increments and output pauses until a fresh pose arrives
+| Scenario | Setup | Trigger | Expected behavior |
+| --- | --- | --- | --- |
+| Stereo camera geometric matching (`SEAMSynchronizer`) | Two 8-slot `RawPool` subscribers polled into `SEAMSynchronizer<8, ReadHandle, ReadHandle>(Duration::fromMilliseconds(2))`. | Right camera stops publishing while left camera continues. | Synchronizer retains at most 6 left handles, pauses output, and lets the left camera keep publishing cleanly. |
+| High-rate IMU + low-rate pose fusion (`LatestTimeSynchronizer`) | `LatestTimeSynchronizer<Imu, Pose>` configured with `setPivotTimeout<0>(5 ms)` and `setMaxAge<1>(100 ms)`. | Visual pose stays silent past 100 ms. | `getExpiredCount<1>()` increments and output pauses until a fresh pose arrives. |
 
 ## Usage and Public API
 
@@ -143,7 +125,7 @@ Each channel holds an inline `std::array` ring of `QueueCapacity` timestamped `s
 
 ### Policy selection guide
 
-| Dimension | `SEAMSynchronizer` (SEAM) | `LatestTimeSynchronizer` (Latest Time) |
+| Dimension | `SEAMSynchronizer` | `LatestTimeSynchronizer` |
 | --- | --- | --- |
 | Temporal guarantee | Strict bounded disparity (`t_max - t_min <= max_disparity`) on every emitted tuple. | Zero-order hold pairing of the latest cached frame from slower channels at the active pivot tick. |
 | Output cadence | Pauses when any input stops while healthy topics keep publishing. | Fails over to another eligible trigger on timeout; pauses if any channel expires until valid input returns. |

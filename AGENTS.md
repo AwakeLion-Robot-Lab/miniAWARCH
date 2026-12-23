@@ -1,4 +1,13 @@
-All the docs must be improved by humanizer/humanizer-zh + no-negative-echo and follow azure format.
+## Documentation
+
+Improve all documentation with `humanizer` / `humanizer-zh` and `no-negative-echo`, and follow Azure documentation formatting.
+
+Apply progressive disclosure and audience-layered abstraction across repository documents so each document matches its reader's layer:
+
+* **Entry-point and user-facing documents** (`README.md`, `docs/README.zh_CN.md`, `docs/DEV_SETUP*.md`, `docs/PRD*.md`, `CHANGELOG.md`): Write at the capability, workflow, and practical-boundary level. State observable behavior, platform requirements, and real limitations in plain engineering language. Reserve concrete code identifiers for runnable examples, build or install commands, and directly user-invoked public entry points. Omit internal class names, struct fields, low-level OS syscalls, and kernel primitive inventories in overview prose; name platform or runtime boundaries directly (for example, "Linux only") and link to `docs/design/` for internals.
+* **Design and review documents** (`docs/design/*.md`, API header Doxygen comments): Document internal architecture, concrete class and symbol names, memory layouts, atomic ordering, OS primitives, and verification boundaries at full technical depth.
+* **Single source of truth**: Cross-reference `docs/design/` from overview documents whenever deeper technical detail is relevant, avoiding duplicated implementation inventories across tiers.
+* **Layout clarity**: Let the layout do the explaining across documents, tables, diagrams, and interfaces; avoid unnecessary secondary labels and descriptions.
 
 ## Language
 

@@ -5,14 +5,14 @@
 ## 术语表
 
 - **OSAL**：操作系统抽象层，用类型安全的 RAII C++20 接口封装 Linux POSIX 系统调用。
-- **OFD 锁**：Linux 开放文件描述字节范围锁（`F_OFD_SETLK`），绑定到独立的打开文件描述，进程终止时由内核自动释放。
+- **OFD 锁**：Linux 开放文件描述（OFD）字节范围锁（`F_OFD_SETLK`），绑定到独立的打开文件描述，进程终止时由内核自动释放。
 - **单调时钟**：`CLOCK_MONOTONIC`，持续递增且不受 NTP 或手动调整系统时间影响的时钟源。
-- **启动握手**：`Thread` 构造期间的零堆内存分配同步流程，保证构造函数返回前已完成内核 `tid` 采集、线程命名、调度策略、CPU 亲和性绑定与调用内存预热。
-- **WaitSet**：编译期固定容量、零堆内存分配的 `ppoll(2)` 多路复用器，同时监听 `Event` 与任意原始 Linux 文件描述符。
+- **启动握手**：`Thread` 构造期间的零堆内存分配同步流程，保证构造函数返回前已完成内核 `tid` 采集、线程命名、调度策略、CPU 亲和性绑定与线程内存预触页。
+- **等待集（WaitSet）**：编译期固定容量、零堆内存分配的 `ppoll(2)` 多路复用器，同时监听 `Event` 与任意原始 Linux 文件描述符。
 
 ## 概览与问题背景
 
-`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块——共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），并规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`）。
+`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块——共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），并规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
 
 ## 设计思考
 
@@ -20,14 +20,14 @@
 
 独立 Linux 进程要在用户态直接共享同一组物理内存页，同时不引入常驻中心代理进程，还要在某个进程被 `SIGKILL` 强制终止后能自动清理重建。
 
-第一直觉容易想到 `memfd_create(2)`：它支持进程退出自动释放内存，也能做尺寸封存（`F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。顺着往下推就会撞到限制：`memfd_create` 在内核里没有全局名称表，互无亲缘关系的独立进程必须借助中心守护进程或额外的 `AF_UNIX` + `SCM_RIGHTS` 监听线程才能传递文件描述符。
+第一直觉容易想到 `memfd_create(2)`：它支持进程退出自动释放内存，也能做尺寸封存（`F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。顺着往下推就会撞到限制：`memfd_create` 在内核里没有全局名称表，互无亲缘关系的独立进程必须借助中心代理进程或额外的 `AF_UNIX` + `SCM_RIGHTS` 监听线程才能传递文件描述符。
 
 `SHM<SHMType>` 按使用场景把三种映射介质各归其位：
 
-- `SHMType::Normal` 采用 POSIX `shm_open()` 映射到 `/dev/shm/aw_<name>`，搭配 `SHMOpenMode`（`CreateExclusive`、`CreateOrRecover`、`OpenExisting`）与创建者独占的非阻塞 `flock`。发布端崩溃后以 `CreateOrRecover` 重启时，能立即拿到 `flock`，解绑旧名称并重建同名对象，同时 POSIX 语义让仍在读取旧物理页的存活订阅端继续安全运行。订阅端以 `OpenExisting` 接入且不持有 `flock`，不会阻断发布端恢复。
+- `SHMType::Normal` 采用 POSIX `shm_open()` 映射到 `/dev/shm/aw_<name>`，搭配 `SHMOpenMode`（`CreateExclusive`、`CreateOrRecover`、`OpenExisting`）与创建者独占的非阻塞 `flock`。发布者崩溃后以 `CreateOrRecover` 重启时，能立即拿到 `flock`，解绑旧名称并重建同名对象，同时 POSIX 语义让仍在读取旧物理页的存活订阅者继续安全运行。订阅者以 `OpenExisting` 接入且不持有 `flock`，不会阻断发布者恢复。
 - `SHMType::Anonymous` 使用带尺寸封存的 `memfd_create()`，服务父子进程 `fork()` 共享。
 - `SHMType::Persistent` 映射常规磁盘文件，跨重启保留字节内容。
-- `SharedObjectIdentity`（`getID()`、`probeID()`）提供内核 `(st_dev, st_ino)` 对象身份，`tryLockRange()` / `unlockRange()` / `isRangeLocked()` 封装 Linux OFD 字节锁，为 `comm/ipc` 识别发布端替换和清理异常退出订阅端提供底层依据。
+- `SharedObjectIdentity`（`getID()`、`probeID()`）提供内核 `(st_dev, st_ino)` 对象身份，`tryLockRange()` / `unlockRange()` / `isRangeLocked()` 封装 Linux OFD 字节锁，为 `comm/ipc` 识别发布者替换和清理异常退出订阅者提供底层依据。
 
 ### 时钟与周期等待（`osal/time`）：编译期时钟隔离与 O(1) 绝对周期网格
 
@@ -35,11 +35,11 @@
 
 `osal/time` 从类型与算法两头堵住这三类问题：
 
-- `TimePointBase<Derived>` 把 `MonotonicTimePoint`（`CLOCK_MONOTONIC`）和 `RealtimeTimePoint`（`CLOCK_REALTIME`）拆为独立的 8 字节类型，跨时钟域相减或比较在编译期直接报错。
+- `BaseTimePoint<Derived>` 把 `MonotonicTimePoint`（`CLOCK_MONOTONIC`）和 `RealtimeTimePoint`（`CLOCK_REALTIME`）拆为独立的 8 字节类型，跨时钟域相减或比较在编译期直接报错。
 - 8 字节 `Duration` 的加减、缩放与取反均在 64 位整数边界饱和截断；`nsToTimespec()` 与 `timespecToNs()` 对负时间戳归一化处理，保证 64 位极值双向无损互转。
 - `sleepUntil()` 基于 `clock_nanosleep` 与 `TIMER_ABSTIME` 等待并在 `EINTR` 时重试；`PeriodicTimer` 按周期整数倍推进目标唤醒时刻，超时后以 O(1) 跳过错过的节拍，通过 `TickInfo` 汇报期望时刻、实际时刻、调度抖动（`TickInfo::jitter()`）与 `missed_ticks`，把降频或告警策略交给上层决定。所有时间查询接口保留 `std::chrono` 风格命名（`nanoseconds()`、`milliseconds()`、`elapsed()`）。
 
-### 事件通知与等待集合（`osal/event`）：信号安全与显式模式校验
+### 事件通知与等待集（`osal/event`）：信号安全与显式模式校验
 
 机器人执行器往往既要响应内部唤醒（包含 POSIX 信号处理函数里的唤醒），又要监听原始 Linux 文件描述符（CAN 套接字、串口、`timerfd`），且等待热路径不能做堆内存分配。
 
@@ -51,38 +51,25 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 
 在嵌入式 Linux 上用 `std::thread` 启动实时线程并在线程函数体内配置调度，会立刻碰到三个现实问题：
 
-1. **8 MB 默认线程调用内存预留**：glibc 默认为每条线程预留 8 MB 调用内存空间；一旦进程调用 `mlockall(MCL_CURRENT | MCL_FUTURE)`，每条线程都会把这 8 MB 全部锁定在紧张的板载内存里。
+1. **8 MB 默认线程内存预留**：glibc 默认为每条线程预留 8 MB 线程内存空间；一旦进程调用 `mlockall(MCL_CURRENT | MCL_FUTURE)`，每条线程都会把这 8 MB 全部锁定在紧张的板载内存里。
 2. **启动竞态与缺页中断**：构造函数在子线程完成命名、调度策略、CPU 亲和性绑定和预触页之前就返回，外部可能读到尚未就绪的 `tid`，或让线程在进入实时循环后才触发缺页。
 3. **跨 `fork()` 的实时优先级泄漏**：`SCHED_FIFO` 或 `SCHED_RR` 线程调用 `fork()` 时，若未启用 `SCHED_RESET_ON_FORK`，子进程会继承实时调度优先级。
 
-`osal::Thread` 在构造函数返回前把这三件事全部收口：`ThreadConfig::validate()` 提前校验所有参数；创建前通过 `pthread_attr_setstacksize` 按页限定 `stack_size`（默认 `512 KiB`，对照 `Thread::getMinStackSize()` 校验）；实时策略（`SchedPolicy::Fifo`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`；零堆内存分配的启动握手会等待子线程完成内核 `tid` 采集、`pthread_setname_np` 命名、调度策略/优先级/nice 配置、`CPUSet` 绑核及可选 `prefault_bytes` 预热后再返回（任何一步失败均通过异常传回构造端）。析构可汇合 `Thread` 时自动 `join()`（自析构调用 `std::terminate()`）。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 让 `main()` 主线程和外部线程具备同样完备的配置与 `getPageFaultsNum()` 缺页诊断能力。
+`osal::Thread` 在构造函数返回前把这三件事全部收口：`ThreadConfig::validate()` 提前校验所有参数；创建前通过 `pthread_attr_setstacksize` 按页限定 `stack_size`（默认 `512 KiB`，对照 `Thread::getMinStackSize()` 校验）；实时策略（`SchedPolicy::Fifo`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`；零堆内存分配的启动握手会等待子线程完成内核 `tid` 采集、`pthread_setname_np` 命名、调度策略/优先级/nice 配置、`CPUSet` CPU 亲和性绑定及可选 `prefault_bytes` 预触页后再返回（任何一步失败均通过异常传回构造端）。析构可汇合 `Thread` 时自动 `join()`（自析构调用 `std::terminate()`）。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 让 `main()` 主线程和外部线程具备同样完备的配置与 `getPageFaultsNum()` 缺页诊断能力。
 
 ## 需求与实时边界
 
-关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-07`、`R-OSAL-01` 至 `R-OSAL-05`。
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-07`、`R-OSAL-01` 至 `R-OSAL-06`。
 
 - **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()` 以及 `SHM` OFD 字节锁操作。
 - **冷路径（出错即抛出异常）**：`SHM` 构造与 `probeID()`/`tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadConfig::validate()`、`this_thread::setConfig()`/`getConfig()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
 
 ## 使用场景
 
-### 场景 1：零缺页的 1 kHz 实时控制线程
-
-- **作为** 在 ARM64 `PREEMPT_RT` 开发板上部署控制律的工程师
-- **我希望** 启动一条绑定 CPU 2、调用内存上限 512 KiB、已完成预触页且使用 1 毫秒相位锁定定时器的 `SCHED_FIFO` 线程
-- **以便** 控制循环唤醒稳定，且初始化后运行期零缺页
-- **已知** 进程按 [DEV_SETUP.zh_CN.md](../DEV_SETUP.zh_CN.md) 配置了 `rtprio` 与 `memlock` 权限
-- **当** 程序调用 `lockProcessMemory()`、用 `ThreadConfig` 启动 `osal::Thread` 并运行 `PeriodicTimer::fromFrequency(1000.0)`
-- **那么** 线程启动即完全就绪，循环期间 `this_thread::getPageFaultsNum()` 保持不变，`TickInfo::jitter()` 给出精确唤醒偏差
-
-### 场景 2：单线程同时等待软件事件与外设描述符
-
-- **作为** 编写 CAN 驱动并需要支持信号停机的开发者
-- **我希望** 用单个零堆分配的 `WaitSet` 同时监听 `osal::Event` 与原始套接字描述符并支持单调截止时刻
-- **以便** 单线程统一处理外设读写、超时和异步信号唤醒
-- **已知** `WaitSet<8>` 注册了 `Event` 与非阻塞套接字描述符
-- **当** 信号处理函数调用 `event.notify()` 或截止时刻前收到 CAN 帧
-- **那么** `waitUntil(deadline)` 返回 `WaitStatus::Ready`，并通过 `WaitResult::events` 快照切片给出就绪项
+| 场景 | 前置配置 | 触发动作 | 预期行为 |
+| --- | --- | --- | --- |
+| 零缺页 1 kHz 实时控制线程 | 进程按 [DEV_SETUP.zh_CN.md](../DEV_SETUP.zh_CN.md) 配置 `rtprio` 与 `memlock` 权限，调用 `lockProcessMemory()` 并以 `ThreadConfig` 启动绑定核心、512 KiB 空间且完成预触页的 `SCHED_FIFO` `osal::Thread`。 | 线程基于 `PeriodicTimer::fromFrequency(1000.0)` 循环运行。 | 线程构造返回即完全就绪，循环期间 `this_thread::getPageFaultsNum()` 保持不变，`TickInfo::jitter()` 给出精确唤醒偏差。 |
+| 单线程同时等待事件与外设描述符 | `WaitSet<8>` 注册 `osal::Event` 与非阻塞 CAN 套接字描述符。 | 信号处理函数调用 `event.notify()`，或在截止时刻前收到 CAN 帧。 | `waitUntil(deadline)` 返回 `WaitStatus::Ready`，并通过 `WaitResult::events` 快照切片给出就绪项。 |
 
 ## 接口与用法
 
@@ -135,10 +122,10 @@ worker.join();
 ![miniAWARCH 实时时钟与周期定时器流水线](../assets/diagrams/osal-time-pipeline.zh_CN.svg)
 
 - `Duration`：8 字节有符号 64 位饱和纳秒值，提供 `fromNanoseconds()` / `fromMicroseconds()` / `fromMilliseconds()` / `fromSeconds()` / `fromSecondsDouble()` / `fromFrequency()` / `fromTimespec()` 及 `nanoseconds()` / `microseconds()` / `milliseconds()` / `seconds()` / `toChrono()` / `toTimespec()`。
-- `MonotonicTimePoint` 与 `RealtimeTimePoint`：派生自 `TimePointBase<Derived>` 的独立 8 字节时钟域类型。
+- `MonotonicTimePoint` 与 `RealtimeTimePoint`：派生自 `BaseTimePoint<Derived>` 的独立 8 字节时钟域类型。
 - 等待与计时：`sleepUntil()`、`sleepFor()`、`spinUntil()`（ARM/AArch64 执行 `yield`，x86/x86_64 执行 `__builtin_ia32_pause()`）、`PeriodicTimer`、`TickInfo` 与 `Stopwatch`。
 
-### 事件通知与等待集合（`osal/event`）
+### 事件通知与等待集（`osal/event`）
 
 - `Event`：支持 `EventMode::Nonblock`（合并计数）与 `EventMode::Semaphore`（`EFD_SEMAPHORE`），只允许移动的 RAII 句柄，提供 `getFd()`、`getMode()`、`valid()`、`duplicate()`、`adoptFd(fd, mode)`、`sendTo()`/`receiveFrom()`（8 字节 `EventTransferHeader`）、`notify()`、`tryWait()`、`wait()`、`waitFor()`、`waitUntil()` 与 `reset()`。
 - `WaitSet<MaxEntries = 32>`：内联保存 `pollfd`、`tags_` 与 16 字节 `ReadyEvent` 快照数组，提供 O(1) 尾部交换移除（`add()`、`addFd()`、`modifyFd()`、`remove()`、`removeFd()`、`clear()`、`getSize()`、`getCapacity()`），原样保留内核 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 位。
@@ -150,9 +137,10 @@ worker.join();
 - `Thread`：支持变参 `Thread(fn, args..., [config])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTid()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
 - `this_thread` 与内存锁定：`setConfig()`、`getConfig()`、`getTid()`、`getCurrentCpu()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
 
-### 规划中的通用 Linux HAL（阶段三）
+### 规划模块（阶段三与阶段四）
 
-阶段三结合 ARM64 Cortex-A 目标开发板验证，在 `include/miniawarch/hal/` 下实现通用 Linux 外设驱动抽象（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`）。
+- **阶段三（`hal/`）**：结合 ARM64 Cortex-A 目标开发板验证，在 `include/miniawarch/hal/` 下实现通用 Linux 外设驱动抽象（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`）。
+- **阶段四（`osal/rpmsg.hpp`）**：封装 Linux 标准 `<linux/rpmsg.h>` 端点，提供非阻塞异构多核报文收发并直接接入 `WaitSet` 多路复用。
 
 ## 验证方案
 
@@ -161,4 +149,4 @@ worker.join();
 - `SHM`：三种映射模式、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁以及 `SIGKILL` 崩溃残留恢复与旧映射保活。
 - `Time`：饱和运算、浮点边界、编译期时钟域隔离、`timespec` 极值往返、`EINTR` 重试、`PeriodicTimer` 相位网格与超时跳过、`Stopwatch`。
 - `Event` 与 `WaitSet`：合并与信号量模式、`duplicate()`、`adoptFd()`、带 `EventTransferHeader` 校验的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待及遍历期安全修改注册表。
-- `Thread`：`CPUSet`、`ThreadConfig` 参数校验与优先级查询、零堆启动握手、移动交换与自动回收、变参转发与尾随 `ThreadConfig`、调度策略与 `SCHED_RESET_ON_FORK`、CPU 绑核、`this_thread` 查询与 `PageFaultStats` 以及 `lockProcessMemory()`/`unlockProcessMemory()`。
+- `Thread`：`CPUSet`、`ThreadConfig` 参数校验与优先级查询、零堆启动握手、移动交换与自动回收、变参转发与尾随 `ThreadConfig`、调度策略与 `SCHED_RESET_ON_FORK`、CPU 亲和性、`this_thread` 查询与 `PageFaultStats` 以及 `lockProcessMemory()`/`unlockProcessMemory()`。

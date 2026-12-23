@@ -342,12 +342,11 @@ namespace utils {
                 meta->owners.store(0, std::memory_order_relaxed);
             }
 
-            header_->version = kVersion;
+            header_->total_bytes = static_cast<std::uint64_t>(required_bytes);
+            header_->owner_mask.store(0, std::memory_order_relaxed);
             header_->slot_count = slot_count_;
             header_->slot_size = slot_size_;
             header_->slot_stride = slot_stride_;
-            header_->total_bytes = static_cast<std::uint64_t>(required_bytes);
-            header_->owner_mask.store(0, std::memory_order_relaxed);
             /* release store on magic publishes all initialized header and slot metadata bytes */
             header_->magic.store(kMagic, std::memory_order_release);
         }
@@ -363,8 +362,8 @@ namespace utils {
             {
                 throw std::runtime_error("MemPool: region not initialized by an owner");
             }
-            if (header_->version != kVersion || header_->slot_count != slot_count_
-                || header_->slot_size != slot_size_ || header_->slot_stride != slot_stride_
+            if (header_->slot_count != slot_count_ || header_->slot_size != slot_size_
+                || header_->slot_stride != slot_stride_
                 || header_->total_bytes != static_cast<std::uint64_t>(required_bytes))
             {
                 throw std::runtime_error("MemPool: region layout metadata mismatch");

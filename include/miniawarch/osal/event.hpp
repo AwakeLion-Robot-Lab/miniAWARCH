@@ -204,19 +204,9 @@ namespace osal {
         static constexpr std::uint32_t kMagic = 0x5645574DU;
 
         /***
-         * @brief wire format version
-         */
-        static constexpr std::uint8_t kVersion = 1U;
-
-        /***
          * @brief protocol magic value (must equal `kMagic`)
          */
         std::uint32_t magic { kMagic };
-
-        /***
-         * @brief wire format version (must equal `kVersion`)
-         */
-        std::uint8_t version { kVersion };
 
         /***
          * @brief encoded `EventMode` of the accompanying `eventfd` descriptor
@@ -226,7 +216,7 @@ namespace osal {
         /***
          * @brief reserved bytes (must be zero)
          */
-        std::uint16_t reserved { 0U };
+        std::uint8_t reserved[3] { 0U, 0U, 0U };
     };
 
     /***
@@ -262,9 +252,8 @@ namespace osal {
         /***
          * @brief receive an `Event` over a Unix domain socket via `SCM_RIGHTS` and verify its mode
          * @details receives `EventTransferHeader` with `MSG_CMSG_CLOEXEC`, validates magic,
-         *          version, reserved bytes, single descriptor count, and encoded `EventMode`, and
-         *          verifies `expected_mode` when provided. Any received descriptors are closed on
-         *          error.
+         *          reserved bytes, single descriptor count, and encoded `EventMode`, and verifies
+         *          `expected_mode` when provided. Any received descriptors are closed on error.
          * @throw std::invalid_argument negative `unix_socket_fd` or unrecognized `expected_mode`
          * @throw std::runtime_error peer closure, truncated frame, invalid header, descriptor count
          *        mismatch, or `EventMode` mismatch

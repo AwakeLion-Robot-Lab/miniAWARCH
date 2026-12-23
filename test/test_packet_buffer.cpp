@@ -186,9 +186,9 @@ TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)
     EXPECT_EQ(static_cast<unsigned char>(r4->getData()[kTailSize - 1U]), 0xABU);
     r4->reset();
 
-    /* version mismatch on control block rejects attach */
-    std::uint32_t bad_ver = PacketBuffer::kVersion - 1U;
-    std::memcpy(reg.data(), &bad_ver, sizeof(bad_ver));
+    /* control block metadata mismatch rejects attach */
+    std::uint64_t bad_region_bytes = 0;
+    std::memcpy(reg.data(), &bad_region_bytes, sizeof(bad_region_bytes));
     EXPECT_THROW(
         PacketBuffer(reg.data(), bytes, 2, sizeof(LargePacket), false),
         std::runtime_error

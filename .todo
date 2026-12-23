@@ -9,8 +9,8 @@ Real-Time Parameter Distribution Notes:
   ☐ distribute validated parameter snapshots to real-time control loops via lock-free double-buffered atomic storage (`std::is_trivially_copyable_v<T>`), seeded at startup from `YamlConfig` and updated over IPC channels. @utils @core @medium
 
 MemPool, PacketBuffer & IPC Pub/Sub (Phase 1):
-  ✔ implement `MemPool` v3 with 64-byte alignment, a rotating start index `idx`, slot generations, reader ownership masks, and 32-byte `ReadHandle` objects for borrowed byte ranges. @utils @high
-  ✔ validate `TopicHeader` v4 and `PacketBuffer` v4, store descriptors after the pool, and expose sequential delivery and gap counts. @utils @comm @high
+  ✔ implement `MemPool` with 64-byte alignment, a rotating start index `idx`, slot generations, reader ownership masks, and 32-byte `ReadHandle` objects for borrowed byte ranges. @utils @high
+  ✔ validate `TopicHeader` and `PacketBuffer`, store descriptors after the pool, and expose sequential delivery and gap counts. @utils @comm @high
   ✔ generate `*_traits.hpp` from FlatBuffers v25.12.19 schemas, encode into preallocated slots, and verify borrowed tables with `tryView()`. @comm @high
   ✔ reconnect surviving subscribers, reclaim terminated subscribers under OFD locks, and bound pending handles and sample ages in both synchronizers. @comm @high
   ✔ implement CRTP `comm::BasePublisher` and `comm::BaseSubscriber` (`base_publisher.hpp`, `base_subscriber.hpp`), and refactor `comm::ipc::Publisher` and `comm::ipc::Subscriber` with compile-time tri-channel dispatch (`Inline`, fixed/variable `RawPool`, and FlatBuffers `SerializedPool`), unified `(topic, capacity, depth)` constructors, compile-time API pruning, error counters, layout validation, and O(1) late joining. @comm @al @high
@@ -27,3 +27,8 @@ Phase 2 Host Framework, Math & ReadTheDocs:
 
 Phase 3 Linux HAL & Target Board Validation:
   ☐ implement generic Linux `hal` drivers (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`) alongside ARM64 Cortex-A target board bring-up. @al @medium
+
+Phase 4 Architecture Expansion & Inter-Processor Communication (AMP):
+  ☐ extend toolchain and runtime CI verification to 32-bit ARM and RISC-V Linux targets. @build @medium
+  ☐ implement `osal/rpmsg` wrapping Linux `<linux/rpmsg.h>` endpoints with non-blocking packet I/O and `WaitSet` fd integration. @al @medium
+  ☐ implement `comm/amp` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` with freestanding cross-architecture wire headers (`TypeTag`, little-endian fixed-width fields, optional `utils/crc`, `session_epoch` reset detection), `AmpTransportCpt` (`RpmsgTransport` and cache-line-aligned `SharedRingTransport`), cross-core timestamp hooks, host loopback tests, and heterogeneous SoC verification (such as SG2002 big/little cores). @comm @medium

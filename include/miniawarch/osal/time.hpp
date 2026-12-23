@@ -203,7 +203,7 @@ namespace osal {
      * @tparam Derived concrete time point domain type
      */
     template<typename Derived>
-    class TimePointBase {
+    class BaseTimePoint {
     public:
         /***
          * @brief clock epoch time point (0 ns)
@@ -274,12 +274,12 @@ namespace osal {
         /***
          * @brief construct epoch time point (0 ns)
          */
-        constexpr TimePointBase() noexcept = default;
+        constexpr BaseTimePoint() noexcept = default;
 
         /***
          * @brief construct time point from raw nanoseconds since epoch
          */
-        constexpr explicit TimePointBase(std::int64_t nanoseconds) noexcept;
+        constexpr explicit BaseTimePoint(std::int64_t nanoseconds) noexcept;
 
         /***
          * @brief signed nanoseconds since clock epoch
@@ -292,8 +292,8 @@ namespace osal {
      */
     template<typename Derived>
     [[nodiscard]] constexpr Duration operator-(
-        const TimePointBase<Derived>& lhs,
-        const TimePointBase<Derived>& rhs
+        const BaseTimePoint<Derived>& lhs,
+        const BaseTimePoint<Derived>& rhs
     ) noexcept;
 
     /***
@@ -301,7 +301,7 @@ namespace osal {
      */
     template<typename Derived>
     [[nodiscard]] constexpr Derived operator+(
-        const TimePointBase<Derived>& lhs,
+        const BaseTimePoint<Derived>& lhs,
         Duration rhs
     ) noexcept;
 
@@ -311,7 +311,7 @@ namespace osal {
     template<typename Derived>
     [[nodiscard]] constexpr Derived operator+(
         Duration lhs,
-        const TimePointBase<Derived>& rhs
+        const BaseTimePoint<Derived>& rhs
     ) noexcept;
 
     /***
@@ -319,7 +319,7 @@ namespace osal {
      */
     template<typename Derived>
     [[nodiscard]] constexpr Derived operator-(
-        const TimePointBase<Derived>& lhs,
+        const BaseTimePoint<Derived>& lhs,
         Duration rhs
     ) noexcept;
 
@@ -328,8 +328,8 @@ namespace osal {
      */
     template<typename Derived>
     [[nodiscard]] constexpr bool operator==(
-        const TimePointBase<Derived>& lhs,
-        const TimePointBase<Derived>& rhs
+        const BaseTimePoint<Derived>& lhs,
+        const BaseTimePoint<Derived>& rhs
     ) noexcept;
 
     /***
@@ -337,14 +337,14 @@ namespace osal {
      */
     template<typename Derived>
     [[nodiscard]] constexpr std::strong_ordering operator<=>(
-        const TimePointBase<Derived>& lhs,
-        const TimePointBase<Derived>& rhs
+        const BaseTimePoint<Derived>& lhs,
+        const BaseTimePoint<Derived>& rhs
     ) noexcept;
 
     /***
      * @brief steady time point backed by POSIX CLOCK_MONOTONIC
      */
-    class MonotonicTimePoint final: public TimePointBase<MonotonicTimePoint> {
+    class MonotonicTimePoint final: public BaseTimePoint<MonotonicTimePoint> {
     public:
         /***
          * @brief construct epoch monotonic time point (0 ns)
@@ -365,7 +365,7 @@ namespace osal {
     /***
      * @brief wall-clock time point backed by POSIX CLOCK_REALTIME
      */
-    class RealtimeTimePoint final: public TimePointBase<RealtimeTimePoint> {
+    class RealtimeTimePoint final: public BaseTimePoint<RealtimeTimePoint> {
     public:
         /***
          * @brief construct Unix epoch wall-clock time point (0 ns)

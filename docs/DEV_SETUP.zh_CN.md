@@ -1,5 +1,7 @@
 # 配置 miniAWARCH 开发环境
 
+[English](DEV_SETUP.md) | 简体中文
+
 在 `x86_64` 或 `aarch64` Linux 上可以直接编译并运行测试。从 `x86_64` 主机为 ARM 开发板构建程序时，请安装交叉编译器并指定目标系统的 `sysroot`。
 
 ## 前置条件
@@ -75,7 +77,7 @@
    xmake test -g tests -v
    ```
 
-   `miniawarch.flatbuffers` 构建规则在主机上运行 `flatc` 和 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp)，为每个 `.fbs` 文件生成 `*_generated.h` 和 `*_traits.hpp`。交叉编译时，`xmake` 也会安装主机所需的 FlatBuffers 工具。
+   构建流程会在主机端根据 `.fbs` Schema 文件自动生成 C++ 消息头文件与编译期通道特征，交叉编译同样在主机端执行该生成步骤。生成工具细节见[通信 IPC 设计](design/comm-ipc.zh_CN.md)。
 
 ## 为 aarch64 开发板交叉编译
 
@@ -113,9 +115,9 @@ xmake install -o /path/to/prefix
 
 共享内存通信可以在标准 Linux 内核上运行。部署到开发板时，请检查以下设置：
 
-- 对使用 `osal/thread`（`SchedPolicy::Fifo` / `SchedPolicy::RR`）的强实时任务，在预期负载下评估 `PREEMPT_RT`。同时记录 `TickInfo::jitter()`、`missed_ticks`、`this_thread::getPageFaultsNum()` 和应用使用消息时距采样的时间。
-- 启动阶段调用 `osal::lockProcessMemory()` 并合理配置 `ThreadConfig::stack_size` 与 `prefault_bytes`，避免实时循环中触发缺页中断。
-- 确认 `/dev/shm` 已挂载为 `tmpfs` 且运行用户具备读取与写入权限，供 `osal::SHM<SHMType::Normal>` 使用。
+- 对使用实时 FIFO 或轮转调度的强实时任务，在预期负载下评估 `PREEMPT_RT`，并同步记录周期抖动、超时跳过数、缺页计数与消息使用时的样本年龄。
+- 启动阶段调用 `osal::lockProcessMemory()` 锁定进程内存，并为实时线程配置受限的线程内存空间与预触页，避免实时循环内触发缺页中断。线程与锁内存配置细节见[OSAL 设计](design/osal.zh_CN.md)。
+- 确认 `/dev/shm` 已挂载为 `tmpfs` 且运行用户具备读取与写入权限。
 - 若以非 `root` 用户运行实时线程，请在 `/etc/security/limits.conf` 中配置实时优先级与锁定内存上限：
 
   ```text
@@ -147,4 +149,3 @@ pre-commit run --all-files
 - [产品需求文档](PRD.zh_CN.md)
 - [设计与架构总览](design/README.zh_CN.md)
 - [贡献指南](../CONTRIBUTING.md)
-- [Read the English setup guide](DEV_SETUP.md)

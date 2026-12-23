@@ -395,11 +395,7 @@ namespace osal {
         {
             throw std::runtime_error("Event::receiveFrom: invalid transfer header magic");
         }
-        if (header.version != EventTransferHeader::kVersion)
-        {
-            throw std::runtime_error("Event::receiveFrom: unsupported transfer header version");
-        }
-        if (header.reserved != 0U)
+        if (header.reserved[0] != 0U || header.reserved[1] != 0U || header.reserved[2] != 0U)
         {
             throw std::runtime_error("Event::receiveFrom: non-zero reserved transfer header field");
         }

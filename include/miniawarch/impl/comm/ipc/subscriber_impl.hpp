@@ -115,10 +115,6 @@ namespace comm {
             std::size_t mapped_size
         ) noexcept
         {
-            if (header->version != layout::kVersion)
-            {
-                return "Subscriber: wire layout version mismatch";
-            }
             if (header->channel_mode != static_cast<std::uint8_t>(kChannelMode))
             {
                 return "Subscriber: topic channel mode mismatch";

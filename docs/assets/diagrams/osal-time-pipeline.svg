@@ -66,9 +66,9 @@
     <text x="52" y="211" class="sans body">• toTimespec() normalizes tv_nsec into [0, 999'999'999]</text>
     <text x="52" y="231" class="sans body">• fromTimespec() handles negative tv_sec for exact INT64_MIN</text>
 
-    <!-- CRTP TimePointBase -->
+    <!-- CRTP BaseTimePoint -->
     <rect x="40" y="266" width="404" height="236" rx="8" fill="#F8FAFC" stroke="#64748B" stroke-width="1.5" stroke-dasharray="5 3"/>
-    <text x="52" y="286" class="mono code" font-weight="700" fill="#0F172A">TimePointBase&lt;Derived&gt; · Template Base · 8 B</text>
+    <text x="52" y="286" class="mono code" font-weight="700" fill="#0F172A">BaseTimePoint&lt;Derived&gt; · Template Base · 8 B</text>
 
     <!-- Monotonic -->
     <rect x="52" y="298" width="184" height="134" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
@@ -91,7 +91,7 @@
     <!-- Compile-time guard -->
     <rect x="52" y="444" width="380" height="44" rx="6" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
     <text x="242" y="463" text-anchor="middle" class="sans body" font-weight="700" fill="#991B1B">Compile-time guard: cross-domain subtract/compare fails</text>
-    <text x="242" y="480" text-anchor="middle" class="mono muted">operator-(TimePointBase&lt;Derived&gt;, TimePointBase&lt;Derived&gt;)</text>
+    <text x="242" y="480" text-anchor="middle" class="mono muted">operator-(BaseTimePoint&lt;Derived&gt;, BaseTimePoint&lt;Derived&gt;)</text>
   </g>
 
   <!-- ==================== COLUMN 2: PERIODIC TIMER & STOPWATCH ==================== -->

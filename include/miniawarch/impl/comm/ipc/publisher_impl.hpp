@@ -116,7 +116,6 @@ namespace comm {
             /* placement new */
             header_ = ::new (base) layout::TopicHeader {};
             /* initialize the topic header */
-            header_->version = layout::kVersion;
             header_->type_size = Contract::typeSize();
             header_->type_align = Contract::typeAlign();
             header_->depth = static_cast<std::uint32_t>(depth_);

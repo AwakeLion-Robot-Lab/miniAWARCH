@@ -58,11 +58,6 @@ namespace comm {
         inline constexpr std::uint64_t kMagic = 0x4350495741ULL;
 
         /***
-         * @brief binary wire layout version for shared-memory topics
-         */
-        inline constexpr std::uint32_t kVersion = 4;
-
-        /***
          * @brief topic publication state stored in `TopicHeader::topic_state`
          */
         enum class TopicState : std::uint64_t {
@@ -494,11 +489,6 @@ namespace comm {
             std::atomic<std::uint64_t> magic;
 
             /***
-             * @brief wire format version (`kVersion`)
-             */
-            std::uint32_t version;
-
-            /***
              * @brief `sizeof(MsgT)` for raw fixed/variable headers, or `0` in `SerializedPool`
              */
             std::uint32_t type_size;
@@ -515,6 +505,11 @@ namespace comm {
             std::uint32_t depth;
 
             /***
+             * @brief slot stride in bytes for inline mode (`0` in pool modes)
+             */
+            std::uint32_t inline_stride;
+
+            /***
              * @brief compile-time wire contract digest (`getTypeID`, `getRawVariableTypeID`, or
              *        `getSerializedTypeID`)
              */
@@ -524,11 +519,6 @@ namespace comm {
              * @brief total shared-memory mapping length in bytes
              */
             std::uint64_t total_bytes;
-
-            /***
-             * @brief slot stride in bytes for inline mode (`0` in pool modes)
-             */
-            std::uint32_t inline_stride;
 
             /***
              * @brief channel mode encoded as `ChannelMode` (`0`=Inline, `1`=RawPool,
@@ -555,7 +545,7 @@ namespace comm {
             /***
              * @brief zero-initialized reserved space completing cache line 0
              */
-            std::uint8_t reserved0[8];
+            std::uint8_t reserved0[12];
 
             /***
              * @brief monotonic publish sequence counter for inline topics (cache line 1)
@@ -588,16 +578,20 @@ namespace comm {
             "TopicHeader must be 64-byte aligned"
         );
         static_assert(
-            offsetof(TopicHeader, channel_mode) == 44,
-            "TopicHeader::channel_mode must reside at byte offset 44"
+            offsetof(TopicHeader, type_id) == 24,
+            "TopicHeader::type_id must reside at byte offset 24"
         );
         static_assert(
-            offsetof(TopicHeader, serializer_id) == 48,
-            "TopicHeader::serializer_id must reside at byte offset 48"
+            offsetof(TopicHeader, channel_mode) == 40,
+            "TopicHeader::channel_mode must reside at byte offset 40"
         );
         static_assert(
-            offsetof(TopicHeader, capacity) == 52,
-            "TopicHeader::capacity must reside at byte offset 52"
+            offsetof(TopicHeader, serializer_id) == 44,
+            "TopicHeader::serializer_id must reside at byte offset 44"
+        );
+        static_assert(
+            offsetof(TopicHeader, capacity) == 48,
+            "TopicHeader::capacity must reside at byte offset 48"
         );
         static_assert(
             offsetof(TopicHeader, head) == kCacheLineSize,

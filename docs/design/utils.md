@@ -29,7 +29,7 @@ Writing fast ring buffers and seqlocks for ARM64 and x86_64 runs into three clas
 
 ### `MemPool` and `PacketBuffer`: keeping storage protocol-agnostic and crash-safe
 
-`MemPool` (v3) and `PacketBuffer` (v4) serve raw fixed POD frames, variable-length POD frames, and FlatBuffers payloads identically because they track raw byte ranges (`offset`, `size`), 48-bit slot generations, and 64-bit owner bitmaps without knowing about message schemas. Replacing aggregate reference counts and a free-index queue with per-owner bits (`owners`) plus a lock-free per-process `local_handles_` table made `SIGKILL` reclamation idempotent, while moving the descriptor ring behind `MemPool` preserved a fixed 448-byte `MemPool` offset across all pool depths (see the full walkthrough in [comm-ipc.md](comm-ipc.md#part-3-from-lab-bring-up-to-long-running-robots-wire-protocol-v3-to-v4)).
+`MemPool` and `PacketBuffer` serve raw fixed POD frames, variable-length POD frames, and FlatBuffers payloads identically because they track raw byte ranges (`offset`, `size`), 48-bit slot generations, and 64-bit owner bitmaps without knowing about message schemas. Replacing aggregate reference counts and a free-index queue with per-owner bits (`owners`) plus a lock-free per-process `local_handles_` table made `SIGKILL` reclamation idempotent, while moving the descriptor ring behind `MemPool` preserved a fixed 448-byte `MemPool` offset across all pool depths (see the full walkthrough in [comm-ipc.md](comm-ipc.md#part-3-from-lab-bring-up-to-long-running-robots)).
 
 ### `Logger`: isolating critical events, flash wear, and `mlockall` footprint
 
@@ -56,30 +56,17 @@ Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64
 
 ## Requirements and Real-Time Boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-06`.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-07`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, and all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls.
 - **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, and invalid capacity or alignment configurations throw typed exceptions immediately.
 
 ## Use Cases
 
-### Use Case 1: Dual-queue async logging in a memory-locked control process
-
-- **As a** robotics systems developer running `mlockall` on a 512 MB board
-- **I want** real-time threads to emit `LOG_INFO` and `LOG_ERROR` without heap allocations while bounding worker thread memory to 256 KiB
-- **So that** critical faults reach flash storage even during verbose debug bursts
-- **Given** a `Logger` configured with `Options::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender`
-- **When** high-rate `INFO` traffic saturates `normal_queue` and a thread emits `LOG_ERROR`
-- **Then** `critical_queue` delivers and `fsync()`s the error record while `getStats()` reports exact normal-queue drops
-
-### Use Case 2: Power-loss-safe robot calibration persistence
-
-- **As a** calibration tool author
-- **I want** strict YAML 1.2 typed reads and atomic file saves
-- **So that** invalid types fail loudly at load time and sudden power loss never leaves a corrupted calibration file
-- **Given** a `YamlConfig::fromFile("calib.yaml")` instance
-- **When** updating `sensors.imu.0.bias` via `set()` and calling `save()`
-- **Then** the file updates atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`
+| Scenario | Setup | Trigger | Expected behavior |
+| --- | --- | --- | --- |
+| Dual-queue async logging under `mlockall` | `Logger` configured with `Options::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender` on a memory-locked board. | High-rate `INFO` traffic saturates `normal_queue` while a real-time thread emits `LOG_ERROR`. | `critical_queue` delivers and `fsync()`s the error record with zero heap allocation while `getStats()` reports exact normal-queue drops. |
+| Power-loss-safe calibration persistence | Calibration document opened via `YamlConfig::fromFile("calib.yaml")`. | Tool updates `sensors.imu.0.bias` via `set()` and calls `save()`. | Strict YAML 1.2 typing rejects invalid types at load time, and `save()` updates the target atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`. |
 
 ## Usage and Public API
 
@@ -122,8 +109,8 @@ const auto stats = logger.getStats();
 
 ### Shared-memory pool (`utils/mempool`) and packet buffer (`utils/packet_buffer`)
 
-- **`MemPool` (v3)**: divides 64-byte-aligned memory into `PoolHeader`, `FreeAllocRing` (rotating `idx`), `SlotMetaTable` (64 B/slot: 48-bit `generation` + 64-bit `owners` bitmap), and `SlotData`. Returns 24-byte `WriteHandle` (`getData()`, `getCapacity()`, `getSlot()`, `getGeneration()`, `as<T>()`) and 32-byte `ReadHandle` (`getData()`, `getSize()`, `getOffset()`, `getSlot()`, `getGeneration()`, `getPoolSlotCount()`, `as<T>()`). Pool metadata getters: `getSlotCount()`, `getSlotSize()`, `getSlotStride()`, `getTotalSize()`, `getAlignedSlotStride()`.
-- **`PacketBuffer` (v4)**: three 64-byte cache lines (`ControlBlock`: config, `head`, `dropped`) followed by `MemPool` and trailing `ring_seq_` / `ring_desc_` arrays. Exposes `tryReserve()`, `commit()`, `discard()`, `tryAcquire()`, `getHistoryCapacity()`, `getDroppedCount()`, `getPosition()`, `getSlotSize()`, `getSlotCount()`, `getSlotStride()`, and `getRegionSize()`.
+- **`MemPool`**: divides 64-byte-aligned memory into `PoolHeader`, `FreeAllocRing` (rotating `idx`), `SlotMetaTable` (64 B/slot: 48-bit `generation` + 64-bit `owners` bitmap), and `SlotData`. Returns 24-byte `WriteHandle` (`getData()`, `getCapacity()`, `getSlot()`, `getGeneration()`, `as<T>()`) and 32-byte `ReadHandle` (`getData()`, `getSize()`, `getOffset()`, `getSlot()`, `getGeneration()`, `getPoolSlotCount()`, `as<T>()`). Pool metadata getters: `getSlotCount()`, `getSlotSize()`, `getSlotStride()`, `getTotalSize()`, `getAlignedSlotStride()`.
+- **`PacketBuffer`**: three 64-byte cache lines (`ControlBlock`: config, `head`, `dropped`) followed by `MemPool` and trailing `ring_seq_` / `ring_desc_` arrays. Exposes `tryReserve()`, `commit()`, `discard()`, `tryAcquire()`, `getHistoryCapacity()`, `getDroppedCount()`, `getPosition()`, `getSlotSize()`, `getSlotCount()`, `getSlotStride()`, and `getRegionSize()`.
 
 ### Asynchronous logger (`utils/logger`)
 
@@ -147,7 +134,7 @@ const auto stats = logger.getStats();
 Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), and [test_crc.cpp](../../test/test_crc.cpp):
 
 - Alignment/overflow bounds, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
-- `PacketBuffer` v4 cache-line layout, version checks, concurrent overwrite retries, and drop accounting.
+- `PacketBuffer` cache-line layout, control-block metadata checks, concurrent overwrite retries, and drop accounting.
 - Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, and rotating file output.
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.
 - Exhaustive CRC backend cross-checks across all lengths and unaligned offsets against byte-by-byte references, `constexpr` vectors, asymmetric reflection, and `combine()`.

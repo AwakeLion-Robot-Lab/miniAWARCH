@@ -14,16 +14,9 @@
 
 `miniawarch-comm` builds single-writer, multi-reader local shared-memory topics and FlatBuffers non-POD serialization on top of [osal/shm](osal.md#shared-memory-osalshm), [utils/seqlock](utils.md#alignment-queues-and-seqlock), and [utils/mempool + utils/packet_buffer](utils.md#shared-memory-pool-utilsmempool-and-packet-buffer-utilspacket_buffer).
 
-> [!TIP]
-> **Highlights**
->
-> - **Zero-copy handle sharing for large and variable-length payloads**: Images and point clouds exist once in physical RAM, processes exchange 24-byte integer descriptors, and multiple subscribers read the same pages concurrently.
-> - **Automatic compile-time tri-channel dispatch**: One `Publisher<MsgT>` and `Subscriber<MsgT>` API routes fixed POD `<= 64 B` to an inline seqlock ring, larger fixed and variable-length POD to `RawPool`, and dynamic non-POD types to `SerializedPool`.
-> - **Heap-free tail-aligned FlatBuffers encoding**: `FixedSlotAllocator` encodes tables backward from the slot tail with no byte shift; local readers inspect verified views via `tryView()`, and the planned `zenoh-pico` bridge can forward the exact `(getData(), getSize())` slice to Foxglove or MCAP with no board-side transcoding.
-> - **Build-time `.fbs` traits generation**: `rule("miniawarch.flatbuffers")` and [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) emit channel modes, `file_identifier`, and recursive `force_align` constraints automatically while rejecting wire-view `Foo` misuse at compile time.
-> - **Targeted crash reclamation, live reconnection, and per-subscriber delivery order**: OFD locks and slot ownership bitmaps reclaim `SIGKILL`-terminated subscribers safely, `tryReconnect()` attaches to restarted publishers without breaking outstanding handles, and each subscriber picks `Latest` or `Sequential` independently.
+One `Publisher<MsgT>` / `Subscriber<MsgT>` interface dispatches at compile time across three channels: fixed POD `<= 64 B` travels through an inline seqlock ring, larger fixed and variable-length POD shares physical pages via zero-copy `ReadHandle` / `WriteHandle` loans (`RawPool`), and non-POD FlatBuffers tables encode backward from the slot tail via `FixedSlotAllocator` (`SerializedPool`) so local readers inspect views with `tryView()` and the planned `zenoh-pico` bridge can forward the exact `(getData(), getSize())` slice without board-side transcoding. Build-time reflection (`rule("miniawarch.flatbuffers")` and [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp)) emits channel modes, `file_identifier`, and recursive `force_align` traits automatically while rejecting wire-view `Foo` misuse at compile time.
 
-The framework owns mappings, slots, handles, and gap counters. Downstream applications choose buffer depths from peak rates and memory budgets, decide how to react to missing frames, and schedule maintenance calls (`tryReconnect()` and `cleanupDeadSubscribers()`) outside hard real-time loops.
+The framework owns mappings, slots, OFD-backed crash reclamation, reconnection sessions, per-subscriber `Latest`/`Sequential` cursors, and gap counters. Downstream applications choose buffer depths from peak rates and memory budgets, decide how to react to missing frames, and schedule maintenance calls (`tryReconnect()` and `cleanupDeadSubscribers()`) outside hard real-time loops.
 
 ## Design Thinking
 
@@ -80,25 +73,25 @@ Drawing from ROS 2 `rosidl_generator_traits`, the workflow splits into two coope
 - **Build-time reflection traits generation**: `rule("miniawarch.flatbuffers")` in [xmake.lua](../../xmake.lua) runs `flatc --cpp --gen-object-api --gen-name-strings` and `flatc -b --schema --bfbs-filenames` on each `.fbs` file, then invokes [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp) on the `.bfbs` binary schema to emit `*_traits.hpp` carrying `is_raw_variable_v<T>`, `channel_mode_v<T>`, `FlatBuffersTableMeta<FooT>` (root `file_identifier` and recursive `force_align`), and `static_assert` cross-checks. Annotating `(raw_variable)` on a `table` or exceeding 64-byte alignment fails the build immediately.
 - **Compile-time lookup and automatic binding**: [layout.hpp](../../include/miniawarch/comm/layout.hpp) provides `consteval layout::getChannelMode<MsgT>()` and auto-binds `TypeTag<MsgT>` from `GetFullyQualifiedName()`. [serializer.hpp](../../include/miniawarch/comm/serializer.hpp) provides a generic `FlatBuffersNativeTableCpt<MsgT>` specialization (unpacking into a fresh temporary before move-assigning `out` to clear absent fields with strong exception safety), while `TopicContract<MsgT>` rejects wire-view `Foo` parameters and conflicting specializations at compile time.
 
-### Part 3: From lab bring-up to long-running robots (wire protocol v3 to v4)
+### Part 3: From lab bring-up to long-running robots
 
-Once all three channels ran end to end, what actually happens on a real robot running for hours? Picture a camera driver publishing into an 8-slot shared-memory pool while perception, recording, and monitoring processes read independently, alongside an 800 Hz inline IMU stream. On a clean lab bench where every process exits cleanly, the v3 layout (`TopicHeader` v3, `PacketBuffer` v3, `MemPool` v2) behaved fine. Testing real field faults in standalone multi-process suites exposed three IPC-level structural flaws (and two synchronizer-level flaws covered in [comm-synchronizer.md](comm-synchronizer.md#design-thinking)):
+Once all three channels ran end to end, what actually happens on a real robot running for hours? Picture a camera driver publishing into an 8-slot shared-memory pool while perception, recording, and monitoring processes read independently, alongside an 800 Hz inline IMU stream. On a clean lab bench where every process exits cleanly, the early prototype layout behaved fine. Testing real field faults in standalone multi-process suites exposed three IPC-level structural flaws (and two synchronizer-level flaws covered in [comm-synchronizer.md](comm-synchronizer.md#design-thinking)):
 
 1. **What happens to the pool when a subscriber holding a frame is killed with `SIGKILL`?**
-   - In v3 (`MemPool` v2), each `SlotMetaTable` entry held an aggregate reference count `ref` paired with a lock-free `FreeSlotRing` queue. When the publisher, process B, and process C held slot `#0`, `ref` was `3`; decrementing `ref` from `1` to `0` pushed the slot index back into `FreeSlotRing`. When `SIGKILL` killed process B while holding a `ReadHandle`, its destructor never ran, pinning `ref` permanently. Killing 7 subscribers holding 7 distinct frames in an 8-slot pool (plus 1 slot held by the publisher) froze the pool completely: the publisher's next **1,000 publishes failed** (`getDroppedCount() == 1000`).
+   - In the early prototype, each `SlotMetaTable` entry held an aggregate reference count `ref` paired with a lock-free `FreeSlotRing` queue. When the publisher, process B, and process C held slot `#0`, `ref` was `3`; decrementing `ref` from `1` to `0` pushed the slot index back into `FreeSlotRing`. When `SIGKILL` killed process B while holding a `ReadHandle`, its destructor never ran, pinning `ref` permanently. Killing 7 subscribers holding 7 distinct frames in an 8-slot pool (plus 1 slot held by the publisher) froze the pool completely: the publisher's next **1,000 publishes failed** (`getDroppedCount() == 1000`).
    - First instinct: have the publisher detect a dead subscriber and decrement `ref` by 1. Two walls appear immediately: `ref = 3` never identifies which increment belonged to process B (decrementing blindly risks overwriting process C's live frame), and decrementing `ref` plus pushing into `FreeSlotRing` happened in two separate steps where a mid-step crash lost slots permanently or stalled the queue.
-   - **Settled design (`MemPool` v3 + `TopicHeader` v4)**: Drop both aggregate `ref` and `FreeSlotRing`. Split each slot's metadata into an 8-byte `generation` and an 8-byte `owners` bitmap: bit 0 belongs to the publisher, bits 1 through 62 belong to up to 62 subscribers, and bit 63 marks allocation in progress (publisher + process B + process C gives `owners = 0b111 = 7`). Any slot with `owners == 0` is immediately free, leaving a 64-byte `FreeAllocRing` holding the rotating scan index `idx`. Liveness is delegated to the Linux kernel: `TopicHeader` v4 reserves bytes `192..253` (paired with `active_sub`) so each subscriber holds an exclusive Linux OFD byte lock (`F_OFD_SETLK`). On `SIGKILL` (even while the process is a zombie waiting for `waitpid()`), the kernel releases the lock immediately; a live subscriber paused with `SIGSTOP` keeps its lock intact. Calling `cleanupDeadSubscribers()` acquires released locks and clears that subscriber's bit with one idempotent atomic `fetch_and(~bit)`. Because one subscriber process may borrow multiple `ReadHandle` objects for the same slot, each `MemPool` view maintains a lock-free atomic array `local_handles_[slot]` (48-bit generation + 16-bit local count), setting the shared bit on `0 -> 1` and clearing it on `1 -> 0` with zero spinlocks.
+   - **Settled design (`MemPool` + `TopicHeader`)**: Drop both aggregate `ref` and `FreeSlotRing`. Split each slot's metadata into an 8-byte `generation` and an 8-byte `owners` bitmap: bit 0 belongs to the publisher, bits 1 through 62 belong to up to 62 subscribers, and bit 63 marks allocation in progress (publisher + process B + process C gives `owners = 0b111 = 7`). Any slot with `owners == 0` is immediately free, leaving a 64-byte `FreeAllocRing` holding the rotating scan index `idx`. Liveness is delegated to the Linux kernel: `TopicHeader` reserves bytes `192..253` (paired with `active_sub`) so each subscriber holds an exclusive Linux OFD byte lock (`F_OFD_SETLK`). On `SIGKILL` (even while the process is a zombie waiting for `waitpid()`), the kernel releases the lock immediately; a live subscriber paused with `SIGSTOP` keeps its lock intact. Calling `cleanupDeadSubscribers()` acquires released locks and clears that subscriber's bit with one idempotent atomic `fetch_and(~bit)`. Because one subscriber process may borrow multiple `ReadHandle` objects for the same slot, each `MemPool` view maintains a lock-free atomic array `local_handles_[slot]` (48-bit generation + 16-bit local count), setting the shared bit on `0 -> 1` and clearing it on `1 -> 0` with zero spinlocks.
 
 2. **What happens when the camera driver crashes and restarts while subscribers stay running?**
-   - In v3, a restarted publisher unlinked the old name, created a new `/dev/shm` inode under the same topic name, and published 1,000 new frames (201, 202, 203...). A freshly started monitor received all 1,000 frames, yet the long-running subscriber received **0 / 1,000 frames** because it remained mapped to the unlinked old inode.
+   - In the early prototype, a restarted publisher unlinked the old name, created a new `/dev/shm` inode under the same topic name, and published 1,000 new frames (201, 202, 203...). A freshly started monitor received all 1,000 frames, yet the long-running subscriber received **0 / 1,000 frames** because it remained mapped to the unlinked old inode.
    - First instinct: unmap the old region and reopen the new segment as soon as the publisher exits. Wall hit: if a perception thread is still computing on frame 103 through an existing `ReadHandle`, unmapping immediately triggers a segmentation fault.
-   - **Settled design**: Separate new-frame reading from old-mapping lifetime. `osal::SHM` records `(st_dev, st_ino)` identity with non-blocking `probeID()`, while `TopicHeader` v4 cache line 2 adds `topic_state` (`Closed` on clean shutdown) and publisher OFD lock byte `191` so `isSessionOk()` detects dead or replaced publishers directly. `Subscriber` wraps its mapping, header, `PacketBuffer`, and subscriber ID inside a reference-counted `session_t` hooked into `MemPool` acquire/release callbacks (`addRef()` / `releaseRef()`). Calling `tryReconnect()` switches new reads to the replacement segment while every outstanding `ReadHandle` keeps the old `session_t` mapped even after the `Subscriber` itself is destroyed, unmapping only when the final old handle drops.
+   - **Settled design**: Separate new-frame reading from old-mapping lifetime. `osal::SHM` records `(st_dev, st_ino)` identity with non-blocking `probeID()`, while `TopicHeader` cache line 2 adds `topic_state` (`Closed` on clean shutdown) and publisher OFD lock byte `191` so `isSessionOk()` detects dead or replaced publishers directly. `Subscriber` wraps its mapping, header, `PacketBuffer`, and subscriber ID inside a reference-counted `session_t` hooked into `MemPool` acquire/release callbacks (`addRef()` / `releaseRef()`). Calling `tryReconnect()` switches new reads to the replacement segment while every outstanding `ReadHandle` keeps the old `session_t` mapped even after the `Subscriber` itself is destroyed, unmapping only when the final old handle drops.
 
 3. **With zero crashes, does an 800 Hz IMU pre-integrator or recorder receive every sample?**
-   - Publishing 10 IMU frames in v3 delivered only frame 10 on the first read and nothing on the second; reading frame 9 followed by commits 10 through 14 jumped straight to 14 while `Publisher::getDroppedCount()` stayed at `0`. `PacketBuffer` v3 stored only a single 24-byte latest descriptor in `ControlBlock` cache line 1 and kept a single writer `prev_` handle; `Inline` similarly jumped straight to the newest slot.
-   - **Settled design (`PacketBuffer` v4)**: Keep only the monotonic progress counter `head` in `ControlBlock` cache line 1 and place `slot_count` 8-byte sequence markers (`ring_seq_`) and `slot_count` 24-byte descriptors (`ring_desc_`) after `MemPool`. That preserves the fixed 448-byte, 64-byte-aligned offset of `MemPool` while retaining `depth` historical descriptors at the tail. On the writer side, `pos_` tracks the next 0-based commit sequence and `handles_` (`handle_ring_t`) keeps up to `depth - 1` handles, releasing the oldest handle under pressure via `pool_.tryAllocSlot(slot)` while retaining at least the latest commit. On the reader side, both channel families unify their cursor as `next_pos_`. Constructing a `Subscriber` picks `ReceivePolicy::Latest` (default) or `ReceivePolicy::Sequential`, and `ReceiveInfo { sequence, missed, reconnected }`, `getMissedCount()`, and `getHistoryCapacity()` (`depth` for `Inline`, `depth - 1` for pools) report exact gaps. When a per-process `kMaxRefCount` limit temporarily blocks borrowing, `pool_.isSlotInUse()` confirms the frame is still live and leaves `next_pos_` unchanged for retry.
+   - Publishing 10 IMU frames in the early prototype delivered only frame 10 on the first read and nothing on the second; reading frame 9 followed by commits 10 through 14 jumped straight to 14 while `Publisher::getDroppedCount()` stayed at `0`. The early `PacketBuffer` stored only a single 24-byte latest descriptor in `ControlBlock` cache line 1 and kept a single writer `prev_` handle; `Inline` similarly jumped straight to the newest slot.
+   - **Settled design (`PacketBuffer`)**: Keep only the monotonic progress counter `head` in `ControlBlock` cache line 1 and place `slot_count` 8-byte sequence markers (`ring_seq_`) and `slot_count` 24-byte descriptors (`ring_desc_`) after `MemPool`. That preserves the fixed 448-byte, 64-byte-aligned offset of `MemPool` while retaining `depth` historical descriptors at the tail. On the writer side, `pos_` tracks the next 0-based commit sequence and `handles_` (`handle_ring_t`) keeps up to `depth - 1` handles, releasing the oldest handle under pressure via `pool_.tryAllocSlot(slot)` while retaining at least the latest commit. On the reader side, both channel families unify their cursor as `next_pos_`. Constructing a `Subscriber` picks `ReceivePolicy::Latest` (default) or `ReceivePolicy::Sequential`, and `ReceiveInfo { sequence, missed, reconnected }`, `getMissedCount()`, and `getHistoryCapacity()` (`depth` for `Inline`, `depth - 1` for pools) report exact gaps. When a per-process `kMaxRefCount` limit temporarily blocks borrowing, `pool_.isSlotInUse()` confirms the frame is still live and leaves `next_pos_` unchanged for retry.
 
-| Dimension | Protocol v3 (`TopicHeader` v3 / `PacketBuffer` v3 / `MemPool` v2) | Protocol v4 (`TopicHeader` v4 / `PacketBuffer` v4 / `MemPool` v3) |
+| Dimension | Early prototype | Current design |
 | --- | --- | --- |
 | Slot ownership & free tracking | Aggregate `ref` counter + lock-free `FreeSlotRing` | 64-bit `owners` bitmap + 64-byte rotating `FreeAllocRing` + lock-free `local_handles_` |
 | Liveness & crash reclamation | Destructor-only; `SIGKILL` permanently pins slots | Publisher (`byte 191`) & 62 subscriber (`bytes 192..253`) Linux OFD locks + idempotent `cleanupDeadSubscribers()` |
@@ -108,31 +101,18 @@ Once all three channels ran end to end, what actually happens on a real robot ru
 
 ## Requirements and Real-Time Boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through `R-COMM-04`, `R-COMM-06`.
+Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through `R-COMM-03`, `R-COMM-05` through `R-COMM-07`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `publish()`, `tryLoan()`, `tryBorrow()`, `subscribe()` for `Inline` and `RawPool`, `Serializer<MsgT>::tryView()`, and all `get*` counters execute with zero heap allocations and zero locks. Unpacking a `SerializedPool` message with `subscribe(out)` may allocate dynamic `std::string` or `std::vector` members; inspect frames in place with `tryView(*handle)` on real-time loops.
-- **Cold path (fail-fast)**: `Publisher` and `Subscriber` constructors, `tryReconnect()`, and `cleanupDeadSubscribers()` run outside real-time loops. Constructors validate topic names, depth (`power of 2 >= 2`), capacity, `TopicHeader` version, type ID, alignment, and serializer ID, throwing typed exceptions immediately on mismatch.
+- **Cold path (fail-fast)**: `Publisher` and `Subscriber` constructors, `tryReconnect()`, and `cleanupDeadSubscribers()` run outside real-time loops. Constructors validate topic names, depth (`power of 2 >= 2`), capacity, `TopicHeader` metadata, type ID, alignment, and serializer ID, throwing typed exceptions immediately on mismatch.
 - **Process boundary**: Create endpoints after `fork()` or `exec()`. Inheriting a file description across `fork()` shares the OFD lock until every sharing process closes its descriptor. Finish using every `WriteHandle` before destroying its `Publisher`.
 
 ## Use Cases
 
-### Use Case 1: Mixed-rate readers on one IMU topic
-
-- **As a** robotics engineer running both a 1 kHz state estimator and a 50 Hz telemetry monitor
-- **I want** both processes to subscribe to `sensors/imu` without interfering with each other
-- **So that** the estimator reads every consecutive sample while the monitor always reads the freshest state
-- **Given** a `Publisher<ImuSample>("sensors/imu")` publishing at 800 Hz
-- **When** the estimator attaches with `ReceivePolicy::Sequential` and the monitor attaches with `ReceivePolicy::Latest`
-- **Then** the estimator drains retained samples in order with `ReceiveInfo::missed == 0`, while the monitor reads the latest commit and sees the exact skipped count in `ReceiveInfo::missed`
-
-### Use Case 2: Zero-copy camera sharing across driver restart and reader crash
-
-- **As a** perception pipeline developer
-- **I want** perception and recording processes to borrow 2 MB camera frames directly from shared memory and survive restarts or OOM kills
-- **So that** memory bandwidth stays bounded and one crashed process never halts the camera driver
-- **Given** an 8-slot `RawPool` topic `camera/left`
-- **When** one subscriber is killed with `SIGKILL` while holding a handle, or the camera driver restarts under the same topic name
-- **Then** `pub.cleanupDeadSubscribers()` reclaims the dead subscriber's pins without touching live readers, and `sub.tryReconnect()` attaches surviving readers to the new driver while existing `ReadHandle` objects finish reading old frames safely
+| Scenario | Setup | Trigger | Expected behavior |
+| --- | --- | --- | --- |
+| Mixed-rate readers on one IMU topic | `Publisher<ImuSample>("sensors/imu")` publishing at 800 Hz; estimator attaches with `ReceivePolicy::Sequential` and monitor attaches with `ReceivePolicy::Latest`. | Both processes read concurrently at 1 kHz and 50 Hz. | Estimator drains retained samples in order (`ReceiveInfo::missed == 0`); monitor reads the newest commit and sees exact skip counts in `ReceiveInfo::missed`. |
+| Zero-copy camera sharing across restart and crash | 8-slot `RawPool` topic `camera/left` shared by perception and recording subscribers. | One subscriber receives `SIGKILL` while borrowing a frame, or the camera publisher restarts under the same topic name. | `pub.cleanupDeadSubscribers()` reclaims dead subscriber pins without disturbing live readers; `sub.tryReconnect()` attaches surviving readers to the replacement segment while existing `ReadHandle` objects finish reading old frames. |
 
 ## Usage and Public API
 
@@ -203,9 +183,9 @@ Offsets start at byte 0 of the topic mapping. Inline topics place the seqlock ri
 
 | Section | Header | Layout and responsibility |
 | --- | --- | --- |
-| `TopicHeader` | [layout.hpp](../../include/miniawarch/comm/layout.hpp) | Version 4, 256 bytes, 64-byte aligned. Line 0 stores `AWIPC` magic, version, `type_size` (0 for serialized objects), `type_align` (`Serializer::kSlotAlignment` for serialized objects), `depth`, `type_id` (`getTypeID`, `getRawVariableTypeID`, or `getSerializedTypeID`), `total_bytes`, `inline_stride`, `channel_mode`, `serializer_id`, and `capacity`. Line 1 isolates inline `head`. Line 2 holds `topic_state` and `active_sub`. Publisher OFD lock is byte 191; 62 subscriber OFD locks occupy bytes `192..253`. |
-| `PacketBuffer` control block | [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp) | Version 4, offsets `256..447`. Three 64-byte cache lines hold configuration, pool `head`, and `dropped`. `tryReserve()` acquires a write handle; `commit()` stores it in the writer's local `handles_` ring; `discard()` releases an aborted loan and increments `dropped`. |
-| `MemPool` and slots | [mempool.hpp](../../include/miniawarch/utils/mempool.hpp) | Version 3, starting at offset 448. `PoolHeader` and `FreeAllocRing` each occupy 64 bytes. Each slot has 64 bytes of metadata (`generation`, `owners`) and payload stride `alignUp(capacity, 64)`. |
+| `TopicHeader` | [layout.hpp](../../include/miniawarch/comm/layout.hpp) | 256 bytes, 64-byte aligned. Line 0 stores `AWIPC` magic, `type_size` (0 for serialized objects), `type_align` (`Serializer::kSlotAlignment` for serialized objects), `depth`, `inline_stride`, `type_id` (`getTypeID`, `getRawVariableTypeID`, or `getSerializedTypeID`), `total_bytes`, `channel_mode`, `serializer_id`, and `capacity`. Line 1 isolates inline `head`. Line 2 holds `topic_state` and `active_sub`. Publisher OFD lock is byte 191; 62 subscriber OFD locks occupy bytes `192..253`. |
+| `PacketBuffer` control block | [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp) | Offsets `256..447`. Three 64-byte cache lines hold configuration (`region_bytes`, `slot_count`, `slot_size`, `slot_stride`), pool `head`, and `dropped`. `tryReserve()` acquires a write handle; `commit()` stores it in the writer's local `handles_` ring; `discard()` releases an aborted loan and increments `dropped`. |
+| `MemPool` and slots | [mempool.hpp](../../include/miniawarch/utils/mempool.hpp) | Starting at offset 448. `PoolHeader` and `FreeAllocRing` each occupy 64 bytes. Each slot has 64 bytes of metadata (`generation`, `owners`) and payload stride `alignUp(capacity, 64)`. |
 | Descriptor ring | [packet_buffer_impl.hpp](../../include/miniawarch/impl/utils/packet_buffer_impl.hpp) | Placed after `MemPool`: `depth` 8-byte sequence numbers followed by `depth` 24-byte descriptors (`slot`, `generation`, `(offset << 32) \| size`). The publisher advances `head` after writing the entry. |
 | Inline ring | [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp) | At default depth 64, 512 bytes of sequence numbers precede 4,096 bytes of inline payload (slot 0 at offset 768, total 4,864 bytes). Subscribers copy samples with `std::atomic_ref`. |
 
@@ -227,12 +207,12 @@ Schedule `tryReconnect()` and `cleanupDeadSubscribers()` outside time-critical l
 
 ```mermaid
 sequenceDiagram
-    participant A as Old object A
-    participant S as Original subscriber process
-    participant B as New object B (same name)
+    participant A as Old Segment A
+    participant S as Subscriber
+    participant B as New Segment B
     S->>A: tryBorrow()
     A-->>S: ReadHandle for frame 103
-    Note over A,S: Publisher exits. Handle keeps A mapped.
+    Note over A,S: Publisher exits; handle keeps A mapped
     Note over B: New publisher commits 201, 202, 203
     S->>B: tryReconnect() validates layout and registers subscriber
     B-->>S: Reconnected
@@ -242,14 +222,14 @@ sequenceDiagram
         B-->>S: 201, 202, 203 in order (sequence = 0, 1, 2)
     end
     S->>A: Read 103 through old handle, then release it
-    Note over A,S: Final old reference unmaps A.
+    Note over A,S: Final old reference unmaps A
 ```
 
 | `sub.tryReconnect()` result | Application action |
 | --- | --- |
 | `UpToDate` | Continue reading the active mapping. |
 | `Unavailable` | Retry on the next maintenance tick (publisher still starting or all 62 registrations full). |
-| `ContractMismatch` | Inspect protocol version, type, serializer, or layout mismatch (`getContractErrorCount()` increments). |
+| `ContractMismatch` | Inspect channel mode, type, serializer, capacity, or layout mismatch (`getContractErrorCount()` increments). |
 | `Reconnected` | `Latest` starts at the newest commit; `Sequential` starts at sequence 0 of the new publisher. `getReconnectCount()` increments and the first delivery sets `ReceiveInfo::reconnected = true`. |
 
 `getMissedCount()` tracks gaps within each mapping; use capture timestamps to measure downtime across a publisher restart. Release the final `ReadHandle` referencing a detached mapping outside time-critical loops because releasing it unmaps the old segment.
@@ -277,7 +257,7 @@ sequenceDiagram
 ### Standard messages, install export, and planned extensions
 
 - **Built-in schemas (`miniawarch-comm-msgs`)**: [header.fbs](../../include/miniawarch/comm/msg/header.fbs) (`Header`, 16 B, `Inline`), [imu.fbs](../../include/miniawarch/comm/msg/imu.fbs) (`Imu`, 40 B, `Inline`), [servo.fbs](../../include/miniawarch/comm/msg/servo.fbs) (`Servo`, 32 B, `Inline`), and [log.fbs](../../include/miniawarch/comm/msg/log.fbs) (`Log`/`LogT`, `file_identifier "MLOG"`, `SerializedPool`). `xmake install -o <prefix>` exports all public and generated headers alongside component-aware `miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`, and `.pc` files.
-- **Planned Phase 1 extensions**: `zenoh-pico` C++ wrappers and `IpcLogAppender` reusing local shared-memory topic names and borrowed slices for `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`, plus `rt_publisher.hpp`, `rt_subscriber.hpp`, and `blackboard.hpp`.
+- **Planned extensions**: Phase 1 adds `zenoh-pico` C++ wrappers and `IpcLogAppender` reusing local shared-memory topic names and borrowed slices for `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`, plus `rt_publisher.hpp`, `rt_subscriber.hpp`, and `blackboard.hpp`. Phase 4 adds `comm/amp/` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` for heterogeneous inter-processor communication.
 
 ## Verification
 

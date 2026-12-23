@@ -4,10 +4,10 @@
 
 A design document is a **living document** while a feature is designed and implemented. Details evolve as you prototype and measure on real hardware, so keep the document updated in the same pull request as the code. Reviewers can then read both the rationale and the implementation in one place.
 
-Use this template as a practical guide and include the sections that fit your module. Diagrams are encouraged:
+Use this template as a practical guide and include the sections that fit your module. Let the layout do the explaining across tables and diagrams, and avoid unnecessary secondary labels or descriptions:
 
 - Embed existing or draw.io-exported SVGs from `docs/assets/diagrams/` using `![Title](../assets/diagrams/<name>.svg)`.
-- Use inline Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`) for call flows and state transitions.
+- Use inline Mermaid diagrams (`flowchart`, `sequenceDiagram`, `stateDiagram-v2`) for call flows and state transitions, keeping node labels concise.
 
 ## Terminology
 
@@ -42,16 +42,9 @@ State concrete behavioral requirements and link them to numbered entries in [PRD
 
 ## Use Cases
 
-Show how the module helps in realistic robotics scenarios.
-
-### Use Case 1: `<Short scenario title>`
-
-- **As a** robotics developer writing `<component>`
-- **I want** `<capability>`
-- **So that** `<observable outcome>`
-- **Given** `<initial state>`
-- **When** `<action>`
-- **Then** `<expected result>`
+| Scenario | Setup | Trigger | Expected behavior |
+| --- | --- | --- | --- |
+| `<Short scenario title>` | `<Initial state and configuration>` | `<Input event or action>` | `<Observable outcome>` |
 
 ## Usage and Public API
 
@@ -63,7 +56,7 @@ Show the header path, key types and signatures, and a minimal, self-contained C+
 
 ## Implementation and Memory / Wire Layout
 
-Outline the internal architecture, memory or wire layout tables (including byte offsets, alignment, and wire version constants), atomic memory ordering, and crash-recovery flow. Include SVG or Mermaid diagrams where they clarify ownership or timing.
+Outline the internal architecture, memory or wire layout tables (including byte offsets, alignment, and magic constants), atomic memory ordering, and crash-recovery flow. Include SVG or Mermaid diagrams where they clarify ownership or timing.
 
 ## Verification
 

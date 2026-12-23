@@ -1,5 +1,7 @@
 # Set up the miniAWARCH development environment
 
+English | [简体中文](DEV_SETUP.zh_CN.md)
+
 Build and run the tests on `x86_64` or `aarch64` Linux. To build for an ARM board from an `x86_64` host, install the cross-compiler and use the target sysroot.
 
 ## Prerequisites
@@ -80,7 +82,7 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
    xmake test -g tests -v
    ```
 
-   The `miniawarch.flatbuffers` rule runs `flatc` and [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) on the host to generate `*_generated.h` and `*_traits.hpp` from each `.fbs` schema. Cross-compilation also uses the host package for these tools.
+   The build generates C++ message headers and compile-time channel traits on the host from each `.fbs` schema, including during cross-compilation. See [Comm IPC Design](design/comm-ipc.md) for schema generator details.
 
 ## Cross-compile for aarch64
 
@@ -119,9 +121,9 @@ The installation includes public headers, generated message headers under `minia
 
 Shared-memory IPC runs on a standard Linux kernel. Check these settings on the target board:
 
-- For time-sensitive workloads using `osal/thread` (`SchedPolicy::Fifo` / `SchedPolicy::RR`), evaluate `PREEMPT_RT` under the expected load. Monitor `TickInfo::jitter()`, `missed_ticks`, and `this_thread::getPageFaultsNum()` alongside message age at the point of use.
-- Call `osal::lockProcessMemory()` during startup and configure bounded `ThreadConfig::stack_size` / `prefault_bytes` so real-time threads avoid page faults inside periodic loops.
-- Verify that `/dev/shm` is mounted as `tmpfs` and writable by the runtime user for `osal::SHM<SHMType::Normal>`.
+- For real-time FIFO or round-robin control threads, evaluate `PREEMPT_RT` under the expected board load and monitor timer jitter, missed ticks, page faults, and sample age together.
+- Lock process memory during startup via `osal::lockProcessMemory()` and set bounded thread memory reservations and prefaulting so periodic loops stay free of page faults. See [OSAL Design](design/osal.md) for threading and memory-locking details.
+- Verify that `/dev/shm` is mounted as `tmpfs` and writable by the runtime user.
 - Grant real-time priority and memory-lock limits in `/etc/security/limits.conf` if running without root privileges:
 
   ```text
@@ -153,4 +155,3 @@ pre-commit run --all-files
 - [Product requirements](PRD.md)
 - [Design and architecture guide](design/README.md)
 - [Contribute to miniAWARCH](../CONTRIBUTING.md)
-- [阅读中文开发环境配置指南](DEV_SETUP.zh_CN.md)

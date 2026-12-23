@@ -99,7 +99,7 @@
     <text x="538" y="143" class="sans card-title" fill="#047857">2. 进程本地视图（View）分层模型</text>
     <text x="538" y="162" class="sans body">• Publisher、Subscriber、PacketBuffer、MemPool 均是轻量级视图</text>
     <text x="538" y="181" class="sans body">• 本地保存映射地址、游标、历史句柄或各槽位的借用计数</text>
-    <text x="538" y="200" class="sans muted">• [1] 访问主题头部，[2] 维护发布进度和描述符环，[3] 管理槽位</text>
+    <text x="538" y="200" class="sans muted">• [1] 访问话题头部，[2] 维护发布进度和描述符环，[3] 管理槽位</text>
 
     <!-- Primer Card C -->
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
@@ -113,7 +113,7 @@
   <g id="zone-processes">
     <!-- ========== PROCESS A: PUBLISHER ========== -->
     <rect x="24" y="240" width="478" height="500" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
-    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 发布端</text>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 发布者</text>
     <rect x="242" y="248" width="244" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
     <text x="364" y="263" text-anchor="middle" class="sans view-pill" fill="#1E3A8A">本地视图 · 保留历史帧的写入句柄</text>
 
@@ -162,7 +162,7 @@
     <rect x="336" y="527" width="142" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="407" y="541" text-anchor="middle" class="sans view-pill" fill="#4C1D95">视图 · 映射 RAM [3]</text>
     <text x="50" y="564" class="mono code">成员: free_alloc_ring_, slot_meta_, slot_data_</text>
-    <text x="50" y="582" class="sans body">• tryAlloc() 占用空闲槽位 #0，更新 gen=10，设置发布端位</text>
+    <text x="50" y="582" class="sans body">• tryAlloc() 占用空闲槽位 #0，更新 gen=10，设置发布者位</text>
     <text x="50" y="600" class="mono code" fill="#4C1D95">• slotDataPtr(#0) = VA_A + slot_data_off + 0 * stride</text>
 
     <!-- Arrow [3] -> WriteHandle -->
@@ -182,7 +182,7 @@
 
     <!-- ========== PROCESS B: SUBSCRIBER 1 ========== -->
     <rect x="522" y="240" width="478" height="500" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
-    <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 订阅端 1</text>
+    <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 订阅者 1</text>
     <rect x="740" y="248" width="244" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
     <text x="862" y="263" text-anchor="middle" class="sans view-pill" fill="#065F46">独立视图 · 各自维护游标与虚拟基址</text>
 
@@ -243,7 +243,7 @@
 
     <!-- ========== PROCESS C: SUBSCRIBER 2 / ZENOH BRIDGE ========== -->
     <rect x="1020" y="240" width="476" height="500" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
-    <text x="1036" y="264" class="sans zone-title" fill="#115E59">进程 C · 订阅端 2</text>
+    <text x="1036" y="264" class="sans zone-title" fill="#115E59">进程 C · 订阅者 2</text>
     <rect x="1256" y="248" width="224" height="22" rx="5" fill="#CCFBF1" stroke="#0D9488" stroke-width="1.1"/>
     <text x="1368" y="263" text-anchor="middle" class="sans view-pill" fill="#115E59">Sequential · 首次接入从最新帧开始</text>
 
@@ -349,8 +349,8 @@
       <text x="64" y="1078" class="sans muted">初始化完成后 release 写入</text>
 
       <rect x="54" y="1098" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="1117" class="mono code">version = 4 | total_bytes</text>
-      <text x="64" y="1138" class="sans muted">线格式版本与映射总大小</text>
+      <text x="64" y="1117" class="mono code">total_bytes | stride</text>
+      <text x="64" y="1138" class="sans muted">映射总大小与内联步长</text>
 
       <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="64" y="1178" class="mono code">type_size | type_align</text>
@@ -375,7 +375,7 @@
       <!-- Cache Line 0 -->
       <rect x="300" y="1039" width="382" height="54" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
       <text x="312" y="1058" class="sans card-title" fill="#92400E">缓存行 0 · 只读配置区 · 偏移 0–63 B</text>
-      <text x="312" y="1079" class="mono code">version=4 | slot_count | slot_size | slot_stride</text>
+      <text x="312" y="1079" class="mono code">region_bytes | slot_count | slot_size | stride</text>
 
       <!-- Cache Line 1 -->
       <rect x="300" y="1103" width="382" height="172" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
@@ -386,7 +386,7 @@
       <text x="491" y="1176" text-anchor="middle" class="mono code" font-weight="700">环中条目 (24 B): { slot=0, gen=10, off=0, size=2MB }</text>
 
       <text x="312" y="1208" class="sans body">• 写入端：顺序号变奇数，写入三个原子字，改为偶数</text>
-      <text x="312" y="1228" class="sans body">• 提交后推进 head；订阅端按读取策略选择对应的环形槽位</text>
+      <text x="312" y="1228" class="sans body">• 提交后推进 head；订阅者按读取策略选择对应的环形槽位</text>
       <text x="312" y="1248" class="sans body">• 每项独立使用 8 B 顺序号，读取前后须与目标序号相符</text>
       <text x="312" y="1266" class="sans muted">handles_ 最多保留 depth − 1 帧，空间不足时先释放旧帧</text>
 
@@ -406,7 +406,7 @@
       <!-- PoolHeader and allocation start idx -->
       <rect x="790" y="1039" width="206" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
       <text x="800" y="1058" class="mono code" font-weight="700">PoolHeader · 64 B</text>
-      <text x="800" y="1077" class="mono code">magic = POOL | v3</text>
+      <text x="800" y="1077" class="mono code">magic = "POOL"</text>
       <text x="800" y="1095" class="mono code">count | size | stride</text>
 
       <rect x="1010" y="1039" width="440" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
@@ -416,17 +416,17 @@
 
       <!-- Row 2: SlotMetaTable[0..N-1] -->
       <rect x="790" y="1128" width="660" height="100" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
-      <text x="800" y="1147" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · 每槽位 64 B · generation 与 owners 各占 8 B，位 0 属于发布端，位 1 至 62 属于读取者</text>
+      <text x="800" y="1147" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · 每槽位 64 B · generation 与 owners 各占 8 B，位 0 属于发布者，位 1 至 62 属于订阅者</text>
 
       <rect x="800" y="1157" width="198" height="61" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
       <text x="808" y="1175" class="mono code" font-weight="700" fill="#065F46">SlotMeta #0 · 最新发布</text>
       <text x="808" y="1193" class="mono code">gen=10 | owners=7</text>
-      <text x="808" y="1210" class="sans muted">发布端 + B + C</text>
+      <text x="808" y="1210" class="sans muted">发布者 + B + C</text>
 
       <rect x="1008" y="1157" width="154" height="61" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
       <text x="1016" y="1175" class="mono code" font-weight="700">SlotMeta #1 · 历史帧</text>
       <text x="1016" y="1193" class="mono code">gen=9 | owners=1</text>
-      <text x="1016" y="1210" class="sans muted">发布端保留引用</text>
+      <text x="1016" y="1210" class="sans muted">发布者保留引用</text>
 
       <rect x="1172" y="1157" width="122" height="61" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
       <text x="1180" y="1175" class="mono code">SlotMeta #2</text>
@@ -533,7 +533,7 @@
     <!-- Row A: Process Views for Small-Payload Inline Ring -->
     <!-- Process A: Publisher Inline View -->
     <rect x="44" y="1534" width="466" height="156" rx="9" fill="#EFF6FF" stroke="#0078D4" stroke-width="1.8"/>
-    <text x="56" y="1555" class="sans card-title" fill="#005A9E">进程 A · 发布端</text>
+    <text x="56" y="1555" class="sans card-title" fill="#005A9E">进程 A · 发布者</text>
     <rect x="232" y="1541" width="266" height="20" rx="4" fill="#4338CA"/>
     <text x="365" y="1555" text-anchor="middle" class="mono badge-text">[1] Publisher 视图 · 存指针与 pos_</text>
 
@@ -546,7 +546,7 @@
 
     <!-- Process B: Subscriber 1 Inline View -->
     <rect x="527" y="1534" width="466" height="156" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
-    <text x="539" y="1555" class="sans card-title" fill="#0F766E">进程 B · 订阅端 1</text>
+    <text x="539" y="1555" class="sans card-title" fill="#0F766E">进程 B · 订阅者 1</text>
     <rect x="701" y="1541" width="280" height="20" rx="4" fill="#4338CA"/>
     <text x="841" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 存指针与 next_pos_</text>
 
@@ -559,13 +559,13 @@
 
     <!-- Process C: Slow / Late-Join Subscriber Inline View -->
     <rect x="1010" y="1534" width="466" height="156" rx="9" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.8"/>
-    <text x="1022" y="1555" class="sans card-title" fill="#115E59">进程 C · 慢速或新接入订阅端</text>
+    <text x="1022" y="1555" class="sans card-title" fill="#115E59">进程 C · 慢速或新接入订阅者</text>
     <rect x="1208" y="1541" width="256" height="20" rx="4" fill="#4338CA"/>
     <text x="1336" y="1555" text-anchor="middle" class="mono badge-text">[1] Subscriber 视图 · 独立 next_pos_</text>
 
     <rect x="1022" y="1568" width="442" height="112" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.5" stroke-dasharray="5 3"/>
     <text x="1032" y="1586" class="mono code" fill="#312E81">视图指针: 独立映射下方同一块 [1][2][3] 共享物理内存</text>
-    <text x="1032" y="1606" class="sans body">• 各订阅端各自保存私有游标 next_pos_，多进程并发读互不阻塞</text>
+    <text x="1032" y="1606" class="sans body">• 各订阅者各自保存私有游标 next_pos_，多进程并发读互不阻塞</text>
     <text x="1032" y="1626" class="sans body">• Latest 读取序号 64；Sequential 依次读取保留的消息。</text>
     <text x="1032" y="1646" class="sans body">• 上次读到 59 时，直接读取 64 会报告 missed = 4。</text>
     <text x="1032" y="1666" class="sans muted">• 顺序读取可以从 60 继续；首次接入从最新帧开始。</text>
@@ -587,7 +587,7 @@
       <text x="184" y="1809" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
 
       <rect x="70" y="1819" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
+      <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" (release)</text>
 
       <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="80" y="1877" class="mono code">getTypeID&lt;T&gt;() | total_bytes</text>
@@ -710,6 +710,6 @@
     <text x="1125" y="2043" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[3] 768..4863 B · data_[0..63] · 64 × 64 B 载荷数据区</text>
 
     <!-- Bottom POSIX SHM path note -->
-    <text x="60" y="2074" class="mono muted">共享内存段路径：/dev/shm/aw_&lt;主题名&gt;_&lt;哈希值&gt; · 三个物理区域按字节偏移连续排布，默认 depth = 64、inline_stride = 64 B</text>
+    <text x="60" y="2074" class="mono muted">共享内存段路径：/dev/shm/aw_&lt;话题名&gt;_&lt;哈希值&gt; · 三个物理区域按字节偏移连续排布，默认 depth = 64、inline_stride = 64 B</text>
   </g>
 </svg>

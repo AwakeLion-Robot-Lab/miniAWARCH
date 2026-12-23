@@ -16,16 +16,16 @@
 
 ## 分层边界与依赖关系
 
-箭头从调用方指向被依赖模块，虚线表示规划中的模块。独立 Linux 进程可以直接链接 `miniawarch-comm` 使用通信能力，无需等待 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
+实线表示当前依赖关系，虚线表示规划中的目标。独立 Linux 进程可以直接链接 `miniawarch-comm` 使用通信能力，无需等待 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
 
 ```mermaid
 flowchart TB
     App["下游应用与板级适配"]
-    Core["miniawarch-core（规划中：Node、RtNode、Executor、Lifecycle）"]
-    Msgs["miniawarch-comm-msgs（内置 FlatBuffers 模式与特征）"]
-    Comm["miniawarch-comm（三通道 IPC、同步器；阶段一：zenoh-pico）"]
-    Utils["miniawarch-utils（Align、Crc、队列、Seqlock、MemPool、PacketBuffer、Logger、YamlConfig）"]
-    AL["miniawarch-al（SHM、Time、Event、Thread；规划中：Linux HAL）"]
+    Core["miniawarch-core"]
+    Msgs["miniawarch-comm-msgs"]
+    Comm["miniawarch-comm"]
+    Utils["miniawarch-utils"]
+    AL["miniawarch-al"]
 
     App -.-> Core
     Core -.-> Comm
@@ -46,10 +46,12 @@ flowchart TB
 | --- | --- | --- | --- | --- |
 | `miniawarch-al` | `osal/shm.hpp`、`osal/time.hpp`、`osal/event.hpp`、`osal/thread.hpp` | `impl/osal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（HAL） | `hal/gpio.hpp`、`hal/pwm.hpp`、`hal/spi.hpp`、`hal/uart.hpp` | `impl/hal/*_impl.hpp` | 规划中（阶段三） | [osal.zh_CN.md](osal.zh_CN.md) |
+| `miniawarch-al`（AMP） | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp` | `impl/utils/*_impl.hpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
 | `miniawarch-utils`（数学） | `utils/eigen.hpp`、`utils/tf.hpp` | — | 规划中（阶段二） | [utils.zh_CN.md](utils.zh_CN.md) |
 | `miniawarch-comm` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
 | `miniawarch-comm`（远程与实时） | `comm/blackboard.hpp`、`comm/ipc/bridge.hpp`、`comm/ipc/rt_publisher.hpp`、`comm/ipc/rt_subscriber.hpp`、`comm/web/zenoh_*.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
+| `miniawarch-comm`（AMP） | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs` | 生成 `*_generated.h`、`*_traits.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-core` | `core/node.hpp`、`core/rt_node.hpp`、`core/executor.hpp`、`core/lifecycle.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | — |
 
@@ -59,8 +61,8 @@ flowchart TB
 
 - **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
 - **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`utils::kCacheLineSize`）上，避免多核伪共享。
-- **由 Linux 内核兜底崩溃边界**：`SHMType::Normal` 主题在 `TopicHeader` 的专用字节上加 Linux 开放文件描述锁（`F_OFD_SETLK`），进程被 `SIGKILL` 终止时由内核自动释放。请在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher` 和 `Subscriber`，避免子进程继承文件描述符延长锁持有时间。
-- **协议版本号升级纪律**：当前共享内存布局使用 `TopicHeader` v4、`PacketBuffer` v4 和 `MemPool` v3。任何不兼容的布局改动都递增对应版本号，升级时统一重新编译并重启共享同一主题的所有进程。
+- **由 Linux 内核兜底崩溃边界**：`SHMType::Normal` 话题在 `TopicHeader` 的专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。请在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher` 和 `Subscriber`，避免子进程继承文件描述符延长锁持有时间。
+- **接入期严格布局校验**：`TopicHeader`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、通道模式、类型标识、内存对齐、槽位几何参数、序列化器标识与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一话题的所有进程。
 - **统一的接口命名与头文件自包含**：公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
 
 ## 验证体系
@@ -73,16 +75,16 @@ flowchart TB
 | [test_crc.cpp](../../test/test_crc.cpp) | 8/16/32 位预设的编译期 `static_assert` 与运行期标准向量；`Slicing-by-8`、`SSE4.2`、`PCLMULQDQ` 与 `AVX-512` `VPCLMULQDQ` 逐字节交叉核对；`combine()`、流式接口、非对称反射与单比特翻转敏感性。 |
 | [test_time.cpp](../../test/test_time.cpp) | `Duration` 饱和运算与浮点边界、编译期时钟域隔离、`timespec` 极值双向往返、`EINTR` 重试、`PeriodicTimer` 绝对周期网格与超时跳过、`Stopwatch` 及多线程并发访问。 |
 | [test_event.cpp](../../test/test_event.cpp) | `Event` 合并计数与信号量模式、`duplicate()`、`adoptFd()`、带 `EventTransferHeader` 的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待与 `WaitSet<MaxEntries>` 多路复用。 |
-| [test_thread.cpp](../../test/test_thread.cpp) | `CPUSet` 操作、`ThreadConfig` 校验与优先级边界、零堆分配启动握手、移动交换与自动回收 `Thread`、参数转发与尾随 `ThreadConfig`、调度策略（含 `SCHED_RESET_ON_FORK`）、绑核、`this_thread` 辅助函数、`PageFaultStats` 与 `lockProcessMemory()`/`unlockProcessMemory()`。 |
-| [test_logger.cpp](../../test/test_logger.cpp) | 编译期日志裁剪、双队列关键日志隔离、`sizeof(Logger) <= 512`、同步模式跳过队列分配、受限 POSIX 工作线程调用内存（`pthread_getattr_np`）、`Logger::Stats`、重入防死锁守卫、双缓冲动态过滤、`ConsoleAppender`、轮转 `FileAppender`、`hexdump` 与 `AssertHook`。 |
+| [test_thread.cpp](../../test/test_thread.cpp) | `CPUSet` 操作、`ThreadConfig` 校验与优先级边界、零堆分配启动握手、移动交换与自动回收 `Thread`、参数转发与尾随 `ThreadConfig`、调度策略（含 `SCHED_RESET_ON_FORK`）、CPU 亲和性、`this_thread` 辅助函数、`PageFaultStats` 与 `lockProcessMemory()`/`unlockProcessMemory()`。 |
+| [test_logger.cpp](../../test/test_logger.cpp) | 编译期日志裁剪、双队列关键日志隔离、`sizeof(Logger) <= 512`、同步模式跳过队列分配、受限 POSIX 工作线程内存（`pthread_getattr_np`）、`Logger::Stats`、重入防死锁守卫、双缓冲动态过滤、`ConsoleAppender`、轮转 `FileAppender`、`hexdump` 与 `AssertHook`。 |
 | [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp) | YAML 1.2 文档形态与锚点别名展开、严格强类型 `get<T>()`/`set<T>()`、原生 `getRoot()` 遍历、`VALNIL` 覆写清除、内部自动内存区整理、YAML 1.2 引号转义、原子 `save()`、值语义深拷贝移动以及多线程 `const` 无锁并发只读。 |
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`、`Persistent` 与 `memfd_create()` 尺寸封存 `Anonymous` 映射、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁与 `SIGKILL` 崩溃残留恢复且保持旧映射有效。 |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64 字节对齐、24 字节 `WriteHandle` 与 32 字节 `ReadHandle` 生命周期、`(offset, size)` 溢出拦截、`as<T>()` 校验、未提交槽位自动归还、48 位代次防 ABA 以及多线程压力测试。 |
-| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock` v4、版本不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
-| [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念、三通道编译期分派、零堆内存 `FixedSlotAllocator`、`tryView()`、错误计数、`TopicHeader` v4 校验、`fork()` 跨进程零拷贝、发布端反复重启重连、终止与挂起订阅端清理以及顺序读取遗漏统计。 |
+| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
+| [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念、三通道编译期分派、零堆内存 `FixedSlotAllocator`、`tryView()`、错误计数、`TopicHeader` 校验、`fork()` 跨进程零拷贝、发布者反复重启重连、终止与挂起订阅者清理以及顺序读取遗漏统计。 |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`）：跨文件引用、`channel_mode_v`、`TypeTag`、`FlatBuffersTableMeta`、`force_align: 16`、解包清空旧字段、`TimestampTraits` 自动探测以及多进程往返验证。 |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |
-| [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | 只移动句柄条件裁剪 `trySync()`/`syncAll()`、多速率零阶保持上采样、降频与停发触发切换、`RateConfig` 校验、显式触发超时、样本年龄边界与 `pruneExpired()`。 |
+| [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | 只移动句柄条件裁剪 `trySync()`/`syncAll()`、多速率零阶保持上采样、降频与停发枢轴切换、`RateConfig` 校验、显式枢轴超时、样本年龄边界与 `pruneExpired()`。 |
 
 [GitHub Actions](../../.github/workflows/ci.yml) 在每次向 `main` 推送或提交 Pull Request 时，在 `ubuntu-22.04` 和 `ubuntu-24.04` 上运行 `release`、`debug` 与 AddressSanitizer + UndefinedBehaviorSanitizer 三组 `xmake build -g tests` 和 `xmake test -g tests -v`。并发模块变更还需在支持 ThreadSanitizer 的环境中单独验证。
 

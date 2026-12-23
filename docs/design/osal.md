@@ -12,7 +12,7 @@
 
 ## Overview
 
-`miniawarch-al` sits at the bottom of `miniAWARCH` with zero dependencies on higher layers. It provides four implemented Linux OSAL modules — shared memory ([shm.hpp](../../include/miniawarch/osal/shm.hpp)), clocks and periodic waiting ([time.hpp](../../include/miniawarch/osal/time.hpp)), event notification and multiplexing ([event.hpp](../../include/miniawarch/osal/event.hpp)), and real-time threads ([thread.hpp](../../include/miniawarch/osal/thread.hpp)) — plus the planned Phase 3 generic Linux HAL (`gpio`, `pwm`, `spi`, `uart`).
+`miniawarch-al` sits at the bottom of `miniAWARCH` with zero dependencies on higher layers. It provides four implemented Linux OSAL modules — shared memory ([shm.hpp](../../include/miniawarch/osal/shm.hpp)), clocks and periodic waiting ([time.hpp](../../include/miniawarch/osal/time.hpp)), event notification and multiplexing ([event.hpp](../../include/miniawarch/osal/event.hpp)), and real-time threads ([thread.hpp](../../include/miniawarch/osal/thread.hpp)) — plus the planned Phase 3 generic Linux HAL (`gpio`, `pwm`, `spi`, `uart`) and Phase 4 `osal/rpmsg` inter-processor endpoints.
 
 ## Design Thinking
 
@@ -35,7 +35,7 @@ Real-time control loops hit three quiet bugs when using raw POSIX timers or mixe
 
 `osal/time` prevents all three structurally:
 
-- `TimePointBase<Derived>` splits `MonotonicTimePoint` (`CLOCK_MONOTONIC`) and `RealtimeTimePoint` (`CLOCK_REALTIME`) into separate 8-byte types so cross-domain subtraction or comparison fails at compile time.
+- `BaseTimePoint<Derived>` splits `MonotonicTimePoint` (`CLOCK_MONOTONIC`) and `RealtimeTimePoint` (`CLOCK_REALTIME`) into separate 8-byte types so cross-domain subtraction or comparison fails at compile time.
 - 8-byte `Duration` saturates at `int64_t` bounds on addition, subtraction, scaling, and negation; `nsToTimespec()` and `timespecToNs()` normalize negative timestamps to round-trip across 64-bit extremes without overflow.
 - `sleepUntil()` uses `clock_nanosleep` with `TIMER_ABSTIME` and retries `EINTR`; `PeriodicTimer` locks wakeups to integer multiples of the period, advances past overruns in O(1), and reports expected time, actual time, jitter (`TickInfo::jitter()`), and `missed_ticks` so upper layers decide how to react. All time accessors preserve familiar `std::chrono`-style naming (`nanoseconds()`, `milliseconds()`, `elapsed()`).
 
@@ -59,30 +59,17 @@ Spawning a real-time thread with `std::thread` and configuring scheduling inside
 
 ## Requirements and Real-Time Boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-07`, `R-OSAL-01` through `R-OSAL-05`.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-07`, `R-OSAL-01` through `R-OSAL-06`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `Duration` and time-point arithmetic, `sleepUntil()`, `sleepFor()`, `spinUntil()`, `PeriodicTimer::wait()`, `Stopwatch::elapsed()`/`lap()`, `Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`, `WaitSet` registration and wait methods, `CPUSet` queries, `this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()`, and `SHM` OFD range locks.
 - **Cold path (fail-fast)**: `SHM` construction and `probeID()`/`tryOpenExisting()`, `Event` construction/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`, `Thread` construction/`join()`, `ThreadConfig::validate()`, `this_thread::setConfig()`/`getConfig()`, and `lockProcessMemory()`/`unlockProcessMemory()` validate arguments and throw typed `std::invalid_argument`, `std::out_of_range`, `std::logic_error`, `std::runtime_error`, or `std::system_error`.
 
 ## Use Cases
 
-### Use Case 1: Hard real-time 1 kHz control thread with zero page faults
-
-- **As a** robotics control engineer deploying on an ARM64 `PREEMPT_RT` board
-- **I want** a dedicated `SCHED_FIFO` thread pinned to CPU 2 with a 512 KiB memory reservation, pre-touched pages, and a phase-locked 1 ms timer
-- **So that** the control loop wakes predictably with zero page faults after initialization
-- **Given** a process with `rtprio` and `memlock` permissions configured per [DEV_SETUP.md](../DEV_SETUP.md)
-- **When** the app calls `lockProcessMemory()`, spawns `osal::Thread` with `ThreadConfig`, and loops on `PeriodicTimer::fromFrequency(1000.0)`
-- **Then** the thread starts fully configured, `this_thread::getPageFaultsNum()` remains steady during control ticks, and `TickInfo::jitter()` exposes exact wakeup deviation
-
-### Use Case 2: Single-thread multiplexer waking on software events and peripheral fds
-
-- **As a** driver developer integrating a CAN socket with a shutdown signal
-- **I want** one zero-allocation `WaitSet` waiting on both an `osal::Event` and the raw socket descriptor until a monotonic deadline
-- **So that** one thread handles I/O readiness, timeouts, and async-signal wakeups cleanly
-- **Given** a `WaitSet<8>` registering an `Event` and a non-blocking socket fd
-- **When** a signal handler calls `event.notify()` or a CAN frame arrives before the deadline
-- **Then** `waitUntil(deadline)` returns `WaitStatus::Ready` with a snapshot slice in `WaitResult::events`
+| Scenario | Setup | Trigger | Expected behavior |
+| --- | --- | --- | --- |
+| Hard real-time 1 kHz control thread | Process configured with `rtprio` and `memlock` permissions per [DEV_SETUP.md](../DEV_SETUP.md); calls `lockProcessMemory()` and spawns a CPU-pinned `SCHED_FIFO` `osal::Thread` (`512 KiB` stack, prefaulted). | Thread loops on `PeriodicTimer::fromFrequency(1000.0)`. | Thread starts fully configured, `this_thread::getPageFaultsNum()` stays steady during control ticks, and `TickInfo::jitter()` exposes exact wakeup deviation. |
+| Single-thread event and peripheral fd multiplexer | `WaitSet<8>` registers an `osal::Event` and a non-blocking CAN socket fd. | A signal handler calls `event.notify()` or a CAN frame arrives before `deadline`. | `waitUntil(deadline)` returns `WaitStatus::Ready` with a snapshot slice in `WaitResult::events`. |
 
 ## Usage and Public API
 
@@ -135,7 +122,7 @@ worker.join();
 ![miniAWARCH real-time clocks and periodic timer pipeline](../assets/diagrams/osal-time-pipeline.svg)
 
 - `Duration`: signed 64-bit saturating nanoseconds with `fromNanoseconds()` / `fromMicroseconds()` / `fromMilliseconds()` / `fromSeconds()` / `fromSecondsDouble()` / `fromFrequency()` / `fromTimespec()` and `nanoseconds()` / `microseconds()` / `milliseconds()` / `seconds()` / `toChrono()` / `toTimespec()`.
-- `MonotonicTimePoint` and `RealtimeTimePoint`: 8-byte distinct domain types derived from `TimePointBase<Derived>`.
+- `MonotonicTimePoint` and `RealtimeTimePoint`: 8-byte distinct domain types derived from `BaseTimePoint<Derived>`.
 - Waiting and measurement: `sleepUntil()`, `sleepFor()`, `spinUntil()` (`yield` on ARM/AArch64, `__builtin_ia32_pause()` on x86/x86_64), `PeriodicTimer`, `TickInfo`, and `Stopwatch`.
 
 ### Event notification and wait set (`osal/event`)
@@ -150,9 +137,10 @@ worker.join();
 - `Thread`: zero-heap startup handshake via variadic `Thread(fn, args..., [config])`, auto-joining `~Thread()`, `join()`, `swap()`, `joinable()`, `getTid()`, `getNativeHandle()`, `getMinStackSize()`, and `getHardwareConcurrency()`.
 - `this_thread` and process memory locking: `setConfig()`, `getConfig()`, `getTid()`, `getCurrentCpu()` (`int`, `-1` on error), `getPageFaultsNum()` (`PageFaultStats`), `yield()`, `lockProcessMemory(flags)`, and `unlockProcessMemory()`.
 
-### Planned Linux HAL modules (Phase 3)
+### Planned modules (Phase 3 & Phase 4)
 
-Generic Linux peripheral abstractions under `include/miniawarch/hal/` (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`) are scheduled for Phase 3 alongside ARM64 Cortex-A board validation.
+- **Phase 3 (`hal/`)**: Generic Linux peripheral abstractions (`gpio.hpp`, `pwm.hpp`, `spi.hpp`, `uart.hpp`) verified alongside ARM64 Cortex-A board bring-up.
+- **Phase 4 (`osal/rpmsg.hpp`)**: Standard Linux `<linux/rpmsg.h>` endpoint wrapper supporting non-blocking inter-processor messaging and direct `WaitSet` descriptor integration.
 
 ## Verification
 

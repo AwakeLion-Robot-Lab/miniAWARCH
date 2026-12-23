@@ -24,7 +24,7 @@ Changes to `include/miniawarch/` driven by concrete application scenarios pass t
 
 | Category | Requirement | Scope |
 | --- | --- | --- |
-| `aarch64` Linux | Primary embedded target | Runs on standard Linux kernels; evaluate `PREEMPT_RT` when scheduling real-time `osal/thread` (`SchedPolicy::Fifo` / `SchedPolicy::RR`) workloads. |
+| `aarch64` Linux | Primary embedded target | Runs on standard Linux kernels; evaluate `PREEMPT_RT` for real-time FIFO or round-robin control workloads. |
 | `x86_64` Linux | Host development, testing, cross-compilation | Standard Linux kernel; Windows hosts work via WSL2 or Linux containers. |
 | Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](../xmake.lua) under namespace `fosu-awakelion`. |
 | Compiler | GCC or Clang (`gnu17`, `gnuxx20`) | Cross-compilation targets `aarch64-linux-gnu`. |
@@ -39,14 +39,14 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 
 | ID | Area | Engineering requirement |
 | --- | --- | --- |
-| `R-RT-01` | Periodic hot paths | Publishing, subscribing (`Inline` and `RawPool`), `tryView()`, log submission, `WaitSet` polling, CRC computation, and timer waits are lock-free, heap-free, and `noexcept`. Independently updated counters occupy separate 64-byte cache lines. |
-| `R-RT-02` | Delivery order | Each subscriber tracks its own cursor: `Latest` reads the newest commit and `Sequential` drains retained commits in order. Report publisher drops (`getDroppedCount()`) and subscriber skips (`getMissedCount()`, `ReceiveInfo::missed`) separately. |
-| `R-RT-03` | Recovery budget | Schedule `tryReconnect()`, `cleanupDeadSubscribers()`, and final detached `ReadHandle` release outside periodic loops. Budget for failure detection, publisher startup, maintenance cadence, remapping, and first successful read. |
-| `R-RT-04` | Fail-fast cold paths | Configuration parsing, system calls, and wire-contract checks throw typed exceptions immediately on failure during initialization. |
-| `R-RT-05` | Power-loss-safe persistence | `YamlConfig::save()` writes a sibling temp file, calls `fsync()`, replaces the target via atomic `rename()`, and calls `fsync()` on the parent directory. `FileAppender` calls `fsync()` on `ERROR` and `FATAL` logs. |
-| `R-RT-06` | Drop and overrun visibility | Saturated pools, full logger rings, and timer overruns report losses explicitly through return values, `TickInfo`, and monotonic atomic counters. |
-| `R-RT-07` | Memory-lock compatibility | Real-time structures use fixed inline storage. Background worker threads (`Logger`, `osal::Thread`) bound thread memory reservations cleanly for processes calling `mlockall`. |
-| `R-RT-08` | API and code consistency | Public types use `PascalCase`; public accessors and mutators use explicit `get*`/`set*` prefixes (`osal/time.hpp` preserves `std::chrono`-style time APIs); private members use `snake_case_`; internal types use `snake_case_t`; lock-free and layout invariants are enforced with `static_assert`. |
+| `R-RT-01` | Periodic hot paths | Publishing, subscribing, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept`, with independently updated counters isolated to prevent false sharing. |
+| `R-RT-02` | Delivery order | Each subscriber maintains its own read position (`Latest` reads the newest commit; `Sequential` drains retained commits in order) and reports publisher drops separately from subscriber skips. |
+| `R-RT-03` | Recovery budget | Run reconnection, terminated-subscriber cleanup, and final detached handle release outside periodic loops; account for failure detection, restart, maintenance cadence, remapping, and first successful read in system timing budgets. |
+| `R-RT-04` | Fail-fast cold paths | Configuration parsing, OS initialization, and attach-time contract checks fail immediately with typed exceptions. |
+| `R-RT-05` | Power-loss-safe persistence | Configuration saves replace target files atomically with full disk sync; error and fatal file logs flush durably to storage. |
+| `R-RT-06` | Drop and overrun visibility | Saturated pools, full log queues, and missed timer deadlines report losses explicitly via return values and monotonic counters. |
+| `R-RT-07` | Memory-lock compatibility | Real-time structures use fixed inline storage, and background or real-time threads bound memory reservations cleanly for processes locking memory into RAM. |
+| `R-RT-08` | API and code consistency | Public types, accessors, and compile-time layout invariants follow [CONTRIBUTING.md](../CONTRIBUTING.md) conventions across every header. |
 
 ## Functional Requirements by Layer
 
@@ -56,11 +56,12 @@ Design reference: [docs/design/osal.md](design/osal.md).
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
-| `R-OSAL-01` | `osal/shm` | Implemented | Provide RAII `SHM<SHMType>` for POSIX `/dev/shm`, persistent files, and size-sealed `memfd_create()` anonymous mappings with `SHMOpenMode`, `(st_dev, st_ino)` `getID()`/`probeID()`, OFD byte locks, and stale publisher recovery. |
-| `R-OSAL-02` | `osal/time` | Implemented | Provide saturating 8-byte `Duration`, compile-time isolated `MonotonicTimePoint` and `RealtimeTimePoint`, exact 64-bit `timespec` round-trips, `EINTR`-safe sleeps and spin waits, phase-locked `PeriodicTimer` with O(1) overrun skipping, and `Stopwatch`. |
-| `R-OSAL-03` | `osal/event` | Implemented | Provide RAII Linux `eventfd` (`EventMode::Nonblock` and `Semaphore`), explicit-mode `adoptFd(fd, mode)`, `duplicate()`, `SCM_RIGHTS` `sendTo()`/`receiveFrom()` with `EventTransferHeader`, async-signal-safe `notify()`, monotonic timed waits, and zero-allocation `WaitSet<MaxEntries>`. |
-| `R-OSAL-04` | `osal/thread` | Implemented | Provide auto-joining RAII `Thread` with zero-heap startup handshake, `SchedPolicy` (`Other`, `Batch`, `Idle`, `Fifo`, `RR` with automatic `SCHED_RESET_ON_FORK`), `CPUSet`, `ThreadConfig`, `PageFaultStats`, `this_thread` helpers, and `lockProcessMemory()`/`unlockProcessMemory()`. |
+| `R-OSAL-01` | `osal/shm` | Implemented | Provide RAII shared memory for named `/dev/shm` segments, persistent files, and parent-child anonymous mappings with backing-object identity probing, kernel-backed crash ownership, and stale-segment recovery. |
+| `R-OSAL-02` | `osal/time` | Implemented | Provide saturating nanosecond durations, compile-time isolated monotonic and wall-clock time points, signal-safe sleeps and spin waits, phase-locked periodic timers with O(1) overrun skipping, and stopwatches. |
+| `R-OSAL-03` | `osal/event` | Implemented | Provide RAII event notifications (coalescing and semaphore modes), cross-process event descriptor transfer, signal-safe signaling, monotonic timed waits, and fixed-capacity zero-allocation wait sets. |
+| `R-OSAL-04` | `osal/thread` | Implemented | Provide auto-joining real-time threads with zero-heap startup, standard and real-time Linux scheduling policies, CPU affinity masks, page-fault accounting, and process memory locking. |
 | `R-OSAL-05` | `hal` | Planned (Phase 3) | Provide generic Linux peripheral abstractions (`gpio`, `pwm`, `spi`, `uart`) over standard kernel interfaces. |
+| `R-OSAL-06` | `osal/rpmsg` | Planned (Phase 4) | Wrap standard Linux `rpmsg` endpoints for non-blocking inter-processor messaging and wait-set multiplexing. |
 
 ### Utilities (`miniawarch-utils`)
 
@@ -68,12 +69,12 @@ Design reference: [docs/design/utils.md](design/utils.md).
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
-| `R-UTILS-01` | `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide 64-byte cache-line constants, overflow-checked power-of-2 alignment helpers, lock-free `MpmcQueue` and `SpscQueue`, and `std::atomic_ref`-based `Seqlock`. |
-| `R-UTILS-02` | `utils/mempool` | Implemented | Version 3 layout (`PoolHeader`, `FreeAllocRing`, `SlotMetaTable`, `SlotData`) with rotating scan `idx`, 48-bit generations, 64-bit `owners` bitmaps, lock-free per-mapping `local_handles_`, 24-byte `WriteHandle`, and 32-byte `(offset, size)` `ReadHandle`. |
-| `R-UTILS-03` | `utils/packet_buffer` | Implemented | Version 4 three-cache-line `ControlBlock` (config, `head`, `dropped`) plus trailing `ring_seq_` / `ring_desc_` behind `MemPool`, exposing `tryReserve()`, `commit()`, `discard()`, and `tryAcquire()`. |
-| `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with inline `LogEvent`, lazy `async_state_` (skipped in sync mode), compact `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`256 KiB` default), `Logger::Stats`, double-buffered lock-free filters, `ConsoleAppender`, rotating `FileAppender`, `hexdump()`, and `AssertHook`. |
-| `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic `YamlConfig` over `rapidyaml 0.16.0` with lock-free concurrent `const` reads, zero-allocation dot-path traversal, strict YAML 1.2 typed `get<T>()`/`set<T>()`, native `getRoot()` (`ryml::ConstNodeRef`), auto arena compaction, and atomic `save()`. |
-| `R-UTILS-06` | `utils/crc` | Implemented | Provide header-only `constexpr` and runtime hardware-dispatched `Crc` (8/16/32-bit presets, x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2`, AArch64 ARMv8 `+crc`, `Slicing-by-8` fallback, streaming API, and `combine()`). |
+| `R-UTILS-01` | `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide overflow-checked alignment helpers, lock-free single- and multi-producer queues, and atomic-access sequence locks. |
+| `R-UTILS-02` | `utils/mempool` | Implemented | Provide fixed-stride shared memory pools with generation tracking, per-subscriber ownership masks, and move-only write/read handles covering arbitrary byte slices. |
+| `R-UTILS-03` | `utils/packet_buffer` | Implemented | Provide lock-free reserve/commit/discard and sequential or latest read acquisition on top of shared memory pools with drop accounting. |
+| `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with isolated critical traffic, synchronous zero-queue mode, bounded worker memory, live tag/keyword filtering, console and rotating file outputs, hex dumps, and assertion hooks. |
+| `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
+| `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
 | `R-UTILS-07` | `utils/eigen`, `utils/tf` | Planned (Phase 2) | Provide fixed-size SIMD matrix helpers over `eigen 5.0.0` and rigid-body coordinate transform utilities. |
 
 ### Communication (`miniawarch-comm` and `miniawarch-comm-msgs`)
@@ -82,12 +83,13 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
-| `R-COMM-01` | `comm/layout` | Implemented | 256-byte `TopicHeader` v4 recording `ChannelMode`, `serializer_id`, `capacity`, `topic_state`, `active_sub`, and OFD lock bytes; `RawPodMessageCpt`, `RawVariable`, `getChannelMode()`, `TypeTag`, and `<namespace>/<topic>` FNV-1a encoding. |
-| `R-COMM-02` | `comm/serializer`, `tools/fbs_traits_gen` | Implemented | Tail-aligned in-slot FlatBuffers `v25.12.19` encoding via `FixedSlotAllocator`, `SerializerTraits`, automatic `FlatBuffersNativeTableCpt` specialization, `tryView()`, and build-time `*_traits.hpp` generation from `.bfbs`. |
-| `R-COMM-03` | `comm/ipc` | Implemented | CRTP `BasePublisher` and `BaseSubscriber` backing compile-time tri-channel `Publisher` and `Subscriber` (`Inline`, `RawPool`, `SerializedPool`) with `ReceivePolicy::Latest`/`Sequential`, `tryReconnect()`, `cleanupDeadSubscribers()`, and error counters. |
-| `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | CRTP `BaseSynchronizer` with `TimestampTraits` and `pollAndSync()`, heap-free `SEAMSynchronizer` (pool headroom reservation and two-slot release), and `LatestTimeSynchronizer` (EMA rate tracking, period-domain pivot failover, and `setMaxAge<I>()`). |
-| `R-COMM-05` | `comm/msg` | Implemented | Built-in schemas (`header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs`) compiled by `miniawarch-comm-msgs` and exported via `xmake install` with CMake and `pkg-config` metadata. |
-| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*`, `comm/blackboard` | Planned (Phase 1) | `zenoh-pico` C++ wrappers and `IpcLogAppender` forwarding borrowed local slices to visualization tools, plus `rt_publisher.hpp`, `rt_subscriber.hpp`, and `blackboard.hpp`. |
+| `R-COMM-01` | `comm/layout` | Implemented | Define shared-memory topic contracts, compile-time payload classification (`Inline`, fixed/variable zero-copy pools, serialized pools), stable type identity, and hierarchical topic naming. |
+| `R-COMM-02` | `comm/serializer`, `tools/fbs_traits_gen` | Implemented | Encode FlatBuffers messages in place inside preallocated pool slots with runtime verification and build-time schema-to-traits header generation. |
+| `R-COMM-03` | `comm/ipc` | Implemented | Provide compile-time tri-channel publishers and subscribers sharing a unified static interface with `Latest` and `Sequential` policies, explicit reconnection, dead-subscriber slot reclamation, and error counters. |
+| `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | Provide heap-free bounded-disparity (`SEAMSynchronizer`) and rate-tracking latest-time (`LatestTimeSynchronizer`) multi-channel synchronization with pool headroom reservation, trigger failover, and sample-age limits. |
+| `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
+| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*`, `comm/blackboard` | Planned (Phase 1) | Provide `zenoh-pico` C++ wrappers and IPC log forwarding over borrowed local slices, real-time pub/sub wrappers, and a hierarchical shared-memory blackboard. |
+| `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
 
 #### Acceptance criteria for process failures and consecutive sampling
 
@@ -120,7 +122,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 1. **Phase 1 — Communication and infrastructure**: Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, `blackboard`, zero-copy topic bridging, and runnable `examples/`.
 2. **Phase 2 — Host framework, math, and ReadTheDocs**: Implement `utils/eigen`, `utils/tf`, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and ReadTheDocs API reference + cookbook.
 3. **Phase 3 — Generic Linux HAL and board bring-up**: Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
-4. **Phase 4 — Architecture expansion**: Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets.
+4. **Phase 4 — Architecture expansion and inter-processor communication**: Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
 
 ## Next steps
 

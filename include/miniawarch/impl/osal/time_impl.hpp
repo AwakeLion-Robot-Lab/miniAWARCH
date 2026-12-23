@@ -304,39 +304,39 @@ namespace osal {
         return rhs;
     }
 
-    // ---- TimePointBase ----
+    // ---- BaseTimePoint ----
 
     template<typename Derived>
-    inline constexpr TimePointBase<Derived>::TimePointBase(std::int64_t nanoseconds) noexcept:
+    inline constexpr BaseTimePoint<Derived>::BaseTimePoint(std::int64_t nanoseconds) noexcept:
         ns_(nanoseconds)
     {}
 
     template<typename Derived>
-    inline constexpr Derived TimePointBase<Derived>::epoch() noexcept
+    inline constexpr Derived BaseTimePoint<Derived>::epoch() noexcept
     {
         return Derived(0);
     }
 
     template<typename Derived>
-    inline constexpr Derived TimePointBase<Derived>::min() noexcept
+    inline constexpr Derived BaseTimePoint<Derived>::min() noexcept
     {
         return Derived(details::kInt64Min);
     }
 
     template<typename Derived>
-    inline constexpr Derived TimePointBase<Derived>::max() noexcept
+    inline constexpr Derived BaseTimePoint<Derived>::max() noexcept
     {
         return Derived(details::kInt64Max);
     }
 
     template<typename Derived>
-    inline constexpr Derived TimePointBase<Derived>::fromNanoseconds(std::int64_t ns) noexcept
+    inline constexpr Derived BaseTimePoint<Derived>::fromNanoseconds(std::int64_t ns) noexcept
     {
         return Derived(ns);
     }
 
     template<typename Derived>
-    inline constexpr Derived TimePointBase<Derived>::fromTimespec(
+    inline constexpr Derived BaseTimePoint<Derived>::fromTimespec(
         const struct timespec& ts
     ) noexcept
     {
@@ -344,50 +344,50 @@ namespace osal {
     }
 
     template<typename Derived>
-    inline constexpr std::int64_t TimePointBase<Derived>::nanoseconds() const noexcept
+    inline constexpr std::int64_t BaseTimePoint<Derived>::nanoseconds() const noexcept
     {
         return ns_;
     }
 
     template<typename Derived>
-    inline constexpr double TimePointBase<Derived>::microseconds() const noexcept
+    inline constexpr double BaseTimePoint<Derived>::microseconds() const noexcept
     {
         return sinceEpoch().microseconds();
     }
 
     template<typename Derived>
-    inline constexpr double TimePointBase<Derived>::milliseconds() const noexcept
+    inline constexpr double BaseTimePoint<Derived>::milliseconds() const noexcept
     {
         return sinceEpoch().milliseconds();
     }
 
     template<typename Derived>
-    inline constexpr double TimePointBase<Derived>::seconds() const noexcept
+    inline constexpr double BaseTimePoint<Derived>::seconds() const noexcept
     {
         return sinceEpoch().seconds();
     }
 
     template<typename Derived>
-    inline constexpr Duration TimePointBase<Derived>::sinceEpoch() const noexcept
+    inline constexpr Duration BaseTimePoint<Derived>::sinceEpoch() const noexcept
     {
         return Duration(ns_);
     }
 
     template<typename Derived>
-    inline constexpr struct timespec TimePointBase<Derived>::toTimespec() const noexcept
+    inline constexpr struct timespec BaseTimePoint<Derived>::toTimespec() const noexcept
     {
         return sinceEpoch().toTimespec();
     }
 
     template<typename Derived>
-    inline constexpr Derived& TimePointBase<Derived>::operator+=(Duration rhs) noexcept
+    inline constexpr Derived& BaseTimePoint<Derived>::operator+=(Duration rhs) noexcept
     {
         ns_ = details::saturatingAdd(ns_, rhs.nanoseconds());
         return static_cast<Derived&>(*this);
     }
 
     template<typename Derived>
-    inline constexpr Derived& TimePointBase<Derived>::operator-=(Duration rhs) noexcept
+    inline constexpr Derived& BaseTimePoint<Derived>::operator-=(Duration rhs) noexcept
     {
         ns_ = details::saturatingSub(ns_, rhs.nanoseconds());
         return static_cast<Derived&>(*this);
@@ -395,39 +395,39 @@ namespace osal {
 
     template<typename Derived>
     inline constexpr Duration
-    operator-(const TimePointBase<Derived>& lhs, const TimePointBase<Derived>& rhs) noexcept
+    operator-(const BaseTimePoint<Derived>& lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
         return Duration(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
-    inline constexpr Derived operator+(const TimePointBase<Derived>& lhs, Duration rhs) noexcept
+    inline constexpr Derived operator+(const BaseTimePoint<Derived>& lhs, Duration rhs) noexcept
     {
         return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
-    inline constexpr Derived operator+(Duration lhs, const TimePointBase<Derived>& rhs) noexcept
+    inline constexpr Derived operator+(Duration lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
         return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
-    inline constexpr Derived operator-(const TimePointBase<Derived>& lhs, Duration rhs) noexcept
+    inline constexpr Derived operator-(const BaseTimePoint<Derived>& lhs, Duration rhs) noexcept
     {
         return Derived(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
     }
 
     template<typename Derived>
     inline constexpr bool
-    operator==(const TimePointBase<Derived>& lhs, const TimePointBase<Derived>& rhs) noexcept
+    operator==(const BaseTimePoint<Derived>& lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
         return lhs.nanoseconds() == rhs.nanoseconds();
     }
 
     template<typename Derived>
     inline constexpr std::strong_ordering
-    operator<=>(const TimePointBase<Derived>& lhs, const TimePointBase<Derived>& rhs) noexcept
+    operator<=>(const BaseTimePoint<Derived>& lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
         return lhs.nanoseconds() <=> rhs.nanoseconds();
     }
@@ -435,7 +435,7 @@ namespace osal {
     // ---- MonotonicTimePoint & RealtimeTimePoint ----
 
     inline constexpr MonotonicTimePoint::MonotonicTimePoint(std::int64_t nanoseconds) noexcept:
-        TimePointBase<MonotonicTimePoint>(nanoseconds)
+        BaseTimePoint<MonotonicTimePoint>(nanoseconds)
     {}
 
     inline MonotonicTimePoint MonotonicTimePoint::now() noexcept
@@ -444,7 +444,7 @@ namespace osal {
     }
 
     inline constexpr RealtimeTimePoint::RealtimeTimePoint(std::int64_t nanoseconds) noexcept:
-        TimePointBase<RealtimeTimePoint>(nanoseconds)
+        BaseTimePoint<RealtimeTimePoint>(nanoseconds)
     {}
 
     inline RealtimeTimePoint RealtimeTimePoint::now() noexcept

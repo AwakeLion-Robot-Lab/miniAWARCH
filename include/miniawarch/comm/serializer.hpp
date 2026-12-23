@@ -241,7 +241,7 @@ namespace comm {
          * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
-        struct FlatBuffersMetaFileIDBase {};
+        struct fb_meta_file_id_base_t {};
 
         /***
          * @brief forwarding base exposing `getFileID()` from `FlatBuffersTableMeta<MsgT>`
@@ -249,7 +249,7 @@ namespace comm {
          */
         template<typename MsgT>
             requires HasFileIdentifierCpt<FlatBuffersTableMeta<MsgT>>
-        struct FlatBuffersMetaFileIDBase<MsgT> {
+        struct fb_meta_file_id_base_t<MsgT> {
             /***
              * @brief forward 4-character FlatBuffers file identifier from schema metadata
              * @return null-terminated 4-character file identifier literal
@@ -265,7 +265,7 @@ namespace comm {
          * @tparam MsgT `FlatBuffersNativeTableCpt` message type
          */
         template<typename MsgT>
-        struct FlatBuffersMetaAlignBase {};
+        struct fb_meta_align_base_t {};
 
         /***
          * @brief forwarding base exposing `kMinAlignment` from `FlatBuffersTableMeta<MsgT>`
@@ -273,7 +273,7 @@ namespace comm {
          */
         template<typename MsgT>
             requires HasMinAlignmentCpt<FlatBuffersTableMeta<MsgT>>
-        struct FlatBuffersMetaAlignBase<MsgT> {
+        struct fb_meta_align_base_t<MsgT> {
             /***
              * @brief minimum slot capacity alignment required by schema `force_align`
              */
@@ -306,8 +306,8 @@ namespace comm {
      */
     template<FlatBuffersNativeTableCpt MsgT>
     struct SerializerTraits<MsgT>:
-        details::FlatBuffersMetaFileIDBase<MsgT>,
-        details::FlatBuffersMetaAlignBase<MsgT> {
+        details::fb_meta_file_id_base_t<MsgT>,
+        details::fb_meta_align_base_t<MsgT> {
         /***
          * @brief FlatBuffers root wire table view paired with `MsgT`
          */

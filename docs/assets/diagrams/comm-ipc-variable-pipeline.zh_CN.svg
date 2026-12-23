@@ -80,7 +80,7 @@
   <!-- ==================== ZONE 0: BUILD-TIME TRAITS & COMPILE-TIME DISPATCH ==================== -->
   <g id="zone-dispatch">
     <rect x="24" y="92" width="1472" height="134" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
-    <text x="40" y="114" class="sans zone-title" fill="#0F172A">构建期模式特征生成与编译期通道分派</text>
+    <text x="40" y="114" class="sans zone-title" fill="#0F172A">构建期 Schema 特征生成与编译期通道分派</text>
 
     <!-- Card A -->
     <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
@@ -108,7 +108,7 @@
   <g id="zone-processes">
     <!-- ========== PROCESS A: PUBLISHER ========== -->
     <rect x="24" y="240" width="478" height="540" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
-    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 发布端</text>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 发布者</text>
     <rect x="234" y="248" width="252" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
     <text x="360" y="263" text-anchor="middle" class="sans view-pill" fill="#1E3A8A">Publisher&lt;MsgT&gt;(topic, capacity, depth)</text>
 
@@ -119,7 +119,7 @@
     <rect x="330" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">本地视图 · 映射 [1]</text>
     <text x="50" y="324" class="mono code">Contract::kNeedsExplicitCapacity == true</text>
-    <text x="50" y="342" class="sans body">初始化 TopicHeader v4（channel_mode、serializer_id、capacity）。</text>
+    <text x="50" y="342" class="sans body">初始化 TopicHeader（channel_mode、serializer_id、capacity）。</text>
     <text x="50" y="358" class="sans muted">统一汇总序列化失败计数 serialize_errors_ 与内存池丢帧数。</text>
 
     <!-- Branch 1A: Variable RawPool -->
@@ -158,7 +158,7 @@
 
     <!-- ========== PROCESS B: LOCAL SUBSCRIBER ========== -->
     <rect x="522" y="240" width="478" height="540" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
-    <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 本地订阅端</text>
+    <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 本地订阅者</text>
     <rect x="740" y="248" width="244" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
     <text x="862" y="263" text-anchor="middle" class="sans view-pill" fill="#065F46">独立本地视图与游标 · VA_B</text>
 
@@ -227,7 +227,7 @@
     <text x="1167" y="301" text-anchor="middle" class="mono badge-text">[1] 桥接订阅视图</text>
     <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">本地视图 · 映射 [1]</text>
-    <text x="1046" y="324" class="mono code">主题名: &lt;namespace&gt;/&lt;topic&gt;（O(1) 中途接入）</text>
+    <text x="1046" y="324" class="mono code">话题名: &lt;namespace&gt;/&lt;topic&gt;（O(1) 中途接入）</text>
     <text x="1046" y="343" class="sans body">• 与进程 B 共享同一份物理 RAM 中的 FlatBuffers 线字节</text>
     <text x="1046" y="361" class="sans muted">• 免去板端先反序列化再重新编码的 CPU 与延迟开销</text>
 
@@ -256,7 +256,7 @@
     <rect x="1328" y="541" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="1400" y="555" text-anchor="middle" class="sans view-pill" fill="#4C1D95">本地视图 · 映射 [3]</text>
     <text x="1046" y="578" class="sans body">• 核对代次并设置读取者 1 的持有位，此时 owners = 0b111</text>
-    <text x="1046" y="597" class="sans body">• 在网络发送完成前保持物理页不被发布端复用覆写</text>
+    <text x="1046" y="597" class="sans body">• 在网络发送完成前保持物理页不被发布者复用覆写</text>
     <text x="1046" y="616" class="mono code" fill="#4C1D95">• getData() = VA_C + slot_data_off + slot*stride + offset</text>
 
     <line x1="1258" y1="630" x2="1258" y2="660" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
@@ -313,10 +313,10 @@
     <g id="block-topic-header">
       <rect x="44" y="1030" width="212" height="348" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
       <text x="150" y="1052" text-anchor="middle" class="sans card-title" fill="#312E81">[1] TopicHeader · 256 字节</text>
-      <text x="150" y="1069" text-anchor="middle" class="mono muted">comm/layout.hpp · v4</text>
+      <text x="150" y="1069" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
 
       <rect x="54" y="1079" width="192" height="46" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="1097" class="mono code" font-weight="700">magic = "AWIPC" | v4</text>
+      <text x="64" y="1097" class="mono code" font-weight="700">magic = "AWIPC"</text>
       <text x="64" y="1116" class="sans muted">初始化完成后 release 写入</text>
 
       <rect x="54" y="1133" width="192" height="62" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
@@ -341,12 +341,12 @@
     <!-- Block 3B: [2] PacketBuffer ControlBlock -->
     <g id="block-packet-buffer">
       <rect x="286" y="1030" width="410" height="348" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="491" y="1052" text-anchor="middle" class="sans card-title" fill="#92400E">[2] PacketBuffer 控制块 · 192 字节（v4）</text>
+      <text x="491" y="1052" text-anchor="middle" class="sans card-title" fill="#92400E">[2] PacketBuffer 控制块 · 192 字节</text>
       <text x="491" y="1069" text-anchor="middle" class="mono muted">utils/packet_buffer.hpp · 3 × 64 B 缓存行</text>
 
       <rect x="300" y="1079" width="382" height="50" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
       <text x="312" y="1098" class="sans card-title" fill="#92400E">缓存行 0 · 只读配置区 · 0..63 B</text>
-      <text x="312" y="1118" class="mono code">version=4 | slot_count | slot_size | slot_stride</text>
+      <text x="312" y="1118" class="mono code">region_bytes | slot_count | slot_size | stride</text>
 
       <rect x="300" y="1138" width="382" height="162" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
       <text x="312" y="1158" class="sans card-title" fill="#78350F">缓存行 1 · 发布进度 · 64..127 B</text>
@@ -374,7 +374,7 @@
 
       <rect x="790" y="1079" width="206" height="72" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
       <text x="800" y="1099" class="mono code" font-weight="700">PoolHeader · 64 B</text>
-      <text x="800" y="1119" class="mono code">magic = POOL | v3</text>
+      <text x="800" y="1119" class="mono code">magic = "POOL"</text>
       <text x="800" y="1139" class="mono code">count | cap | stride</text>
 
       <rect x="1010" y="1079" width="440" height="72" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
@@ -383,17 +383,17 @@
       <text x="1022" y="1139" class="sans muted">按单帧上限 capacity 预分配定长步长槽位，高频路径零堆内存分配</text>
 
       <rect x="790" y="1172" width="660" height="192" rx="8" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
-      <text x="802" y="1193" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · 每槽位 64 B · generation 与 owners 各占 8 B，位 0 属于发布端，位 1 至 62 属于读取者</text>
+      <text x="802" y="1193" class="sans body" font-weight="700" fill="#4C1D95">SlotMetaTable · 每槽位 64 B · generation 与 owners 各占 8 B，位 0 属于发布者，位 1 至 62 属于订阅者</text>
 
       <rect x="802" y="1205" width="198" height="76" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
       <text x="812" y="1225" class="mono code" font-weight="700" fill="#065F46">SlotMeta #0 · 当前帧</text>
       <text x="812" y="1245" class="mono code">gen=10 | owners=7</text>
-      <text x="812" y="1265" class="sans muted">发布端 + B + C</text>
+      <text x="812" y="1265" class="sans muted">发布者 + B + C</text>
 
       <rect x="1010" y="1205" width="154" height="76" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
       <text x="1020" y="1225" class="mono code" font-weight="700">SlotMeta #1 · 历史帧</text>
       <text x="1020" y="1245" class="mono code">gen=9 | owners=1</text>
-      <text x="1020" y="1265" class="sans muted">发布端保留引用</text>
+      <text x="1020" y="1265" class="sans muted">发布者保留引用</text>
 
       <rect x="1174" y="1205" width="122" height="76" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
       <text x="1184" y="1225" class="mono code">SlotMeta #2</text>
@@ -441,7 +441,7 @@
 
       <text x="76" y="1604" class="sans body">• 自槽位起点 offset = 0 顺序写入，全程无需序列化、零拷贝读取。</text>
       <text x="76" y="1624" class="sans body">• 提交时强制校验 sizeof(HeaderT) &lt;= size &lt;= capacity，拦截越界长度。</text>
-      <text x="76" y="1642" class="sans muted">• 订阅端用 handle.as&lt;HeaderT&gt;() 解析头部，结合 getSize() 访问尾随数据。</text>
+      <text x="76" y="1642" class="sans muted">• 订阅者用 handle.as&lt;HeaderT&gt;() 解析头部，结合 getSize() 访问尾随数据。</text>
 
       <!-- Right: Non-POD SerializedPool Slot -->
       <rect x="764" y="1438" width="684" height="214" rx="8" fill="#FFFFFF" stroke="#6D28D9" stroke-width="1.8"/>

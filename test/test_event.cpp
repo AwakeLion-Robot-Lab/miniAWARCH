@@ -602,14 +602,16 @@ TEST(EventTest, ScmRightsProtocolValidationModeMismatchAndNoFdLeak)
     ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_magic, sizeof(bad_magic), one_fd, 1U));
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
-    EventTransferHeader bad_version {};
-    bad_version.version = static_cast<std::uint8_t>(EventTransferHeader::kVersion + 1U);
-    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_version, sizeof(bad_version), one_fd, 1U));
+    EventTransferHeader bad_reserved {};
+    bad_reserved.reserved[0] = 1U;
+    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_reserved, sizeof(bad_reserved), one_fd, 1U));
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
-    EventTransferHeader bad_reserved {};
-    bad_reserved.reserved = 1U;
-    ASSERT_TRUE(sendRawTransferFrame(socks[0], &bad_reserved, sizeof(bad_reserved), one_fd, 1U));
+    EventTransferHeader bad_reserved_tail {};
+    bad_reserved_tail.reserved[2] = 1U;
+    ASSERT_TRUE(
+        sendRawTransferFrame(socks[0], &bad_reserved_tail, sizeof(bad_reserved_tail), one_fd, 1U)
+    );
     EXPECT_THROW((void)Event::receiveFrom(socks[1]), std::runtime_error);
 
     EventTransferHeader bad_mode {};

@@ -349,8 +349,8 @@
       <text x="64" y="1078" class="sans muted">Stored last with release order</text>
 
       <rect x="54" y="1098" width="192" height="52" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="64" y="1117" class="mono code">version = 4 | total_bytes</text>
-      <text x="64" y="1138" class="sans muted">Wire version &amp; mapping length</text>
+      <text x="64" y="1117" class="mono code">total_bytes | stride</text>
+      <text x="64" y="1138" class="sans muted">Mapping length &amp; inline stride</text>
 
       <rect x="54" y="1159" width="192" height="70" rx="6" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="64" y="1178" class="mono code">type_size | type_align</text>
@@ -375,7 +375,7 @@
       <!-- Cache Line 0 -->
       <rect x="300" y="1039" width="382" height="54" rx="7" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.3"/>
       <text x="312" y="1058" class="sans card-title" fill="#92400E">Cache Line 0 · Immutable Config · 0..63 B</text>
-      <text x="312" y="1079" class="mono code">version=4 | slot_count | slot_size | slot_stride</text>
+      <text x="312" y="1079" class="mono code">region_bytes | slot_count | slot_size | stride</text>
 
       <!-- Cache Line 1 -->
       <rect x="300" y="1103" width="382" height="172" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="2"/>
@@ -406,7 +406,7 @@
       <!-- PoolHeader and allocation start idx -->
       <rect x="790" y="1039" width="206" height="66" rx="7" fill="#FFFFFF" stroke="#8B5CF6" stroke-width="1.3"/>
       <text x="800" y="1058" class="mono code" font-weight="700">PoolHeader · 64 B</text>
-      <text x="800" y="1077" class="mono code">magic = POOL | v3</text>
+      <text x="800" y="1077" class="mono code">magic = "POOL"</text>
       <text x="800" y="1095" class="mono code">count | size | stride</text>
 
       <rect x="1010" y="1039" width="440" height="66" rx="7" fill="#EDE9FE" stroke="#7C3AED" stroke-width="1.8"/>
@@ -587,7 +587,7 @@
       <text x="184" y="1809" text-anchor="middle" class="mono muted">comm/layout.hpp</text>
 
       <rect x="70" y="1819" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
-      <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" | version</text>
+      <text x="80" y="1839" class="mono code" font-weight="700">magic = "AWIPC" (release)</text>
 
       <rect x="70" y="1857" width="228" height="32" rx="5" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.2"/>
       <text x="80" y="1877" class="mono code">getTypeID&lt;T&gt;() | total_bytes</text>

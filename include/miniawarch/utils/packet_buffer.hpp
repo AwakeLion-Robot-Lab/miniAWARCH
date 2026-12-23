@@ -78,11 +78,6 @@ namespace utils {
         static constexpr std::size_t kControlSize = 192;
 
         /***
-         * @brief binary wire layout version for `PacketBuffer`
-         */
-        static constexpr std::uint32_t kVersion = 4;
-
-        /***
          * @brief construct a local `PacketBuffer` view over caller-provided 64-byte-aligned memory
          * @param base pointer to a 64-byte-aligned memory region
          * @param region_bytes available byte length of the region
@@ -249,12 +244,11 @@ namespace utils {
             /***
              * @brief cache line 0: immutable configuration validated by joining readers
              */
-            std::uint32_t version;
+            std::uint64_t region_bytes;
             std::uint32_t slot_count;
             std::uint32_t slot_size;
             std::uint32_t slot_stride;
-            std::uint64_t region_bytes;
-            std::uint8_t reserved0[40];
+            std::uint8_t reserved0[44];
 
             /***
              * @brief cache line 1: monotonic descriptor ring publish head

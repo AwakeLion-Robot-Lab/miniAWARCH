@@ -29,7 +29,7 @@
 
 ### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）：保持底层纯粹并支持崩溃回收
 
-`MemPool`（v3）与 `PacketBuffer`（v4）统一承载定长大 POD、变长 POD 和 FlatBuffers 载荷，只管理原始字节切片 `(offset, size)`、48 位槽位代次和 64 位所有权位图，不耦合任何消息协议细节。用按持有者分位的 `owners` 位图与本地无锁 `local_handles_` 替代汇总引用计数与空闲队列，使 `SIGKILL` 清理保持幂等；把描述符环放到 `MemPool` 之后，则在任意深度下都保持 448 字节的固定池起始偏移（完整推演见[共享内存 IPC 设计文档](comm-ipc.zh_CN.md#设计思考三从实验室跑通到真机长期运行协议为何从-v3-演进到-v4)）。
+`MemPool` 与 `PacketBuffer` 统一承载定长大 POD、变长 POD 和 FlatBuffers 载荷，只管理原始字节切片 `(offset, size)`、48 位槽位代次和 64 位所有权位图，不耦合任何消息协议细节。用按持有者分位的 `owners` 位图与本地无锁 `local_handles_` 替代汇总引用计数与空闲队列，使 `SIGKILL` 清理保持幂等；把描述符环放到 `MemPool` 之后，则在任意深度下都保持 448 字节的固定池起始偏移（完整推演见[共享内存 IPC 设计文档](comm-ipc.zh_CN.md#设计思考三从实验室跑通到真机长期运行)）。
 
 ### 异步日志（`utils/logger`）：隔离关键告警、闪存磨损与 `mlockall` 占用
 
@@ -37,7 +37,7 @@
 
 1. **常规日志洪峰淹没崩溃告警**：共用同一条队列时，高频 `DEBUG`/`INFO` 输出会塞满队列，把崩溃前最关键的 `ERROR`/`FATAL` 挤掉。
 2. **热路径动态内存分配**：每次记录日志都拼接 `std::string` 会破坏实时确定性。
-3. **`mlockall` 下的内存膨胀**：内联双配置表会拉大 `sizeof(Logger)`，同步日志器分配未使用的 MPMC 队列会白占内存，而 glibc 默认 8 MB 线程调用内存会在 `mlockall` 下把每条日志线程都锁定 8 MB 物理内存。
+3. **`mlockall` 下的内存膨胀**：内联双配置表会拉大 `sizeof(Logger)`，同步日志器分配未使用的 MPMC 队列会白占内存，而 glibc 默认 8 MB 线程内存会在 `mlockall` 下把每条日志线程都锁定 8 MB 物理内存。
 4. **运行期过滤规则加锁竞争**：如果每条日志提交都要加互斥锁读取标签过滤表，实时线程之间会互相阻塞。
 
 `utils/logger` 逐项给出了直接解法：定长内联 `LogEvent` 直接构造在队列槽位中，零堆内存分配；`VERBOSE..WARN` 进入 `normal_queue`，`ERROR`/`FATAL` 进入 `critical_queue`（后台每批优先清空关键队列）；异步队列、缓存行隔离计数器和 POSIX 工作线程状态集中在 `async_state_` 中，仅在 `Options::async == true` 时分配；外置双缓冲 `config_slots_[2]` 把内联 `sizeof(Logger)` 压在 512 字节以内并让生产者无锁读取过滤规则；后台线程通过 `pthread_create` 搭配按页对齐的 `Options::worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`，对照 `getMinWorkerStackSize()` 校验）启动；`FileAppender` 用定长缓冲聚合写入、按体积轮转并在 `flush()` 或关键级别调用 `fsync()`。
@@ -56,30 +56,17 @@
 
 ## 需求与实时边界
 
-关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-06`。
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-07`。
 
 - **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SpscQueue` 与 `MpmcQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Logger` 日志提交与 `getStats()`、`const YamlConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`，以及 `Crc` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口。
 - **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`YamlConfig::fromFile()`/`fromString()`/`set()`/`save()` 以及非法容量或内存对齐配置在入口立即抛出类型化异常。
 
 ## 使用场景
 
-### 场景 1：锁定内存的控制进程中运行双队列异步日志
-
-- **作为** 在 512 MB 内存开发板上启用 `mlockall` 的系统开发者
-- **我希望** 实时线程零堆分配提交 `LOG_INFO` 和 `LOG_ERROR`，并把后台日志线程调用内存上限控制在 256 KiB
-- **以便** 高频普通日志刷屏时，关键故障日志依然可靠落盘
-- **已知** 配置了 `Options::async = true`、`worker_stack_size = 256 KiB` 与轮转 `FileAppender` 的 `Logger`
-- **当** 高频 `INFO` 日志塞满 `normal_queue` 且某线程发出 `LOG_ERROR`
-- **那么** `critical_queue` 立即送达并 `fsync()` 该错误日志，同时 `getStats()` 准确汇报常规队列丢弃数量
-
-### 场景 2：防断电损坏的机器人标定参数持久化
-
-- **作为** 编写标定工具的工程师
-- **我希望** 使用严格 YAML 1.2 强类型读写和原子保存
-- **以便** 类型错误在加载阶段立刻暴露，断电时也不会留下半截标定文件
-- **已知** 通过 `YamlConfig::fromFile("calib.yaml")` 打开的标定文档
-- **当** 调用 `set()` 修改 `sensors.imu.0.bias` 并执行 `save()`
-- **那么** 文件经临时文件、`fsync()`、`rename()` 与父目录 `fsync()` 完成原子更新
+| 场景 | 前置配置 | 触发动作 | 预期行为 |
+| --- | --- | --- | --- |
+| 锁定内存控制进程中的双队列异步日志 | 在启用 `mlockall` 的开发板上配置 `Options::async = true`、`worker_stack_size = 256 KiB` 与轮转 `FileAppender` 的 `Logger`。 | 高频 `INFO` 日志塞满 `normal_queue`，同时实时线程发出 `LOG_ERROR`。 | `critical_queue` 零堆分配送达并 `fsync()` 错误日志，`getStats()` 准确报告常规队列丢弃数量。 |
+| 防断电损坏的机器人标定参数持久化 | 通过 `YamlConfig::fromFile("calib.yaml")` 打开标定配置文件。 | 调用 `set()` 修改 `sensors.imu.0.bias` 并执行 `save()`。 | 严格 YAML 1.2 强类型检查在加载阶段拦截错误类型，`save()` 经临时文件、`fsync()`、`rename()` 与父目录 `fsync()` 完成原子更新。 |
 
 ## 接口与用法
 
@@ -122,8 +109,8 @@ const auto stats = logger.getStats();
 
 ### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）
 
-- **`MemPool`（v3）**：将 64 字节对齐区域依次划分为 `PoolHeader`、`FreeAllocRing`（轮转起点 `idx`）、`SlotMetaTable`（每槽 64 字节：48 位 `generation` + 64 位 `owners` 位图）与 `SlotData`。提供 24 字节 `WriteHandle`（`getData()`、`getCapacity()`、`getSlot()`、`getGeneration()`、`as<T>()`）与 32 字节 `ReadHandle`（`getData()`、`getSize()`、`getOffset()`、`getSlot()`、`getGeneration()`、`getPoolSlotCount()`、`as<T>()`）。池元信息读取：`getSlotCount()`、`getSlotSize()`、`getSlotStride()`、`getTotalSize()`、`getAlignedSlotStride()`。
-- **`PacketBuffer`（v4）**：三条 64 字节缓存行组成 `ControlBlock`（配置、`head`、`dropped`），紧接 `MemPool` 与尾部 `ring_seq_` / `ring_desc_` 数组。提供 `tryReserve()`、`commit()`、`discard()`、`tryAcquire()`、`getHistoryCapacity()`、`getDroppedCount()`、`getPosition()`、`getSlotSize()`、`getSlotCount()`、`getSlotStride()` 与 `getRegionSize()`。
+- **`MemPool`**：将 64 字节对齐区域依次划分为 `PoolHeader`、`FreeAllocRing`（轮转起点 `idx`）、`SlotMetaTable`（每槽 64 字节：48 位 `generation` + 64 位 `owners` 位图）与 `SlotData`。提供 24 字节 `WriteHandle`（`getData()`、`getCapacity()`、`getSlot()`、`getGeneration()`、`as<T>()`）与 32 字节 `ReadHandle`（`getData()`、`getSize()`、`getOffset()`、`getSlot()`、`getGeneration()`、`getPoolSlotCount()`、`as<T>()`）。池元信息读取：`getSlotCount()`、`getSlotSize()`、`getSlotStride()`、`getTotalSize()`、`getAlignedSlotStride()`。
+- **`PacketBuffer`**：三条 64 字节缓存行组成 `ControlBlock`（配置、`head`、`dropped`），紧接 `MemPool` 与尾部 `ring_seq_` / `ring_desc_` 数组。提供 `tryReserve()`、`commit()`、`discard()`、`tryAcquire()`、`getHistoryCapacity()`、`getDroppedCount()`、`getPosition()`、`getSlotSize()`、`getSlotCount()`、`getSlotStride()` 与 `getRegionSize()`。
 
 ### 异步日志（`utils/logger`）
 
@@ -147,7 +134,7 @@ const auto stats = logger.getStats();
 由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp) 与 [test_crc.cpp](../../test/test_crc.cpp) 覆盖：
 
 - 对齐与溢出边界、队列并发、48 位代次防 ABA 与零泄露多线程内存池压力测试。
-- `PacketBuffer` v4 缓存行布局、版本校验、并发覆写重试与丢弃计数。
+- `PacketBuffer` 缓存行布局、控制块元数据校验、并发覆写重试与丢弃计数。
 - 日志编译期裁剪、关键队列隔离、`sizeof(Logger) <= 512`、同步模式零队列分配、`pthread_getattr_np` 线程内存核验、重入防死锁守卫与文件轮转。
 - YAML 1.2 锚点别名展开、`VALNIL` 覆写清除、自动内存区整理、原子 `save()` 与多线程 `const` 无锁并发只读。
 - 全长度与非对齐偏移下的 CRC 多后端逐字节交叉核对、`constexpr` 标准向量、非对称反射与 `combine()`。
