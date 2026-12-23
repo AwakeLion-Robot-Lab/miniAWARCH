@@ -7,6 +7,7 @@ All notable changes to miniAWARCH are documented here. The format follows [Keep 
 ### Added
 
 - Local publishers and subscribers for small inline samples, fixed or variable-length frames in shared memory, and FlatBuffers tables. Pool subscribers can borrow a frame and inspect a verified table in place.
+- Hierarchical shared-memory blackboard (`Blackboard` and `BlackboardOption` in `comm/blackboard`) with lock-free zero-allocation reads, per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
 - `ReceivePolicy::Sequential` reads retained samples in order. `ReceiveInfo` reports the sequence, skipped commits, and the first delivery after reconnection. `getMissedCount()` tracks gaps for each subscriber.
 - `setMaxBuffered()` and `setMaxPendingSpan()` bound pending SEAM samples. `setPivotTimeout()` and `setMaxAge()` control trigger selection and sample reuse in `LatestTimeSynchronizer`.
 - `SEAMSynchronizer` groups samples within a specified timestamp spread. `LatestTimeSynchronizer` combines the most recent samples at the rate of a selected input.
@@ -16,7 +17,7 @@ All notable changes to miniAWARCH are documented here. The format follows [Keep 
 - Monotonic and wall-clock time types, a periodic timer that reports jitter and missed ticks, and a stopwatch.
 - Value-semantic YAML 1.2 configuration (`YamlConfig`) with strict typed dot-path access, `std::optional` support, read-only root inspection, and power-loss-safe atomic saves.
 - Checked alignment and capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
-- GoogleTest coverage for shared memory, event notification and wait sets, concurrent access, generated messages, and synchronization. CI runs release, debug, and ASan/UBSan builds on Ubuntu 22.04 and 24.04.
+- GoogleTest coverage for shared memory, event notification and wait sets, hierarchical blackboards, concurrent access, generated messages, and synchronization. CI runs release, debug, and ASan/UBSan builds on Ubuntu 22.04 and 24.04.
 
 ### Changed
 

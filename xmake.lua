@@ -446,6 +446,7 @@ namespace("fosu-awakelion")
             "include/(miniawarch/comm/*.hpp)",
             "include/(miniawarch/comm/ipc/*.hpp)",
             "include/(miniawarch/comm/web/*.hpp)",
+            "include/(miniawarch/impl/comm/*.hpp)",
             "include/(miniawarch/impl/comm/ipc/*.hpp)",
             "include/(miniawarch/impl/comm/web/*.hpp)"
         )

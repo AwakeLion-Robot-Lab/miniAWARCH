@@ -101,10 +101,10 @@
 
 ## 需求与实时边界
 
-关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01` 至 `R-RT-06`、`R-COMM-01` 至 `R-COMM-03`、`R-COMM-05` 至 `R-COMM-07`。
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01` 至 `R-RT-06`、`R-COMM-01` 至 `R-COMM-03`、`R-COMM-05` 至 `R-COMM-08`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`publish()`、`tryLoan()`、`tryBorrow()`、`Inline` 与 `RawPool` 的 `subscribe()`、`Serializer<MsgT>::tryView()` 以及所有 `get*` 计数接口均无堆分配且无锁。`SerializedPool` 调用 `subscribe(out)` 解包动态字符串或数组时可能分配堆内存，实时循环中直接通过 `tryView(*handle)` 原地读取。
-- **冷路径（出错即抛出异常）**：`Publisher` 与 `Subscriber` 构造函数、`tryReconnect()` 和 `cleanupDeadSubscribers()` 安排在实时循环之外。构造函数严格校验话题名、深度（大于等于 2 的二次幂）、容量、`TopicHeader` 元数据、类型标识、内存对齐和序列化器标识，不匹配时立即抛出类型化异常。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`publish()`、`tryLoan()`、`tryBorrow()`、`Inline` 与 `RawPool` 的 `subscribe()`、`Serializer<MsgT>::tryView()`、`Blackboard::get()`、`Blackboard::has()`、`Blackboard::isExpired()` 以及所有 `get*` 计数接口均无堆分配且无锁。`SerializedPool` 调用 `subscribe(out)` 解包动态字符串或数组时可能分配堆内存，实时循环中直接通过 `tryView(*handle)` 原地读取。
+- **冷路径（出错即抛出异常）**：`Publisher` 与 `Subscriber` 构造函数、`Blackboard::create()`、`Blackboard::set()`、`tryReconnect()` 和 `cleanupDeadSubscribers()` 安排在实时循环之外。构造函数与工厂函数严格校验名称、深度（大于等于 2 的二次幂）、容量、预算选项、头部元数据、类型标识、内存对齐和序列化器标识，不匹配时立即抛出类型化异常。
 - **进程边界**：在 `fork()` 或 `exec()` 之后由各进程独立创建发布者和订阅者，避免子进程继承文件描述符延长 OFD 锁持有时间；销毁发布者前须释放所有 `WriteHandle`。
 
 ## 使用场景
@@ -117,7 +117,7 @@
 ## 接口与用法
 
 头文件：
-- [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)
+- [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)、[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)
 - [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
 - [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp)、[subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
 
@@ -254,15 +254,43 @@ sequenceDiagram
 
 `pub.cleanupDeadSubscribers()` 返回 `CleanupResult { subscribers, cleared_pins, freed_slots }`。图中这次调用返回 `subscribers = 1`、`cleared_pins = 1`、`freed_slots = 0`。
 
+### 层级共享内存黑板（`comm/blackboard`）
+
+头文件：[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 与 [blackboard_impl.hpp](../../include/miniawarch/impl/comm/blackboard_impl.hpp)。
+
+`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard::create(name, option)` 创建或接入独立黑板段，`Blackboard::create(name, parent_name, option)` 将子黑板按名称挂接到已有父黑板链（最深支持 `kMaxHierarchyDepth = 16` 层）。私有辅助函数 `attach()` 与 `tryAttach()` 封装在 `create()` 内部，保证父子绑定关系在创建后不可更改。
+
+```mermaid
+flowchart LR
+    H["header_t (128 B)"]
+    B["buckets[bucket_count]"]
+    E["entries[max_entries] (64 B each)"]
+    K["key_pool"]
+    D["data_pool (64 B slots)"]
+
+    H --> B --> E --> K --> D
+```
+
+| 区域 | 内存布局与协议 |
+| --- | --- |
+| `header_t` | 大小 128 字节，按 64 字节对齐。缓存行 0 保存 `AWBB` 魔数（最后以 `memory_order_release` 发布）、`total_bytes`、`max_entries`、`bucket_count`（`roundUpPow2(max_entries * 2)`）、`key_pool_bytes`、`data_pool_bytes` 与各分区偏移量。缓存行 1 保存 `entry_count`、`key_bump`、`data_bump`、`bb_state`（`BBState::Active` / `BBState::Closed`）、`parent_name_offset`、`parent_name_len`，以及所有者存活 OFD 锁字节 `126` 与新增条目表锁字节 `127`。 |
+| `buckets[]` | 只追加开放寻址 `std::atomic<std::uint32_t>` 哈希桶，初始化为 `UINT32_MAX`（负载因子不超过 `0.5`）。写入端以 `memory_order_release` 发布新条目索引，读取端以 `memory_order_acquire` 无锁探测。 |
+| `entry_t` | 单条 64 字节（`key_hash`、`type_id`、`key_offset`、`key_len`、`value_offset`、`value_size`、`value_align`、`entry_kind_t::Value` 或 `Alias`、`seq`、`timestamp_ns`、`expiration_ns`）。值载荷按 64 字节对齐步长存于 `data_pool`；`Alias` 条目将目标父键字节存于 `key_pool`。 |
+| `entry_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图。`check()` 核对 `Value` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。`write()` 结合 16 分片本地互斥锁与条目级 `F_OFD_SETLKW` 字节锁，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `seq`，并经 `seqlockAtomicStoreBytes()` 写入载荷。`read()` 先按 `CLOCK_MONOTONIC` 判定过期，再经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原（支持无默认构造函数的 `RawPodMessageCpt<T>` 类型）。 |
+
+- **作用域查找与别名转发**：`get()`、`has()` 与 `isExpired()` 先查本地哈希表，命中 `Alias` 时沿 `parent` 跳转，未命中则沿父链向上回查，全程无锁、零堆内存分配且 `noexcept`。`set(key, value, expiration)` 更新已有 `Value`、经已有 `Alias` 透传父黑板，或在当前作用域新增本地 `Value` 而不修改祖先段。`set(key, value, expiration, local_key)` 在 `local_key.empty()` 时直接委托给三参 `set()`；`local_key` 非空时先写入父黑板，再在本地发布不可变 `Alias(local_key -> key)`，保持强异常安全。
+- **会话活性检测**：`isSessionOk()` 遍历当前段及全部祖先段，逐级检查 `BBState::Active`、所有者 OFD 字节锁 `126` 与 `!shm.isBackingReplaced()`。
+
 ### 内置标准消息、安装导出与规划扩展
 
 - **内置标准消息（`miniawarch-comm-msgs`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`）。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
-- **规划扩展**：阶段一集成 `zenoh-pico` C++ 封装与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `rt_publisher.hpp`、`rt_subscriber.hpp` 与 `blackboard.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
+- **规划扩展**：阶段一集成 `zenoh-pico` C++ 封装与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
 
 ## 验证方案
 
-由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) 与 [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) 覆盖：
+由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp)、[test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) 与 [test_blackboard.cpp](../../test/test_blackboard.cpp) 覆盖：
 
 - 编译期概念检查（`PublisherLikeCpt`、`SubscriberLikeCpt`）、三通道自动分派与误传只读视图类拦截。
 - `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端反射测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`），验证 `force_align: 16`、根表 `file_identifier` 及 `subscribe(out)` 字段清空。
 - 基于 `fork()` 的跨进程零拷贝传输、发布者反复 `SIGKILL` 重启且旧 `ReadHandle` 保持可读、`SIGKILL` 与 `SIGSTOP` 订阅者清理（含 8 槽池中 7 个终止订阅者各自占用不同槽位），以及顺序读取遗漏计数验证。
+- `Blackboard` 的 `RawPodMessageCpt` 约束、无默认构造函数 POD 读写、容量边界、单调时钟过期、16 层父子链、`local_key` 别名转发与冲突拦截、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 检测恢复与奇数 `seq` 自愈验证。

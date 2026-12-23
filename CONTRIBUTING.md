@@ -85,6 +85,7 @@ xmake test -g tests -v
 - [Product requirements](docs/PRD.md)
 - [Design and architecture guide](docs/design/README.md)
 - [Design document template](docs/design/template.md)
+- [Agent skills for reading and contributing](skills/README.md)
 - [Set up the development environment](docs/DEV_SETUP.md)
 - [View changelog](CHANGELOG.md)
 - [Apache License 2.0](LICENSE)

@@ -187,7 +187,7 @@ flowchart TB
 | ---------------------- | ------------------------------ | ----------------------------------------------------------------------------- |
 | `miniawarch-al`        | `include/miniawarch/osal/`     | 共享内存、单调与墙上时钟、周期定时器、事件等待集与实时线程封装。              |
 | `miniawarch-utils`     | `include/miniawarch/utils/`    | 对齐工具、硬件加速 CRC、无锁队列与内存池、异步日志与 YAML 1.2 配置。          |
-| `miniawarch-comm`      | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信与多传感器同步器。    |
+| `miniawarch-comm`      | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、层级共享黑板与多传感器同步器。 |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | 内置 FlatBuffers 消息 Schema，在构建期生成头文件与编译期类型特征。            |
 | `miniawarch-core`      | `include/miniawarch/core/`     | 规划中的节点生命周期管理、执行器调度与无锁参数更新运行时层。                  |
 
@@ -199,8 +199,8 @@ flowchart TB
 | -------------------------------------- | -------- | ------------------------------------------------------------------------------------ |
 | 系统抽象层（`miniawarch-al`）          | 已就绪   | 支持崩溃恢复的共享内存、单调周期定时器、零堆分配事件等待集与实时线程封装。           |
 | 基础工具层（`miniawarch-utils`）       | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2 与硬件加速 CRC。 |
-| 本地共享内存通信（`miniawarch-comm`）  | 已就绪   | 编译期三通道发布与订阅、FlatBuffers 特征生成、多传感器同步器与内置标准消息。         |
-| 远程桥接、实时通信、黑板与 `examples/` | 阶段一   | 面向 Foxglove、PlotJuggler 与 `rqt` 的零拷贝远程观测（`zenoh-pico`）、共享黑板与示例。 |
+| 本地共享内存通信（`miniawarch-comm`）  | 已就绪   | 编译期三通道发布与订阅、FlatBuffers 特征生成、层级共享黑板、多传感器同步器与内置标准消息。 |
+| 远程桥接、实时通信与 `examples/`       | 阶段一   | 面向 Foxglove、PlotJuggler 与 `rqt` 的零拷贝远程观测（`zenoh-pico`）、实时发布订阅与示例。 |
 | 数学工具、`miniawarch-core` 与文档站   | 阶段二   | Eigen 与刚体坐标变换辅助、节点生命周期与执行器、无锁参数通道及 ReadTheDocs 文档站。  |
 | 通用 Linux 外设驱动与 ARM64 开发板验证 | 阶段三   | 通用 Linux `gpio`、`pwm`、`spi` 与 `uart` 驱动，在 SG2002 LicheeRV Nano 与银河派实测。 |
 | 32 位 ARM、RISC-V Linux 与多核间通信   | 阶段四   | 扩展目标架构支持，提供 Linux 与协处理器实时核之间的异构多核通信链路。                |

@@ -39,7 +39,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 
 | ID | Area | Engineering requirement |
 | --- | --- | --- |
-| `R-RT-01` | Periodic hot paths | Publishing, subscribing, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept`, with independently updated counters isolated to prevent false sharing. |
+| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept`, with independently updated counters isolated to prevent false sharing. |
 | `R-RT-02` | Delivery order | Each subscriber maintains its own read position (`Latest` reads the newest commit; `Sequential` drains retained commits in order) and reports publisher drops separately from subscriber skips. |
 | `R-RT-03` | Recovery budget | Run reconnection, terminated-subscriber cleanup, and final detached handle release outside periodic loops; account for failure detection, restart, maintenance cadence, remapping, and first successful read in system timing budgets. |
 | `R-RT-04` | Fail-fast cold paths | Configuration parsing, OS initialization, and attach-time contract checks fail immediately with typed exceptions. |
@@ -88,8 +88,9 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-03` | `comm/ipc` | Implemented | Provide compile-time tri-channel publishers and subscribers sharing a unified static interface with `Latest` and `Sequential` policies, explicit reconnection, dead-subscriber slot reclamation, and error counters. |
 | `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | Provide heap-free bounded-disparity (`SEAMSynchronizer`) and rate-tracking latest-time (`LatestTimeSynchronizer`) multi-channel synchronization with pool headroom reservation, trigger failover, and sample-age limits. |
 | `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
-| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*`, `comm/blackboard` | Planned (Phase 1) | Provide `zenoh-pico` C++ wrappers and IPC log forwarding over borrowed local slices, real-time pub/sub wrappers, and a hierarchical shared-memory blackboard. |
+| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*` | Planned (Phase 1) | Provide `zenoh-pico` C++ wrappers, IPC log forwarding over borrowed local slices, and real-time pub/sub wrappers. |
 | `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
+| `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
 
 #### Acceptance criteria for process failures and consecutive sampling
 
@@ -119,7 +120,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 
 ## Release Roadmap
 
-1. **Phase 1 — Communication and infrastructure**: Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, `blackboard`, zero-copy topic bridging, and runnable `examples/`.
+1. **Phase 1 — Communication and infrastructure**: Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/`.
 2. **Phase 2 — Host framework, math, and ReadTheDocs**: Implement `utils/eigen`, `utils/tf`, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and ReadTheDocs API reference + cookbook.
 3. **Phase 3 — Generic Linux HAL and board bring-up**: Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
 4. **Phase 4 — Architecture expansion and inter-processor communication**: Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.

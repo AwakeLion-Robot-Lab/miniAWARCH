@@ -187,7 +187,7 @@ flowchart TB
 | ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | `include/miniawarch/osal/`     | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, real-time threads.          |
 | `miniawarch-utils`     | `include/miniawarch/utils/`    | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging, YAML 1.2 config. |
-| `miniawarch-comm`      | `include/miniawarch/comm/`     | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, multi-sensor synchronizers.         |
+| `miniawarch-comm`      | `include/miniawarch/comm/`     | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, multi-sensor synchronizers. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits.                             |
 | `miniawarch-core`      | `include/miniawarch/core/`     | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates.                  |
 
@@ -199,8 +199,8 @@ See [docs/design/README.md](docs/design/README.md) for the complete header map, 
 | ------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
 | OS abstraction (`miniawarch-al`)                              | Ready   | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads.           |
 | Utilities (`miniawarch-utils`)                                | Ready   | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, hardware CRC.   |
-| Local IPC & standard messages (`miniawarch-comm`)             | Ready   | Compile-time tri-channel pub/sub, FlatBuffers schema generation, multi-sensor synchronizers, and built-in messages.  |
-| Remote bridge, RT pub/sub, blackboard, `examples/`            | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, shared blackboard, runnable demos. |
+| Local IPC & standard messages (`miniawarch-comm`)             | Ready   | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, synchronizers, built-in messages. |
+| Remote bridge, RT pub/sub, `examples/`                        | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, real-time pub/sub, runnable demos. |
 | Math utilities, `miniawarch-core`, ReadTheDocs                | Phase 2 | Eigen and rigid-body transform helpers, node lifecycle and executor runtime, atomic parameter updates, cookbook.     |
 | Linux peripheral HAL and ARM64 board bring-up                 | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi.               |
 | 32-bit ARM, RISC-V Linux, and inter-processor communication   | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |

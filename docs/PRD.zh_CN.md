@@ -39,7 +39,7 @@
 
 | 编号 | 类别 | 具体要求 |
 | --- | --- | --- |
-| `R-RT-01` | 周期热路径 | 发布、订阅、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁、零堆内存分配且 `noexcept`，独立更新的计数器相互隔离以避免伪共享。 |
+| `R-RT-01` | 周期热路径 | 发布、订阅、黑板读取、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁、零堆内存分配且 `noexcept`，独立更新的计数器相互隔离以避免伪共享。 |
 | `R-RT-02` | 订阅读取顺序 | 每个订阅者独立维护读取位置（`Latest` 读取最新提交，`Sequential` 按顺序读取保留的历史提交），并将发布者丢弃与订阅者遗漏分开统计。 |
 | `R-RT-03` | 恢复时间预算 | 将重连、异常退出订阅者清理与最后一个旧映射句柄释放安排在周期循环之外，并综合核算故障发现、发布者启动、维护间隔、重新映射与首次读取耗时。 |
 | `R-RT-04` | 冷路径立即失败 | 初始化阶段的配置解析、系统调用与接入期协议校验在出错位置立即抛出类型化异常。 |
@@ -88,8 +88,9 @@
 | `R-COMM-03` | `comm/ipc` | 已实现 | 提供共享统一静态接口的编译期三通道发布者与订阅者，支持 `Latest` 与 `Sequential` 策略、显式重连、异常退出订阅者清理与错误统计。 |
 | `R-COMM-04` | `comm/base_synchronizer`、`comm/ipc` 同步器 | 已实现 | 提供零堆内存分配的有界时间差（`SEAMSynchronizer`）与频率跟踪最新时间（`LatestTimeSynchronizer`）多通道同步器，支持池余量预留、枢轴通道故障切换与样本年龄上限。 |
 | `R-COMM-05` | `comm/msg` | 已实现 | 提供内置标准消息 Schema（`header`、`imu`、`servo`、`log`），构建期编译并随 CMake 与 `pkg-config` 元数据导出。 |
-| `R-COMM-06` | `comm/web`、`comm/ipc/rt_*`、`comm/blackboard` | 规划中（阶段一） | 提供 `zenoh-pico` C++ 封装与借用本地切片的日志转发、实时发布订阅封装以及层级共享内存黑板。 |
+| `R-COMM-06` | `comm/web`、`comm/ipc/rt_*` | 规划中（阶段一） | 提供 `zenoh-pico` C++ 封装、借用本地切片的日志转发以及实时发布订阅封装。 |
 | `R-COMM-07` | `comm/amp` | 规划中（阶段四） | 提供异构多核间发布与订阅，包含无操作系统依赖的跨架构线格式、可插拔传输抽象（`rpmsg` 与共享内存单生产者单消费者环）、代次复位恢复与跨核时间戳同步钩子。 |
+| `R-COMM-08` | `comm/blackboard` | 已实现 | 提供层级共享内存键值黑板，支持无锁零堆分配读取、单调时钟按条过期、不可变父子别名转发以及进程异常退出恢复。 |
 
 #### 进程故障与连续采样验收标准
 
@@ -119,7 +120,7 @@
 
 ## 发布路线图
 
-1. **阶段一 — 通信与基础设施完善**：完成 `zenoh-pico` C++ 封装、`IpcLogAppender`、`rt_publisher`/`rt_subscriber`、`blackboard`、共享内存零拷贝桥接与可运行 `examples/`。
+1. **阶段一 — 通信与基础设施完善**：完成 `zenoh-pico` C++ 封装、`IpcLogAppender`、`rt_publisher`/`rt_subscriber`、共享内存零拷贝桥接与可运行 `examples/`。
 2. **阶段二 — 上位机核心框架、数学工具与 ReadTheDocs**：实现 `utils/eigen`、`utils/tf`、`miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）、无锁参数更新通道与 ReadTheDocs 文档站。
 3. **阶段三 — 通用 Linux HAL 与开发板验证**：实现 `hal`（`gpio`、`pwm`、`spi`、`uart`）并在 ARM64 Cortex-A 开发板（SG2002 LicheeRV Nano 与银河派）完成端到端实测。
 4. **阶段四 — 多架构扩展与多核间通信**：扩展工具链与运行时验证至 32 位 ARM 与 RISC-V Linux 平台，并补充面向异构多核协处理器的通信支持（`osal/rpmsg` 与 `comm/amp`）。

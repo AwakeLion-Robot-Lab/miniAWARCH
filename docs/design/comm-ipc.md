@@ -101,10 +101,10 @@ Once all three channels ran end to end, what actually happens on a real robot ru
 
 ## Requirements and Real-Time Boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through `R-COMM-03`, `R-COMM-05` through `R-COMM-07`.
+Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through `R-COMM-03`, `R-COMM-05` through `R-COMM-08`.
 
-- **Hot path (`noexcept`, lock-free, zero heap)**: `publish()`, `tryLoan()`, `tryBorrow()`, `subscribe()` for `Inline` and `RawPool`, `Serializer<MsgT>::tryView()`, and all `get*` counters execute with zero heap allocations and zero locks. Unpacking a `SerializedPool` message with `subscribe(out)` may allocate dynamic `std::string` or `std::vector` members; inspect frames in place with `tryView(*handle)` on real-time loops.
-- **Cold path (fail-fast)**: `Publisher` and `Subscriber` constructors, `tryReconnect()`, and `cleanupDeadSubscribers()` run outside real-time loops. Constructors validate topic names, depth (`power of 2 >= 2`), capacity, `TopicHeader` metadata, type ID, alignment, and serializer ID, throwing typed exceptions immediately on mismatch.
+- **Hot path (`noexcept`, lock-free, zero heap)**: `publish()`, `tryLoan()`, `tryBorrow()`, `subscribe()` for `Inline` and `RawPool`, `Serializer<MsgT>::tryView()`, `Blackboard::get()`, `Blackboard::has()`, `Blackboard::isExpired()`, and all `get*` counters execute with zero heap allocations and zero locks. Unpacking a `SerializedPool` message with `subscribe(out)` may allocate dynamic `std::string` or `std::vector` members; inspect frames in place with `tryView(*handle)` on real-time loops.
+- **Cold path (fail-fast)**: `Publisher` and `Subscriber` constructors, `Blackboard::create()`, `Blackboard::set()`, `tryReconnect()`, and `cleanupDeadSubscribers()` run outside real-time loops. Constructors and factories validate names, depth (`power of 2 >= 2`), capacity, budget options, header metadata, type ID, alignment, and serializer ID, throwing typed exceptions immediately on mismatch.
 - **Process boundary**: Create endpoints after `fork()` or `exec()`. Inheriting a file description across `fork()` shares the OFD lock until every sharing process closes its descriptor. Finish using every `WriteHandle` before destroying its `Publisher`.
 
 ## Use Cases
@@ -117,7 +117,7 @@ Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through 
 ## Usage and Public API
 
 Headers:
-- [layout.hpp](../../include/miniawarch/comm/layout.hpp), [serializer.hpp](../../include/miniawarch/comm/serializer.hpp)
+- [layout.hpp](../../include/miniawarch/comm/layout.hpp), [serializer.hpp](../../include/miniawarch/comm/serializer.hpp), [blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)
 - [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp), [base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
 - [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp), [subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
 
@@ -254,15 +254,43 @@ sequenceDiagram
 
 `pub.cleanupDeadSubscribers()` returns `CleanupResult { subscribers, cleared_pins, freed_slots }`. In the sequence above, it returns `subscribers = 1`, `cleared_pins = 1`, and `freed_slots = 0`.
 
+### Hierarchical shared-memory blackboard (`comm/blackboard`)
+
+Headers: [blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) and [blackboard_impl.hpp](../../include/miniawarch/impl/comm/blackboard_impl.hpp).
+
+`Blackboard` provides shared key-value state over `/dev/shm/aw_bb_<encoded_name>` (prefixed `"bb_"` before `layout::encodeTopicShmName()` to isolate it from pub/sub topics). `Blackboard::create(name, option)` creates or attaches to a standalone segment, and `Blackboard::create(name, parent_name, option)` binds a child segment to an existing parent chain up to `kMaxHierarchyDepth` (16 hops). Private `attach()` and `tryAttach()` helpers handle joining internally so parent links stay immutable after creation.
+
+```mermaid
+flowchart LR
+    H["header_t (128 B)"]
+    B["buckets[bucket_count]"]
+    E["entries[max_entries] (64 B each)"]
+    K["key_pool"]
+    D["data_pool (64 B slots)"]
+
+    H --> B --> E --> K --> D
+```
+
+| Region | Layout and protocol |
+| --- | --- |
+| `header_t` | 128 bytes, 64-byte aligned. Line 0 stores `AWBB` magic (published last with `memory_order_release`), `total_bytes`, `max_entries`, `bucket_count` (`roundUpPow2(max_entries * 2)`), `key_pool_bytes`, `data_pool_bytes`, and all section offsets. Line 1 stores `entry_count`, `key_bump`, `data_bump`, `bb_state` (`BBState::Active` / `BBState::Closed`), `parent_name_offset`, `parent_name_len`, owner liveness OFD lock byte `126`, and table creation OFD lock byte `127`. |
+| `buckets[]` | Append-only open-addressing index of `std::atomic<std::uint32_t>` initialized to `UINT32_MAX` (load factor `<= 0.5`). Writers publish new entry indices with `memory_order_release`; readers probe lock-free with `memory_order_acquire`. |
+| `entry_t` | 64 bytes per slot (`key_hash`, `type_id`, `key_offset`, `key_len`, `value_offset`, `value_size`, `value_align`, `entry_kind_t::Value` or `Alias`, `seq`, `timestamp_ns`, `expiration_ns`). Value payloads live in `data_pool` at 64-byte-aligned strides; `Alias` entries store target key bytes in `key_pool`. |
+| `entry_view_t<T>` | Private zero-allocation typed view used by `set()` and `get()`. `check()` verifies `Value` kind, `layout::getTypeID<T>()`, `sizeof(T)`, and `alignof(T)`. `write()` uses 16-shard local mutexes plus per-entry `F_OFD_SETLKW` byte locks, heals an odd `seq` left by a mid-write `SIGKILL` via `(old_seq & 1) ? old_seq + 2 : old_seq + 1`, and writes bytes via `seqlockAtomicStoreBytes()`. `read()` checks expiration on `CLOCK_MONOTONIC` first, copies via `seqlockAtomicLoadBytes()`, and returns `std::bit_cast<T>` (supporting non-default-constructible `RawPodMessageCpt<T>` types). |
+
+- **Scope lookup and aliases**: `get()`, `has()`, and `isExpired()` walk the local hash table first, follow `Alias` entries into `parent`, and fall back to `parent` on miss—all lock-free, heap-free, and `noexcept`. `set(key, value, expiration)` updates an existing `Value`, forwards through an existing `Alias`, or creates a local `Value` without mutating ancestors. `set(key, value, expiration, local_key)` delegates to `set(key, value, expiration)` when `local_key.empty()`; with a non-empty `local_key`, it writes `key` into the parent before publishing immutable `Alias(local_key -> key)` locally for strong exception safety.
+- **Session liveness**: `isSessionOk()` verifies `BBState::Active`, owner OFD byte lock `126`, and `!shm.isBackingReplaced()` across every segment in the parent chain.
+
 ### Standard messages, install export, and planned extensions
 
 - **Built-in schemas (`miniawarch-comm-msgs`)**: [header.fbs](../../include/miniawarch/comm/msg/header.fbs) (`Header`, 16 B, `Inline`), [imu.fbs](../../include/miniawarch/comm/msg/imu.fbs) (`Imu`, 40 B, `Inline`), [servo.fbs](../../include/miniawarch/comm/msg/servo.fbs) (`Servo`, 32 B, `Inline`), and [log.fbs](../../include/miniawarch/comm/msg/log.fbs) (`Log`/`LogT`, `file_identifier "MLOG"`, `SerializedPool`). `xmake install -o <prefix>` exports all public and generated headers alongside component-aware `miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`, and `.pc` files.
-- **Planned extensions**: Phase 1 adds `zenoh-pico` C++ wrappers and `IpcLogAppender` reusing local shared-memory topic names and borrowed slices for `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`, plus `rt_publisher.hpp`, `rt_subscriber.hpp`, and `blackboard.hpp`. Phase 4 adds `comm/amp/` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` for heterogeneous inter-processor communication.
+- **Planned extensions**: Phase 1 adds `zenoh-pico` C++ wrappers and `IpcLogAppender` reusing local shared-memory topic names and borrowed slices for `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`, plus `rt_publisher.hpp` and `rt_subscriber.hpp`. Phase 4 adds `comm/amp/` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` for heterogeneous inter-processor communication.
 
 ## Verification
 
-Covered by [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) and [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp):
+Covered by [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp), [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp), and [test_blackboard.cpp](../../test/test_blackboard.cpp):
 
 - Compile-time concept checks (`PublisherLikeCpt`, `SubscriberLikeCpt`), channel dispatch (`Inline` / `RawPool` / `SerializedPool`), and wire-view rejection.
 - End-to-end `miniawarch.flatbuffers` rule and `fbs_traits_gen` reflection across `test/fbs/*.fbs` and `miniawarch-comm-msgs`, including `force_align: 16`, root `file_identifier`, and `subscribe(out)` field reset.
 - Multi-process `fork()` zero-copy transfers, repeated `SIGKILL` publisher restarts with live old `ReadHandle` retention, `SIGKILL` vs `SIGSTOP` subscriber reclamation (including 7 dead subscribers pinning 7 slots in an 8-slot pool), and exact sequential gap verification.
+- `Blackboard` `RawPodMessageCpt` checks, non-default-constructible POD round-trips, budget limits, monotonic TTL boundaries, 16-hop hierarchy chains, `local_key` alias forwarding and conflict rejection, multi-threaded tear-free stress, cross-process `fork()` sharing, `SIGKILL` detection and recovery, and odd-`seq` self-healing.
