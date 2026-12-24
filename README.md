@@ -29,6 +29,7 @@ English | [简体中文](docs/README.zh_CN.md)
   - [Your first zero-copy Pub/Sub](#your-first-zero-copy-pubsub)
   - [Drop it into your own project](#drop-it-into-your-own-project)
 - [Architecture](#architecture)
+- [Benchmarks](#benchmarks)
 - [Roadmap](#roadmap)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
@@ -192,6 +193,37 @@ flowchart TB
 | `miniawarch-core`      | `include/miniawarch/core/`     | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates.                  |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
+
+## Benchmarks
+
+Measured on a bare-metal NVIDIA Jetson Orin Nano Super (`aarch64`, 6× Cortex-A78AE across 2×3 clusters, Linux `5.15.148-tegra`, `MAXN_SUPER`, `schedutil` at `1.73 GHz`, standard `SCHED_OTHER` kernel) running independent OS processes pinned to dedicated cores via Docker `--ipc=host --net=host --pid=host`. All frameworks were compiled in Release mode on the same host (GCC `13.3.0`, `rustc 1.100.1`, FlatBuffers `25.12.19`, `libzmq 4.3.5`): `miniAWARCH` (`76829b2`), `Eclipse iceoryx2 v0.11.0`, `HORUS v0.4.1`, and `ROS 2 Jazzy` (`rmw_fastrtps_cpp` default, bidirectional Fast DDS DataSharing `LoanedMessage`, and `rmw_cyclonedds_cpp`).
+
+![miniAWARCH vs. Eclipse iceoryx2, HORUS, and ROS 2 Bare-Metal ARM64 IPC Benchmark](docs/assets/diagrams/comm-ipc-benchmark.svg)
+
+| Scenario | `miniAWARCH` | `iceoryx2 v0.11.0` | `HORUS v0.4.1` | `ROS 2 Jazzy` (`Loan` / `FastDDS` / `CycloneDDS`) | OS baseline |
+| --- | --- | --- | --- | --- | --- |
+| **S1** `16 B` / `64 B` full RTT (`p50`) | `480` / `608 ns` | `1.44` / `1.44 µs` | `416` / `480 ns` | `114` / `260` / `175 µs` (`16 B`) | `raw_shm` `576`/`640 ns` · `AF_UNIX` `20.7`/`21.8 µs` · `ZeroMQ` `95.1`/`96.1 µs` |
+| **S1** `4 MiB` zero-copy full RTT (`p50` / `p99`) | `993 ns` / `1.12 µs` | `1.41` / `1.73 µs` | `2.50` / `3.07 µs` | `164 µs` / `9.94 ms` / `15.3 ms` (`p50`) | `raw_shm` `449 ns` · `AF_UNIX` `2.41 ms` · `ZeroMQ` `5.71 ms` |
+| **S2** `1 kHz × 64 B` paced one-way (`p50` / `p99.9`) | `0.32` / `0.64 µs` | `0.38` / `2.82 µs` | `0.26` / `1.06 µs` | `85.1` / `129` / `84.2 µs` (`p50`) | `AF_UNIX` `16.8 µs` / `2.44 ms` |
+| **S2** `100 Hz × 1 MiB` paced one-way (`p50` / `p99.9`) | `0.51` / `2.50 µs` | `0.67` / `11.9 µs` | `0.67` / `2.98 µs` | `147 µs` / `1.25 ms` / `2.53 ms` (`p50`) | `AF_UNIX` `483 µs` / `2.38 ms` |
+| **S2** `30 Hz × 4 MiB` paced one-way (`p50` / `p99.9`) | `0.54` / `1.57 µs` | `0.83` / `15.5 µs` | `0.90` / `3.49 µs` | `195 µs` / `4.45 ms` / `9.05 ms` (`p50`) | `AF_UNIX` `1.78` / `2.69 ms` |
+| **S3** `1 MiB` fan-out `N = 1 → 5` (`p50` · `PSS`) | `0.42 → 2.11 µs` · `10.7 → 11.8 MiB` | `0.38 → 1.47 µs` · `5.5 → 9.3 MiB` | `0.48 → 3.23 µs` · `73.5 → 74.5 MiB` | `Loan`: `52 → 77 µs` · `56 → 106 MiB` (`FastDDS`: `1.39 ms` · `101 MiB`) | — |
+| **S4** `Nested4K` (~`3.8 KiB`) E2E / SubRead (`p50`) | `1.50 µs` / `192 ns` (`tryView`) | `3.23 µs` / `768 ns` (`Flatbuffer`) | `12.6 µs` / `8.90 µs` (`Bincode`) | `FastDDS`: `61.8` / `9.57 µs` · `Cyclone`: `39.2` / `10.6 µs` (`CDR`) | `miniAWARCH` unpack: `2.88` / `1.12 µs` |
+| **S5** `Blackboard` `64 B` idle / busy read (`p50` · `p99`) | `96 ns` / `128 ns` · `288 ns`* | `64 ns` / `288 ns` · `320 ns`** | — | — | `pthread_rwlock` busy: `2.24 µs` / `17.5 µs` (`p99.9` `102 µs`) |
+
+- **Practical boundaries**:
+  - `S1` reports full `A → B → A` round-trip times without halving; all shared-memory transports recorded `0` dropped frames and `0/0` steady-state page faults. Above `4 KiB`, value copy degrades linearly (`2.21 ms` in `miniAWARCH`, `2.23 ms` in `iceoryx2` at `4 MiB`), and fresh zero-scrubbed `HORUS` `Image::new` allocation takes `107 µs` at `1 MiB`.
+  - `S5` `*` `miniAWARCH` busy-writer read records `2,270 / 200k` (`1.14%`) bounded-retry misses while supporting crash-safe multi-writer `set()` (`2.18 µs`, `18.8k` writes); `**` `iceoryx2 v0.11.0` uses a single-writer atomic contract (`set()` `64 ns`, `0` misses across `390.7k` writes).
+  - Under standard `SCHED_OTHER` (`schedutil`), `p50` and `p99` reflect transport overhead while `p99.9` and `max` include host preemption.
+
+Reproduce the full suite on any `aarch64` or `x86_64` Linux host using [benchmark/README.md](benchmark/README.md):
+
+```bash
+docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
+docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
+```
+
+See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selection boundaries, and concurrency details.
 
 ## Roadmap
 

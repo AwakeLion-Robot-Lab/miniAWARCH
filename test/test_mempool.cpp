@@ -14,6 +14,7 @@
 
 // C++ standard library
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -289,6 +290,7 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
                 const std::uint64_t packed = published_packed.load(std::memory_order_acquire);
                 if (packed == 0)
                 {
+                    std::this_thread::yield();
                     continue;
                 }
                 const std::uint64_t slot = packed & 0xFFFFULL;
@@ -299,7 +301,7 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
                     const auto* p = rh->as<FramePayload>();
                     ASSERT_NE(p, nullptr);
                     EXPECT_EQ(p->checksum, p->seq ^ 0xA5A5A5A5A5A5A5A5ULL);
-                    verified_reads.fetch_add(1, std::memory_order_relaxed);
+                    verified_reads.fetch_add(1, std::memory_order_release);
                 }
             }
         });
@@ -310,9 +312,19 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
         std::this_thread::yield();
     }
 
+    constexpr std::uint64_t kMinPublished = 20000;
+    constexpr std::uint64_t kMinVerifiedReads = 64;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+
     MemPool::WriteHandle latest;
-    for (std::uint64_t seq = 1; seq <= 20000; ++seq)
+    for (std::uint64_t seq = 1;; ++seq)
     {
+        const bool reads_reached =
+            verified_reads.load(std::memory_order_acquire) >= kMinVerifiedReads;
+        if (seq > kMinPublished && (reads_reached || std::chrono::steady_clock::now() >= deadline))
+        {
+            break;
+        }
         std::optional<MemPool::WriteHandle> next;
         while (!(next = writer_view.tryAlloc()).has_value())
         {
@@ -325,6 +337,11 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
         const std::uint64_t packed = (next->getGeneration() << 16) | next->getSlot();
         published_packed.store(packed, std::memory_order_release);
         latest = std::move(*next);
+
+        if ((seq & 0xFFULL) == 0ULL && !reads_reached)
+        {
+            std::this_thread::yield();
+        }
     }
 
     done.store(true, std::memory_order_release);
@@ -334,7 +351,7 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
     }
     latest.reset();
 
-    EXPECT_GT(verified_reads.load(std::memory_order_relaxed), 0U);
+    EXPECT_GE(verified_reads.load(std::memory_order_acquire), kMinVerifiedReads);
 
     std::vector<MemPool::WriteHandle> drain;
     for (std::uint32_t i = 0; i < kSlots; ++i)

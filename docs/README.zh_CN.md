@@ -29,6 +29,7 @@
   - [跑通第一个零拷贝发布与订阅示例](#跑通第一个零拷贝发布与订阅示例)
   - [集成到你的工程](#集成到你的工程)
 - [架构概览](#架构概览)
+- [性能实测](#性能实测)
 - [路线图](#路线图)
 - [文档导航](#文档导航)
 - [参与贡献](#参与贡献)
@@ -192,6 +193,37 @@ flowchart TB
 | `miniawarch-core`      | `include/miniawarch/core/`     | 规划中的节点生命周期管理、执行器调度与无锁参数更新运行时层。                  |
 
 完整头文件清单、内存布局与跨层不变式见[设计文档总览](design/README.zh_CN.md)。
+
+## 性能实测
+
+以下数据实测于裸机 NVIDIA Jetson Orin Nano Super（`aarch64`、6 核 Cortex-A78AE `2×3` 双核簇、Linux `5.15.148-tegra`、`MAXN_SUPER`、`schedutil` `1.73 GHz`、常规 `SCHED_OTHER` 内核），所有框架通过 Docker `--ipc=host --net=host --pid=host` 在宿主机内核与独立物理核心上以独立操作系统进程运行。全部对标对象在同机同环境 Release 编译（GCC `13.3.0`、`rustc 1.100.1`、FlatBuffers `25.12.19`、`libzmq 4.3.5`）：`miniAWARCH`（`76829b2`）、`Eclipse iceoryx2 v0.11.0`、`HORUS v0.4.1` 与 `ROS 2 Jazzy`（`rmw_fastrtps_cpp` 默认传输、双向 Fast DDS DataSharing `LoanedMessage` 及 `rmw_cyclonedds_cpp`）。
+
+![miniAWARCH、Eclipse iceoryx2、HORUS 与 ROS 2 裸机 ARM64 通信实测对比](assets/diagrams/comm-ipc-benchmark.zh_CN.svg)
+
+| 测试场景 | `miniAWARCH` | `iceoryx2 v0.11.0` | `HORUS v0.4.1` | `ROS 2 Jazzy`（`Loan` / `FastDDS` / `CycloneDDS`） | 系统基线 |
+| --- | --- | --- | --- | --- | --- |
+| **S1** `16 B` / `64 B` 完整往返（`p50`） | `480` / `608 ns` | `1.44` / `1.44 µs` | `416` / `480 ns` | `114` / `260` / `175 µs`（`16 B`） | `raw_shm` `576`/`640 ns` · `AF_UNIX` `20.7`/`21.8 µs` · `ZeroMQ` `95.1`/`96.1 µs` |
+| **S1** `4 MiB` 零拷贝完整往返（`p50` / `p99`） | `993 ns` / `1.12 µs` | `1.41` / `1.73 µs` | `2.50` / `3.07 µs` | `164 µs` / `9.94 ms` / `15.3 ms`（`p50`） | `raw_shm` `449 ns` · `AF_UNIX` `2.41 ms` · `ZeroMQ` `5.71 ms` |
+| **S2** `1 kHz × 64 B` 定频单向（`p50` / `p99.9`） | `0.32` / `0.64 µs` | `0.38` / `2.82 µs` | `0.26` / `1.06 µs` | `85.1` / `129` / `84.2 µs`（`p50`） | `AF_UNIX` `16.8 µs` / `2.44 ms` |
+| **S2** `100 Hz × 1 MiB` 定频单向（`p50` / `p99.9`） | `0.51` / `2.50 µs` | `0.67` / `11.9 µs` | `0.67` / `2.98 µs` | `147 µs` / `1.25 ms` / `2.53 ms`（`p50`） | `AF_UNIX` `483 µs` / `2.38 ms` |
+| **S2** `30 Hz × 4 MiB` 定频单向（`p50` / `p99.9`） | `0.54` / `1.57 µs` | `0.83` / `15.5 µs` | `0.90` / `3.49 µs` | `195 µs` / `4.45 ms` / `9.05 ms`（`p50`） | `AF_UNIX` `1.78` / `2.69 ms` |
+| **S3** `1 MiB` 一对多扇出 `N = 1 → 5`（`p50` · `PSS`） | `0.42 → 2.11 µs` · `10.7 → 11.8 MiB` | `0.38 → 1.47 µs` · `5.5 → 9.3 MiB` | `0.48 → 3.23 µs` · `73.5 → 74.5 MiB` | `Loan`：`52 → 77 µs` · `56 → 106 MiB`（`FastDDS`：`1.39 ms` · `101 MiB`） | — |
+| **S4** `Nested4K`（约 `3.8 KiB`）端到端 / 纯读取（`p50`） | `1.50 µs` / `192 ns`（`tryView`） | `3.23 µs` / `768 ns`（`Flatbuffer`） | `12.6 µs` / `8.90 µs`（`Bincode`） | `FastDDS`：`61.8` / `9.57 µs` · `Cyclone`：`39.2` / `10.6 µs`（`CDR`） | `miniAWARCH` 解包：`2.88` / `1.12 µs` |
+| **S5** `Blackboard` `64 B` 无竞争 / 持续写竞争读取（`p50` · `p99`） | `96 ns` / `128 ns` · `288 ns`* | `64 ns` / `288 ns` · `320 ns`** | — | — | `pthread_rwlock` 写竞争：`2.24 µs` / `17.5 µs`（`p99.9` `102 µs`） |
+
+- **实测边界说明**：
+  - `S1` 直接报告完整 `A → B → A` 往返耗时；所有共享内存通道均零丢帧且稳态缺页 `0/0`。超过 `4 KiB` 后值拷贝随内存拷贝线性退化（`4 MiB` 时 `miniAWARCH` 为 `2.21 ms`、`iceoryx2` 为 `2.23 ms`）；`HORUS` 每次新建清零的 `1 MiB` `Image::new` 耗时 `107 µs`。
+  - `S5` `*` `miniAWARCH` 在持续写竞争下产生 `2,270 / 200k`（`1.14%`）有界重试空值，支持多写者崩溃自愈写入（`set()` `2.18 µs`，同期写入 `1.88 万`次）；`**` `iceoryx2 v0.11.0` 采用单写者原子契约（`set()` `64 ns`，同期 `39.07 万`次写入零空值）。
+  - 常规 `SCHED_OTHER` 与 `schedutil` 条件下，`p50` 与 `p99` 反映传输路径耗时，`p99.9` 与 `max` 包含宿主机调度抢占。
+
+在任意 `aarch64` 或 `x86_64` Linux 主机上按 [benchmark/README.md](../benchmark/README.md) 一键复现完整套件：
+
+```bash
+docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
+docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
+```
+
+共享内存布局、通道选择边界与并发机制详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)。
 
 ## 路线图
 

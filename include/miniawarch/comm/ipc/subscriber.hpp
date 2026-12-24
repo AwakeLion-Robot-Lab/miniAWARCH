@@ -96,6 +96,11 @@ namespace comm {
             using Base = BaseSubscriber<Subscriber<MsgT>, MsgT>;
 
             /***
+             * @brief subscriber pointer type
+             */
+            using Ptr = std::unique_ptr<Subscriber<MsgT>>;
+
+            /***
              * @brief process-local read-only slot handle alias for pool-mode zero-copy reading
              */
             using ReadHandle = utils::MemPool::ReadHandle;

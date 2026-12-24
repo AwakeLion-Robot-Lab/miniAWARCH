@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string_view>
 
@@ -90,6 +91,11 @@ namespace comm {
              * @brief CRTP base class alias
              */
             using Base = BasePublisher<Publisher<MsgT>, MsgT>;
+
+            /***
+             * @brief publisher pointer type
+             */
+            using Ptr = std::unique_ptr<Publisher<MsgT>>;
 
             /***
              * @brief process-local writable slot handle alias for pool-mode publishing

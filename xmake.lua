@@ -15,7 +15,7 @@ set_languages("gnu17", "gnuxx20")
 option("target_cpu")
     set_default("")
     set_showmenu(true)
-    set_description("Target ARM64 CPU for -mcpu (empty uses generic -march=armv8-a)")
+    set_description("Target CPU for -mcpu (ARM64, empty uses -march=armv8-a) or -march (x86_64)")
 option_end()
 
 option("sysroot")
@@ -40,11 +40,17 @@ elseif is_mode("release") then
     set_optimize("fastest")
 end
 
+local target_cpu = get_config("target_cpu")
 if is_arch("arm64", "aarch64") then
-    local cpu = get_config("target_cpu")
-    local cpu_flag = (cpu and #cpu > 0) and ("-mcpu=" .. cpu) or "-march=armv8-a"
+    local cpu_flag = (target_cpu and #target_cpu > 0) and ("-mcpu=" .. target_cpu) or "-march=armv8-a"
     add_cxflags(cpu_flag)
     add_asflags(cpu_flag)
+elseif is_arch("x86_64", "x64") then
+    if target_cpu and #target_cpu > 0 then
+        local march_flag = "-march=" .. target_cpu
+        add_cxflags(march_flag)
+        add_asflags(march_flag)
+    end
 end
 
 local sysroot = get_config("sysroot")
@@ -60,11 +66,12 @@ if get_config("static_link") then
 end
 
 add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
-add_requires("eigen 5.0.0", "rapidyaml 0.16.0", "flatbuffers v25.12.19")
+add_requires("eigen 5.0.0", "manif 0.0.5", "rapidyaml 0.16.0", "flatbuffers v25.12.19", "zenoh-pico 1.10.2")
 if is_cross() then
     add_requires("flatbuffers v25.12.19", {host = true, alias = "flatbuffers_host"})
 end
 add_requires("gtest 1.17.0", {configs = {main = true}})
+add_requireconfs("manif.eigen", {override = true})  -- use eigen from xmake package
 
 -- Compile `.fbs` schemas with `flatc` and generate paired `*_traits.hpp` from `.bfbs` reflection
 local miniawarch_root = os.scriptdir()
@@ -437,7 +444,7 @@ rule_end()
 
 namespace("fosu-awakelion")
     -- communication library for zero-copy IPC
-    target("miniawarch-comm")
+    target("miniawarch-comm-ipc")
         set_kind("headeronly")
         add_rules("miniawarch.install_export")
         add_deps("miniawarch-al", "miniawarch-utils")
@@ -445,12 +452,22 @@ namespace("fosu-awakelion")
         add_headerfiles(
             "include/(miniawarch/comm/*.hpp)",
             "include/(miniawarch/comm/ipc/*.hpp)",
-            "include/(miniawarch/comm/web/*.hpp)",
             "include/(miniawarch/impl/comm/*.hpp)",
-            "include/(miniawarch/impl/comm/ipc/*.hpp)",
-            "include/(miniawarch/impl/comm/web/*.hpp)"
+            "include/(miniawarch/impl/comm/ipc/*.hpp)"
         )
         add_packages("flatbuffers", {public = true})
+
+    -- remote communication wrappers over zenoh-pico
+    target("miniawarch-comm-web")
+        set_kind("headeronly")
+        add_rules("miniawarch.install_export")
+        add_deps("miniawarch-comm-ipc")
+        add_includedirs("include", {public = true})
+        add_headerfiles(
+            "include/(miniawarch/comm/web/*.hpp)",
+            "include/(miniawarch/impl/comm/web/*.hpp)"
+        )
+        add_packages("zenoh-pico", {public = true})
 
     -- built-in standard FlatBuffers message headers and compile-time traits
     target("miniawarch-comm-msgs")
@@ -460,7 +477,7 @@ namespace("fosu-awakelion")
             header_prefix = "miniawarch/comm/msg",
             install_headers = true,
         })
-        add_deps("miniawarch-comm")
+        add_deps("miniawarch-comm-ipc")
         add_headerfiles("include/(miniawarch/comm/msg/*.fbs)")
         add_files("include/miniawarch/comm/msg/*.fbs")
 
@@ -486,7 +503,7 @@ namespace("fosu-awakelion")
             "include/(miniawarch/impl/hal/*.hpp)"
         )
 
-    -- lock-free primitives, logger, config parser, and SIMD math utilities
+    -- lock-free primitives, logger, config parser, and math utilities
     target("miniawarch-utils")
         set_kind("headeronly")
         add_rules("miniawarch.install_export")
@@ -495,6 +512,10 @@ namespace("fosu-awakelion")
             "include/(miniawarch/utils/*.hpp)",
             "include/(miniawarch/impl/utils/*.hpp)"
         )
+        add_defines("EIGEN_DONT_PARALLELIZE", {public = true})
+        if is_mode("debug") then
+            add_defines("EIGEN_RUNTIME_NO_MALLOC", {public = true})
+        end
         add_packages("eigen", "rapidyaml", {public = true})
 
     for _, file in ipairs(os.files("test/*.cpp")) do
@@ -507,7 +528,7 @@ namespace("fosu-awakelion")
             add_deps(
                 "miniawarch-al",
                 "miniawarch-utils",
-                "miniawarch-comm",
+                "miniawarch-comm-ipc",
                 "miniawarch-comm-msgs",
                 "miniawarch-core"
             )
@@ -515,6 +536,9 @@ namespace("fosu-awakelion")
             if name == "test_fbs_pubsub" then
                 add_rules("miniawarch.flatbuffers")
                 add_files("test/fbs/*.fbs")
+            end
+            if name:startswith("test_zenoh") then
+                add_deps("miniawarch-comm-web")
             end
             add_files(file)
             add_syslinks("pthread", "rt", "m", "dl")

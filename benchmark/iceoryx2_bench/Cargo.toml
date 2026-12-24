@@ -1,0 +1,15 @@
+[package]
+name = "iceoryx2_bench"
+version = "0.2.0"
+edition = "2024"
+
+[dependencies]
+flatbuffers = "25.12.19"
+iceoryx2 = { git = "https://github.com/eclipse-iceoryx/iceoryx2.git", tag = "v0.11.0" }
+iceoryx2-bb-system-types = { git = "https://github.com/eclipse-iceoryx/iceoryx2.git", tag = "v0.11.0" }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

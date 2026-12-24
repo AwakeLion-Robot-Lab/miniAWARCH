@@ -12,6 +12,9 @@ build/
 .codex/
 .tmp/
 
+# Benchmark generated artifacts (keep source harnesses only)
+benchmark/results/
+
 # Prerequisites
 *.d
 
