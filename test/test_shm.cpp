@@ -473,8 +473,9 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
             ::usleep(1000);
         }
         EXPECT_TRUE(unlocked_before_reap);
-        ASSERT_EQ(::waitpid(child, &st, WNOHANG), child);
+        ASSERT_EQ(::waitpid(child, &st, 0), child);
         ASSERT_TRUE(WIFSIGNALED(st));
+        EXPECT_EQ(WTERMSIG(st), SIGKILL);
 
         /* unlink + recreate yields distinct identity and marks old mapping replaced */
         SHM<SHMType::Normal> old_reader(seg, 0, SHMOpenMode::OpenExisting);
