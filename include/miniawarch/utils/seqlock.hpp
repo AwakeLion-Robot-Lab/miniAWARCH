@@ -130,20 +130,15 @@ namespace utils {
         WriteFunc&& write_slot
     )
     {
-        /* get current slot index */
         const std::size_t slot_idx = static_cast<std::size_t>(curr_seq & mask);
-
-        /* get current slot pointer */
         auto* ptr = seq + slot_idx;
-        /* mark the slot as being written to (on-going operation, odd sequence number) */
+        /* odd sequence marks slot in-progress; release fence orders it ahead of payload writes */
         ptr->store((curr_seq << 1) | 1, std::memory_order_relaxed);
-        /* release fence orders odd sequence marker ahead of payload writes */
         std::atomic_thread_fence(std::memory_order_release);
         write_slot(slot_idx);
 
-        /* mark the slot as already written to (finished operation, even sequence number) */
+        /* even sequence publishes the finished slot before advancing head */
         ptr->store(curr_seq << 1, std::memory_order_release);
-        /* update head pointer to next slot */
         head->store(curr_seq + 1, std::memory_order_release);
     }
 
@@ -199,8 +194,7 @@ namespace utils {
                     }
                     discard(std::move(value));
                 }
-                // A writer can start overwriting this slot before it advances head.
-                // Repeated collisions shrink the lookback window away from the active write slot.
+                /* writer may overwrite this slot before advancing head; shrink lookback */
                 if (!latest && (observed >> 1) > target)
                 {
                     ++target;
@@ -211,6 +205,36 @@ namespace utils {
                 }
             }
             return std::nullopt;
+        }
+
+        template<typename DataT, typename ReadFunc, typename DiscardFunc>
+        std::optional<DataT> seqlockReadAtomic(
+            bool latest,
+            std::atomic<std::uint64_t>* seq,
+            std::uint64_t mask,
+            std::atomic<std::uint64_t>* head,
+            std::atomic<std::uint64_t>* idx,
+            ReadFunc&& read_slot,
+            DiscardFunc&& discard,
+            std::uint64_t* out_missed
+        )
+        {
+            auto local_idx = idx->load(std::memory_order_acquire);
+            auto result = seqlockRead<DataT>(
+                latest,
+                seq,
+                mask,
+                head,
+                local_idx,
+                std::forward<ReadFunc>(read_slot),
+                std::forward<DiscardFunc>(discard),
+                out_missed
+            );
+            if (result)
+            {
+                idx->store(local_idx, std::memory_order_release);
+            }
+            return result;
         }
     } // namespace details
 
@@ -240,14 +264,16 @@ namespace utils {
         std::uint64_t* out_missed = nullptr
     )
     {
-        auto local_idx = idx->load(std::memory_order_acquire);
-        auto result = details::seqlockRead<
-            DataT>(false, seq, mask, head, local_idx, read_slot, discard, out_missed);
-        if (result)
-        {
-            idx->store(local_idx, std::memory_order_release);
-        }
-        return result;
+        return details::seqlockReadAtomic<DataT>(
+            false,
+            seq,
+            mask,
+            head,
+            idx,
+            std::forward<ReadFunc>(read_slot),
+            std::forward<DiscardFunc>(discard),
+            out_missed
+        );
     }
 
     /***
@@ -275,14 +301,16 @@ namespace utils {
         std::uint64_t* out_missed = nullptr
     )
     {
-        auto local_idx = idx->load(std::memory_order_acquire);
-        auto result = details::seqlockRead<
-            DataT>(true, seq, mask, head, local_idx, read_slot, discard, out_missed);
-        if (result)
-        {
-            idx->store(local_idx, std::memory_order_release);
-        }
-        return result;
+        return details::seqlockReadAtomic<DataT>(
+            true,
+            seq,
+            mask,
+            head,
+            idx,
+            std::forward<ReadFunc>(read_slot),
+            std::forward<DiscardFunc>(discard),
+            out_missed
+        );
     }
 
 } // namespace utils

@@ -182,7 +182,8 @@ namespace comm {
                 || config.max_late_period_factor < config.min_late_period_factor)
             {
                 throw std::invalid_argument(
-                    "LatestTimeSynchronizer: max_late_period_factor must be >= min_late_period_factor"
+                    "LatestTimeSynchronizer: max_late_period_factor must be >= "
+                    "min_late_period_factor"
                 );
             }
             if (!std::isfinite(config.min_rate_error_ratio) || config.min_rate_error_ratio < 0.0)

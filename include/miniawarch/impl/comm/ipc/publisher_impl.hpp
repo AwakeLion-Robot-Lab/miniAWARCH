@@ -107,15 +107,11 @@ namespace comm {
                 throw std::runtime_error("Publisher: failed to acquire publisher liveness lock");
             }
 
-            /* create the shared memory region */
             std::byte* base = region_.getData();
             const std::size_t total_bytes = region_.getSize();
 
-            /* create the topic header and put it into the shared memory via placement new */
             std::memset(base, 0, layout::kHeaderSize);
-            /* placement new */
             header_ = ::new (base) layout::TopicHeader {};
-            /* initialize the topic header */
             header_->type_size = Contract::typeSize();
             header_->type_align = Contract::typeAlign();
             header_->depth = static_cast<std::uint32_t>(depth_);
@@ -128,10 +124,8 @@ namespace comm {
             header_->topic_state.store(layout::TopicState::Active, std::memory_order_relaxed);
             header_->active_sub.store(0ULL, std::memory_order_relaxed);
 
-            /* whether inline mode or pool mode */
             if constexpr (kPoolMode)
             {
-                /* pool mode to create packetbuffer */
                 header_->inline_stride = 0;
                 pkt_.emplace(
                     base + layout::getPoolOffset(),
@@ -143,7 +137,6 @@ namespace comm {
             }
             else
             {
-                /* while we do not need handle transitions in inline mode, just seqlock array and data array */
                 stride_ = layout::getInlineStride(sizeof(MsgT), alignof(MsgT));
                 mask_ = static_cast<std::uint64_t>(depth_) - 1ULL;
                 header_->inline_stride = static_cast<std::uint32_t>(stride_);
@@ -246,7 +239,7 @@ namespace comm {
                     {
                         continue;
                     }
-                    // A clean detach can finish between the snapshot and lock acquisition.
+                    /* a clean detach can finish between the snapshot and lock acquisition */
                     if (subscribers.load(std::memory_order_acquire) & (1ULL << id))
                     {
                         const auto pins = pkt_->clearOwner(id);

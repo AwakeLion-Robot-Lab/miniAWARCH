@@ -36,7 +36,7 @@
 `osal/time` 从类型与算法两头堵住这三类问题：
 
 - `BaseTimePoint<Derived>` 把 `MonotonicTimePoint`（`CLOCK_MONOTONIC`）和 `RealtimeTimePoint`（`CLOCK_REALTIME`）拆为独立的 8 字节类型，跨时钟域相减或比较在编译期直接报错。
-- 8 字节 `Duration` 的加减、缩放与取反均在 64 位整数边界饱和截断；`nsToTimespec()` 与 `timespecToNs()` 对负时间戳归一化处理，保证 64 位极值双向无损互转。
+- 8 字节 `Duration` 的加减、缩放与取反均在 64 位整数边界饱和截断；`nsToTimespec()` 与 `timespecToNs()` 对负时间戳归一化处理，保证 64 位极值双向无损互转，并在 32 位 `time_t` 平台上安全钳制 `tv_sec`。
 - `sleepUntil()` 基于 `clock_nanosleep` 与 `TIMER_ABSTIME` 等待并在 `EINTR` 时重试；`PeriodicTimer` 按周期整数倍推进目标唤醒时刻，超时后以 O(1) 跳过错过的节拍，通过 `TickInfo` 汇报期望时刻、实际时刻、调度抖动（`TickInfo::jitter()`）与 `missed_ticks`，把降频或告警策略交给上层决定。所有时间查询接口保留 `std::chrono` 风格命名（`nanoseconds()`、`milliseconds()`、`elapsed()`）。
 
 ### 事件通知与等待集（`osal/event`）：信号安全与显式模式校验
@@ -112,7 +112,7 @@ worker.join();
 
 ### 共享内存（`osal/shm`）
 
-- `SHM<SHMType>` 覆盖 `Normal`、`Persistent` 与 `Anonymous`（`memfd_create` 加 `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。
+- `SHM<SHMType>` 覆盖 `Normal`、`Persistent` 与 `Anonymous`（`memfd_create` 加 `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。构造函数严格校验 `SHMOpenMode`（非法模式抛出 `std::invalid_argument`），对 `shm_open()`、`open()` 与 `ftruncate()` 自动重试 `EINTR`，并通过 `std::cmp_greater` 防护 `off_t` 与 `std::size_t` 跨位宽转换。
 - 查询方法：`getData()`、`getSize()`、`getName()`、`getFd()`、`getID()`、`isOwner()`、`isCreated()`、`isBackingUnlinked()`、`isBackingReplaced()`。
 - 非阻塞静态接口：`probeID(name)` 与 `tryOpenExisting(name, min_size)`。
 - OFD 字节锁：`tryLockRange(offset, length)`、`unlockRange(offset, length)`、`isRangeLocked(offset, length)`。

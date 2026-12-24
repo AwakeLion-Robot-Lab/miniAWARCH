@@ -15,10 +15,6 @@
 #ifndef IMPL__UTILS__YAML_PARSER_IMPL_HPP
 #define IMPL__UTILS__YAML_PARSER_IMPL_HPP
 
-// POSIX library
-#include <fcntl.h>
-#include <unistd.h>
-
 // C++ standard library
 #include <algorithm>
 #include <array>
@@ -42,6 +38,10 @@
 #include <type_traits>
 #include <utility>
 #include <vector>
+
+// POSIX headers
+#include <fcntl.h>
+#include <unistd.h>
 
 // Third-party libraries
 #include <c4/yml/std/string.hpp>
@@ -364,6 +364,13 @@ namespace utils {
             return curr;
         }
 
+        inline ryml::id_type findValidatedNode(const ryml::Tree& tree, std::string_view path)
+        {
+            validatePathSyntax(path);
+            const ryml::id_type root_id = tree.root_id_maybe();
+            return root_id != ryml::NONE ? findNodeFrom(tree, root_id, path) : ryml::NONE;
+        }
+
         /* reconstruct dot-separated path lazily when formatting error messages */
         inline std::string formatNodePath(const ryml::Tree& tree, ryml::id_type id)
         {
@@ -657,7 +664,13 @@ namespace utils {
             }
         }
 
-        inline void prepareValNode(ryml::Tree& tree, ryml::id_type id)
+        inline void resetNodeKind(
+            ryml::Tree& tree,
+            ryml::id_type id,
+            ryml::type_bits clear_bits,
+            ryml::type_bits add_kind,
+            bool clear_val
+        )
         {
             if (tree.is_container(id))
             {
@@ -667,50 +680,48 @@ namespace utils {
             {
                 d->m_type.rem(
                     static_cast<ryml::type_bits>(
-                        ryml::MAP | ryml::SEQ | ryml::VALNIL | ryml::CONTAINER_STYLE
-                        | ryml::VAL_STYLE
+                        clear_bits | ryml::VALNIL | ryml::CONTAINER_STYLE | ryml::VAL_STYLE
                     )
                 );
-                d->m_type.add(ryml::VAL);
+                d->m_type.add(add_kind);
+                if (clear_val)
+                {
+                    d->m_val.clear();
+                }
             }
+        }
+
+        inline void prepareValNode(ryml::Tree& tree, ryml::id_type id)
+        {
+            resetNodeKind(
+                tree,
+                id,
+                static_cast<ryml::type_bits>(ryml::MAP | ryml::SEQ),
+                ryml::VAL,
+                false
+            );
         }
 
         inline void prepareMapNode(ryml::Tree& tree, ryml::id_type id)
         {
-            if (tree.is_container(id))
-            {
-                tree.remove_children(id);
-            }
-            if (ryml::NodeData* d = tree.get(id); d != nullptr)
-            {
-                d->m_type.rem(
-                    static_cast<ryml::type_bits>(
-                        ryml::SEQ | ryml::VAL | ryml::VALNIL | ryml::CONTAINER_STYLE
-                        | ryml::VAL_STYLE
-                    )
-                );
-                d->m_type.add(ryml::MAP);
-                d->m_val.clear();
-            }
+            resetNodeKind(
+                tree,
+                id,
+                static_cast<ryml::type_bits>(ryml::SEQ | ryml::VAL),
+                ryml::MAP,
+                true
+            );
         }
 
         inline void prepareSeqNode(ryml::Tree& tree, ryml::id_type id)
         {
-            if (tree.is_container(id))
-            {
-                tree.remove_children(id);
-            }
-            if (ryml::NodeData* d = tree.get(id); d != nullptr)
-            {
-                d->m_type.rem(
-                    static_cast<ryml::type_bits>(
-                        ryml::MAP | ryml::VAL | ryml::VALNIL | ryml::CONTAINER_STYLE
-                        | ryml::VAL_STYLE
-                    )
-                );
-                d->m_type.add(ryml::SEQ);
-                d->m_val.clear();
-            }
+            resetNodeKind(
+                tree,
+                id,
+                static_cast<ryml::type_bits>(ryml::MAP | ryml::VAL),
+                ryml::SEQ,
+                true
+            );
         }
 
         inline void setNullNode(ryml::Tree& tree, ryml::id_type id)
@@ -1161,6 +1172,11 @@ namespace utils {
                     }
                     return false;
                 }
+                if (rc == 0)
+                {
+                    errno = EIO;
+                    return false;
+                }
                 written += static_cast<std::size_t>(rc);
             }
             return true;
@@ -1179,10 +1195,6 @@ namespace utils {
             return true;
         }
     } // namespace details
-
-    // =========================================================================
-    // YamlConfig
-    // =========================================================================
 
     inline ryml::Callbacks YamlConfig::makeCallbacks() noexcept
     {
@@ -1352,24 +1364,12 @@ namespace utils {
 
     inline bool YamlConfig::has(std::string_view path) const
     {
-        details::validatePathSyntax(path);
-        const ryml::id_type root_id = tree_.root_id_maybe();
-        if (root_id == ryml::NONE)
-        {
-            return false;
-        }
-        return details::findNodeFrom(tree_, root_id, path) != ryml::NONE;
+        return details::findValidatedNode(tree_, path) != ryml::NONE;
     }
 
     inline bool YamlConfig::isNull(std::string_view path) const
     {
-        details::validatePathSyntax(path);
-        const ryml::id_type root_id = tree_.root_id_maybe();
-        if (root_id == ryml::NONE)
-        {
-            return false;
-        }
-        const ryml::id_type id = details::findNodeFrom(tree_, root_id, path);
+        const ryml::id_type id = details::findValidatedNode(tree_, path);
         return id != ryml::NONE && details::isNullNode(tree_, id);
     }
 
@@ -1426,10 +1426,7 @@ namespace utils {
     template<typename T>
     inline T YamlConfig::get(std::string_view path) const
     {
-        details::validatePathSyntax(path);
-        const ryml::id_type root_id = tree_.root_id_maybe();
-        const ryml::id_type target =
-            root_id != ryml::NONE ? details::findNodeFrom(tree_, root_id, path) : ryml::NONE;
+        const ryml::id_type target = details::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
         {
             throw std::out_of_range("YAML key not found: " + std::string(path));
@@ -1440,10 +1437,7 @@ namespace utils {
     template<typename T>
     inline T YamlConfig::get(std::string_view path, const T& default_val) const
     {
-        details::validatePathSyntax(path);
-        const ryml::id_type root_id = tree_.root_id_maybe();
-        const ryml::id_type target =
-            root_id != ryml::NONE ? details::findNodeFrom(tree_, root_id, path) : ryml::NONE;
+        const ryml::id_type target = details::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
         {
             return default_val;
@@ -1466,13 +1460,7 @@ namespace utils {
 
     inline bool YamlConfig::erase(std::string_view path)
     {
-        details::validatePathSyntax(path);
-        const ryml::id_type root_id = tree_.root_id_maybe();
-        if (root_id == ryml::NONE)
-        {
-            return false;
-        }
-        const ryml::id_type id = details::findNodeFrom(tree_, root_id, path);
+        const ryml::id_type id = details::findValidatedNode(tree_, path);
         if (id == ryml::NONE || tree_.is_root(id))
         {
             return false;

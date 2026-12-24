@@ -1,6 +1,6 @@
 # miniAWARCH Product Requirements Document
 
-[English](PRD.md) | [简体中文](PRD.zh_CN.md)
+English | [简体中文](PRD.zh_CN.md)
 
 On a resource-constrained Linux board, acquisition, estimation, control, and recording run in separate processes and share frames directly over memory. See the [design index](design/README.md) for layered architecture, wire layouts, and module design rationale.
 

@@ -52,7 +52,7 @@ namespace utils {
         struct Descriptor {
             std::uint64_t slot;
             std::uint64_t generation;
-            /* decompose full 64-bit value into two 32-bit values since size and offset are both suitable for 32-bit storage, this 64-bit value is also called `slice` */
+            /* packed as a 64-bit slice (size in low 32 bits, offset in high 32 bits) */
             std::uint32_t size;
             std::uint32_t offset;
         };
@@ -307,7 +307,8 @@ namespace utils {
         acquireFrame(bool latest, std::uint64_t& idx, std::uint64_t* out_missed) noexcept;
 
         /***
-         * @brief elastic FIFO ring of writer-pinned committed `WriteHandle`s (up to `slot_count - 1`)
+         * @brief elastic FIFO ring of writer-pinned committed `WriteHandle`s (up to
+         *        `slot_count - 1`)
          */
         class handle_ring_t {
         public:

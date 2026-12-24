@@ -1,6 +1,6 @@
 # Utilities Layer Design (`miniawarch-utils`)
 
-[English](utils.md) | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
+English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 ## Terminology
 
@@ -89,7 +89,7 @@ const auto sum = crc32c(payload, 9);
 // 3. Async logger stats inspection
 Logger::Options opts {};
 opts.async = true;
-Logger logger(opts);
+Logger logger("app", LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
 (void)rate;
 (void)sum;

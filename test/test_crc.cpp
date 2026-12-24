@@ -63,7 +63,9 @@ constexpr auto kSuffix5 = std::span<const std::byte>(kCheckBytes).subspan(4U, 5U
 static_assert(crc32Combine(crc32(kPrefix4), crc32(kSuffix5), kSuffix5.size()) == 0xCBF43926U);
 static_assert(crc32cCombine(crc32c(kPrefix4), crc32c(kSuffix5), kSuffix5.size()) == 0xE3069283U);
 static_assert(crc32Combine(crc32(kCheckBytes), crc32(kEmptySpan), 0U) == 0xCBF43926U);
-static_assert(crc32cCombine(crc32c(kEmptySpan), crc32c(kCheckBytes), kCheckBytes.size()) == 0xE3069283U);
+static_assert(
+    crc32cCombine(crc32c(kEmptySpan), crc32c(kCheckBytes), kCheckBytes.size()) == 0xE3069283U
+);
 
 template<typename CrcT>
 typename CrcT::value_type
@@ -157,17 +159,26 @@ TEST(CrcTest, EveryBackendMatchesReferenceWithNonZeroInitialState)
         {
             const std::span<const std::byte> slice(buf.data() + offset, sz);
             const auto* raw = reinterpret_cast<const std::uint8_t*>(slice.data());
-            const std::uint32_t seed32 = 0x13579BDFU ^ static_cast<std::uint32_t>(sz * 17U + offset);
+            const std::uint32_t seed32 =
+                0x13579BDFU ^ static_cast<std::uint32_t>(sz * 17U + offset);
 
             const std::uint32_t ref_crc32 = byteReferenceUpdate<Crc32>(seed32, slice);
             const std::uint32_t ref_crc32c = byteReferenceUpdate<Crc32c>(seed32, slice);
 
             EXPECT_EQ(
-                (details::sliceUpdate<std::uint32_t, details::kCrc32NormalPoly, true>(seed32, raw, sz)),
+                (details::sliceUpdate<std::uint32_t, details::kCrc32NormalPoly, true>(
+                    seed32,
+                    raw,
+                    sz
+                )),
                 ref_crc32
             ) << "offset=" << offset << " sz=" << sz;
             EXPECT_EQ(
-                (details::sliceUpdate<std::uint32_t, details::kCrc32cNormalPoly, true>(seed32, raw, sz)),
+                (details::sliceUpdate<std::uint32_t, details::kCrc32cNormalPoly, true>(
+                    seed32,
+                    raw,
+                    sz
+                )),
                 ref_crc32c
             ) << "offset=" << offset << " sz=" << sz;
 

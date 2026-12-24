@@ -1,6 +1,6 @@
 # OSAL and HAL Layer Design (`miniawarch-al`)
 
-[English](osal.md) | [简体中文](osal.zh_CN.md) | [Design Index](README.md)
+English | [简体中文](osal.zh_CN.md) | [Design Index](README.md)
 
 ## Terminology
 
@@ -36,7 +36,7 @@ Real-time control loops hit three quiet bugs when using raw POSIX timers or mixe
 `osal/time` prevents all three structurally:
 
 - `BaseTimePoint<Derived>` splits `MonotonicTimePoint` (`CLOCK_MONOTONIC`) and `RealtimeTimePoint` (`CLOCK_REALTIME`) into separate 8-byte types so cross-domain subtraction or comparison fails at compile time.
-- 8-byte `Duration` saturates at `int64_t` bounds on addition, subtraction, scaling, and negation; `nsToTimespec()` and `timespecToNs()` normalize negative timestamps to round-trip across 64-bit extremes without overflow.
+- 8-byte `Duration` saturates at `int64_t` bounds on addition, subtraction, scaling, and negation; `nsToTimespec()` and `timespecToNs()` normalize negative timestamps to round-trip across 64-bit extremes without overflow and clamp `tv_sec` safely on 32-bit `time_t` targets.
 - `sleepUntil()` uses `clock_nanosleep` with `TIMER_ABSTIME` and retries `EINTR`; `PeriodicTimer` locks wakeups to integer multiples of the period, advances past overruns in O(1), and reports expected time, actual time, jitter (`TickInfo::jitter()`), and `missed_ticks` so upper layers decide how to react. All time accessors preserve familiar `std::chrono`-style naming (`nanoseconds()`, `milliseconds()`, `elapsed()`).
 
 ### Events and multiplexing (`osal/event`): signal safety and explicit descriptor modes
@@ -112,7 +112,7 @@ worker.join();
 
 ### Shared memory (`osal/shm`)
 
-- `SHM<SHMType>` supports `Normal`, `Persistent`, and `Anonymous` (`memfd_create` with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`).
+- `SHM<SHMType>` supports `Normal`, `Persistent`, and `Anonymous` (`memfd_create` with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`). Constructors validate `SHMOpenMode` with `std::invalid_argument`, retry `EINTR` on `shm_open()`, `open()`, and `ftruncate()`, and guard `off_t`/`std::size_t` conversions with `std::cmp_greater`.
 - Accessors: `getData()`, `getSize()`, `getName()`, `getFd()`, `getID()`, `isOwner()`, `isCreated()`, `isBackingUnlinked()`, `isBackingReplaced()`.
 - Static non-blocking helpers: `probeID(name)` and `tryOpenExisting(name, min_size)`.
 - OFD byte locks: `tryLockRange(offset, length)`, `unlockRange(offset, length)`, `isRangeLocked(offset, length)`.

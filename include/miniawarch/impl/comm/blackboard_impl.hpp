@@ -83,6 +83,14 @@ namespace comm {
             std::uint64_t total_bytes { 0ULL };
         };
 
+        inline constexpr std::size_t kBbMaxOffSize =
+            std::cmp_greater(
+                std::numeric_limits<off_t>::max(),
+                std::numeric_limits<std::size_t>::max()
+            )
+            ? std::numeric_limits<std::size_t>::max()
+            : static_cast<std::size_t>(std::numeric_limits<off_t>::max());
+
         class bb_ofd_lock_guard_t {
         public:
             bb_ofd_lock_guard_t(int fd, std::size_t offset, std::size_t length):
@@ -90,8 +98,8 @@ namespace comm {
                 offset_(offset),
                 length_(length)
             {
-                const auto max_off = static_cast<std::size_t>(std::numeric_limits<off_t>::max());
-                if (fd_ < 0 || length_ == 0U || offset_ > max_off || length_ > max_off - offset_)
+                if (fd_ < 0 || length_ == 0U || offset_ > kBbMaxOffSize
+                    || length_ > kBbMaxOffSize - offset_)
                 {
                     throw std::invalid_argument("Blackboard: invalid OFD lock range");
                 }
@@ -103,16 +111,11 @@ namespace comm {
                         "Blackboard: fcntl(F_OFD_SETLKW) failed"
                     );
                 }
-                locked_ = true;
             }
 
             ~bb_ofd_lock_guard_t()
             {
-                if (locked_ && fd_ >= 0)
-                {
-                    (void)applyOfdLock(fd_, kBbFOfdSetlk, F_UNLCK, offset_, length_);
-                    locked_ = false;
-                }
+                (void)applyOfdLock(fd_, kBbFOfdSetlk, F_UNLCK, offset_, length_);
             }
 
             bb_ofd_lock_guard_t(const bb_ofd_lock_guard_t&) = delete;
@@ -145,7 +148,6 @@ namespace comm {
             int fd_ { -1 };
             std::size_t offset_ { 0U };
             std::size_t length_ { 0U };
-            bool locked_ { false };
         };
 
         [[nodiscard]] inline std::string encodeBlackboardShmName(std::string_view name)
@@ -170,8 +172,7 @@ namespace comm {
         {
             constexpr std::size_t kMaxU32 =
                 static_cast<std::size_t>(std::numeric_limits<std::uint32_t>::max());
-            constexpr std::size_t kMaxOff =
-                static_cast<std::size_t>(std::numeric_limits<off_t>::max());
+            constexpr std::size_t kMaxOff = kBbMaxOffSize;
 
             if (max_entries < 2U || max_entries > kMaxU32 / 2U)
             {

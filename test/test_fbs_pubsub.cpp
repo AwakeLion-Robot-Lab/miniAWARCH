@@ -92,9 +92,10 @@ concept HasFixedHandlePublishCpt =
     requires(PubT& p, typename PubT::WriteHandle&& h) { p.publish(std::move(h)); };
 
 template<typename PubT>
-concept HasSizedHandlePublishCpt = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
-    p.publish(std::move(h), n);
-};
+concept HasSizedHandlePublishCpt =
+    requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
+        p.publish(std::move(h), n);
+    };
 
 template<typename SubT, typename MsgT>
 concept HasValueSubscribeCpt = requires(SubT& s, MsgT& out) { s.subscribe(out); };

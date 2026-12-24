@@ -75,6 +75,28 @@ namespace osal {
         inline constexpr int kFOfdSetlk = 37;
 #endif
 
+        inline constexpr std::size_t kMaxOffSize =
+            std::cmp_greater(
+                std::numeric_limits<off_t>::max(),
+                std::numeric_limits<std::size_t>::max()
+            )
+            ? std::numeric_limits<std::size_t>::max()
+            : static_cast<std::size_t>(std::numeric_limits<off_t>::max());
+
+        inline constexpr bool isValidOpenMode(SHMOpenMode mode) noexcept
+        {
+            return mode == SHMOpenMode::CreateExclusive || mode == SHMOpenMode::CreateOrRecover
+                || mode == SHMOpenMode::OpenExisting;
+        }
+
+        inline SharedObjectIdentity identityFromStat(const struct stat& st) noexcept
+        {
+            return SharedObjectIdentity {
+                static_cast<std::uint64_t>(st.st_dev),
+                static_cast<std::uint64_t>(st.st_ino),
+            };
+        }
+
         inline bool buildOfdLock(
             std::size_t offset,
             std::size_t length,
@@ -82,8 +104,7 @@ namespace osal {
             struct ::flock& out
         ) noexcept
         {
-            const auto max_off = static_cast<std::size_t>(std::numeric_limits<off_t>::max());
-            if (length == 0U || offset > max_off || length > max_off - offset)
+            if (length == 0U || offset > kMaxOffSize || length > kMaxOffSize - offset)
             {
                 return false;
             }
@@ -102,6 +123,30 @@ namespace osal {
             do
             {
                 rc = ::fcntl(fd, cmd, &fl);
+            } while (rc == -1 && errno == EINTR);
+            return rc;
+        }
+
+        inline bool setOfdLock(int fd, std::size_t offset, std::size_t length, short type) noexcept
+        {
+            if (fd == -1)
+            {
+                return false;
+            }
+            struct ::flock fl {};
+            if (!buildOfdLock(offset, length, type, fl))
+            {
+                return false;
+            }
+            return fcntlRetry(fd, kFOfdSetlk, fl) == 0;
+        }
+
+        inline int ftruncateRetry(int fd, off_t size) noexcept
+        {
+            int rc = 0;
+            do
+            {
+                rc = ::ftruncate(fd, size);
             } while (rc == -1 && errno == EINTR);
             return rc;
         }
@@ -153,14 +198,19 @@ namespace osal {
         template<SHMType Type>
         inline int openNamedShm(const std::string& path, int flags, mode_t perm) noexcept
         {
-            if constexpr (Type == SHMType::Normal)
+            int fd = -1;
+            do
             {
-                return ::shm_open(path.c_str(), flags, perm);
-            }
-            else
-            {
-                return ::open(path.c_str(), flags | O_CLOEXEC, perm);
-            }
+                if constexpr (Type == SHMType::Normal)
+                {
+                    fd = ::shm_open(path.c_str(), flags, perm);
+                }
+                else
+                {
+                    fd = ::open(path.c_str(), flags | O_CLOEXEC, perm);
+                }
+            } while (fd == -1 && errno == EINTR);
+            return fd;
         }
 
         template<SHMType Type>
@@ -185,7 +235,11 @@ namespace osal {
     template<SHMType Type>
     inline SHM<Type>::SHM(std::string_view name, std::size_t size, SHMOpenMode mode)
     {
-        if (size > static_cast<std::size_t>(std::numeric_limits<off_t>::max()))
+        if (!details::isValidOpenMode(mode))
+        {
+            throw std::invalid_argument("SHM: invalid SHMOpenMode");
+        }
+        if (std::cmp_greater(size, std::numeric_limits<off_t>::max()))
         {
             throw std::invalid_argument("SHM: requested size exceeds off_t range");
         }
@@ -244,7 +298,7 @@ namespace osal {
             details::throwSysError("memfd_create", label);
         }
 
-        if (::ftruncate(guard.fd, static_cast<off_t>(size)) == -1)
+        if (details::ftruncateRetry(guard.fd, static_cast<off_t>(size)) == -1)
         {
             details::throwSysError("ftruncate", label);
         }
@@ -301,6 +355,10 @@ namespace osal {
             }
         }
 
+        if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max()))
+        {
+            throw std::runtime_error("SHM: existing segment exceeds address space: " + shm_path);
+        }
         const auto mapped_size = static_cast<std::size_t>(st.st_size);
         if (min_size > 0 && mapped_size < min_size)
         {
@@ -348,7 +406,7 @@ namespace osal {
                     continue;
                 }
 
-                if (::ftruncate(fresh.fd, static_cast<off_t>(size)) == -1)
+                if (details::ftruncateRetry(fresh.fd, static_cast<off_t>(size)) == -1)
                 {
                     const int err = errno;
                     details::unlinkNamedShm<Type>(shm_path);
@@ -403,12 +461,18 @@ namespace osal {
             {
                 if (st.st_size <= 0)
                 {
-                    if (::ftruncate(probe.fd, static_cast<off_t>(size)) == -1)
+                    if (details::ftruncateRetry(probe.fd, static_cast<off_t>(size)) == -1)
                     {
                         details::throwSysError("ftruncate(recover)", shm_path);
                     }
                     created = true;
                     mapped_size = size;
+                }
+                else if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max()))
+                {
+                    throw std::runtime_error(
+                        "SHM: persistent segment exceeds address space: " + shm_path
+                    );
                 }
                 else if (static_cast<std::size_t>(st.st_size) < size)
                 {
@@ -444,10 +508,7 @@ namespace osal {
     )
     {
         details::shm_scoped_fd_t guard(shm_fd);
-        struct stat st {};
-        if (::fstat(guard.fd, &st) == -1)
-        {
-            const int err = errno;
+        auto fail_map = [&](int err, const char* stage) {
             if constexpr (Type == SHMType::Normal)
             {
                 if (created)
@@ -455,22 +516,20 @@ namespace osal {
                     details::unlinkNamedShm<Type>(shm_path);
                 }
             }
-            details::throwSysErrorCode(err, "fstat(map)", shm_path);
+            details::throwSysErrorCode(err, stage, shm_path);
+        };
+
+        struct stat st {};
+        if (::fstat(guard.fd, &st) == -1)
+        {
+            fail_map(errno, "fstat(map)");
         }
 
         void* shm_ptr =
             ::mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, guard.fd, 0);
         if (shm_ptr == MAP_FAILED)
         {
-            const int err = errno;
-            if constexpr (Type == SHMType::Normal)
-            {
-                if (created)
-                {
-                    details::unlinkNamedShm<Type>(shm_path);
-                }
-            }
-            details::throwSysErrorCode(err, "mmap", shm_path);
+            fail_map(errno, "mmap");
         }
 
         /* commit via noexcept move so no exception can leak shm_ptr or fd */
@@ -478,10 +537,7 @@ namespace osal {
         size_ = mapped_size;
         fd_ = guard.release();
         ptr_ = shm_ptr;
-        identity_ = SharedObjectIdentity {
-            static_cast<std::uint64_t>(st.st_dev),
-            static_cast<std::uint64_t>(st.st_ino),
-        };
+        identity_ = details::identityFromStat(st);
         owner_ = owner;
         created_ = created;
     }
@@ -616,42 +672,20 @@ namespace osal {
             {
                 return true;
             }
-            const SharedObjectIdentity cur {
-                static_cast<std::uint64_t>(st.st_dev),
-                static_cast<std::uint64_t>(st.st_ino),
-            };
-            return cur != identity_;
+            return details::identityFromStat(st) != identity_;
         }
     }
 
     template<SHMType Type>
     inline bool SHM<Type>::tryLockRange(std::size_t offset, std::size_t length) noexcept
     {
-        if (fd_ == -1)
-        {
-            return false;
-        }
-        struct ::flock fl {};
-        if (!details::buildOfdLock(offset, length, F_WRLCK, fl))
-        {
-            return false;
-        }
-        return details::fcntlRetry(fd_, details::kFOfdSetlk, fl) == 0;
+        return details::setOfdLock(fd_, offset, length, F_WRLCK);
     }
 
     template<SHMType Type>
     inline bool SHM<Type>::unlockRange(std::size_t offset, std::size_t length) noexcept
     {
-        if (fd_ == -1)
-        {
-            return false;
-        }
-        struct ::flock fl {};
-        if (!details::buildOfdLock(offset, length, F_UNLCK, fl))
-        {
-            return false;
-        }
-        return details::fcntlRetry(fd_, details::kFOfdSetlk, fl) == 0;
+        return details::setOfdLock(fd_, offset, length, F_UNLCK);
     }
 
     template<SHMType Type>
@@ -684,7 +718,9 @@ namespace osal {
         else
         {
             const std::string shm_path = generateShmPath(name);
-            const details::shm_scoped_fd_t probe(details::openNamedShm<Type>(shm_path, O_RDONLY, 0));
+            const details::shm_scoped_fd_t probe(
+                details::openNamedShm<Type>(shm_path, O_RDONLY, 0)
+            );
             if (probe.fd == -1)
             {
                 return std::nullopt;
@@ -694,10 +730,7 @@ namespace osal {
             {
                 return std::nullopt;
             }
-            return SharedObjectIdentity {
-                static_cast<std::uint64_t>(st.st_dev),
-                static_cast<std::uint64_t>(st.st_ino),
-            };
+            return details::identityFromStat(st);
         }
     }
 
@@ -720,7 +753,8 @@ namespace osal {
                 return std::nullopt;
             }
             struct stat st {};
-            if (::fstat(guard.fd, &st) == -1 || st.st_size <= 0 || st.st_nlink == 0)
+            if (::fstat(guard.fd, &st) == -1 || st.st_size <= 0 || st.st_nlink == 0
+                || std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max()))
             {
                 return std::nullopt;
             }
@@ -741,10 +775,7 @@ namespace osal {
             out.size_ = mapped_size;
             out.fd_ = guard.release();
             out.ptr_ = shm_ptr;
-            out.identity_ = SharedObjectIdentity {
-                static_cast<std::uint64_t>(st.st_dev),
-                static_cast<std::uint64_t>(st.st_ino),
-            };
+            out.identity_ = details::identityFromStat(st);
             out.owner_ = false;
             out.created_ = false;
             return out;
@@ -819,8 +850,7 @@ namespace osal {
                 {
                     throw std::invalid_argument("SHM<Persistent>: invalid absolute file path");
                 }
-                if (name == "/.." || name.find("/../") != std::string_view::npos
-                    || (name.size() >= 3 && name.substr(name.size() - 3) == "/.."))
+                if (name.find("/../") != std::string_view::npos || name.ends_with("/.."))
                 {
                     throw std::invalid_argument("SHM<Persistent>: path must not traverse '..'");
                 }

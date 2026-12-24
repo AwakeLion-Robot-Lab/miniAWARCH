@@ -39,6 +39,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- `SHM` now rejects invalid `SHMOpenMode` values with `std::invalid_argument`, retries interrupted shared-memory open and resize operations, and guards file-size conversions across 32-bit and 64-bit targets.
+- `osal/time` `toTimespec()` now clamps timestamps safely on 32-bit targets, and `YamlConfig::save()` fails immediately when a file write makes no progress.
 - `Subscriber::tryReconnect()` reattaches surviving subscribers across repeated publisher restarts while outstanding read handles keep prior mappings readable.
 - `Publisher::cleanupDeadSubscribers()` reclaims slot references left by terminated subscribers without disturbing frames held by live subscribers.
 - Pool starvation when one synchronizer input stalls: `SEAMSynchronizer` reserves pool headroom for active writers, and 2-slot pools release unmatched handles per round in `trySync()` and `syncAll()`.

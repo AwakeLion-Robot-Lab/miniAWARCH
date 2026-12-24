@@ -15,10 +15,12 @@
 #ifndef IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP
 #define IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP
 
+// C++ standard library
 #include <atomic>
 #include <cstdint>
 #include <optional>
 
+// miniAWARCH library
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
@@ -46,7 +48,7 @@ static_assert(layout::kMaxPoolSubscribers <= utils::MemPool::kMaxReaderOwners);
             false,
             id
         );
-        // A set bit under our exclusive lock belongs to a terminated subscriber.
+        /* a set bit under our exclusive lock belongs to a terminated subscriber */
         const auto bit = 1ULL << id;
         if (header.active_sub.fetch_or(bit, std::memory_order_acq_rel) & bit)
         {

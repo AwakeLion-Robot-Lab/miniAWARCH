@@ -30,7 +30,7 @@
 // Third-party libraries
 #include <gtest/gtest.h>
 
-// miniAWARCH headers
+// miniAWARCH library
 #include "miniawarch/osal/time.hpp"
 
 namespace {

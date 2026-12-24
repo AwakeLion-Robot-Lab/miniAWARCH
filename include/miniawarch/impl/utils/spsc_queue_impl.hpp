@@ -16,6 +16,7 @@
 #define IMPL__UTILS__SPSC_QUEUE_IMPL_HPP
 
 // C++ standard library
+#include <cstddef>
 #include <limits>
 #include <new>
 #include <stdexcept>
@@ -49,7 +50,6 @@ namespace utils {
         if (r_capacity > (std::numeric_limits<std::size_t>::max() / e_size))
             throw std::invalid_argument("requested capacity too large!");
 
-        /* allocate buffer */
         buffer_ = new std::aligned_storage_t<sizeof(DataT), alignof(DataT)>[r_capacity];
     }
 
@@ -59,22 +59,12 @@ namespace utils {
     template<typename DataT>
     inline SpscQueue<DataT>::~SpscQueue()
     {
-        /* destroy all remaining data */
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
-        if (curr_wIdx >= curr_rIdx)
+        for (std::size_t i = curr_rIdx; i != curr_wIdx; i = (i + 1U) & mask_)
         {
-            for (std::size_t i = curr_rIdx; i < curr_wIdx; ++i)
-                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
+            std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
         }
-        else
-        {
-            for (std::size_t i = curr_rIdx; i <= mask_; ++i)
-                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
-            for (std::size_t i = 0; i < curr_wIdx; ++i)
-                std::launder(reinterpret_cast<DataT*>(buffer_ + i))->~DataT();
-        }
-        /* deallocate buffer */
         delete[] buffer_;
     }
 
@@ -103,13 +93,10 @@ namespace utils {
     {
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
         const std::size_t next_wIdx = (curr_wIdx + 1) & mask_;
-        /* check whether the queue is full */
         if (next_wIdx == rIdx_.load(std::memory_order_acquire))
             return false;
 
-        /* write data within placement new operation */
         new (buffer_ + curr_wIdx) DataT(std::forward<Args>(args)...);
-        /* update write index */
         wIdx_.store(next_wIdx, std::memory_order_release);
         return true;
     }
@@ -123,15 +110,12 @@ namespace utils {
     inline bool SpscQueue<DataT>::pop(DataT& val)
     {
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
-        /* check whether the queue is empty */
         if (curr_rIdx == wIdx_.load(std::memory_order_acquire))
             return false;
 
-        /* get read data and destroy it */
         auto* elem = std::launder(reinterpret_cast<DataT*>(buffer_ + curr_rIdx));
         val = *elem;
         elem->~DataT();
-        /* update read index */
         rIdx_.store((curr_rIdx + 1) & mask_, std::memory_order_release);
         return true;
     }

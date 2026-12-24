@@ -30,7 +30,7 @@
 // Third-party libraries
 #include <gtest/gtest.h>
 
-// miniAWARCH headers
+// miniAWARCH library
 #include "miniawarch/utils/yaml_parser.hpp"
 #include "utils.hpp"
 

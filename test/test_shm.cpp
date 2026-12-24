@@ -288,6 +288,10 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
         (SHM<SHMType::Anonymous>("existing", 4096, SHMOpenMode::OpenExisting)),
         std::invalid_argument
     );
+    EXPECT_THROW(
+        (SHM<SHMType::Normal>("bad_mode", 4096, static_cast<SHMOpenMode>(99))),
+        std::invalid_argument
+    );
 }
 
 TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
@@ -331,7 +335,7 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         EXPECT_TRUE(owner.unlockRange(192U, 1U));
         EXPECT_TRUE(owner.unlockRange(191U, 1U));
 
-        /* cross-process OFD lock survives SIGSTOP and releases immediately on SIGKILL before reap */
+        /* cross-process OFD lock survives SIGSTOP and releases immediately on SIGKILL */
         int ready_pipe[2] { -1, -1 };
         ASSERT_EQ(::pipe(ready_pipe), 0);
         const pid_t child = ::fork();

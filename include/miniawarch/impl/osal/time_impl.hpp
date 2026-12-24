@@ -16,10 +16,12 @@
 #define IMPL__OSAL__TIME_IMPL_HPP
 
 // C++ standard library
+#include <cerrno>
 #include <chrono>
 #include <cmath>
 #include <compare>
 #include <cstdint>
+#include <limits>
 #include <stdexcept>
 #include <type_traits>
 
@@ -95,6 +97,23 @@ namespace osal {
                 rem += kNsPerSec;
                 --sec;
             }
+            if constexpr (sizeof(time_t) < sizeof(std::int64_t))
+            {
+                constexpr std::int64_t kMaxSec =
+                    static_cast<std::int64_t>(std::numeric_limits<time_t>::max());
+                constexpr std::int64_t kMinSec =
+                    static_cast<std::int64_t>(std::numeric_limits<time_t>::min());
+                if (sec > kMaxSec)
+                {
+                    sec = kMaxSec;
+                    rem = kNsPerSec - 1;
+                }
+                else if (sec < kMinSec)
+                {
+                    sec = kMinSec;
+                    rem = 0;
+                }
+            }
             return timespec {
                 static_cast<time_t>(sec),
                 static_cast<long>(rem),
@@ -138,8 +157,6 @@ namespace osal {
 #endif
         }
     } // namespace details
-
-    // ---- Duration ----
 
     inline constexpr Duration::Duration(std::int64_t nanoseconds) noexcept: ns_(nanoseconds) {}
 
@@ -304,8 +321,6 @@ namespace osal {
         return rhs;
     }
 
-    // ---- BaseTimePoint ----
-
     template<typename Derived>
     inline constexpr BaseTimePoint<Derived>::BaseTimePoint(std::int64_t nanoseconds) noexcept:
         ns_(nanoseconds)
@@ -432,8 +447,6 @@ namespace osal {
         return lhs.nanoseconds() <=> rhs.nanoseconds();
     }
 
-    // ---- MonotonicTimePoint & RealtimeTimePoint ----
-
     inline constexpr MonotonicTimePoint::MonotonicTimePoint(std::int64_t nanoseconds) noexcept:
         BaseTimePoint<MonotonicTimePoint>(nanoseconds)
     {}
@@ -471,8 +484,6 @@ namespace osal {
         "RealtimeTimePoint must be trivially copyable"
     );
 
-    // ---- Wait primitives ----
-
     inline void sleepUntil(MonotonicTimePoint target) noexcept
     {
         if (target <= MonotonicTimePoint::epoch() || target <= MonotonicTimePoint::now())
@@ -498,8 +509,6 @@ namespace osal {
             details::cpuRelax();
         }
     }
-
-    // ---- TickInfo & PeriodicTimer ----
 
     inline constexpr Duration TickInfo::jitter() const noexcept
     {
@@ -587,8 +596,6 @@ namespace osal {
     {
         return next_wakeup_;
     }
-
-    // ---- Stopwatch ----
 
     inline Stopwatch::Stopwatch() noexcept: start_(MonotonicTimePoint::now()) {}
 

@@ -474,9 +474,10 @@ concept CanOneArgHandlePublishCpt =
     requires(PubT& p, typename PubT::WriteHandle&& h) { p.publish(std::move(h)); };
 
 template<typename PubT>
-concept CanSizedHandlePublishCpt = requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
-    p.publish(std::move(h), n);
-};
+concept CanSizedHandlePublishCpt =
+    requires(PubT& p, typename PubT::WriteHandle&& h, std::size_t n) {
+        p.publish(std::move(h), n);
+    };
 
 template<typename SubT, typename ArgT>
 concept CanValueSubscribeCpt = requires(SubT& s, ArgT& out) { s.subscribe(out); };

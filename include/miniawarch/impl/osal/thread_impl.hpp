@@ -18,6 +18,7 @@
 // C++ standard library
 #include <algorithm>
 #include <cerrno>
+#include <concepts>
 #include <cstddef>
 #include <cstdint>
 #include <exception>
@@ -164,6 +165,39 @@ namespace osal {
             return std::max(ThreadConfig::kPrefaultGuardMargin, Thread::getMinStackSize());
         }
 
+        inline bool hasPrefaultHeadroom(
+            std::size_t stack_size,
+            std::size_t prefault_bytes
+        ) noexcept
+        {
+            const std::size_t guard = getEffectivePrefaultGuard();
+            return stack_size > guard && prefault_bytes <= stack_size - guard;
+        }
+
+        inline int querySchedPriorityBound(SchedPolicy policy, bool is_max)
+        {
+            if (!isValidSchedPolicy(policy))
+            {
+                throw std::invalid_argument(
+                    is_max ? "osal::ThreadConfig::getMaxPriority: invalid SchedPolicy"
+                           : "osal::ThreadConfig::getMinPriority: invalid SchedPolicy"
+                );
+            }
+            const int posix_policy = toPosixSchedPolicy(policy);
+            const int prio = is_max ? ::sched_get_priority_max(posix_policy)
+                                    : ::sched_get_priority_min(posix_policy);
+            if (prio < 0)
+            {
+                throw std::system_error(
+                    errno,
+                    std::generic_category(),
+                    is_max ? "osal::ThreadConfig::getMaxPriority: sched_get_priority_max failed"
+                           : "osal::ThreadConfig::getMinPriority: sched_get_priority_min failed"
+                );
+            }
+            return prio;
+        }
+
         class pthread_attr_guard_t {
         public:
             pthread_attr_guard_t()
@@ -177,29 +211,11 @@ namespace osal {
                         "osal::Thread: pthread_attr_init failed"
                     );
                 }
-                initialized_ = true;
-            }
-
-            explicit pthread_attr_guard_t(pthread_t target)
-            {
-                const int rc = ::pthread_getattr_np(target, &attr_);
-                if (rc != 0)
-                {
-                    throw std::system_error(
-                        rc,
-                        std::generic_category(),
-                        "osal::Thread: pthread_getattr_np failed"
-                    );
-                }
-                initialized_ = true;
             }
 
             ~pthread_attr_guard_t()
             {
-                if (initialized_)
-                {
-                    (void)::pthread_attr_destroy(&attr_);
-                }
+                (void)::pthread_attr_destroy(&attr_);
             }
 
             pthread_attr_guard_t(const pthread_attr_guard_t&) = delete;
@@ -212,7 +228,6 @@ namespace osal {
 
         private:
             pthread_attr_t attr_ {};
-            bool initialized_ { false };
         };
 
         class handshake_sync_guard_t {
@@ -228,32 +243,23 @@ namespace osal {
                         "osal::Thread: pthread_mutex_init failed"
                     );
                 }
-                mtx_ready_ = true;
 
                 const int cv_rc = ::pthread_cond_init(&cv_, nullptr);
                 if (cv_rc != 0)
                 {
                     (void)::pthread_mutex_destroy(&mtx_);
-                    mtx_ready_ = false;
                     throw std::system_error(
                         cv_rc,
                         std::generic_category(),
                         "osal::Thread: pthread_cond_init failed"
                     );
                 }
-                cv_ready_ = true;
             }
 
             ~handshake_sync_guard_t()
             {
-                if (cv_ready_)
-                {
-                    (void)::pthread_cond_destroy(&cv_);
-                }
-                if (mtx_ready_)
-                {
-                    (void)::pthread_mutex_destroy(&mtx_);
-                }
+                (void)::pthread_cond_destroy(&cv_);
+                (void)::pthread_mutex_destroy(&mtx_);
             }
 
             handshake_sync_guard_t(const handshake_sync_guard_t&) = delete;
@@ -262,8 +268,6 @@ namespace osal {
         private:
             pthread_mutex_t& mtx_;
             pthread_cond_t& cv_;
-            bool mtx_ready_ { false };
-            bool cv_ready_ { false };
         };
 
         inline int queryCurrentThreadStackSize(std::size_t& out_size) noexcept
@@ -339,8 +343,7 @@ namespace osal {
                 out_stage = "osal::Thread: pthread_getattr_np failed";
                 return query_rc;
             }
-            const std::size_t guard = getEffectivePrefaultGuard();
-            if (actual_stack_size <= guard || prefault_bytes > actual_stack_size - guard)
+            if (!hasPrefaultHeadroom(actual_stack_size, prefault_bytes))
             {
                 out_invalid_arg = true;
                 out_stage = "osal::Thread: prefault_bytes exceeds available stack headroom";
@@ -553,38 +556,12 @@ namespace osal {
 
     inline int ThreadConfig::getMinPriority(SchedPolicy policy)
     {
-        if (!details::isValidSchedPolicy(policy))
-        {
-            throw std::invalid_argument("osal::ThreadConfig::getMinPriority: invalid SchedPolicy");
-        }
-        const int prio = ::sched_get_priority_min(details::toPosixSchedPolicy(policy));
-        if (prio < 0)
-        {
-            throw std::system_error(
-                errno,
-                std::generic_category(),
-                "osal::ThreadConfig::getMinPriority: sched_get_priority_min failed"
-            );
-        }
-        return prio;
+        return details::querySchedPriorityBound(policy, false);
     }
 
     inline int ThreadConfig::getMaxPriority(SchedPolicy policy)
     {
-        if (!details::isValidSchedPolicy(policy))
-        {
-            throw std::invalid_argument("osal::ThreadConfig::getMaxPriority: invalid SchedPolicy");
-        }
-        const int prio = ::sched_get_priority_max(details::toPosixSchedPolicy(policy));
-        if (prio < 0)
-        {
-            throw std::system_error(
-                errno,
-                std::generic_category(),
-                "osal::ThreadConfig::getMaxPriority: sched_get_priority_max failed"
-            );
-        }
-        return prio;
+        return details::querySchedPriorityBound(policy, true);
     }
 
     inline void ThreadConfig::validate() const
@@ -670,15 +647,12 @@ namespace osal {
             }
         }
 
-        if (prefault_bytes > 0U && stack_size != 0U)
+        if (prefault_bytes > 0U && stack_size != 0U
+            && !details::hasPrefaultHeadroom(stack_size, prefault_bytes))
         {
-            const std::size_t guard = details::getEffectivePrefaultGuard();
-            if (stack_size <= guard || prefault_bytes > stack_size - guard)
-            {
-                throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: prefault_bytes exceeds stack headroom"
-                );
-            }
+            throw std::invalid_argument(
+                "osal::ThreadConfig::validate: prefault_bytes exceeds stack headroom"
+            );
         }
     }
 
@@ -1041,9 +1015,7 @@ namespace osal {
                         "osal::this_thread::setConfig: pthread_getattr_np failed"
                     );
                 }
-                const std::size_t guard = details::getEffectivePrefaultGuard();
-                if (current_stack_size <= guard
-                    || config.prefault_bytes > current_stack_size - guard)
+                if (!details::hasPrefaultHeadroom(current_stack_size, config.prefault_bytes))
                 {
                     throw std::invalid_argument(
                         "osal::this_thread::setConfig: prefault_bytes exceeds available stack "
@@ -1247,15 +1219,14 @@ namespace osal {
                 config.affinity = parsed_affinity;
             }
 
-            details::pthread_attr_guard_t attr_guard(::pthread_self());
             std::size_t stack_size = 0U;
-            const int stack_rc = ::pthread_attr_getstacksize(attr_guard.get(), &stack_size);
+            const int stack_rc = details::queryCurrentThreadStackSize(stack_size);
             if (stack_rc != 0)
             {
                 throw std::system_error(
                     stack_rc,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: pthread_attr_getstacksize failed"
+                    "osal::this_thread::getConfig: failed to query current thread stack size"
                 );
             }
             config.stack_size = stack_size;

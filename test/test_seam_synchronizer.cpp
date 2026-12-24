@@ -310,7 +310,7 @@ TEST(SEAMSynchronizerTest, OverflowEqualTimestampsOutOfOrderAndExtremeBounds)
     EXPECT_EQ(std::get<0>(*matched).seq, 3U);
     EXPECT_EQ(std::get<1>(*matched).seq, 10U);
 
-    /* exact unsigned disparity rejects INT64_MAX - INT64_MIN even when max_disparity == Duration::max() */
+    /* exact unsigned disparity rejects INT64_MAX - INT64_MIN even at Duration::max() */
     sync.reset();
     sync.setMaxDisparity(Duration::max());
     EXPECT_EQ(sync.getSize<0>(), 0U);

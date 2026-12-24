@@ -1,6 +1,6 @@
 # miniAWARCH design and architecture guide
 
-[English](README.md) | [简体中文](README.zh_CN.md)
+English | [简体中文](README.zh_CN.md)
 
 Welcome to the `miniAWARCH` design directory. Here you will find how the framework is layered, which invariants hold across modules, and the step-by-step engineering reasoning behind each subsystem. For platform targets, numbered requirements, and release milestones, see [PRD.md](../PRD.md).
 

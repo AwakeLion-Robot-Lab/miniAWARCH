@@ -325,7 +325,7 @@ namespace utils {
             return result;
         }
 
-        /* Eight nibble-indexed tables (512 B) multiplying any 32-bit state by constant K in 8 loads. */
+        /* Eight nibble tables (512 B) multiplying any 32-bit state by constant K in 8 loads. */
         template<std::uint32_t RefPoly, std::uint32_t K>
         struct gf2_shift_table_t {
             std::uint32_t table[8U][16U] {};
@@ -408,7 +408,7 @@ namespace utils {
             return (cached != 0U) ? cached : detectX86CrcFeatures();
         }
 
-        /* ---- CRC-32C (Castagnoli) x86_64 SSE4.2 3-way interleaved lanes (Kronuz/crc32c) ---- */
+        /* CRC-32C (Castagnoli) x86_64 SSE4.2 3-way interleaved lanes (Kronuz/crc32c) */
 
         inline constexpr std::size_t kX86LaneLarge = 1024U;
         inline constexpr std::size_t kX86LaneMiddle = 256U;
@@ -432,8 +432,11 @@ namespace utils {
         }
 
         template<std::size_t Lane>
-        __attribute__((target("sse4.2"), always_inline)) inline void
-        crc32cSse42Strides(std::uint32_t& state, const std::uint8_t*& ptr, std::size_t& len) noexcept
+        __attribute__((target("sse4.2"), always_inline)) inline void crc32cSse42Strides(
+            std::uint32_t& state,
+            const std::uint8_t*& ptr,
+            std::size_t& len
+        ) noexcept
         {
             constexpr const auto& shift_one =
                 kGf2ShiftBy<kCrc32cRefPoly, gf2ShiftFactor<kCrc32cRefPoly>(Lane)>;
@@ -465,7 +468,7 @@ namespace utils {
             return crc32cSse42Plain(state, ptr, len);
         }
 
-        /* ---- CRC-32C (Castagnoli) x86_64 AVX-512 + VPCLMULQDQ fusion (corsix/fast-crc32) ---- */
+        /* CRC-32C (Castagnoli) x86_64 AVX-512 + VPCLMULQDQ fusion (corsix/fast-crc32) */
 
         __attribute__((target("sse4.2,pclmul"), always_inline)) inline __m128i
         crc32cClmulScalar(std::uint32_t a, std::uint32_t b) noexcept
@@ -676,7 +679,7 @@ namespace utils {
             return crc0;
         }
 
-        /* ---- CRC-32 (IEEE 802.3) x86_64 PCLMULQDQ / VPCLMULQDQ folding (zlib-ng) ---- */
+        /* CRC-32 (IEEE 802.3) x86_64 PCLMULQDQ / VPCLMULQDQ folding (zlib-ng) */
 
         __attribute__((target("sse4.1,pclmul"), always_inline)) inline __m128i
         crc32FoldOne128(__m128i v, __m128i coeff) noexcept
@@ -1183,7 +1186,8 @@ namespace utils {
         assert(data != nullptr && "Crc::update requires non-null data when size > 0");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
 
-        if constexpr (std::same_as<WidthT, std::uint32_t> && RefIn && Poly == details::kCrc32NormalPoly)
+        if constexpr (std::same_as<WidthT, std::uint32_t> && RefIn
+                      && Poly == details::kCrc32NormalPoly)
         {
             return details::crc32HardwareUpdate(state, bytes, size);
         }
@@ -1221,8 +1225,9 @@ namespace utils {
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr WidthT
-    Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(std::span<const std::byte> data) noexcept
+    constexpr WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(
+        std::span<const std::byte> data
+    ) noexcept
     {
         return finalize(update(init(), data));
     }

@@ -89,7 +89,7 @@ const auto sum = crc32c(payload, 9);
 // 3. 异步日志诊断计数读取
 Logger::Options opts {};
 opts.async = true;
-Logger logger(opts);
+Logger logger("app", LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
 (void)rate;
 (void)sum;

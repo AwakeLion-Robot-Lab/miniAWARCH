@@ -1,6 +1,6 @@
 # Multi-Channel Message Synchronizer Design (`comm/base_synchronizer`)
 
-[English](comm-synchronizer.md) | [简体中文](comm-synchronizer.zh_CN.md) | [Design Index](README.md)
+English | [简体中文](comm-synchronizer.zh_CN.md) | [Design Index](README.md)
 
 ## Terminology
 

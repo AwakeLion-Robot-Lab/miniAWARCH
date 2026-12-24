@@ -1,6 +1,6 @@
 # Design Document Template
 
-[English](template.md) | [简体中文](template.zh_CN.md)
+English | [简体中文](template.zh_CN.md)
 
 A design document is a **living document** while a feature is designed and implemented. Details evolve as you prototype and measure on real hardware, so keep the document updated in the same pull request as the code. Reviewers can then read both the rationale and the implementation in one place.
 

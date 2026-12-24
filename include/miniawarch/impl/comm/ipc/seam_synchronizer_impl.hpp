@@ -296,10 +296,10 @@ namespace comm {
                     return popSyncedTuple(kIndices);
                 }
 
-                /* every front lagging behind max_ts by > max_disparity_ can never join any valid tuple */
+                /* fronts lagging behind max_ts by > max_disparity_ cannot join any valid tuple */
                 (void)pruneLaggingFronts(max_ts, max_disparity_ns, kIndices);
             }
-            // Two-slot pools need both slots between matching attempts.
+            /* two-slot pools need both slots between matching attempts */
             releaseZeroHeadroomEntries(kIndices);
             return std::nullopt;
         }
