@@ -29,7 +29,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Switched `MemPool` and `PacketBuffer` to move-only handles tracking slot generations and byte ranges, added capacity-rounding overflow checks to queues, and moved seqlock payload copies onto atomic accesses.
 - Separated critical events from regular traffic in the asynchronous logger, exposed drop and completion counters through `getStats()`, and skipped queue allocation in synchronous mode.
 - Exported public headers, generated message headers, CMake components, and `pkg-config` metadata via `xmake install`, running schema tools on the host during cross-builds.
-- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and standardizing identity queries on `getID()` / `probeID()` / `getFileID()`).
+- Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and standardizing identity queries on `getID()` / `getFileID()`).
+- Unified option struct and accessor naming on singular `Option` across modules (`ThreadOption` with `this_thread::setOption()` / `getOption()`, `RateOption` with `setRateOption()` / `getRateOption()`, `Logger::Option`, and `BlackboardOption`).
+- Added blocking `SHM::lockRange()` for shared-memory byte-range locking, standardized raw nanosecond construction on `fromNanoseconds()` with floating-point unit accessors on `Duration`, and standardized event readiness checks on `Event::valid()` and `WaitResult::status`.
 - Reorganized documentation across the [setup guide](docs/DEV_SETUP.md), [PRD](docs/PRD.md), and modular [design guide](docs/design/README.md) covering `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
 
 ### Removed

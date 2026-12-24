@@ -116,9 +116,9 @@ namespace comm {
             static constexpr double kDefaultMinRateErrorRatio = 0.01;
 
             /***
-             * @brief per-channel EMA filter, deterministic late-pivot timeout, and age parameters
+             * @brief per-channel EMA filter, deterministic late-pivot timeout, and age options
              */
-            struct RateConfig {
+            struct RateOption {
                 /***
                  * @brief EMA weight for arrival frequency in `(0.0, 1.0]`
                  */
@@ -169,21 +169,21 @@ namespace comm {
             LatestTimeSynchronizer() noexcept = default;
 
             /***
-             * @brief construct a latest-time synchronizer applying one `RateConfig` to all channels
-             * @param config validated rate estimation parameters
-             * @throw std::invalid_argument when any parameter in `config` is non-finite or out of
+             * @brief construct a latest-time synchronizer applying one `RateOption` to all channels
+             * @param option validated rate estimation parameters
+             * @throw std::invalid_argument when any parameter in `option` is non-finite or out of
              *                              range
              */
-            explicit LatestTimeSynchronizer(const RateConfig& config);
+            explicit LatestTimeSynchronizer(const RateOption& option);
 
             /***
-             * @brief construct a latest-time synchronizer with per-channel `RateConfig` entries
-             * @param configs validated per-channel rate estimation parameters
-             * @throw std::invalid_argument when any entry in `configs` is non-finite or out of
+             * @brief construct a latest-time synchronizer with per-channel `RateOption` entries
+             * @param options validated per-channel rate estimation parameters
+             * @throw std::invalid_argument when any entry in `options` is non-finite or out of
              *                              range
              */
             explicit LatestTimeSynchronizer(
-                const std::array<RateConfig, sizeof...(MsgTs)>& configs
+                const std::array<RateOption, sizeof...(MsgTs)>& options
             );
 
             /***
@@ -208,37 +208,37 @@ namespace comm {
             LatestTimeSynchronizer& operator=(const LatestTimeSynchronizer&) = delete;
 
             /***
-             * @brief apply one validated `RateConfig` to every channel
-             * @param config rate estimation parameters
-             * @throw std::invalid_argument when `config` is invalid
+             * @brief apply one validated `RateOption` to every channel
+             * @param option rate estimation parameters
+             * @throw std::invalid_argument when `option` is invalid
              */
-            void setRateConfig(const RateConfig& config);
+            void setRateOption(const RateOption& option);
 
             /***
-             * @brief apply a validated `RateConfig` to channel `I`
+             * @brief apply a validated `RateOption` to channel `I`
              * @tparam I zero-based channel index (`I < kChannelCount`)
-             * @param config rate estimation parameters for channel `I`
-             * @throw std::invalid_argument when `config` is invalid
+             * @param option rate estimation parameters for channel `I`
+             * @throw std::invalid_argument when `option` is invalid
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            void setRateConfig(const RateConfig& config);
+            void setRateOption(const RateOption& option);
 
             /***
-             * @brief apply validated per-channel `RateConfig` entries atomically
-             * @param configs rate estimation parameters for all channels
+             * @brief apply validated per-channel `RateOption` entries atomically
+             * @param options rate estimation parameters for all channels
              * @throw std::invalid_argument when any entry is invalid (leaves state unchanged)
              */
-            void setRateConfigs(const std::array<RateConfig, sizeof...(MsgTs)>& configs);
+            void setRateOptions(const std::array<RateOption, sizeof...(MsgTs)>& options);
 
             /***
-             * @brief get configured `RateConfig` for channel `I`
+             * @brief get configured `RateOption` for channel `I`
              * @tparam I zero-based channel index (`I < kChannelCount`)
-             * @return reference to channel `I`'s rate configuration
+             * @return reference to channel `I`'s rate options
              */
             template<std::size_t I>
                 requires(I < sizeof...(MsgTs))
-            [[nodiscard]] const RateConfig& getRateConfig() const noexcept;
+            [[nodiscard]] const RateOption& getRateOption() const noexcept;
 
             /***
              * @brief set hard late-pivot timeout for every channel
@@ -400,21 +400,21 @@ namespace comm {
                 /***
                  * @brief update smoothed frequency and error from a new monotonic arrival
                  */
-                bool computeHz(std::int64_t now_ns, const RateConfig& cfg) noexcept;
+                bool computeHz(std::int64_t now_ns, const RateOption& opt) noexcept;
 
                 /***
                  * @brief check whether this channel has exceeded its expected arrival margin
                  */
                 [[nodiscard]] bool
-                isLate(std::int64_t now_ns, const RateConfig& cfg) const noexcept;
+                isLate(std::int64_t now_ns, const RateOption& opt) const noexcept;
             };
 
             /***
-             * @brief validate finite range constraints on one `RateConfig`
-             * @param config rate estimation parameters to validate
+             * @brief validate finite range constraints on one `RateOption`
+             * @param option rate estimation parameters to validate
              * @throw std::invalid_argument on invalid coefficients
              */
-            static void validateRateConfig(const RateConfig& config);
+            static void validateRateOption(const RateOption& option);
 
             /***
              * @brief CRTP explicit-timestamp push implementation
@@ -457,7 +457,7 @@ namespace comm {
             );
 
             /***
-             * @brief CRTP state reset implementation (preserves `rate_configs_`)
+             * @brief CRTP state reset implementation (preserves `rate_options_`)
              */
             void resetImpl() noexcept;
 
@@ -535,9 +535,9 @@ namespace comm {
             std::array<rate_state_t, sizeof...(MsgTs)> rates_ {};
 
             /***
-             * @brief per-channel EMA smoothing and margin configurations
+             * @brief per-channel EMA smoothing and margin options
              */
-            std::array<RateConfig, sizeof...(MsgTs)> rate_configs_ {};
+            std::array<RateOption, sizeof...(MsgTs)> rate_options_ {};
 
             /***
              * @brief whether a pivot trigger produced an unconsumed synchronized snapshot

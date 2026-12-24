@@ -997,12 +997,11 @@ namespace utils {
         return aligned != 0U ? aligned : min_size;
     }
 
-    inline Logger::Logger(std::string_view name, LogLevel::level lvl):
-        Logger(name, lvl, Options {})
+    inline Logger::Logger(std::string_view name, LogLevel::level lvl): Logger(name, lvl, Option {})
     {}
 
-    inline Logger::Logger(std::string_view name, LogLevel::level lvl, const Options& options):
-        options_(options),
+    inline Logger::Logger(std::string_view name, LogLevel::level lvl, const Option& option):
+        options_(option),
         threshold_level_(lvl),
         config_slots_(std::make_unique<std::array<config_slot_t, 2>>())
     {

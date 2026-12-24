@@ -5,7 +5,7 @@ English | [简体中文](osal.zh_CN.md) | [Design Index](README.md)
 ## Terminology
 
 - **OSAL**: Operating System Abstraction Layer wrapping Linux POSIX system calls behind type-safe, RAII C++20 interfaces.
-- **OFD Lock**: Linux Open File Description byte-range lock (`F_OFD_SETLK`), owned by an individual open file description and released by the kernel on process termination.
+- **OFD Lock**: Linux Open File Description byte-range lock (`F_OFD_SETLK` / `F_OFD_SETLKW`), owned by an individual open file description and released by the kernel on process termination.
 - **Monotonic Clock**: `CLOCK_MONOTONIC`, a non-decreasing clock unaffected by NTP or manual wall-clock adjustments.
 - **Startup Handshake**: Zero-heap synchronization inside `Thread` construction guaranteeing kernel `tid`, name, scheduling policy, CPU affinity, and stack prefaulting complete before the constructor returns.
 - **WaitSet**: Fixed-capacity, zero-allocation `ppoll(2)` multiplexer watching both `Event` objects and raw Linux file descriptors.
@@ -27,7 +27,7 @@ A first instinct is `memfd_create(2)`: the kernel frees memory automatically on 
 - `SHMType::Normal` uses POSIX `shm_open()` under `/dev/shm/aw_<name>` paired with `SHMOpenMode` (`CreateExclusive`, `CreateOrRecover`, `OpenExisting`) and an owner-only non-blocking `flock`. When a publisher crashes and restarts with `CreateOrRecover`, acquiring `flock` succeeds immediately, unlinking and recreating the named object while POSIX keeps existing subscriber mappings attached to the old pages safely. Subscribers open with `OpenExisting` and never hold `flock`, so live readers never block publisher recovery.
 - `SHMType::Anonymous` uses size-sealed `memfd_create()` for parent-child `fork()` sharing.
 - `SHMType::Persistent` maps regular disk files retained across reboots.
-- `SharedObjectIdentity` (`getID()`, `probeID()`) exposes kernel `(st_dev, st_ino)` identity, while `tryLockRange()` / `unlockRange()` / `isRangeLocked()` expose Linux OFD byte locks so `comm/ipc` can detect replaced publishers and dead subscribers reliably.
+- `SharedObjectIdentity` (`getID()`) exposes kernel `(st_dev, st_ino)` identity, while `lockRange()` / `tryLockRange()` / `unlockRange()` / `isRangeLocked()` expose Linux OFD byte locks so `comm/ipc` and `comm/blackboard` can detect replaced owners, serialize writes, and reclaim dead subscribers reliably.
 
 ### Clocks and periodic waiting (`osal/time`): isolated domains and O(1) phase grids
 
@@ -55,14 +55,14 @@ Spawning a real-time thread with `std::thread` and configuring scheduling inside
 2. **Startup race and page faults**: returning from the constructor before the new thread sets its name, scheduling policy, CPU affinity, and stack pages lets callers inspect an unconfigured `tid` or enter a real-time loop before pages are faulted in.
 3. **Priority leak across `fork()`**: a `SCHED_FIFO` or `SCHED_RR` thread calling `fork()` passes its real-time policy to child processes unless `SCHED_RESET_ON_FORK` is set.
 
-`osal::Thread` addresses all three before the constructor returns: `ThreadConfig::validate()` checks every parameter upfront, `pthread_attr_setstacksize` bounds the thread memory reservation to page-aligned `stack_size` (default `512 KiB`, checked against `Thread::getMinStackSize()`), real-time policies (`SchedPolicy::Fifo`, `SchedPolicy::RR`) automatically add `SCHED_RESET_ON_FORK`, and a zero-heap startup handshake waits until kernel `tid` capture, `pthread_setname_np`, scheduling/nice setup, `CPUSet` affinity pinning, and optional `prefault_bytes` touch-in succeed (propagating any failure back to the constructor). Destroying a joinable `Thread` joins automatically (calling `std::terminate()` on self-destruction). `this_thread` helpers and `lockProcessMemory()`/`unlockProcessMemory()` provide the same deterministic setup and `getPageFaultsNum()` diagnostics to `main()` and external threads.
+`osal::Thread` addresses all three before the constructor returns: `ThreadOption::validate()` checks every parameter upfront, `pthread_attr_setstacksize` bounds the thread memory reservation to page-aligned `stack_size` (default `512 KiB`, checked against `Thread::getMinStackSize()`), real-time policies (`SchedPolicy::Fifo`, `SchedPolicy::RR`) automatically add `SCHED_RESET_ON_FORK`, and a zero-heap startup handshake waits until kernel `tid` capture, `pthread_setname_np`, scheduling/nice setup, `CPUSet` affinity pinning, and optional `prefault_bytes` touch-in succeed (propagating any failure back to the constructor). Destroying a joinable `Thread` joins automatically (calling `std::terminate()` on self-destruction). `this_thread` helpers and `lockProcessMemory()`/`unlockProcessMemory()` provide the same deterministic setup and `getPageFaultsNum()` diagnostics to `main()` and external threads.
 
 ## Requirements and Real-Time Boundaries
 
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-07`, `R-OSAL-01` through `R-OSAL-06`.
 
-- **Hot path (`noexcept`, lock-free, zero heap)**: `Duration` and time-point arithmetic, `sleepUntil()`, `sleepFor()`, `spinUntil()`, `PeriodicTimer::wait()`, `Stopwatch::elapsed()`/`lap()`, `Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`, `WaitSet` registration and wait methods, `CPUSet` queries, `this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()`, and `SHM` OFD range locks.
-- **Cold path (fail-fast)**: `SHM` construction and `probeID()`/`tryOpenExisting()`, `Event` construction/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`, `Thread` construction/`join()`, `ThreadConfig::validate()`, `this_thread::setConfig()`/`getConfig()`, and `lockProcessMemory()`/`unlockProcessMemory()` validate arguments and throw typed `std::invalid_argument`, `std::out_of_range`, `std::logic_error`, `std::runtime_error`, or `std::system_error`.
+- **Hot path (`noexcept`, lock-free, zero heap)**: `Duration` and time-point arithmetic, `sleepUntil()`, `sleepFor()`, `spinUntil()`, `PeriodicTimer::wait()`, `Stopwatch::elapsed()`/`lap()`, `Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`, `WaitSet` registration and wait methods, `CPUSet` queries, `this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()`, and non-blocking `SHM` OFD range locks (`tryLockRange()`, `unlockRange()`, `isRangeLocked()`).
+- **Cold path (fail-fast)**: `SHM` construction, `lockRange()`, and `tryOpenExisting()`, `Event` construction/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`, `Thread` construction/`join()`, `ThreadOption::validate()`, `this_thread::setOption()`/`getOption()`, and `lockProcessMemory()`/`unlockProcessMemory()` validate arguments and throw typed `std::invalid_argument`, `std::out_of_range`, `std::logic_error`, `std::runtime_error`, or `std::system_error`.
 
 ## Use Cases
 
@@ -87,11 +87,11 @@ Headers:
 using namespace miniawarch::osal;
 
 Event stop_event(EventMode::Nonblock);
-ThreadConfig cfg {};
-cfg.name = "ctrl_loop";
-cfg.policy = SchedPolicy::Other;
-cfg.affinity = CPUSet::single(0);
-cfg.prefault_bytes = 64U * 1024U;
+ThreadOption opt {};
+opt.name = "ctrl_loop";
+opt.policy = SchedPolicy::Other;
+opt.affinity = CPUSet::single(0);
+opt.prefault_bytes = 64U * 1024U;
 
 Thread worker([&stop_event]() {
     PeriodicTimer timer(Duration::fromMilliseconds(1));
@@ -102,7 +102,7 @@ Thread worker([&stop_event]() {
         (void)tick;
         (void)faults;
     }
-}, cfg);
+}, opt);
 
 stop_event.notify();
 worker.join();
@@ -114,28 +114,28 @@ worker.join();
 
 - `SHM<SHMType>` supports `Normal`, `Persistent`, and `Anonymous` (`memfd_create` with `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`). Constructors validate `SHMOpenMode` with `std::invalid_argument`, retry `EINTR` on `shm_open()`, `open()`, and `ftruncate()`, and guard `off_t`/`std::size_t` conversions with `std::cmp_greater`.
 - Accessors: `getData()`, `getSize()`, `getName()`, `getFd()`, `getID()`, `isOwner()`, `isCreated()`, `isBackingUnlinked()`, `isBackingReplaced()`.
-- Static non-blocking helpers: `probeID(name)` and `tryOpenExisting(name, min_size)`.
-- OFD byte locks: `tryLockRange(offset, length)`, `unlockRange(offset, length)`, `isRangeLocked(offset, length)`.
+- Static non-blocking helper: `tryOpenExisting(name, min_size)`.
+- OFD byte locks: `lockRange(offset, length)` (`F_OFD_SETLKW`), `tryLockRange(offset, length)` (`F_OFD_SETLK`), `unlockRange(offset, length)`, `isRangeLocked(offset, length)`.
 
 ### Clocks and periodic waiting (`osal/time`)
 
 ![miniAWARCH real-time clocks and periodic timer pipeline](../assets/diagrams/osal-time-pipeline.svg)
 
-- `Duration`: signed 64-bit saturating nanoseconds with `fromNanoseconds()` / `fromMicroseconds()` / `fromMilliseconds()` / `fromSeconds()` / `fromSecondsDouble()` / `fromFrequency()` / `fromTimespec()` and `nanoseconds()` / `microseconds()` / `milliseconds()` / `seconds()` / `toChrono()` / `toTimespec()`.
-- `MonotonicTimePoint` and `RealtimeTimePoint`: 8-byte distinct domain types derived from `BaseTimePoint<Derived>`.
+- `Duration`: signed 64-bit saturating nanoseconds with `std::chrono::duration` conversion, `fromNanoseconds()` / `fromMicroseconds()` / `fromMilliseconds()` / `fromSeconds()` / `fromSecondsDouble()` / `fromFrequency()` / `fromTimespec()`, and `nanoseconds()` / `microseconds()` / `milliseconds()` / `seconds()` / `toChrono()` / `toTimespec()`.
+- `MonotonicTimePoint` and `RealtimeTimePoint`: 8-byte distinct domain types derived from `BaseTimePoint<Derived>` (`epoch()`, `min()`, `max()`, `fromNanoseconds()`, `fromTimespec()`, `nanoseconds()`, `sinceEpoch()`, `toTimespec()`, `now()`).
 - Waiting and measurement: `sleepUntil()`, `sleepFor()`, `spinUntil()` (`yield` on ARM/AArch64, `__builtin_ia32_pause()` on x86/x86_64), `PeriodicTimer`, `TickInfo`, and `Stopwatch`.
 
 ### Event notification and wait set (`osal/event`)
 
 - `Event`: `EventMode::Nonblock` (coalescing counter) and `EventMode::Semaphore` (`EFD_SEMAPHORE`), move-only RAII handle with `getFd()`, `getMode()`, `valid()`, `duplicate()`, `adoptFd(fd, mode)`, `sendTo()`/`receiveFrom()` (8-byte `EventTransferHeader`), `notify()`, `tryWait()`, `wait()`, `waitFor()`, `waitUntil()`, and `reset()`.
-- `WaitSet<MaxEntries = 32>`: inline `pollfd`, `tags_`, and 16-byte `ReadyEvent` snapshot arrays with O(1) swap removal (`add()`, `addFd()`, `modifyFd()`, `remove()`, `removeFd()`, `clear()`, `getSize()`, `getCapacity()`), preserving kernel `POLLERR`, `POLLHUP`, and `POLLNVAL` flags verbatim.
+- `WaitSet<MaxEntries = 32>`: inline `pollfd`, `tags_`, and 16-byte `ReadyEvent` snapshot arrays with O(1) swap removal (`add()`, `addFd()`, `modifyFd()`, `remove()`, `removeFd()`, `clear()`, `getSize()`, `getCapacity()`), returning `WaitResult { status, events, error_code }` while preserving kernel `POLLERR`, `POLLHUP`, and `POLLNVAL` flags verbatim.
 
 ### Threads and real-time scheduling (`osal/thread`)
 
 - `CPUSet`: zero-heap `cpu_set_t` wrapper (`kMaxCpus`, `single()`, `add()`, `contains()`, `getCount()`, `empty()`, `getNativeHandle()`).
-- `ThreadConfig`: `name` (`<= 15 B`), `policy` (`SchedPolicy::Other`, `Batch`, `Idle`, `Fifo`, `RR`), `priority`, `std::optional<int> nice`, `std::optional<CPUSet> affinity`, `stack_size` (default `512 KiB`), `prefault_bytes` (`kPrefaultGuardMargin = 64 KiB`), `getMinPriority()`, `getMaxPriority()`, and `validate()`.
-- `Thread`: zero-heap startup handshake via variadic `Thread(fn, args..., [config])`, auto-joining `~Thread()`, `join()`, `swap()`, `joinable()`, `getTid()`, `getNativeHandle()`, `getMinStackSize()`, and `getHardwareConcurrency()`.
-- `this_thread` and process memory locking: `setConfig()`, `getConfig()`, `getTid()`, `getCurrentCpu()` (`int`, `-1` on error), `getPageFaultsNum()` (`PageFaultStats`), `yield()`, `lockProcessMemory(flags)`, and `unlockProcessMemory()`.
+- `ThreadOption`: `name` (`<= 15 B`), `policy` (`SchedPolicy::Other`, `Batch`, `Idle`, `Fifo`, `RR`), `priority`, `std::optional<int> nice`, `std::optional<CPUSet> affinity`, `stack_size` (default `512 KiB`), `prefault_bytes` (`kPrefaultGuardMargin = 64 KiB`), `getMinPriority()`, `getMaxPriority()`, and `validate()`.
+- `Thread`: zero-heap startup handshake via variadic `Thread(fn, args..., [option])`, auto-joining `~Thread()`, `join()`, `swap()`, `joinable()`, `getTid()`, `getNativeHandle()`, `getMinStackSize()`, and `getHardwareConcurrency()`.
+- `this_thread` and process memory locking: `setOption()`, `getOption()`, `getTid()`, `getCurrentCpu()` (`int`, `-1` on error), `getPageFaultsNum()` (`PageFaultStats`), `yield()`, `lockProcessMemory(flags)`, and `unlockProcessMemory()`.
 
 ### Planned modules (Phase 3 & Phase 4)
 
@@ -146,7 +146,7 @@ worker.join();
 
 Covered by [test_shm.cpp](../../test/test_shm.cpp), [test_time.cpp](../../test/test_time.cpp), [test_event.cpp](../../test/test_event.cpp), and [test_thread.cpp](../../test/test_thread.cpp):
 
-- `SHM`: all three backing modes, `SHMOpenMode`, active-owner `EWOULDBLOCK`, `fork()` sharing, OFD range locks, and `SIGKILL` recovery with old-mapping retention.
+- `SHM`: all three backing modes, `SHMOpenMode`, active-owner `EWOULDBLOCK`, `fork()` sharing, blocking and non-blocking OFD range locks, and `SIGKILL` recovery with old-mapping retention.
 - `Time`: saturation, floating-point bounds, compile-time domain isolation, extreme `timespec` round-trips, `EINTR` retry, `PeriodicTimer` phase grid and overrun skip, and `Stopwatch`.
 - `Event` & `WaitSet`: coalescing and semaphore modes, `duplicate()`, `adoptFd()`, cross-process `SCM_RIGHTS` with `EventTransferHeader` validation, signal-safe `notify()`, monotonic timed waits, and `WaitSet` mutation during iteration.
-- `Thread`: `CPUSet`, `ThreadConfig` validation and kernel bounds, zero-heap handshake, move/swap and auto-join semantics, variadic forwarding with optional trailing `ThreadConfig`, scheduling policies with `SCHED_RESET_ON_FORK`, CPU affinity pinning, `this_thread` introspection and `PageFaultStats`, and `lockProcessMemory()`/`unlockProcessMemory()`.
+- `Thread`: `CPUSet`, `ThreadOption` validation and kernel bounds, zero-heap handshake, move/swap and auto-join semantics, variadic forwarding with optional trailing `ThreadOption`, scheduling policies with `SCHED_RESET_ON_FORK`, CPU affinity pinning, `this_thread` introspection and `PageFaultStats`, and `lockProcessMemory()`/`unlockProcessMemory()`.

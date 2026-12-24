@@ -60,6 +60,7 @@ template<typename T>
 concept CanAdoptFdWithoutModeCpt = requires(T fd) { Event::adoptFd(fd); };
 
 static_assert(!CanAdoptFdWithoutModeCpt<int>);
+static_assert(!std::is_constructible_v<bool, const Event&>);
 static_assert(sizeof(EventTransferHeader) == 8U);
 static_assert(!std::is_copy_constructible_v<WaitSet<8>>);
 static_assert(!std::is_copy_assignable_v<WaitSet<8>>);
@@ -197,7 +198,6 @@ TEST(EventTest, ConstructionFlagsAdoptAndMoveSemantics)
 {
     Event ev(EventMode::Nonblock, 3U);
     ASSERT_TRUE(ev.valid());
-    ASSERT_TRUE(static_cast<bool>(ev));
     EXPECT_EQ(ev.getMode(), EventMode::Nonblock);
     EXPECT_GE(ev.getFd(), 0);
 
@@ -676,8 +676,6 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
 
     const WaitResult empty_res = ws.wait();
     EXPECT_EQ(empty_res.status, WaitStatus::Empty);
-    EXPECT_FALSE(empty_res.ready());
-    EXPECT_FALSE(empty_res.timedOut());
     EXPECT_TRUE(empty_res.events.empty());
 
     Event e1;
@@ -698,7 +696,7 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
     EXPECT_FALSE(ws.modifyFd(e3.getFd(), EventMask::Readable, 300U));
     ASSERT_TRUE(e1.notify());
     const WaitResult mod_res = ws.tryWait();
-    ASSERT_TRUE(mod_res.ready());
+    ASSERT_EQ(mod_res.status, WaitStatus::Ready);
     ASSERT_EQ(mod_res.events.size(), 1U);
     EXPECT_EQ(mod_res.events[0].tag, 100U);
     EXPECT_EQ(e1.reset(), 1ULL);
@@ -722,7 +720,7 @@ TEST(WaitSetTest, RegistrationBoundsModifySwapRemovalAndMove)
     const WaitResult res = assigned_ws.waitUntil(
         MonotonicTimePoint::now() - Duration::fromMilliseconds(1)
     );
-    ASSERT_TRUE(res.ready());
+    ASSERT_EQ(res.status, WaitStatus::Ready);
     ASSERT_EQ(res.events.size(), 2U);
     EXPECT_EQ(res.events[0].tag, 20U);
     EXPECT_EQ(res.events[0].fd, e2.getFd());
@@ -745,15 +743,15 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
     ASSERT_TRUE(ws.add(ev2, 2U));
     ASSERT_TRUE(ws.addFd(pipe_fds[0], EventMask::Readable, 3U));
 
-    EXPECT_TRUE(ws.waitFor(Duration::zero()).timedOut());
-    EXPECT_TRUE(ws.waitFor(Duration::fromMilliseconds(5)).timedOut());
+    EXPECT_EQ(ws.waitFor(Duration::zero()).status, WaitStatus::Timeout);
+    EXPECT_EQ(ws.waitFor(Duration::fromMilliseconds(5)).status, WaitStatus::Timeout);
 
     ASSERT_TRUE(ev1.notify(2ULL));
     const char byte = 'x';
     ASSERT_EQ(::write(pipe_fds[1], &byte, 1U), 1);
 
     const WaitResult res = ws.waitFor(Duration::fromMilliseconds(50));
-    ASSERT_TRUE(res.ready());
+    ASSERT_EQ(res.status, WaitStatus::Ready);
     ASSERT_EQ(res.events.size(), 2U);
 
     bool saw_ev1 = false;
@@ -780,7 +778,7 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
 
     ASSERT_TRUE(ws.addFd(pipe_fds[1], EventMask::Writable, 4U));
     const WaitResult wr_res = ws.tryWait();
-    ASSERT_TRUE(wr_res.ready());
+    ASSERT_EQ(wr_res.status, WaitStatus::Ready);
     ASSERT_EQ(wr_res.events.size(), 1U);
     EXPECT_EQ(wr_res.events[0].tag, 4U);
     EXPECT_TRUE(hasAny(wr_res.events[0].events, EventMask::Writable));
@@ -789,7 +787,7 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
     (void)::close(pipe_fds[0]);
     ASSERT_TRUE(ws.modifyFd(pipe_fds[1], EventMask::None, 40U));
     const WaitResult err_res = ws.waitFor(Duration::fromMilliseconds(50));
-    ASSERT_TRUE(err_res.ready());
+    ASSERT_EQ(err_res.status, WaitStatus::Ready);
     ASSERT_EQ(err_res.events.size(), 1U);
     EXPECT_EQ(err_res.events[0].tag, 40U);
     EXPECT_TRUE(hasAny(err_res.events[0].events, EventMask::Error));
@@ -801,7 +799,7 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
     ASSERT_TRUE(ws.addFd(hup_pipe[0], EventMask::Readable, 5U));
     (void)::close(hup_pipe[1]);
     const WaitResult hup_res = ws.waitFor(Duration::fromMilliseconds(50));
-    ASSERT_TRUE(hup_res.ready());
+    ASSERT_EQ(hup_res.status, WaitStatus::Ready);
     ASSERT_EQ(hup_res.events.size(), 1U);
     EXPECT_EQ(hup_res.events[0].tag, 5U);
     EXPECT_TRUE(hasAny(hup_res.events[0].events, EventMask::Hangup));
@@ -809,7 +807,7 @@ TEST(WaitSetTest, MultiplexesEventsPipesWritableErrorHangupInvalidAndInLoopRemov
     const int closed_fd = hup_pipe[0];
     (void)::close(closed_fd);
     const WaitResult inval_res = ws.tryWait();
-    ASSERT_TRUE(inval_res.ready());
+    ASSERT_EQ(inval_res.status, WaitStatus::Ready);
     ASSERT_EQ(inval_res.events.size(), 1U);
     EXPECT_EQ(inval_res.events[0].tag, 5U);
     EXPECT_TRUE(hasAny(inval_res.events[0].events, EventMask::Invalid));
@@ -831,7 +829,7 @@ TEST(WaitSetTest, BlockingWakeupPeriodicTimerDeadlineAndSignalRetry)
     });
     const WaitResult block_res = ws.wait();
     waker.join();
-    ASSERT_TRUE(block_res.ready());
+    ASSERT_EQ(block_res.status, WaitStatus::Ready);
     ASSERT_EQ(block_res.events.size(), 1U);
     EXPECT_EQ(block_res.events[0].tag, 42U);
     EXPECT_EQ(ev.tryWait(), std::optional<std::uint64_t>(3ULL));
@@ -845,7 +843,7 @@ TEST(WaitSetTest, BlockingWakeupPeriodicTimerDeadlineAndSignalRetry)
         const auto deadline = timer.nextWakeup();
         const WaitResult res = ws.waitUntil(deadline);
         const auto done = MonotonicTimePoint::now();
-        EXPECT_TRUE(res.timedOut());
+        EXPECT_EQ(res.status, WaitStatus::Timeout);
         EXPECT_GE(done.nanoseconds(), deadline.nanoseconds());
         EXPECT_GE((done - start).nanoseconds(), Duration::fromMilliseconds(25).nanoseconds());
     }

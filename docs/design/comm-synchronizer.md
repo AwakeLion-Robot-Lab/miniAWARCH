@@ -53,7 +53,7 @@ Synchronizers need to work identically for 40-byte `Imu` values and move-only `M
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer acceptance criteria.
 
 - **Hot path (`noexcept`, zero heap)**: `push<I>()`, `trySync()`, `syncAll()`, `poll()`, `pollAndSync()`, `pruneStale()`, `pruneExpired()`, and all `get*` counters allocate zero heap memory.
-- **Cold path (fail-fast)**: Constructors and `setMaxDisparity()`, `setMaxPendingSpan()`, `setMaxBuffered<I>()`, `setRateConfig<I>()`, `setPivotTimeout<I>()`, and `setMaxAge<I>()` validate bounds immediately and throw `std::invalid_argument` on invalid parameters.
+- **Cold path (fail-fast)**: Constructors and `setMaxDisparity()`, `setMaxPendingSpan()`, `setMaxBuffered<I>()`, `setRateOption<I>()`, `setPivotTimeout<I>()`, and `setMaxAge<I>()` validate bounds immediately and throw `std::invalid_argument` on invalid parameters.
 - **Single time base**: Push timestamps from one consistent monotonic clock across all channels in an instance and pass that same clock into `pruneStale(now)` or `pruneExpired(now)`.
 
 ## Use Cases
@@ -117,7 +117,7 @@ Each channel holds an inline `std::array` ring of `QueueCapacity` timestamped `s
 
 ### `LatestTimeSynchronizer` internals and pivot failover
 
-`LatestTimeSynchronizer` stores one `std::optional<MsgT>` and one `rate_state_t` per channel. `RateConfig` configures frequency EMA (`rate_ema_alpha`), absolute error EMA (`error_ema_alpha`), step-change detection (`rate_step_change_margin_factor`, `min_rate_error_ratio`), period-domain late bounds (`min_late_period_factor`, `max_late_period_factor`), `pivot_timeout`, and `max_age`.
+`LatestTimeSynchronizer` stores one `std::optional<MsgT>` and one `rate_state_t` per channel. `RateOption` configures frequency EMA (`rate_ema_alpha`), absolute error EMA (`error_ema_alpha`), step-change detection (`rate_step_change_margin_factor`, `min_rate_error_ratio`), period-domain late bounds (`min_late_period_factor`, `max_late_period_factor`), `pivot_timeout`, and `max_age`.
 
 - **Pivot selection**: One O(N) pass checks every channel against both `setPivotTimeout<I>()` and the `2x..4x` estimated-period window; the first exceeded deadline disqualifies the channel. The fastest eligible channel triggers output (ties go to the lowest index).
 - **Expiration**: Exceeding `setMaxAge<I>()` clears the sample and increments `getExpiredCount<I>()`. A sample aged exactly equal to `max_age` remains valid. Output pauses until every channel holds a valid sample. Call `pruneExpired(now)` during total silence to release borrowed handles.

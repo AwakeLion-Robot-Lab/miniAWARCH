@@ -74,6 +74,11 @@ namespace osal {
 #else
         inline constexpr int kFOfdSetlk = 37;
 #endif
+#ifdef F_OFD_SETLKW
+        inline constexpr int kFOfdSetlkw = F_OFD_SETLKW;
+#else
+        inline constexpr int kFOfdSetlkw = 38;
+#endif
 
         inline constexpr std::size_t kMaxOffSize =
             std::cmp_greater(
@@ -677,6 +682,24 @@ namespace osal {
     }
 
     template<SHMType Type>
+    inline void SHM<Type>::lockRange(std::size_t offset, std::size_t length)
+    {
+        if (fd_ == -1)
+        {
+            throw std::invalid_argument("SHM::lockRange: shared memory segment is invalid");
+        }
+        struct ::flock fl {};
+        if (!details::buildOfdLock(offset, length, F_WRLCK, fl))
+        {
+            throw std::invalid_argument("SHM::lockRange: invalid OFD lock range");
+        }
+        if (details::fcntlRetry(fd_, details::kFOfdSetlkw, fl) == -1)
+        {
+            details::throwSysError("fcntl(F_OFD_SETLKW)", name_);
+        }
+    }
+
+    template<SHMType Type>
     inline bool SHM<Type>::tryLockRange(std::size_t offset, std::size_t length) noexcept
     {
         return details::setOfdLock(fd_, offset, length, F_WRLCK);
@@ -705,33 +728,6 @@ namespace osal {
             return false;
         }
         return fl.l_type != F_UNLCK;
-    }
-
-    template<SHMType Type>
-    inline std::optional<SharedObjectIdentity> SHM<Type>::probeID(std::string_view name)
-    {
-        if constexpr (Type == SHMType::Anonymous)
-        {
-            (void)name;
-            return std::nullopt;
-        }
-        else
-        {
-            const std::string shm_path = generateShmPath(name);
-            const details::shm_scoped_fd_t probe(
-                details::openNamedShm<Type>(shm_path, O_RDONLY, 0)
-            );
-            if (probe.fd == -1)
-            {
-                return std::nullopt;
-            }
-            struct stat st {};
-            if (::fstat(probe.fd, &st) == -1 || st.st_size <= 0 || st.st_nlink == 0)
-            {
-                return std::nullopt;
-            }
-            return details::identityFromStat(st);
-        }
     }
 
     template<SHMType Type>

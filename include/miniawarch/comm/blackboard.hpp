@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <string_view>
+#include <type_traits>
 
 // miniAWARCH library
 #include "miniawarch/comm/layout.hpp"
@@ -179,7 +180,9 @@ namespace comm {
          * @throw std::system_error OFD byte-lock system call failure
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<T>
+            requires(
+                layout::RawPodMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>
+            )
         void set(
             std::string_view key,
             const T& value,
@@ -190,10 +193,10 @@ namespace comm {
          * @brief write `key` into the parent blackboard and freeze local alias `local_key -> key`
          * @tparam T trivially copyable standard-layout payload type (`alignof(T) <= 64`)
          * @param key non-empty parent key
-         * @param value payload value to store atomically
-         * @param expiration time-to-live duration from write time (`Duration::max()` never expires)
          * @param local_key alias name registered in this child blackboard (when empty, delegates
          *                  directly to `set(key, value, expiration)`)
+         * @param value payload value to store atomically
+         * @param expiration time-to-live duration from write time (`Duration::max()` never expires)
          * @throw std::invalid_argument empty `key`, or non-empty `local_key` without a parent
          * @throw std::logic_error moved-from `Blackboard`, or `local_key` conflicts with an
          *                         existing local value or a different parent alias target
@@ -205,9 +208,9 @@ namespace comm {
             requires layout::RawPodMessageCpt<T>
         void set(
             std::string_view key,
+            std::string_view local_key,
             const T& value,
-            osal::Duration expiration,
-            std::string_view local_key
+            osal::Duration expiration = osal::Duration::max()
         );
 
         /***

@@ -862,7 +862,7 @@ namespace utils {
         /***
          * @brief queue capacity (rounded up to power of 2, >= 2), stack bound, and mode options
          */
-        struct Options {
+        struct Option {
             /***
              * @brief capacity of the normal-severity MPMC ring buffer (used when `async == true`)
              */
@@ -935,15 +935,11 @@ namespace utils {
          * @brief construct with explicit queue capacities, worker stack bound, and execution mode
          * @param name logger instance name
          * @param lvl initial global severity threshold
-         * @param options queue capacities, bounded worker stack size, and async execution setting
+         * @param option queue capacities, bounded worker stack size, and async execution setting
          * @throw std::invalid_argument when queue capacities are invalid (< 2 or overflow) or
          *        `worker_stack_size` is non-zero and below `getMinWorkerStackSize()` or overflows
          */
-        explicit Logger(
-            std::string_view name,
-            LogLevel::level lvl,
-            const Options& options
-        );
+        explicit Logger(std::string_view name, LogLevel::level lvl, const Option& option);
 
         /***
          * @brief destructor stopping the background worker and flushing queued events
@@ -1190,7 +1186,7 @@ namespace utils {
 
         /***
          * @brief check whether this logger runs in asynchronous mode
-         * @return true when configured with `Options::async == true`
+         * @return true when configured with `Option::async == true`
          */
         [[nodiscard]] bool isAsync() const noexcept;
 
@@ -1234,7 +1230,7 @@ namespace utils {
 
         /***
          * @brief heap-allocated asynchronous queues, counters, and worker lifecycle state
-         * @details allocated only when `Options::async == true`, keeping synchronous loggers
+         * @details allocated only when `Option::async == true`, keeping synchronous loggers
          *          free of unused MPMC rings and reducing inline `sizeof(Logger)`
          */
         struct async_state_t {
@@ -1291,9 +1287,9 @@ namespace utils {
         static constexpr std::uint64_t kStoppedMask = std::uint64_t { 1 } << 63U;
 
         /***
-         * @brief immutable queue capacity, stack bound, and execution mode configuration
+         * @brief immutable queue capacity, stack bound, and execution mode options
          */
-        Options options_;
+        Option options_;
 
         /***
          * @brief active byte length stored in `name_`

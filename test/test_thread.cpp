@@ -49,7 +49,7 @@ using miniawarch::osal::lockProcessMemory;
 using miniawarch::osal::PageFaultStats;
 using miniawarch::osal::SchedPolicy;
 using miniawarch::osal::Thread;
-using miniawarch::osal::ThreadConfig;
+using miniawarch::osal::ThreadOption;
 using miniawarch::osal::unlockProcessMemory;
 namespace osal_this_thread = miniawarch::osal::this_thread;
 
@@ -59,7 +59,7 @@ static_assert(std::is_nothrow_move_constructible_v<Thread>);
 static_assert(std::is_nothrow_move_assignable_v<Thread>);
 static_assert(std::is_nothrow_swappable_v<Thread>);
 static_assert(CPUSet::kMaxCpus == static_cast<std::size_t>(CPU_SETSIZE));
-static_assert(ThreadConfig::kMaxNameLength == 15U);
+static_assert(ThreadOption::kMaxNameLength == 15U);
 
 struct MemberTarget {
     std::atomic<int> sum { 0 };
@@ -108,7 +108,7 @@ struct ThrowingCopyArg {
 std::vector<std::size_t> getAllowedOnlineCpus()
 {
     std::vector<std::size_t> cpus;
-    const ThreadConfig current = osal_this_thread::getConfig();
+    const ThreadOption current = osal_this_thread::getOption();
     if (current.affinity.has_value())
     {
         for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCpus; ++cpu)
@@ -155,120 +155,120 @@ TEST(ThreadTest, CpuSetOperationsAndBounds)
     EXPECT_THROW((void)built.add(CPUSet::kMaxCpus), std::out_of_range);
 }
 
-TEST(ThreadTest, ConfigValidationAndPriorityBounds)
+TEST(ThreadTest, OptionValidationAndPriorityBounds)
 {
-    EXPECT_EQ(ThreadConfig::getMinPriority(SchedPolicy::Other), 0);
-    EXPECT_EQ(ThreadConfig::getMaxPriority(SchedPolicy::Other), 0);
-    EXPECT_EQ(ThreadConfig::getMinPriority(SchedPolicy::Batch), 0);
-    EXPECT_EQ(ThreadConfig::getMaxPriority(SchedPolicy::Batch), 0);
-    EXPECT_EQ(ThreadConfig::getMinPriority(SchedPolicy::Idle), 0);
-    EXPECT_EQ(ThreadConfig::getMaxPriority(SchedPolicy::Idle), 0);
+    EXPECT_EQ(ThreadOption::getMinPriority(SchedPolicy::Other), 0);
+    EXPECT_EQ(ThreadOption::getMaxPriority(SchedPolicy::Other), 0);
+    EXPECT_EQ(ThreadOption::getMinPriority(SchedPolicy::Batch), 0);
+    EXPECT_EQ(ThreadOption::getMaxPriority(SchedPolicy::Batch), 0);
+    EXPECT_EQ(ThreadOption::getMinPriority(SchedPolicy::Idle), 0);
+    EXPECT_EQ(ThreadOption::getMaxPriority(SchedPolicy::Idle), 0);
 
-    const int fifo_min = ThreadConfig::getMinPriority(SchedPolicy::Fifo);
-    const int fifo_max = ThreadConfig::getMaxPriority(SchedPolicy::Fifo);
-    const int rr_min = ThreadConfig::getMinPriority(SchedPolicy::RR);
-    const int rr_max = ThreadConfig::getMaxPriority(SchedPolicy::RR);
+    const int fifo_min = ThreadOption::getMinPriority(SchedPolicy::Fifo);
+    const int fifo_max = ThreadOption::getMaxPriority(SchedPolicy::Fifo);
+    const int rr_min = ThreadOption::getMinPriority(SchedPolicy::RR);
+    const int rr_max = ThreadOption::getMaxPriority(SchedPolicy::RR);
     EXPECT_GE(fifo_min, 1);
     EXPECT_GE(fifo_max, fifo_min);
     EXPECT_GE(rr_min, 1);
     EXPECT_GE(rr_max, rr_min);
 
     const auto bad_policy = static_cast<SchedPolicy>(99);
-    EXPECT_THROW((void)ThreadConfig::getMinPriority(bad_policy), std::invalid_argument);
-    EXPECT_THROW((void)ThreadConfig::getMaxPriority(bad_policy), std::invalid_argument);
+    EXPECT_THROW((void)ThreadOption::getMinPriority(bad_policy), std::invalid_argument);
+    EXPECT_THROW((void)ThreadOption::getMaxPriority(bad_policy), std::invalid_argument);
 
-    ThreadConfig valid_default {};
+    ThreadOption valid_default {};
     EXPECT_NO_THROW(valid_default.validate());
 
-    ThreadConfig too_long_name {};
+    ThreadOption too_long_name {};
     too_long_name.name = "0123456789abcdef";
     EXPECT_THROW(too_long_name.validate(), std::invalid_argument);
 
-    ThreadConfig embedded_nul {};
+    ThreadOption embedded_nul {};
     embedded_nul.name = std::string("abc\0def", 7U);
     EXPECT_THROW(embedded_nul.validate(), std::invalid_argument);
 
-    ThreadConfig invalid_policy_cfg {};
-    invalid_policy_cfg.policy = bad_policy;
-    EXPECT_THROW(invalid_policy_cfg.validate(), std::invalid_argument);
+    ThreadOption invalid_policy_opt {};
+    invalid_policy_opt.policy = bad_policy;
+    EXPECT_THROW(invalid_policy_opt.validate(), std::invalid_argument);
 
-    ThreadConfig non_rt_with_prio {};
+    ThreadOption non_rt_with_prio {};
     non_rt_with_prio.policy = SchedPolicy::Other;
     non_rt_with_prio.priority = 1;
     EXPECT_THROW(non_rt_with_prio.validate(), std::invalid_argument);
 
-    ThreadConfig rt_low_prio {};
+    ThreadOption rt_low_prio {};
     rt_low_prio.policy = SchedPolicy::Fifo;
     rt_low_prio.priority = fifo_min - 1;
     EXPECT_THROW(rt_low_prio.validate(), std::invalid_argument);
 
-    ThreadConfig rt_high_prio {};
+    ThreadOption rt_high_prio {};
     rt_high_prio.policy = SchedPolicy::RR;
     rt_high_prio.priority = rr_max + 1;
     EXPECT_THROW(rt_high_prio.validate(), std::invalid_argument);
 
-    ThreadConfig rt_with_nice {};
+    ThreadOption rt_with_nice {};
     rt_with_nice.policy = SchedPolicy::Fifo;
     rt_with_nice.priority = fifo_min;
     rt_with_nice.nice = 0;
     EXPECT_THROW(rt_with_nice.validate(), std::invalid_argument);
 
-    ThreadConfig idle_with_nice {};
+    ThreadOption idle_with_nice {};
     idle_with_nice.policy = SchedPolicy::Idle;
     idle_with_nice.nice = 5;
     EXPECT_THROW(idle_with_nice.validate(), std::invalid_argument);
 
-    ThreadConfig bad_nice_low {};
+    ThreadOption bad_nice_low {};
     bad_nice_low.nice = -21;
     EXPECT_THROW(bad_nice_low.validate(), std::invalid_argument);
 
-    ThreadConfig bad_nice_high {};
+    ThreadOption bad_nice_high {};
     bad_nice_high.nice = 20;
     EXPECT_THROW(bad_nice_high.validate(), std::invalid_argument);
 
-    ThreadConfig empty_aff {};
+    ThreadOption empty_aff {};
     empty_aff.affinity = CPUSet {};
     EXPECT_THROW(empty_aff.validate(), std::invalid_argument);
 
     const std::size_t min_stack = Thread::getMinStackSize();
     EXPECT_GT(min_stack, 0U);
-    ThreadConfig tiny_stack {};
+    ThreadOption tiny_stack {};
     tiny_stack.stack_size = min_stack - 1U;
     EXPECT_THROW(tiny_stack.validate(), std::invalid_argument);
 
-    ThreadConfig overflow_stack {};
+    ThreadOption overflow_stack {};
     overflow_stack.stack_size = std::numeric_limits<std::size_t>::max();
     EXPECT_THROW(overflow_stack.validate(), std::invalid_argument);
 
-    ThreadConfig unaligned_stack {};
+    ThreadOption unaligned_stack {};
     unaligned_stack.stack_size = min_stack + 123U;
     EXPECT_NO_THROW(unaligned_stack.validate());
 
-    ThreadConfig excessive_prefault {};
-    excessive_prefault.stack_size = std::max(ThreadConfig::kDefaultStackSize, min_stack * 2U);
+    ThreadOption excessive_prefault {};
+    excessive_prefault.stack_size = std::max(ThreadOption::kDefaultStackSize, min_stack * 2U);
     excessive_prefault.prefault_bytes = excessive_prefault.stack_size - 4096U;
     EXPECT_THROW(excessive_prefault.validate(), std::invalid_argument);
 
-    ThreadConfig zero_stack_with_prefault {};
+    ThreadOption zero_stack_with_prefault {};
     zero_stack_with_prefault.stack_size = 0U;
     zero_stack_with_prefault.prefault_bytes = 32U * 1024U;
     EXPECT_NO_THROW(zero_stack_with_prefault.validate());
 
-    ThreadConfig eq_a {};
+    ThreadOption eq_a {};
     eq_a.name = "worker";
     eq_a.nice = 3;
     eq_a.affinity = CPUSet::single(0U);
-    ThreadConfig eq_b = eq_a;
+    ThreadOption eq_b = eq_a;
     EXPECT_EQ(eq_a, eq_b);
     eq_b.nice = 4;
     EXPECT_NE(eq_a, eq_b);
 }
 
-TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndConfigArg)
+TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndOptionArg)
 {
     EXPECT_GE(Thread::getHardwareConcurrency(), 1U);
 
-    // 1. Zero-arg callable with default config
+    // 1. Zero-arg callable with default option
     std::atomic<int> flag { 0 };
     {
         Thread t([&flag]() { flag.store(1, std::memory_order_release); });
@@ -278,20 +278,20 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndConfigArg)
     }
     EXPECT_EQ(flag.load(std::memory_order_acquire), 1);
 
-    // 2. Zero-arg callable with inline ThreadConfig
+    // 2. Zero-arg callable with inline ThreadOption
     std::string observed_name;
     {
         Thread t(
-            [&observed_name]() { observed_name = osal_this_thread::getConfig().name; },
-            ThreadConfig { .name = "inline_cfg" }
+            [&observed_name]() { observed_name = osal_this_thread::getOption().name; },
+            ThreadOption { .name = "inline_opt" }
         );
         t.join();
         EXPECT_FALSE(t.joinable());
         EXPECT_EQ(t.getTid(), 0);
     }
-    EXPECT_EQ(observed_name, "inline_cfg");
+    EXPECT_EQ(observed_name, "inline_opt");
 
-    // 3. Variadic arguments + std::ref + move-only argument without trailing config
+    // 3. Variadic arguments + std::ref + move-only argument without trailing option
     int output = 0;
     auto unique_val = std::make_unique<int>(35);
     Thread t_args(
@@ -303,66 +303,68 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndConfigArg)
     t_args.join();
     EXPECT_EQ(output, 42);
 
-    // 4. Variadic arguments with trailing ThreadConfig
+    // 4. Variadic arguments with trailing ThreadOption
     int trail_result = 0;
     std::string trail_name;
-    ThreadConfig trail_cfg {};
-    trail_cfg.name = "trail_cfg";
+    ThreadOption trail_opt {};
+    trail_opt.name = "trail_opt";
     Thread t_trail(
         [&trail_name](int a, int b, int& out) {
             out = a * b;
-            trail_name = osal_this_thread::getConfig().name;
+            trail_name = osal_this_thread::getOption().name;
         },
         6,
         7,
         std::ref(trail_result),
-        trail_cfg
+        trail_opt
     );
     t_trail.join();
     EXPECT_EQ(trail_result, 42);
-    EXPECT_EQ(trail_name, "trail_cfg");
+    EXPECT_EQ(trail_name, "trail_opt");
 
     // 5. Move-only callable
     auto cap = std::make_unique<int>(99);
     std::atomic<int> move_fn_out { 0 };
     Thread t_move_fn(
         [p = std::move(cap), &move_fn_out]() { move_fn_out.store(*p, std::memory_order_release); },
-        ThreadConfig { .name = "move_fn" }
+        ThreadOption { .name = "move_fn" }
     );
     t_move_fn.join();
     EXPECT_EQ(move_fn_out.load(std::memory_order_acquire), 99);
 
-    // 6. Member function pointer + object pointer + trailing ThreadConfig
+    // 6. Member function pointer + object pointer + trailing ThreadOption
     MemberTarget target;
-    Thread t_member(&MemberTarget::accumulate, &target, 19, 23, ThreadConfig { .name = "mem_fn" });
+    Thread t_member(&MemberTarget::accumulate, &target, 19, 23, ThreadOption { .name = "mem_fn" });
     t_member.join();
     EXPECT_EQ(target.sum.load(std::memory_order_relaxed), 42);
 
-    // 7. Callable whose own argument is ThreadConfig
-    std::string passed_cfg_name;
-    ThreadConfig payload_cfg {};
-    payload_cfg.name = "payload_only";
-    Thread t_cfg_arg([&passed_cfg_name](const ThreadConfig& c) { passed_cfg_name = c.name; },
-                     payload_cfg);
-    t_cfg_arg.join();
-    EXPECT_EQ(passed_cfg_name, "payload_only");
+    // 7. Callable whose own argument is ThreadOption
+    std::string passed_opt_name;
+    ThreadOption payload_opt {};
+    payload_opt.name = "payload_only";
+    Thread t_opt_arg(
+        [&passed_opt_name](const ThreadOption& o) { passed_opt_name = o.name; },
+        payload_opt
+    );
+    t_opt_arg.join();
+    EXPECT_EQ(passed_opt_name, "payload_only");
 
-    // 8. Callable taking ThreadConfig plus trailing ThreadConfig for the thread itself
+    // 8. Callable taking ThreadOption plus trailing ThreadOption for the thread itself
     std::string payload_name_2;
     std::string thread_name_2;
-    ThreadConfig runtime_cfg {};
-    runtime_cfg.name = "runner_cfg";
-    Thread t_cfg_both(
-        [&payload_name_2, &thread_name_2](const ThreadConfig& c) {
-            payload_name_2 = c.name;
-            thread_name_2 = osal_this_thread::getConfig().name;
+    ThreadOption runtime_opt {};
+    runtime_opt.name = "runner_opt";
+    Thread t_opt_both(
+        [&payload_name_2, &thread_name_2](const ThreadOption& o) {
+            payload_name_2 = o.name;
+            thread_name_2 = osal_this_thread::getOption().name;
         },
-        payload_cfg,
-        runtime_cfg
+        payload_opt,
+        runtime_opt
     );
-    t_cfg_both.join();
+    t_opt_both.join();
     EXPECT_EQ(payload_name_2, "payload_only");
-    EXPECT_EQ(thread_name_2, "runner_cfg");
+    EXPECT_EQ(thread_name_2, "runner_opt");
 }
 
 TEST(ThreadTest, LifecycleMoveSwapJoinErrorsAndSelfJoinDeadlock)
@@ -446,37 +448,37 @@ TEST(ThreadTest, StartupFailureReapsChildAndPreservesStrongExceptionSafety)
     EXPECT_FALSE(body_ran.load());
 
     // 2. Invalid stack prefault when stack_size == 0 (detected inside child trampoline)
-    ThreadConfig huge_prefault {};
+    ThreadOption huge_prefault {};
     huge_prefault.stack_size = 0U;
     huge_prefault.prefault_bytes = std::numeric_limits<std::size_t>::max() / 2U;
     EXPECT_THROW((void)Thread([]() {}, huge_prefault), std::invalid_argument);
 }
 
-TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadConfig)
+TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
 {
     const std::vector<std::size_t> allowed_cpus = getAllowedOnlineCpus();
     ASSERT_FALSE(allowed_cpus.empty());
     const std::size_t pinned_cpu = allowed_cpus.front();
 
     // Batch + positive nice (raising nice is always permitted without CAP_SYS_NICE)
-    ThreadConfig batch_cfg {};
-    batch_cfg.name = "batch_worker";
-    batch_cfg.policy = SchedPolicy::Batch;
-    batch_cfg.nice = 5;
-    batch_cfg.affinity = CPUSet::single(pinned_cpu);
-    batch_cfg.stack_size =
-        std::max(ThreadConfig::kDefaultStackSize, Thread::getMinStackSize() * 2U) + 123U;
+    ThreadOption batch_opt {};
+    batch_opt.name = "batch_worker";
+    batch_opt.policy = SchedPolicy::Batch;
+    batch_opt.nice = 5;
+    batch_opt.affinity = CPUSet::single(pinned_cpu);
+    batch_opt.stack_size =
+        std::max(ThreadOption::kDefaultStackSize, Thread::getMinStackSize() * 2U) + 123U;
 
-    ThreadConfig observed_batch {};
+    ThreadOption observed_batch {};
     int observed_cpu = -1;
     pid_t observed_tid = 0;
     Thread batch_thread(
         [&observed_batch, &observed_cpu, &observed_tid]() {
-            observed_batch = osal_this_thread::getConfig();
+            observed_batch = osal_this_thread::getOption();
             observed_cpu = osal_this_thread::getCurrentCpu();
             observed_tid = osal_this_thread::getTid();
         },
-        batch_cfg
+        batch_opt
     );
     const pid_t parent_seen_tid = batch_thread.getTid();
     batch_thread.join();
@@ -490,7 +492,7 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadConfig)
     ASSERT_TRUE(observed_batch.affinity.has_value());
     EXPECT_EQ(*observed_batch.affinity, CPUSet::single(pinned_cpu));
     EXPECT_EQ(observed_cpu, static_cast<int>(pinned_cpu));
-    EXPECT_GE(observed_batch.stack_size, batch_cfg.stack_size);
+    EXPECT_GE(observed_batch.stack_size, batch_opt.stack_size);
     const long page_size = ::sysconf(_SC_PAGESIZE);
     if (page_size > 0)
     {
@@ -499,31 +501,33 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadConfig)
     EXPECT_NO_THROW(observed_batch.validate());
 
     // Idle policy
-    ThreadConfig idle_cfg {};
-    idle_cfg.name = "idle_worker";
-    idle_cfg.policy = SchedPolicy::Idle;
-    ThreadConfig observed_idle {};
-    Thread idle_thread([&observed_idle]() { observed_idle = osal_this_thread::getConfig(); },
-                       idle_cfg);
+    ThreadOption idle_opt {};
+    idle_opt.name = "idle_worker";
+    idle_opt.policy = SchedPolicy::Idle;
+    ThreadOption observed_idle {};
+    Thread idle_thread(
+        [&observed_idle]() { observed_idle = osal_this_thread::getOption(); },
+        idle_opt
+    );
     idle_thread.join();
     EXPECT_EQ(observed_idle.name, "idle_worker");
     EXPECT_EQ(observed_idle.policy, SchedPolicy::Idle);
     EXPECT_EQ(observed_idle.priority, 0);
     EXPECT_FALSE(observed_idle.nice.has_value());
 
-    // Runtime reconfiguration via this_thread::setConfig()
-    ThreadConfig runtime_observed {};
+    // Runtime reconfiguration via this_thread::setOption()
+    ThreadOption runtime_observed {};
     int runtime_cpu = -1;
     const std::size_t target_cpu = allowed_cpus.back();
     Thread reconfig_thread([&runtime_observed, &runtime_cpu, target_cpu]() {
-        ThreadConfig next {};
+        ThreadOption next {};
         next.name = "reconfig_rt";
         next.policy = SchedPolicy::Batch;
         next.nice = 3;
         next.affinity = CPUSet::single(target_cpu);
         next.prefault_bytes = 32U * 1024U;
-        osal_this_thread::setConfig(next);
-        runtime_observed = osal_this_thread::getConfig();
+        osal_this_thread::setOption(next);
+        runtime_observed = osal_this_thread::getOption();
         runtime_cpu = osal_this_thread::getCurrentCpu();
     });
     reconfig_thread.join();
@@ -536,27 +540,27 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadConfig)
     EXPECT_EQ(*runtime_observed.affinity, CPUSet::single(target_cpu));
     EXPECT_EQ(runtime_cpu, static_cast<int>(target_cpu));
 
-    // Strong exception safety: failed setConfig() rolls back affinity and scheduling state
+    // Strong exception safety: failed setOption() rolls back affinity and scheduling state
     bool rollback_verified = false;
     Thread rollback_thread([&rollback_verified, pinned_cpu, target_cpu]() {
-        ThreadConfig baseline {};
+        ThreadOption baseline {};
         baseline.name = "keep_me";
         baseline.policy = SchedPolicy::Batch;
         baseline.nice = 4;
         baseline.affinity = CPUSet::single(pinned_cpu);
-        osal_this_thread::setConfig(baseline);
-        const ThreadConfig before = osal_this_thread::getConfig();
+        osal_this_thread::setOption(baseline);
+        const ThreadOption before = osal_this_thread::getOption();
 
         // Fail at affinity with an offline/disallowed CPU
         if (!before.affinity.has_value() || !before.affinity->contains(CPUSet::kMaxCpus - 1U))
         {
-            ThreadConfig bad_aff = before;
+            ThreadOption bad_aff = before;
             bad_aff.name = "never_applied";
             bad_aff.policy = SchedPolicy::Idle;
             bad_aff.nice = std::nullopt;
             bad_aff.affinity = CPUSet::single(CPUSet::kMaxCpus - 1U);
-            EXPECT_THROW(osal_this_thread::setConfig(bad_aff), std::system_error);
-            const ThreadConfig after_aff = osal_this_thread::getConfig();
+            EXPECT_THROW(osal_this_thread::setOption(bad_aff), std::system_error);
+            const ThreadOption after_aff = osal_this_thread::getOption();
             EXPECT_EQ(after_aff.name, before.name);
             EXPECT_EQ(after_aff.policy, before.policy);
             EXPECT_EQ(after_aff.nice, before.nice);
@@ -564,18 +568,18 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadConfig)
         }
 
         // Fail at schedule/nice after affinity update when running without CAP_SYS_NICE
-        ThreadConfig bad_nice {};
+        ThreadOption bad_nice {};
         bad_nice.name = "never_applied";
         bad_nice.policy = SchedPolicy::Other;
         bad_nice.nice = -20;
         bad_nice.affinity = CPUSet::single(target_cpu);
         try
         {
-            osal_this_thread::setConfig(bad_nice);
+            osal_this_thread::setOption(bad_nice);
             rollback_verified = true;
         } catch (const std::system_error&)
         {
-            const ThreadConfig after_nice = osal_this_thread::getConfig();
+            const ThreadOption after_nice = osal_this_thread::getOption();
             EXPECT_EQ(after_nice.name, before.name);
             EXPECT_EQ(after_nice.policy, before.policy);
             EXPECT_EQ(after_nice.nice, before.nice);
@@ -596,10 +600,10 @@ TEST(ThreadTest, StackPrefaultPreventsMinorFaultsInsideCriticalWindow)
     touchStackWindow(4096U);
     (void)osal_this_thread::getPageFaultsNum();
 
-    ThreadConfig cfg {};
-    cfg.name = "prefault_test";
-    cfg.stack_size = std::max(ThreadConfig::kDefaultStackSize, Thread::getMinStackSize() * 4U);
-    cfg.prefault_bytes = kPrefaultBytes;
+    ThreadOption opt {};
+    opt.name = "prefault_test";
+    opt.stack_size = std::max(ThreadOption::kDefaultStackSize, Thread::getMinStackSize() * 4U);
+    opt.prefault_bytes = kPrefaultBytes;
 
     PageFaultStats before {};
     PageFaultStats after {};
@@ -609,7 +613,7 @@ TEST(ThreadTest, StackPrefaultPreventsMinorFaultsInsideCriticalWindow)
             touchStackWindow(kTouchBytes);
             after = osal_this_thread::getPageFaultsNum();
         },
-        cfg
+        opt
     );
     t.join();
 
@@ -640,28 +644,28 @@ TEST(ThreadTest, RealtimePoliciesAndMemoryLockBehavior)
     // Probe real-time Fifo/RR scheduling (verifies either kernel activation or fail-fast EPERM)
     for (const SchedPolicy rt_policy: { SchedPolicy::Fifo, SchedPolicy::RR })
     {
-        ThreadConfig rt_cfg {};
-        rt_cfg.name = (rt_policy == SchedPolicy::Fifo) ? "rt_fifo" : "rt_rr";
-        rt_cfg.policy = rt_policy;
-        rt_cfg.priority = ThreadConfig::getMinPriority(rt_policy);
+        ThreadOption rt_opt {};
+        rt_opt.name = (rt_policy == SchedPolicy::Fifo) ? "rt_fifo" : "rt_rr";
+        rt_opt.policy = rt_policy;
+        rt_opt.priority = ThreadOption::getMinPriority(rt_policy);
 
         try
         {
-            ThreadConfig observed {};
+            ThreadOption observed {};
             int raw_policy_with_flags = -1;
             Thread rt_thread(
                 [&observed, &raw_policy_with_flags]() {
-                    observed = osal_this_thread::getConfig();
+                    observed = osal_this_thread::getOption();
                     raw_policy_with_flags = ::sched_getscheduler(0);
                 },
-                rt_cfg
+                rt_opt
             );
             rt_thread.join();
 
             EXPECT_EQ(observed.policy, rt_policy);
-            EXPECT_EQ(observed.priority, rt_cfg.priority);
+            EXPECT_EQ(observed.priority, rt_opt.priority);
             EXPECT_FALSE(observed.nice.has_value());
-            EXPECT_EQ(observed.name, rt_cfg.name);
+            EXPECT_EQ(observed.name, rt_opt.name);
 #ifdef SCHED_RESET_ON_FORK
             EXPECT_NE(raw_policy_with_flags & SCHED_RESET_ON_FORK, 0);
 #endif

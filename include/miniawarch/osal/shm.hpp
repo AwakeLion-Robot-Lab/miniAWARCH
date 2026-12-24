@@ -223,6 +223,16 @@ namespace osal {
         [[nodiscard]] bool isBackingReplaced() const noexcept;
 
         /***
+         * @brief acquire a blocking exclusive Open File Description byte-range lock
+         *        (`F_OFD_SETLKW`, `F_WRLCK`) on `[offset, offset + length)`, retrying on `EINTR`
+         * @param offset starting byte offset within the backing shared object
+         * @param length non-zero byte range length
+         * @throw std::invalid_argument moved-from segment, zero length, or range overflow
+         * @throw std::system_error `fcntl(F_OFD_SETLKW)` system call failure
+         */
+        void lockRange(std::size_t offset, std::size_t length);
+
+        /***
          * @brief acquire a non-blocking exclusive Open File Description byte-range lock
          *        (`F_OFD_SETLK`, `F_WRLCK`) on `[offset, offset + length)`
          * @param offset starting byte offset within the backing shared object
@@ -258,14 +268,6 @@ namespace osal {
          *         `false` otherwise
          */
         [[nodiscard]] bool isRangeLocked(std::size_t offset, std::size_t length) const noexcept;
-
-        /***
-         * @brief non-blocking probe of the current `(st_dev, st_ino)` at named segment `name`
-         * @param name segment name (or absolute path for `SHMType::Persistent`)
-         * @return identity when an existing non-empty backing segment is present, or `std::nullopt`
-         * @throw std::invalid_argument malformed segment name
-         */
-        [[nodiscard]] static std::optional<SharedObjectIdentity> probeID(std::string_view name);
 
         /***
          * @brief non-blocking attach to an existing named segment without sleeping

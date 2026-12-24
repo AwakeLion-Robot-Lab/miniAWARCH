@@ -107,6 +107,12 @@ template<typename T>
 constexpr bool kCanSet = requires(Blackboard& bb, const T& val) { bb.set("k", val); };
 
 template<typename T>
+constexpr bool kCanSetAlias = requires(Blackboard& bb, const T& val) {
+    bb.set("k", "lk", val);
+    bb.set("k", "lk", val, Duration::max());
+};
+
+template<typename T>
 constexpr bool kCanGet = requires(const Blackboard& bb) { bb.get<T>("k"); };
 
 static_assert(!std::is_default_constructible_v<Blackboard>);
@@ -115,11 +121,12 @@ static_assert(std::is_nothrow_copy_assignable_v<Blackboard>);
 static_assert(std::is_nothrow_move_constructible_v<Blackboard>);
 static_assert(std::is_nothrow_move_assignable_v<Blackboard>);
 
-static_assert(kCanSet<int> && kCanGet<int>);
-static_assert(kCanSet<PidParams> && kCanGet<PidParams>);
-static_assert(kCanSet<NoDefaultPod> && kCanGet<NoDefaultPod>);
-static_assert(kCanSet<Aligned64Pod> && kCanGet<Aligned64Pod>);
-static_assert(!kCanSet<std::string> && !kCanGet<std::string>);
+static_assert(kCanSet<int> && kCanSetAlias<int> && kCanGet<int>);
+static_assert(kCanSet<Duration> && kCanSetAlias<Duration> && kCanGet<Duration>);
+static_assert(kCanSet<PidParams> && kCanSetAlias<PidParams> && kCanGet<PidParams>);
+static_assert(kCanSet<NoDefaultPod> && kCanSetAlias<NoDefaultPod> && kCanGet<NoDefaultPod>);
+static_assert(kCanSet<Aligned64Pod> && kCanSetAlias<Aligned64Pod> && kCanGet<Aligned64Pod>);
+static_assert(!kCanSet<std::string> && !kCanSetAlias<std::string> && !kCanGet<std::string>);
 static_assert(!kCanSet<std::vector<int>> && !kCanGet<std::vector<int>>);
 static_assert(!kCanSet<OverAlignedPod> && !kCanGet<OverAlignedPod>);
 static_assert(!kCanSet<NonStandardLayoutPod> && !kCanGet<NonStandardLayoutPod>);
@@ -198,7 +205,7 @@ TEST(BlackboardTest, CopyMoveAndMovedFromSafety)
     EXPECT_TRUE(copy.isExpired("value"));
     EXPECT_EQ(copy.get<std::uint32_t>("value"), std::nullopt);
     EXPECT_THROW(copy.set("value", std::uint32_t { 5U }), std::logic_error);
-    EXPECT_THROW(copy.set("value", std::uint32_t { 5U }, Duration::max(), "v"), std::logic_error);
+    EXPECT_THROW(copy.set("value", "v", std::uint32_t { 5U }), std::logic_error);
 }
 
 TEST(BlackboardTest, ValidationOpenModesAndBudgetLimits)
@@ -389,21 +396,18 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     ASSERT_EQ(child.get<std::uint8_t>("mode"), 2U);
     ASSERT_EQ(grandchild.get<std::uint8_t>("mode"), 2U);
 
-    child.set("local_only", std::int32_t { 77 }, Duration::max(), "");
+    child.set("local_only", "", std::int32_t { 77 });
     EXPECT_FALSE(root.has("local_only"));
     ASSERT_EQ(child.get<std::int32_t>("local_only"), 77);
 
-    EXPECT_THROW(
-        root.set("k", std::int32_t { 1 }, Duration::max(), "lk"),
-        std::invalid_argument
-    );
+    EXPECT_THROW(root.set("k", "lk", std::int32_t { 1 }), std::invalid_argument);
 
     const PidParams p1 { 1.0, 0.1, 0.01, 1U, 0U };
     const PidParams p2 { 2.0, 0.2, 0.02, 1U, 0U };
     const PidParams p3 { 3.0, 0.3, 0.03, 0U, 0U };
     const PidParams p4 { 4.0, 0.4, 0.04, 1U, 0U };
 
-    child.set("control/pid", p1, Duration::max(), "pid");
+    child.set("control/pid", "pid", p1);
     EXPECT_TRUE(root.has("control/pid"));
     EXPECT_TRUE(child.has("pid"));
     EXPECT_TRUE(grandchild.has("pid"));
@@ -417,28 +421,41 @@ TEST(BlackboardTest, HierarchyShadowingAndLocalKeyAliases)
     ASSERT_EQ(root.get<PidParams>("control/pid"), p2);
     ASSERT_EQ(child.get<PidParams>("pid"), p2);
 
-    child.set("control/pid", p3, Duration::max(), "pid");
+    child.set("control/pid", "pid", p3, Duration::max());
     EXPECT_EQ(child.getEntryCount(), child_entries_after_alias);
     ASSERT_EQ(root.get<PidParams>("control/pid"), p3);
 
-    grandchild.set("pid", p4, Duration::max(), "g_pid");
+    grandchild.set("pid", "g_pid", p4);
     ASSERT_EQ(root.get<PidParams>("control/pid"), p4);
     ASSERT_EQ(child.get<PidParams>("pid"), p4);
     ASSERT_EQ(grandchild.get<PidParams>("g_pid"), p4);
 
-    EXPECT_THROW(child.set("other/pid", p1, Duration::max(), "pid"), std::logic_error);
-    EXPECT_THROW(
-        child.set("root/key", std::int32_t { 5 }, Duration::max(), "local_only"),
-        std::logic_error
+    /* storing a Duration via 3-arg alias resolves unambiguously to the alias overload */
+    const Duration timeout_val = Duration::fromMilliseconds(50);
+    child.set("control/timeout", "timeout", timeout_val);
+    child.set("control/timeout_sv", std::string_view("timeout_sv"), timeout_val);
+    ASSERT_EQ(root.get<Duration>("control/timeout"), timeout_val);
+    ASSERT_EQ(child.get<Duration>("timeout"), timeout_val);
+    ASSERT_EQ(child.get<Duration>("timeout_sv"), timeout_val);
+    EXPECT_FALSE(child.isExpired("timeout", MonotonicTimePoint::now() + Duration::fromSeconds(60)));
+
+    child.set(
+        "control/timed_alias",
+        "timed_alias",
+        std::int32_t { 5 },
+        Duration::fromMilliseconds(20)
     );
+    const MonotonicTimePoint after_timed = MonotonicTimePoint::now();
+    EXPECT_FALSE(child.isExpired("timed_alias", after_timed));
+    EXPECT_TRUE(child.isExpired("timed_alias", after_timed + Duration::fromMilliseconds(200)));
+
+    EXPECT_THROW(child.set("other/pid", "pid", p1), std::logic_error);
+    EXPECT_THROW(child.set("root/key", "local_only", std::int32_t { 5 }), std::logic_error);
 
     /* parent type rejection must leave child entry table unmodified */
     root.set("typed_u64", std::uint64_t { 999ULL });
     const std::size_t before_bad = child.getEntryCount();
-    EXPECT_THROW(
-        child.set("typed_u64", std::uint32_t { 1U }, Duration::max(), "bad_alias"),
-        std::runtime_error
-    );
+    EXPECT_THROW(child.set("typed_u64", "bad_alias", std::uint32_t { 1U }), std::runtime_error);
     EXPECT_EQ(child.getEntryCount(), before_bad);
     EXPECT_FALSE(child.has("bad_alias"));
 
@@ -585,7 +602,7 @@ TEST(BlackboardTest, CrossProcessSharingAndNormalTeardown)
             {
                 Blackboard root = Blackboard::create(root_name);
                 Blackboard child = Blackboard::create(child_name, root_name);
-                child.set("shared/counter", std::uint64_t { 100ULL }, Duration::max(), "counter");
+                child.set("shared/counter", "counter", std::uint64_t { 100ULL });
 
                 const char ready = 'R';
                 if (::write(ready_pipe[1], &ready, 1) != 1)

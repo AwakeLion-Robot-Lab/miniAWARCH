@@ -139,11 +139,11 @@ namespace osal {
     };
 
     /***
-     * @brief thread startup and runtime scheduling configuration
+     * @brief thread startup and runtime scheduling options
      * @details real-time policies (`SchedPolicy::Fifo` and `SchedPolicy::RR`) automatically apply
      *          `SCHED_RESET_ON_FORK` so forked child processes revert to `SCHED_OTHER`.
      */
-    struct ThreadConfig {
+    struct ThreadOption {
         /***
          * @brief maximum Linux thread name length in bytes excluding NUL terminator (`TASK_COMM_LEN
          *        - 1`)
@@ -214,7 +214,7 @@ namespace osal {
         [[nodiscard]] static int getMaxPriority(SchedPolicy policy);
 
         /***
-         * @brief validate all configuration fields and cross-field constraints
+         * @brief validate all option fields and cross-field constraints
          * @throw std::invalid_argument on invalid name, policy, priority, nice, empty affinity,
          *                              undersized stack, or excessive `prefault_bytes`
          * @throw std::system_error if kernel priority bounds cannot be queried
@@ -222,9 +222,9 @@ namespace osal {
         void validate() const;
 
         /***
-         * @brief compare two thread configurations for equality
+         * @brief compare two thread options for equality
          */
-        [[nodiscard]] bool operator==(const ThreadConfig& other) const noexcept;
+        [[nodiscard]] bool operator==(const ThreadOption& other) const noexcept;
     };
 
     /***
@@ -266,14 +266,14 @@ namespace osal {
      */
     namespace details {
         template<typename Fn, typename Tuple, typename IndexSeq>
-        struct is_trailing_config_call_t: std::false_type {};
+        struct is_trailing_option_call_t: std::false_type {};
 
         template<typename Fn, typename Tuple, std::size_t... Is>
-        struct is_trailing_config_call_t<Fn, Tuple, std::index_sequence<Is...>>:
+        struct is_trailing_option_call_t<Fn, Tuple, std::index_sequence<Is...>>:
             std::bool_constant<
                 std::same_as<
                     std::remove_cvref_t<std::tuple_element_t<sizeof...(Is), Tuple>>,
-                    ThreadConfig> && std::constructible_from<std::decay_t<Fn>, Fn&&>
+                    ThreadOption> && std::constructible_from<std::decay_t<Fn>, Fn&&>
                 && (std::constructible_from<
                         std::decay_t<std::tuple_element_t<Is, Tuple>>,
                         std::tuple_element_t<Is, Tuple>>
@@ -283,14 +283,14 @@ namespace osal {
                     std::decay_t<std::tuple_element_t<Is, Tuple>>...>> {};
 
         template<typename Fn, typename... Args>
-        inline constexpr bool kHasTrailingThreadConfig = []() constexpr {
+        inline constexpr bool kHasTrailingThreadOption = []() constexpr {
             if constexpr (sizeof...(Args) == 0U)
             {
                 return false;
             }
             else
             {
-                return is_trailing_config_call_t<
+                return is_trailing_option_call_t<
                     Fn,
                     std::tuple<Args&&...>,
                     std::make_index_sequence<sizeof...(Args) - 1U>>::value;
@@ -321,17 +321,17 @@ namespace osal {
 
         /***
          * @brief spawn a thread invoking `fn` with `args...` and an optional trailing
-         *        `ThreadConfig`
+         *        `ThreadOption`
          * @tparam Fn callable target type
-         * @tparam Args argument types forwarded to `fn`, optionally followed by `ThreadConfig`
+         * @tparam Args argument types forwarded to `fn`, optionally followed by `ThreadOption`
          * @param fn callable moved or copied into the new thread
-         * @param args invocation arguments (with optional trailing `ThreadConfig`)
-         * @throw std::invalid_argument invalid configuration or insufficient stack for prefaulting
+         * @param args invocation arguments (with optional trailing `ThreadOption`)
+         * @throw std::invalid_argument invalid option or insufficient stack for prefaulting
          * @throw std::system_error pthread or kernel scheduling setup failure
          */
         template<typename Fn, typename... Args>
             requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                     && (details::kHasTrailingThreadConfig<Fn, Args...>
+                     && (details::kHasTrailingThreadOption<Fn, Args...>
                          || details::kIsDirectThreadCall<Fn, Args...>))
         explicit Thread(Fn&& fn, Args&&... args);
 
@@ -404,16 +404,16 @@ namespace osal {
 
     private:
         /***
-         * @brief extract trailing `ThreadConfig` and forward preceding arguments to `start()`
+         * @brief extract trailing `ThreadOption` and forward preceding arguments to `start()`
          */
         template<typename Fn, typename Tuple, std::size_t... Is>
-        void startWithTrailingConfig(Fn&& fn, Tuple&& arg_tuple, std::index_sequence<Is...>);
+        void startWithTrailingOption(Fn&& fn, Tuple&& arg_tuple, std::index_sequence<Is...>);
 
         /***
-         * @brief validate configuration, spawn pthread, and complete zero-heap startup handshake
+         * @brief validate options, spawn pthread, and complete zero-heap startup handshake
          */
         template<typename Fn, typename... CallArgs>
-        void start(const ThreadConfig& config, Fn&& fn, CallArgs&&... args);
+        void start(const ThreadOption& option, Fn&& fn, CallArgs&&... args);
 
         /***
          * @brief join owned thread on destruction or move-overwrite (`std::terminate()` on error)
@@ -448,24 +448,24 @@ namespace osal {
         /***
          * @brief apply scheduling policy, priority, nice, affinity, name, and stack prefaulting
          *        to the calling thread
-         * @param config validated configuration (`stack_size` is validated only and does not
+         * @param option validated thread options (`stack_size` is validated only and does not
          *               resize the already-allocated thread stack)
          * @details snapshots prior affinity and scheduling attributes before mutation and restores
          *          them on system call failure for strong exception safety.
-         * @throw std::invalid_argument invalid `config` or insufficient current stack for
+         * @throw std::invalid_argument invalid `option` or insufficient current stack for
          *                              `prefault_bytes`
          * @throw std::system_error kernel affinity, scheduling, nice, or naming syscall failure
          */
-        void setConfig(const ThreadConfig& config);
+        void setOption(const ThreadOption& option);
 
         /***
          * @brief query live name, scheduling policy, priority, nice, affinity, and stack size of
          *        the calling thread
-         * @return current thread configuration snapshot (`prefault_bytes` is `0`)
+         * @return current thread option snapshot (`prefault_bytes` is `0`)
          * @throw std::runtime_error if the calling thread uses an unsupported kernel policy
          * @throw std::system_error if any kernel inspection call fails
          */
-        [[nodiscard]] ThreadConfig getConfig();
+        [[nodiscard]] ThreadOption getOption();
 
         /***
          * @brief get Linux kernel thread ID (`SYS_gettid`) of the calling thread

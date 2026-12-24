@@ -40,7 +40,7 @@ On an embedded board, logging directly to a serial console or SD/eMMC file insid
 3. **Oversized object and worker footprint under `mlockall`**: inline config tables inflate `sizeof(Logger)`, a synchronous logger would waste memory allocating unused MPMC rings, and glibc's default 8 MB thread stack locks 8 MB of board RAM per logger under `mlockall`.
 4. **Runtime filter locking**: taking a mutex to read per-tag levels on every log call contends across real-time threads.
 
-`utils/logger` solves all four cleanly: fixed-capacity inline `LogEvent` records live inside queue cells with zero heap allocation; `VERBOSE..WARN` route to `normal_queue` while `ERROR`/`FATAL` route to `critical_queue` (drained first every batch); all async queues, cache-line-isolated counters, and POSIX worker handles live in `async_state_` allocated only when `Options::async == true`; out-of-line double-buffered `config_slots_[2]` keep `sizeof(Logger) <= 512` bytes and let hot producers read filters lock-free; the worker launches via `pthread_create` with page-aligned `Options::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`); and `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities.
+`utils/logger` solves all four cleanly: fixed-capacity inline `LogEvent` records live inside queue cells with zero heap allocation; `VERBOSE..WARN` route to `normal_queue` while `ERROR`/`FATAL` route to `critical_queue` (drained first every batch); all async queues, cache-line-isolated counters, and POSIX worker handles live in `async_state_` allocated only when `Option::async == true`; out-of-line double-buffered `config_slots_[2]` keep `sizeof(Logger) <= 512` bytes and let hot producers read filters lock-free; the worker launches via `pthread_create` with page-aligned `Option::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`); and `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities.
 
 ### `YamlConfig`: startup configuration clarity and power-loss-safe saves
 
@@ -65,7 +65,7 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UT
 
 | Scenario | Setup | Trigger | Expected behavior |
 | --- | --- | --- | --- |
-| Dual-queue async logging under `mlockall` | `Logger` configured with `Options::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender` on a memory-locked board. | High-rate `INFO` traffic saturates `normal_queue` while a real-time thread emits `LOG_ERROR`. | `critical_queue` delivers and `fsync()`s the error record with zero heap allocation while `getStats()` reports exact normal-queue drops. |
+| Dual-queue async logging under `mlockall` | `Logger` configured with `Option::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender` on a memory-locked board. | High-rate `INFO` traffic saturates `normal_queue` while a real-time thread emits `LOG_ERROR`. | `critical_queue` delivers and `fsync()`s the error record with zero heap allocation while `getStats()` reports exact normal-queue drops. |
 | Power-loss-safe calibration persistence | Calibration document opened via `YamlConfig::fromFile("calib.yaml")`. | Tool updates `sensors.imu.0.bias` via `set()` and calls `save()`. | Strict YAML 1.2 typing rejects invalid types at load time, and `save()` updates the target atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`. |
 
 ## Usage and Public API
@@ -87,7 +87,7 @@ const char payload[] = "123456789";
 const auto sum = crc32c(payload, 9);
 
 // 3. Async logger stats inspection
-Logger::Options opts {};
+Logger::Option opts {};
 opts.async = true;
 Logger logger("app", LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
@@ -117,7 +117,7 @@ const auto stats = logger.getStats();
 ![miniAWARCH dual-queue async logging pipeline](../assets/diagrams/utils-logger-pipeline.svg)
 
 - Fixed-capacity inline `LogEvent` (monotonic + wall microsecond timestamps, cached PID/TID, source location, sequence, inline `host_`/`tag_`/`msg_`, `isTruncated()`).
-- Lazy `async_state_` (skipped when `Options::async == false`), `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, `hexdump()`, and `AssertHook`.
+- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, `hexdump()`, and `AssertHook`.
 
 ### YAML configuration (`utils/yaml_parser`)
 

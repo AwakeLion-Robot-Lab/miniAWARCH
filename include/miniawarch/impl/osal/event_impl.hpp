@@ -234,16 +234,6 @@ namespace osal {
         return static_cast<std::uint16_t>(value & mask) != 0U;
     }
 
-    inline constexpr bool WaitResult::ready() const noexcept
-    {
-        return status == WaitStatus::Ready;
-    }
-
-    inline constexpr bool WaitResult::timedOut() const noexcept
-    {
-        return status == WaitStatus::Timeout;
-    }
-
     static_assert(sizeof(ReadyEvent) == 16, "ReadyEvent must stay 16 bytes");
     static_assert(
         std::is_trivially_copyable_v<ReadyEvent>,
@@ -440,11 +430,6 @@ namespace osal {
     inline bool Event::valid() const noexcept
     {
         return fd_ >= 0;
-    }
-
-    inline Event::operator bool() const noexcept
-    {
-        return valid();
     }
 
     inline int Event::getFd() const noexcept

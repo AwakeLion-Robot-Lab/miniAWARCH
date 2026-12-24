@@ -182,16 +182,6 @@ namespace osal {
          * @brief captured `errno` when `status == WaitStatus::Error`, or `0` otherwise
          */
         int error_code { 0 };
-
-        /***
-         * @brief check whether at least one descriptor is ready
-         */
-        [[nodiscard]] constexpr bool ready() const noexcept;
-
-        /***
-         * @brief check whether the wait ended due to timeout
-         */
-        [[nodiscard]] constexpr bool timedOut() const noexcept;
     };
 
     /***
@@ -289,11 +279,6 @@ namespace osal {
          * @brief check whether this instance owns a valid descriptor (`getFd() >= 0`)
          */
         [[nodiscard]] bool valid() const noexcept;
-
-        /***
-         * @brief contextual boolean conversion equivalent to `valid()`
-         */
-        [[nodiscard]] explicit operator bool() const noexcept;
 
         /***
          * @brief get the underlying Linux file descriptor, or `-1` if moved-from

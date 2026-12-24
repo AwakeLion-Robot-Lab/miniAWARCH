@@ -365,37 +365,37 @@ TEST(LatestTimeSynchronizerTest, ChangeRateTrailingSwitchesPivotAutomatically)
     EXPECT_EQ(h.sync.getPivotChannel(), std::optional<std::size_t>(1U));
 }
 
-TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
+TEST(LatestTimeSynchronizerTest, RateOptionValidationEdgeCasesAndReset)
 {
-    using Config = Latest3::RateConfig;
+    using Option = Latest3::RateOption;
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double inf = std::numeric_limits<double>::infinity();
 
-    EXPECT_THROW((Latest3(Config { 0.0, 0.3, 10.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { 1.1, 0.3, 10.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { nan, 0.3, 10.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { 0.9, 0.0, 10.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { 0.9, 1.5, 10.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { 0.9, 0.3, 0.0 })), std::invalid_argument);
-    EXPECT_THROW((Latest3(Config { 0.9, 0.3, inf })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 0.0, 0.3, 10.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 1.1, 0.3, 10.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { nan, 0.3, 10.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 0.9, 0.0, 10.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 0.9, 1.5, 10.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 0.9, 0.3, 0.0 })), std::invalid_argument);
+    EXPECT_THROW((Latest3(Option { 0.9, 0.3, inf })), std::invalid_argument);
 
     LatestTimeSynchronizer<SeqMsg, SeqMsg> sync(
-        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig {
+        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateOption {
             0.8,
             0.25,
             5.0,
         }
     );
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().rate_step_change_margin_factor, 5.0);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<1>().rate_step_change_margin_factor, 5.0);
 
-    /* strong exception safety: invalid entry in array leaves prior configs untouched */
-    const std::array<LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig, 2> bad_arr {
-        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig { 0.5, 0.5, 4.0 },
-        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateConfig { 0.5, 0.5, -1.0 },
+    /* strong exception safety: invalid entry in array leaves prior options untouched */
+    const std::array<LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateOption, 2> bad_arr {
+        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateOption { 0.5, 0.5, 4.0 },
+        LatestTimeSynchronizer<SeqMsg, SeqMsg>::RateOption { 0.5, 0.5, -1.0 },
     };
-    EXPECT_THROW(sync.setRateConfigs(bad_arr), std::invalid_argument);
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_THROW(sync.setRateOptions(bad_arr), std::invalid_argument);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<0>().rate_ema_alpha, 0.8);
 
     /* out-of-index first arrival (channel 1 before channel 0) and extreme negative timestamps */
     const std::int64_t t0 = std::numeric_limits<std::int64_t>::min();
@@ -444,7 +444,7 @@ TEST(LatestTimeSynchronizerTest, RateConfigValidationEdgeCasesAndReset)
     EXPECT_EQ(sync.getDroppedCount<0>(), 0U);
     EXPECT_EQ(sync.getOutOfOrderCount<0>(), 0U);
     EXPECT_FALSE(sync.getPivotChannel().has_value());
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<0>().rate_ema_alpha, 0.8);
 }
 
 TEST(LatestTimeSynchronizerTest, MoveOnlyHandlesZeroCopyDispatchAndHeaderlessArrival)
@@ -545,26 +545,26 @@ TEST(LatestTimeSynchronizerTest, PollAndSyncWithIpcPubSub)
     EXPECT_EQ(got_raw, std::make_pair(std::size_t { 11 }, std::size_t { 20 }));
 }
 
-TEST(LatestTimeSynchronizerTest, ConfigApisRateSpeedupStallRecoveryMoveAndExceptionSafety)
+TEST(LatestTimeSynchronizerTest, OptionApisRateSpeedupStallRecoveryMoveAndExceptionSafety)
 {
     using Latest2 = LatestTimeSynchronizer<SeqMsg, SeqMsg>;
-    using Config = Latest2::RateConfig;
+    using Option = Latest2::RateOption;
 
-    /* per-channel array constructor, setRateConfig<I>(), valid setRateConfigs(), Tuple&& syncAll */
-    const std::array<Config, 2> init_cfgs {
-        Config { 0.8, 0.2, 6.0 },
-        Config { 0.7, 0.4, 8.0 },
+    /* per-channel array constructor, setRateOption<I>(), valid setRateOptions(), Tuple&& syncAll */
+    const std::array<Option, 2> init_opts {
+        Option { 0.8, 0.2, 6.0 },
+        Option { 0.7, 0.4, 8.0 },
     };
-    Latest2 sync(init_cfgs);
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<0>().rate_ema_alpha, 0.8);
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().error_ema_alpha, 0.4);
+    Latest2 sync(init_opts);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<0>().rate_ema_alpha, 0.8);
+    EXPECT_DOUBLE_EQ(sync.getRateOption<1>().error_ema_alpha, 0.4);
 
-    sync.setRateConfig<1>(Config { 0.85, 0.25, 7.0 });
-    EXPECT_DOUBLE_EQ(sync.getRateConfig<1>().rate_ema_alpha, 0.85);
-    sync.setRateConfigs(
-        std::array<Config, 2> {
-            Config { 0.9, 0.3, 10.0 },
-            Config { 0.9, 0.3, 10.0 },
+    sync.setRateOption<1>(Option { 0.85, 0.25, 7.0 });
+    EXPECT_DOUBLE_EQ(sync.getRateOption<1>().rate_ema_alpha, 0.85);
+    sync.setRateOptions(
+        std::array<Option, 2> {
+            Option { 0.9, 0.3, 10.0 },
+            Option { 0.9, 0.3, 10.0 },
         }
     );
 
@@ -698,18 +698,18 @@ TEST(LatestTimeSynchronizerTest, EqualRatesPreferLowerChannelIndex)
 
 TEST(LatestTimeSynchronizerTest, RejectsInvalidTimeoutAndAgeLimits)
 {
-    using Config = Sync2::RateConfig;
+    using Option = Sync2::RateOption;
 
-    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 1.0, 4.0, 0.01 })), std::invalid_argument);
-    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 3.0, 2.0, 0.01 })), std::invalid_argument);
-    EXPECT_THROW((Sync2(Config { 0.9, 0.3, 10.0, 2.0, 4.0, -0.1 })), std::invalid_argument);
+    EXPECT_THROW((Sync2(Option { 0.9, 0.3, 10.0, 1.0, 4.0, 0.01 })), std::invalid_argument);
+    EXPECT_THROW((Sync2(Option { 0.9, 0.3, 10.0, 3.0, 2.0, 0.01 })), std::invalid_argument);
+    EXPECT_THROW((Sync2(Option { 0.9, 0.3, 10.0, 2.0, 4.0, -0.1 })), std::invalid_argument);
     EXPECT_THROW(
-        (Sync2(Config { 0.9, 0.3, 10.0, 2.0, 4.0, 0.01, Duration::zero(), Duration::max() })),
+        (Sync2(Option { 0.9, 0.3, 10.0, 2.0, 4.0, 0.01, Duration::zero(), Duration::max() })),
         std::invalid_argument
     );
     EXPECT_THROW(
         (Sync2(
-            Config {
+            Option {
                 0.9,
                 0.3,
                 10.0,

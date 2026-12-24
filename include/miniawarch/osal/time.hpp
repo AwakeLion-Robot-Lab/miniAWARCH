@@ -45,12 +45,6 @@ namespace osal {
         constexpr Duration() noexcept = default;
 
         /***
-         * @brief construct duration from raw signed nanoseconds
-         * @param nanoseconds interval length in nanoseconds
-         */
-        constexpr explicit Duration(std::int64_t nanoseconds) noexcept;
-
-        /***
          * @brief construct duration from any std::chrono::duration
          * @param value chrono duration truncated toward zero to nanoseconds
          */
@@ -173,6 +167,12 @@ namespace osal {
 
     private:
         /***
+         * @brief construct duration from raw signed nanoseconds
+         * @param nanoseconds interval length in nanoseconds
+         */
+        constexpr explicit Duration(std::int64_t nanoseconds) noexcept;
+
+        /***
          * @brief signed nanosecond count
          */
         std::int64_t ns_ { 0 };
@@ -234,21 +234,6 @@ namespace osal {
          * @brief get exact nanoseconds since clock epoch
          */
         [[nodiscard]] constexpr std::int64_t nanoseconds() const noexcept;
-
-        /***
-         * @brief convert timestamp since epoch to double-precision microseconds
-         */
-        [[nodiscard]] constexpr double microseconds() const noexcept;
-
-        /***
-         * @brief convert timestamp since epoch to double-precision milliseconds
-         */
-        [[nodiscard]] constexpr double milliseconds() const noexcept;
-
-        /***
-         * @brief convert timestamp since epoch to double-precision seconds
-         */
-        [[nodiscard]] constexpr double seconds() const noexcept;
 
         /***
          * @brief get elapsed Duration since clock epoch
@@ -352,14 +337,17 @@ namespace osal {
         constexpr MonotonicTimePoint() noexcept = default;
 
         /***
-         * @brief construct monotonic time point from nanoseconds since clock epoch
-         */
-        constexpr explicit MonotonicTimePoint(std::int64_t nanoseconds) noexcept;
-
-        /***
          * @brief read current CLOCK_MONOTONIC timestamp
          */
         [[nodiscard]] static MonotonicTimePoint now() noexcept;
+
+    private:
+        friend class BaseTimePoint<MonotonicTimePoint>;
+
+        /***
+         * @brief construct monotonic time point from nanoseconds since clock epoch
+         */
+        constexpr explicit MonotonicTimePoint(std::int64_t nanoseconds) noexcept;
     };
 
     /***
@@ -373,14 +361,17 @@ namespace osal {
         constexpr RealtimeTimePoint() noexcept = default;
 
         /***
-         * @brief construct wall-clock time point from nanoseconds since Unix epoch
-         */
-        constexpr explicit RealtimeTimePoint(std::int64_t nanoseconds) noexcept;
-
-        /***
          * @brief read current CLOCK_REALTIME timestamp
          */
         [[nodiscard]] static RealtimeTimePoint now() noexcept;
+
+    private:
+        friend class BaseTimePoint<RealtimeTimePoint>;
+
+        /***
+         * @brief construct wall-clock time point from nanoseconds since Unix epoch
+         */
+        constexpr explicit RealtimeTimePoint(std::int64_t nanoseconds) noexcept;
     };
 
     /***

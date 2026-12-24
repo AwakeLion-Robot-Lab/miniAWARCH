@@ -53,7 +53,7 @@
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-COMM-04` 以及同步器 P0/P1 验收条件。
 
 - **热路径（无锁、零堆内存分配、`noexcept`）**：`push<I>()`、`trySync()`、`syncAll()`、`poll()`、`pollAndSync()`、`pruneStale()`、`pruneExpired()` 以及全部 `get*` 计数接口均无堆分配。
-- **冷路径（出错即抛出异常）**：构造函数与 `setMaxDisparity()`、`setMaxPendingSpan()`、`setMaxBuffered<I>()`、`setRateConfig<I>()`、`setPivotTimeout<I>()`、`setMaxAge<I>()` 在参数非法时立即抛出 `std::invalid_argument`。
+- **冷路径（出错即抛出异常）**：构造函数与 `setMaxDisparity()`、`setMaxPendingSpan()`、`setMaxBuffered<I>()`、`setRateOption<I>()`、`setPivotTimeout<I>()`、`setMaxAge<I>()` 在参数非法时立即抛出 `std::invalid_argument`。
 - **统一时钟基准**：同一同步器实例内所有通道及 `pruneStale(now)` / `pruneExpired(now)` 须使用一致的单调时间基准。
 
 ## 使用场景
@@ -117,7 +117,7 @@ latest.pollAndSync(imu_sub, pose_sub, [](const ImuSample& imu, const PoseSample&
 
 ### `LatestTimeSynchronizer` 内部结构与枢轴切换
 
-`LatestTimeSynchronizer` 为每路保存一个 `std::optional<MsgT>` 与一个 `rate_state_t`。`RateConfig` 控制频率 EMA（`rate_ema_alpha`）、绝对误差 EMA（`error_ema_alpha`）、频率突变检测（`rate_step_change_margin_factor`、`min_rate_error_ratio`）、周期域超时倍数（`min_late_period_factor`、`max_late_period_factor`）、`pivot_timeout` 与 `max_age`。
+`LatestTimeSynchronizer` 为每路保存一个 `std::optional<MsgT>` 与一个 `rate_state_t`。`RateOption` 控制频率 EMA（`rate_ema_alpha`）、绝对误差 EMA（`error_ema_alpha`）、频率突变检测（`rate_step_change_margin_factor`、`min_rate_error_ratio`）、周期域超时倍数（`min_late_period_factor`、`max_late_period_factor`）、`pivot_timeout` 与 `max_age`。
 
 - **枢轴选择**：每次 O(N) 扫描同时核对 `setPivotTimeout<I>()` 与 2 至 4 倍估计周期窗口，超出任一时限即取消枢轴资格；在满足条件的通道中选频率最高的一路，同频取编号较小者。
 - **样本过期**：年龄超过 `setMaxAge<I>()` 时清除样本并递增 `getExpiredCount<I>()`；年龄恰好等于上限时仍有效。任一通道缺少有效样本即暂停输出。全部输入停发时调用 `pruneExpired(now)` 释放借用句柄。

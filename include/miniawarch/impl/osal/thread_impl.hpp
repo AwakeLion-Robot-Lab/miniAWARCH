@@ -162,7 +162,7 @@ namespace osal {
 
         inline std::size_t getEffectivePrefaultGuard() noexcept
         {
-            return std::max(ThreadConfig::kPrefaultGuardMargin, Thread::getMinStackSize());
+            return std::max(ThreadOption::kPrefaultGuardMargin, Thread::getMinStackSize());
         }
 
         inline bool hasPrefaultHeadroom(
@@ -179,8 +179,8 @@ namespace osal {
             if (!isValidSchedPolicy(policy))
             {
                 throw std::invalid_argument(
-                    is_max ? "osal::ThreadConfig::getMaxPriority: invalid SchedPolicy"
-                           : "osal::ThreadConfig::getMinPriority: invalid SchedPolicy"
+                    is_max ? "osal::ThreadOption::getMaxPriority: invalid SchedPolicy"
+                           : "osal::ThreadOption::getMinPriority: invalid SchedPolicy"
                 );
             }
             const int posix_policy = toPosixSchedPolicy(policy);
@@ -191,8 +191,8 @@ namespace osal {
                 throw std::system_error(
                     errno,
                     std::generic_category(),
-                    is_max ? "osal::ThreadConfig::getMaxPriority: sched_get_priority_max failed"
-                           : "osal::ThreadConfig::getMinPriority: sched_get_priority_min failed"
+                    is_max ? "osal::ThreadOption::getMaxPriority: sched_get_priority_max failed"
+                           : "osal::ThreadOption::getMinPriority: sched_get_priority_min failed"
                 );
             }
             return prio;
@@ -354,16 +354,16 @@ namespace osal {
         }
 
         inline int applyCurrentThreadSchedule(
-            const ThreadConfig& config,
+            const ThreadOption& option,
             bool force_other_syscall,
             const char*& out_stage
         ) noexcept
         {
-            if (isRealtimePolicy(config.policy))
+            if (isRealtimePolicy(option.policy))
             {
                 struct sched_param sp {};
-                sp.sched_priority = config.priority;
-                const int posix_policy = toPosixSchedPolicy(config.policy) | kSchedResetOnFork;
+                sp.sched_priority = option.priority;
+                const int posix_policy = toPosixSchedPolicy(option.policy) | kSchedResetOnFork;
                 if (::sched_setscheduler(0, posix_policy, &sp) != 0)
                 {
                     out_stage = "osal::Thread: sched_setscheduler failed";
@@ -372,20 +372,20 @@ namespace osal {
                 return 0;
             }
 
-            if (force_other_syscall || config.policy != SchedPolicy::Other)
+            if (force_other_syscall || option.policy != SchedPolicy::Other)
             {
                 struct sched_param sp {};
                 sp.sched_priority = 0;
-                if (::sched_setscheduler(0, toPosixSchedPolicy(config.policy), &sp) != 0)
+                if (::sched_setscheduler(0, toPosixSchedPolicy(option.policy), &sp) != 0)
                 {
                     out_stage = "osal::Thread: sched_setscheduler failed";
                     return errno;
                 }
             }
 
-            if (config.nice.has_value())
+            if (option.nice.has_value())
             {
-                if (::setpriority(PRIO_PROCESS, 0, *config.nice) != 0)
+                if (::setpriority(PRIO_PROCESS, 0, *option.nice) != 0)
                 {
                     out_stage = "osal::Thread: setpriority failed";
                     return errno;
@@ -399,7 +399,7 @@ namespace osal {
             using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
             using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
 
-            const ThreadConfig* config { nullptr };
+            const ThreadOption* option { nullptr };
             RawTuple raw_args;
             pthread_mutex_t mtx {};
             pthread_cond_t cv {};
@@ -430,16 +430,16 @@ namespace osal {
             static void* trampoline(void* raw) noexcept
             {
                 auto* ctx = static_cast<thread_launch_context_t*>(raw);
-                const ThreadConfig& cfg = *ctx->config;
+                const ThreadOption& opt = *ctx->option;
 
                 const pid_t self_tid = static_cast<pid_t>(::syscall(SYS_gettid));
                 int err = 0;
                 bool is_invalid_arg = false;
                 const char* stage = nullptr;
 
-                if (!cfg.name.empty())
+                if (!opt.name.empty())
                 {
-                    const int name_rc = ::pthread_setname_np(::pthread_self(), cfg.name.c_str());
+                    const int name_rc = ::pthread_setname_np(::pthread_self(), opt.name.c_str());
                     if (name_rc != 0)
                     {
                         err = name_rc;
@@ -449,12 +449,12 @@ namespace osal {
 
                 if (err == 0)
                 {
-                    err = applyCurrentThreadSchedule(cfg, false, stage);
+                    err = applyCurrentThreadSchedule(opt, false, stage);
                 }
 
-                if (err == 0 && cfg.prefault_bytes > 0U)
+                if (err == 0 && opt.prefault_bytes > 0U)
                 {
-                    err = checkAndPrefaultCurrentThread(cfg.prefault_bytes, is_invalid_arg, stage);
+                    err = checkAndPrefaultCurrentThread(opt.prefault_bytes, is_invalid_arg, stage);
                 }
 
                 std::optional<TaskTuple> task;
@@ -554,31 +554,31 @@ namespace osal {
         return CPU_EQUAL(&set_, &other.set_) != 0;
     }
 
-    inline int ThreadConfig::getMinPriority(SchedPolicy policy)
+    inline int ThreadOption::getMinPriority(SchedPolicy policy)
     {
         return details::querySchedPriorityBound(policy, false);
     }
 
-    inline int ThreadConfig::getMaxPriority(SchedPolicy policy)
+    inline int ThreadOption::getMaxPriority(SchedPolicy policy)
     {
         return details::querySchedPriorityBound(policy, true);
     }
 
-    inline void ThreadConfig::validate() const
+    inline void ThreadOption::validate() const
     {
         if (name.size() > kMaxNameLength)
         {
-            throw std::invalid_argument("osal::ThreadConfig::validate: name exceeds 15 bytes");
+            throw std::invalid_argument("osal::ThreadOption::validate: name exceeds 15 bytes");
         }
         if (name.find('\0') != std::string::npos)
         {
             throw std::invalid_argument(
-                "osal::ThreadConfig::validate: name contains embedded NUL byte"
+                "osal::ThreadOption::validate: name contains embedded NUL byte"
             );
         }
         if (!details::isValidSchedPolicy(policy))
         {
-            throw std::invalid_argument("osal::ThreadConfig::validate: invalid SchedPolicy");
+            throw std::invalid_argument("osal::ThreadOption::validate: invalid SchedPolicy");
         }
 
         if (details::isRealtimePolicy(policy))
@@ -586,7 +586,7 @@ namespace osal {
             if (nice.has_value())
             {
                 throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: nice is invalid for real-time policies"
+                    "osal::ThreadOption::validate: nice is invalid for real-time policies"
                 );
             }
             const int min_prio = getMinPriority(policy);
@@ -594,7 +594,7 @@ namespace osal {
             if (priority < min_prio || priority > max_prio)
             {
                 throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: real-time priority out of kernel range"
+                    "osal::ThreadOption::validate: real-time priority out of kernel range"
                 );
             }
         }
@@ -603,7 +603,7 @@ namespace osal {
             if (priority != 0)
             {
                 throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: priority must be 0 for non-real-time policies"
+                    "osal::ThreadOption::validate: priority must be 0 for non-real-time policies"
                 );
             }
             if (nice.has_value())
@@ -611,13 +611,13 @@ namespace osal {
                 if (policy == SchedPolicy::Idle)
                 {
                     throw std::invalid_argument(
-                        "osal::ThreadConfig::validate: nice is not supported for SchedPolicy::Idle"
+                        "osal::ThreadOption::validate: nice is not supported for SchedPolicy::Idle"
                     );
                 }
                 if (*nice < details::kMinNiceValue || *nice > details::kMaxNiceValue)
                 {
                     throw std::invalid_argument(
-                        "osal::ThreadConfig::validate: nice must be within [-20, 19]"
+                        "osal::ThreadOption::validate: nice must be within [-20, 19]"
                     );
                 }
             }
@@ -626,7 +626,7 @@ namespace osal {
         if (affinity.has_value() && affinity->empty())
         {
             throw std::invalid_argument(
-                "osal::ThreadConfig::validate: affinity CPUSet must not be empty"
+                "osal::ThreadOption::validate: affinity CPUSet must not be empty"
             );
         }
 
@@ -636,13 +636,13 @@ namespace osal {
             if (stack_size < min_stack)
             {
                 throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: stack_size is below minimum thread stack size"
+                    "osal::ThreadOption::validate: stack_size is below minimum thread stack size"
                 );
             }
             if (details::roundUpToPage(stack_size, details::pageSizeBytes()) == 0U)
             {
                 throw std::invalid_argument(
-                    "osal::ThreadConfig::validate: stack_size overflowed page alignment"
+                    "osal::ThreadOption::validate: stack_size overflowed page alignment"
                 );
             }
         }
@@ -651,12 +651,12 @@ namespace osal {
             && !details::hasPrefaultHeadroom(stack_size, prefault_bytes))
         {
             throw std::invalid_argument(
-                "osal::ThreadConfig::validate: prefault_bytes exceeds stack headroom"
+                "osal::ThreadOption::validate: prefault_bytes exceeds stack headroom"
             );
         }
     }
 
-    inline bool ThreadConfig::operator==(const ThreadConfig& other) const noexcept
+    inline bool ThreadOption::operator==(const ThreadOption& other) const noexcept
     {
         return name == other.name && policy == other.policy && priority == other.priority
             && nice.has_value() == other.nice.has_value()
@@ -700,13 +700,13 @@ namespace osal {
 
     template<typename Fn, typename... Args>
         requires(!std::same_as<std::remove_cvref_t<Fn>, Thread>
-                 && (details::kHasTrailingThreadConfig<Fn, Args...>
+                 && (details::kHasTrailingThreadOption<Fn, Args...>
                      || details::kIsDirectThreadCall<Fn, Args...>))
     inline Thread::Thread(Fn&& fn, Args&&... args)
     {
-        if constexpr (details::kHasTrailingThreadConfig<Fn, Args...>)
+        if constexpr (details::kHasTrailingThreadOption<Fn, Args...>)
         {
-            startWithTrailingConfig(
+            startWithTrailingOption(
                 std::forward<Fn>(fn),
                 std::forward_as_tuple(std::forward<Args>(args)...),
                 std::make_index_sequence<sizeof...(Args) - 1U> {}
@@ -714,7 +714,7 @@ namespace osal {
         }
         else
         {
-            start(ThreadConfig {}, std::forward<Fn>(fn), std::forward<Args>(args)...);
+            start(ThreadOption {}, std::forward<Fn>(fn), std::forward<Args>(args)...);
         }
     }
 
@@ -839,11 +839,11 @@ namespace osal {
 
     template<typename Fn, typename Tuple, std::size_t... Is>
     inline void
-    Thread::startWithTrailingConfig(Fn&& fn, Tuple&& arg_tuple, std::index_sequence<Is...>)
+    Thread::startWithTrailingOption(Fn&& fn, Tuple&& arg_tuple, std::index_sequence<Is...>)
     {
-        const ThreadConfig& config = std::get<sizeof...(Is)>(arg_tuple);
+        const ThreadOption& option = std::get<sizeof...(Is)>(arg_tuple);
         start(
-            config,
+            option,
             std::forward<Fn>(fn),
             std::forward<std::tuple_element_t<Is, std::remove_reference_t<Tuple>>>(
                 std::get<Is>(arg_tuple)
@@ -852,15 +852,15 @@ namespace osal {
     }
 
     template<typename Fn, typename... CallArgs>
-    inline void Thread::start(const ThreadConfig& config, Fn&& fn, CallArgs&&... args)
+    inline void Thread::start(const ThreadOption& option, Fn&& fn, CallArgs&&... args)
     {
-        config.validate();
+        option.validate();
 
         details::pthread_attr_guard_t attr_guard;
-        if (config.stack_size != 0U)
+        if (option.stack_size != 0U)
         {
             const std::size_t aligned_stack =
-                details::roundUpToPage(config.stack_size, details::pageSizeBytes());
+                details::roundUpToPage(option.stack_size, details::pageSizeBytes());
             const int stack_rc = ::pthread_attr_setstacksize(attr_guard.get(), aligned_stack);
             if (stack_rc != 0)
             {
@@ -872,12 +872,12 @@ namespace osal {
             }
         }
 
-        if (config.affinity.has_value())
+        if (option.affinity.has_value())
         {
             const int aff_rc = ::pthread_attr_setaffinity_np(
                 attr_guard.get(),
                 sizeof(cpu_set_t),
-                &config.affinity->getNativeHandle()
+                &option.affinity->getNativeHandle()
             );
             if (aff_rc != 0)
             {
@@ -902,7 +902,7 @@ namespace osal {
 
         /* pthread_attr_setschedpolicy rejects SCHED_RESET_ON_FORK; trampoline adds it later */
         const int attr_policy =
-            details::isRealtimePolicy(config.policy) ? details::toPosixSchedPolicy(config.policy)
+            details::isRealtimePolicy(option.policy) ? details::toPosixSchedPolicy(option.policy)
                                                      : SCHED_OTHER;
         const int policy_rc = ::pthread_attr_setschedpolicy(attr_guard.get(), attr_policy);
         if (policy_rc != 0)
@@ -915,7 +915,7 @@ namespace osal {
         }
 
         struct sched_param sp {};
-        sp.sched_priority = details::isRealtimePolicy(config.policy) ? config.priority : 0;
+        sp.sched_priority = details::isRealtimePolicy(option.policy) ? option.priority : 0;
         const int param_rc = ::pthread_attr_setschedparam(attr_guard.get(), &sp);
         if (param_rc != 0)
         {
@@ -928,7 +928,7 @@ namespace osal {
 
         using LaunchContext = details::thread_launch_context_t<Fn, CallArgs...>;
         LaunchContext ctx {
-            &config,
+            &option,
             std::forward_as_tuple(std::forward<Fn>(fn), std::forward<CallArgs>(args)...),
             pthread_mutex_t {},
             pthread_cond_t {},
@@ -999,11 +999,11 @@ namespace osal {
     }
 
     namespace this_thread {
-        inline void setConfig(const ThreadConfig& config)
+        inline void setOption(const ThreadOption& option)
         {
-            config.validate();
+            option.validate();
 
-            if (config.prefault_bytes > 0U)
+            if (option.prefault_bytes > 0U)
             {
                 std::size_t current_stack_size = 0U;
                 const int stack_rc = details::queryCurrentThreadStackSize(current_stack_size);
@@ -1012,13 +1012,13 @@ namespace osal {
                     throw std::system_error(
                         stack_rc,
                         std::generic_category(),
-                        "osal::this_thread::setConfig: pthread_getattr_np failed"
+                        "osal::this_thread::setOption: pthread_getattr_np failed"
                     );
                 }
-                if (!details::hasPrefaultHeadroom(current_stack_size, config.prefault_bytes))
+                if (!details::hasPrefaultHeadroom(current_stack_size, option.prefault_bytes))
                 {
                     throw std::invalid_argument(
-                        "osal::this_thread::setConfig: prefault_bytes exceeds available stack "
+                        "osal::this_thread::setOption: prefault_bytes exceeds available stack "
                         "headroom"
                     );
                 }
@@ -1027,7 +1027,7 @@ namespace osal {
             /* snapshot affinity and schedule so a failed syscall leaves the thread unchanged */
             cpu_set_t prev_affinity {};
             bool has_prev_affinity = false;
-            if (config.affinity.has_value())
+            if (option.affinity.has_value())
             {
                 CPU_ZERO(&prev_affinity);
                 has_prev_affinity = ::pthread_getaffinity_np(
@@ -1079,26 +1079,26 @@ namespace osal {
                 }
             };
 
-            if (config.affinity.has_value())
+            if (option.affinity.has_value())
             {
                 const int aff_rc = ::pthread_setaffinity_np(
                     ::pthread_self(),
                     sizeof(cpu_set_t),
-                    &config.affinity->getNativeHandle()
+                    &option.affinity->getNativeHandle()
                 );
                 if (aff_rc != 0)
                 {
                     throw std::system_error(
                         aff_rc,
                         std::generic_category(),
-                        "osal::this_thread::setConfig: pthread_setaffinity_np failed"
+                        "osal::this_thread::setOption: pthread_setaffinity_np failed"
                     );
                 }
                 affinity_changed = true;
             }
 
             const char* sched_stage = nullptr;
-            const int sched_rc = details::applyCurrentThreadSchedule(config, true, sched_stage);
+            const int sched_rc = details::applyCurrentThreadSchedule(option, true, sched_stage);
             if (sched_rc != 0)
             {
                 schedule_changed = true;
@@ -1107,46 +1107,46 @@ namespace osal {
                     sched_rc,
                     std::generic_category(),
                     sched_stage != nullptr ? sched_stage
-                                           : "osal::this_thread::setConfig: schedule update failed"
+                                           : "osal::this_thread::setOption: schedule update failed"
                 );
             }
             schedule_changed = true;
 
-            if (!config.name.empty())
+            if (!option.name.empty())
             {
-                const int name_rc = ::pthread_setname_np(::pthread_self(), config.name.c_str());
+                const int name_rc = ::pthread_setname_np(::pthread_self(), option.name.c_str());
                 if (name_rc != 0)
                 {
                     rollback();
                     throw std::system_error(
                         name_rc,
                         std::generic_category(),
-                        "osal::this_thread::setConfig: pthread_setname_np failed"
+                        "osal::this_thread::setOption: pthread_setname_np failed"
                     );
                 }
             }
 
-            if (config.prefault_bytes > 0U)
+            if (option.prefault_bytes > 0U)
             {
-                details::prefaultStackLarge(config.prefault_bytes);
+                details::prefaultStackLarge(option.prefault_bytes);
             }
         }
 
-        inline ThreadConfig getConfig()
+        inline ThreadOption getOption()
         {
-            ThreadConfig config {};
+            ThreadOption option {};
 
-            char name_buf[ThreadConfig::kMaxNameLength + 1U] {};
+            char name_buf[ThreadOption::kMaxNameLength + 1U] {};
             const int name_rc = ::pthread_getname_np(::pthread_self(), name_buf, sizeof(name_buf));
             if (name_rc != 0)
             {
                 throw std::system_error(
                     name_rc,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: pthread_getname_np failed"
+                    "osal::this_thread::getOption: pthread_getname_np failed"
                 );
             }
-            config.name.assign(name_buf);
+            option.name.assign(name_buf);
 
             const int raw_policy = ::sched_getscheduler(0);
             if (raw_policy < 0)
@@ -1154,17 +1154,17 @@ namespace osal {
                 throw std::system_error(
                     errno,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: sched_getscheduler failed"
+                    "osal::this_thread::getOption: sched_getscheduler failed"
                 );
             }
             const auto parsed_policy = details::fromPosixSchedPolicy(raw_policy);
             if (!parsed_policy.has_value())
             {
                 throw std::runtime_error(
-                    "osal::this_thread::getConfig: unsupported kernel scheduling policy"
+                    "osal::this_thread::getOption: unsupported kernel scheduling policy"
                 );
             }
-            config.policy = *parsed_policy;
+            option.policy = *parsed_policy;
 
             struct sched_param sp {};
             if (::sched_getparam(0, &sp) != 0)
@@ -1172,12 +1172,12 @@ namespace osal {
                 throw std::system_error(
                     errno,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: sched_getparam failed"
+                    "osal::this_thread::getOption: sched_getparam failed"
                 );
             }
-            config.priority = sp.sched_priority;
+            option.priority = sp.sched_priority;
 
-            if (config.policy == SchedPolicy::Other || config.policy == SchedPolicy::Batch)
+            if (option.policy == SchedPolicy::Other || option.policy == SchedPolicy::Batch)
             {
                 errno = 0;
                 const int nice_val = ::getpriority(PRIO_PROCESS, 0);
@@ -1186,10 +1186,10 @@ namespace osal {
                     throw std::system_error(
                         errno,
                         std::generic_category(),
-                        "osal::this_thread::getConfig: getpriority failed"
+                        "osal::this_thread::getOption: getpriority failed"
                     );
                 }
-                config.nice = nice_val;
+                option.nice = nice_val;
             }
 
             cpu_set_t raw_set {};
@@ -1201,7 +1201,7 @@ namespace osal {
                 throw std::system_error(
                     aff_rc,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: pthread_getaffinity_np failed"
+                    "osal::this_thread::getOption: pthread_getaffinity_np failed"
                 );
             }
             CPUSet parsed_affinity;
@@ -1216,7 +1216,7 @@ namespace osal {
             }
             if (!parsed_affinity.empty())
             {
-                config.affinity = parsed_affinity;
+                option.affinity = parsed_affinity;
             }
 
             std::size_t stack_size = 0U;
@@ -1226,13 +1226,13 @@ namespace osal {
                 throw std::system_error(
                     stack_rc,
                     std::generic_category(),
-                    "osal::this_thread::getConfig: failed to query current thread stack size"
+                    "osal::this_thread::getOption: failed to query current thread stack size"
                 );
             }
-            config.stack_size = stack_size;
-            config.prefault_bytes = 0U;
+            option.stack_size = stack_size;
+            option.prefault_bytes = 0U;
 
-            return config;
+            return option;
         }
 
         inline pid_t getTid() noexcept

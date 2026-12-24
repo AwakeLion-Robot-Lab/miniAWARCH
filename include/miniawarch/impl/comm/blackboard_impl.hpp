@@ -32,11 +32,12 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
 #include <utility>
 
 // POSIX headers
-#include <fcntl.h>
 #include <sched.h>
+#include <sys/types.h>
 
 // miniAWARCH library
 #include "miniawarch/comm/blackboard.hpp"
@@ -49,17 +50,6 @@
 namespace miniawarch {
 namespace comm {
     namespace details {
-#ifdef F_OFD_SETLK
-        inline constexpr int kBbFOfdSetlk = F_OFD_SETLK;
-#else
-        inline constexpr int kBbFOfdSetlk = 37;
-#endif
-#ifdef F_OFD_SETLKW
-        inline constexpr int kBbFOfdSetlkw = F_OFD_SETLKW;
-#else
-        inline constexpr int kBbFOfdSetlkw = 38;
-#endif
-
         inline constexpr std::uint32_t kBbEmptyBucket = std::numeric_limits<std::uint32_t>::max();
         inline constexpr std::size_t kBbInvalidSlot = std::numeric_limits<std::size_t>::max();
         inline constexpr std::size_t kBbOwnerLockOffset = Blackboard::kHeaderSize - 2U;
@@ -93,59 +83,28 @@ namespace comm {
 
         class bb_ofd_lock_guard_t {
         public:
-            bb_ofd_lock_guard_t(int fd, std::size_t offset, std::size_t length):
-                fd_(fd),
+            bb_ofd_lock_guard_t(
+                osal::SHM<osal::SHMType::Normal>& shm,
+                std::size_t offset,
+                std::size_t length
+            ):
+                shm_(shm),
                 offset_(offset),
                 length_(length)
             {
-                if (fd_ < 0 || length_ == 0U || offset_ > kBbMaxOffSize
-                    || length_ > kBbMaxOffSize - offset_)
-                {
-                    throw std::invalid_argument("Blackboard: invalid OFD lock range");
-                }
-                if (applyOfdLock(fd_, kBbFOfdSetlkw, F_WRLCK, offset_, length_) == -1)
-                {
-                    throw std::system_error(
-                        errno,
-                        std::generic_category(),
-                        "Blackboard: fcntl(F_OFD_SETLKW) failed"
-                    );
-                }
+                shm_.lockRange(offset_, length_);
             }
 
             ~bb_ofd_lock_guard_t()
             {
-                (void)applyOfdLock(fd_, kBbFOfdSetlk, F_UNLCK, offset_, length_);
+                (void)shm_.unlockRange(offset_, length_);
             }
 
             bb_ofd_lock_guard_t(const bb_ofd_lock_guard_t&) = delete;
             bb_ofd_lock_guard_t& operator=(const bb_ofd_lock_guard_t&) = delete;
 
         private:
-            static int applyOfdLock(
-                int fd,
-                int cmd,
-                short type,
-                std::size_t offset,
-                std::size_t length
-            ) noexcept
-            {
-                struct ::flock fl {};
-                fl.l_type = type;
-                fl.l_whence = SEEK_SET;
-                fl.l_start = static_cast<off_t>(offset);
-                fl.l_len = static_cast<off_t>(length);
-                fl.l_pid = 0;
-
-                int rc = 0;
-                do
-                {
-                    rc = ::fcntl(fd, cmd, &fl);
-                } while (rc == -1 && errno == EINTR);
-                return rc;
-            }
-
-            int fd_ { -1 };
+            osal::SHM<osal::SHMType::Normal>& shm_;
             std::size_t offset_ { 0U };
             std::size_t length_ { 0U };
         };
@@ -1062,7 +1021,7 @@ namespace comm {
                             [found.entry_idx & (details::kBbEntryLockShards - 1U)]
                     );
                     details::bb_ofd_lock_guard_t ofd_guard(
-                        scope->storage.shm.getFd(),
+                        scope->storage.shm,
                         static_cast<std::size_t>(scope->storage.header->entries_offset)
                             + static_cast<std::size_t>(found.entry_idx) * sizeof(entry_t),
                         1U
@@ -1077,7 +1036,7 @@ namespace comm {
                         scope->storage.local_table_mutex
                     );
                     details::bb_ofd_lock_guard_t table_ofd_guard(
-                        scope->storage.shm.getFd(),
+                        scope->storage.shm,
                         details::kBbTableLockOffset,
                         1U
                     );
@@ -1290,9 +1249,8 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
-    inline void
-    Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
+        requires(layout::RawPodMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>)
+    inline void Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
     {
         if (scope_ == nullptr)
         {
@@ -1305,9 +1263,9 @@ namespace comm {
         requires layout::RawPodMessageCpt<T>
     inline void Blackboard::set(
         std::string_view key,
+        std::string_view local_key,
         const T& value,
-        osal::Duration expiration,
-        std::string_view local_key
+        osal::Duration expiration
     )
     {
         if (scope_ == nullptr)
@@ -1346,7 +1304,7 @@ namespace comm {
         {
             std::lock_guard<std::mutex> table_local_guard(scope_->storage.local_table_mutex);
             details::bb_ofd_lock_guard_t table_ofd_guard(
-                scope_->storage.shm.getFd(),
+                scope_->storage.shm,
                 details::kBbTableLockOffset,
                 1U
             );

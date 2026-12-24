@@ -365,27 +365,9 @@ namespace osal {
     }
 
     template<typename Derived>
-    inline constexpr double BaseTimePoint<Derived>::microseconds() const noexcept
-    {
-        return sinceEpoch().microseconds();
-    }
-
-    template<typename Derived>
-    inline constexpr double BaseTimePoint<Derived>::milliseconds() const noexcept
-    {
-        return sinceEpoch().milliseconds();
-    }
-
-    template<typename Derived>
-    inline constexpr double BaseTimePoint<Derived>::seconds() const noexcept
-    {
-        return sinceEpoch().seconds();
-    }
-
-    template<typename Derived>
     inline constexpr Duration BaseTimePoint<Derived>::sinceEpoch() const noexcept
     {
-        return Duration(ns_);
+        return Duration::fromNanoseconds(ns_);
     }
 
     template<typename Derived>
@@ -412,25 +394,33 @@ namespace osal {
     inline constexpr Duration
     operator-(const BaseTimePoint<Derived>& lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
-        return Duration(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Duration::fromNanoseconds(
+            details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds())
+        );
     }
 
     template<typename Derived>
     inline constexpr Derived operator+(const BaseTimePoint<Derived>& lhs, Duration rhs) noexcept
     {
-        return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived::fromNanoseconds(
+            details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds())
+        );
     }
 
     template<typename Derived>
     inline constexpr Derived operator+(Duration lhs, const BaseTimePoint<Derived>& rhs) noexcept
     {
-        return Derived(details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived::fromNanoseconds(
+            details::saturatingAdd(lhs.nanoseconds(), rhs.nanoseconds())
+        );
     }
 
     template<typename Derived>
     inline constexpr Derived operator-(const BaseTimePoint<Derived>& lhs, Duration rhs) noexcept
     {
-        return Derived(details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds()));
+        return Derived::fromNanoseconds(
+            details::saturatingSub(lhs.nanoseconds(), rhs.nanoseconds())
+        );
     }
 
     template<typename Derived>
@@ -560,7 +550,8 @@ namespace osal {
             const std::int64_t period_ns = period_.nanoseconds();
             const std::int64_t advance = (late_ns / period_ns) + 1;
             missed = static_cast<std::uint64_t>(advance);
-            next_wakeup_ = expected + Duration(details::saturatingMul(advance, period_ns));
+            next_wakeup_ =
+                expected + Duration::fromNanoseconds(details::saturatingMul(advance, period_ns));
         }
 
         const Duration dt = actual - last_wakeup_;

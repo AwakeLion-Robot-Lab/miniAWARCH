@@ -290,7 +290,7 @@ TEST(LoggerEvent, ZeroHeapMetadataAndFormatting)
 TEST(LoggerMacros, DispatchAcrossReferencePointerAndNull)
 {
     CaptureAppender cap;
-    Logger logger("macro-test", LogLevel::level::VERBOSE, Logger::Options { .async = false });
+    Logger logger("macro-test", LogLevel::level::VERBOSE, Logger::Option { .async = false });
     logger.setAppender(&cap);
 
     LOG_VERBOSE(logger, "m", "v");
@@ -334,11 +334,7 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
         console.setFormatMask(kLogFmtAll);
         console.setColorEnabled(true);
 
-        Logger logger(
-            "console-test",
-            LogLevel::level::VERBOSE,
-            Logger::Options { .async = false }
-        );
+        Logger logger("console-test", LogLevel::level::VERBOSE, Logger::Option { .async = false });
         logger.setHostname("node-alpha");
         logger.setAppender(&console);
 
@@ -367,7 +363,7 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
     ASSERT_EQ(::close(closed_fd), 0);
 
     ConsoleAppender broken_console(closed_fd, false);
-    Logger err_logger("console-err", LogLevel::level::VERBOSE, Logger::Options { .async = false });
+    Logger err_logger("console-err", LogLevel::level::VERBOSE, Logger::Option { .async = false });
     err_logger.setAppender(&broken_console);
     LOG_ERROR(err_logger, "serial", "write failure expected");
     EXPECT_EQ(broken_console.getWriteErrors(), 1U);
@@ -388,7 +384,7 @@ TEST(FileAppender, DirectoryCreationRotationAndReopen)
         FileAppender file_app(log_path.string(), 256U, 3U, true, LogLevel::level::ERROR);
         EXPECT_FALSE(file_app.isColorEnabled());
 
-        Logger logger("file-test", LogLevel::level::VERBOSE, Logger::Options { .async = false });
+        Logger logger("file-test", LogLevel::level::VERBOSE, Logger::Option { .async = false });
         logger.setHostname("licheerv-01");
         logger.setAppender(&file_app);
 
@@ -431,7 +427,7 @@ TEST(FileAppender, DirectoryCreationRotationAndReopen)
 TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
 {
     CaptureAppender cap;
-    Logger logger("filter-test", LogLevel::level::DEBUG, Logger::Options { .async = false });
+    Logger logger("filter-test", LogLevel::level::DEBUG, Logger::Option { .async = false });
     logger.setAppender(&cap);
 
     /* global threshold */
@@ -507,7 +503,7 @@ TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
 TEST(LoggerHostname, DefaultOverrideAndEventPreservation)
 {
     CaptureAppender cap;
-    Logger logger("host-test", LogLevel::level::INFO, Logger::Options { .async = false });
+    Logger logger("host-test", LogLevel::level::INFO, Logger::Option { .async = false });
     logger.setAppender(&cap);
 
     char os_host[LogEvent::kHostCapacity + 1] {};
@@ -540,7 +536,7 @@ TEST(LoggerHostname, DefaultOverrideAndEventPreservation)
 TEST(LoggerAsync, DualQueueIsolationAndCriticalPriority)
 {
     CaptureAppender cap;
-    Logger::Options opts {};
+    Logger::Option opts {};
     opts.normal_capacity = 4U;
     opts.critical_capacity = 4U;
     opts.async = true;
@@ -573,7 +569,7 @@ TEST(LoggerAsync, DualQueueIsolationAndCriticalPriority)
 
 TEST(LoggerAsync, BlockingAppenderOverflowAndFlush)
 {
-    Logger::Options opts {};
+    Logger::Option opts {};
     opts.normal_capacity = 2U;
     opts.critical_capacity = 2U;
     opts.async = true;
@@ -601,7 +597,7 @@ TEST(LoggerAsync, BlockingAppenderOverflowAndFlush)
 TEST(LoggerAsync, FlushFromAppenderCallbackDoesNotDeadlock)
 {
     BlockingAppender blocking;
-    Logger::Options opts {};
+    Logger::Option opts {};
     opts.async = true;
     Logger logger("flush-cb", LogLevel::level::DEBUG, opts);
     blocking.setCallback(&logger, BlockingAppender::CallbackAction::Flush);
@@ -618,7 +614,7 @@ TEST(LoggerAsync, FlushFromAppenderCallbackDoesNotDeadlock)
 TEST(LoggerAsync, StopFromAppenderCallbackThrows)
 {
     BlockingAppender blocking;
-    Logger::Options opts {};
+    Logger::Option opts {};
     opts.async = true;
     Logger logger("stop-cb", LogLevel::level::DEBUG, opts);
     blocking.setCallback(&logger, BlockingAppender::CallbackAction::Stop);
@@ -644,7 +640,7 @@ TEST(LoggerAsync, LoggerWithoutAppender)
 TEST(LoggerAsync, MultiThreadedStressAndRestart)
 {
     CaptureAppender cap;
-    Logger::Options opts {};
+    Logger::Option opts {};
     opts.normal_capacity = 512U;
     opts.critical_capacity = 128U;
     opts.async = true;
@@ -750,7 +746,7 @@ TEST(LoggerManager, SingletonAndProducerLatencySmoke)
     EXPECT_EQ(cap.count(), static_cast<std::size_t>(kSamples));
 }
 
-TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
+TEST(LoggerOption, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
 {
     /* compact inline object footprint suitable for bounded-stack threads and Node embedding */
     static_assert(sizeof(Logger) <= 512U);
@@ -760,7 +756,7 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
     Logger sync_logger(
         "sync-lean",
         LogLevel::level::INFO,
-        Logger::Options { .normal_capacity = 0U, .critical_capacity = 0U, .async = false }
+        Logger::Option { .normal_capacity = 0U, .critical_capacity = 0U, .async = false }
     );
     EXPECT_FALSE(sync_logger.isAsync());
     EXPECT_EQ(sync_logger.getWorkerStackSize(), 0U);
@@ -796,7 +792,7 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
         (void)Logger(
             "bad-stack",
             LogLevel::level::INFO,
-            Logger::Options {
+            Logger::Option {
                 .async = true,
                 .worker_stack_size = Logger::getMinWorkerStackSize() - 1U,
             }
@@ -807,7 +803,7 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
         (void)Logger(
             "overflow-stack",
             LogLevel::level::INFO,
-            Logger::Options {
+            Logger::Option {
                 .async = true,
                 .worker_stack_size = std::numeric_limits<std::size_t>::max(),
             }
@@ -823,7 +819,7 @@ TEST(LoggerOptions, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
     Logger async_logger(
         "bounded-worker",
         LogLevel::level::VERBOSE,
-        Logger::Options {
+        Logger::Option {
             .normal_capacity = 4U,
             .critical_capacity = 4U,
             .async = true,

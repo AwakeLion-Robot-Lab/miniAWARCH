@@ -250,7 +250,7 @@
     <!-- Algorithm loop -->
     <rect x="806" y="492" width="656" height="98" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.3"/>
     <text x="820" y="513" class="sans card-title" fill="#0F766E">触发条件（源自 ROS 2 message_filters::LatestTime）</text>
-    <text x="820" y="534" class="sans body">① 每路通道仅保留 1 帧最新缓存，结合 RateConfig 通过指数移动平均在线估计到达频率与平均绝对误差。</text>
+    <text x="820" y="534" class="sans body">① 每路通道仅保留 1 帧最新缓存，结合 RateOption 通过指数移动平均在线估计到达频率与平均绝对误差。</text>
     <text x="820" y="554" class="sans body">② 检查到达间隔和超时时限，从有效通道中选择到达频率最高的一路。</text>
     <text x="820" y="574" class="sans body">③ 枢轴通道收到新帧时，检查各路样本的年龄。全部样本有效时才输出。</text>
 

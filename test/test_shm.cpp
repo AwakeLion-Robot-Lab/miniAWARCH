@@ -19,12 +19,17 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
 // POSIX headers
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -43,6 +48,27 @@ using miniawarch::osal::SHMOpenMode;
 using miniawarch::osal::SHMType;
 using miniawarch::test::ScopedTempDir;
 using miniawarch::test::uniqueTestName;
+
+std::optional<SharedObjectIdentity> probeNormalShmId(std::string_view name)
+{
+    const std::string path = "/aw_" + std::string(name);
+    const int fd = ::shm_open(path.c_str(), O_RDONLY, 0);
+    if (fd == -1)
+    {
+        return std::nullopt;
+    }
+    struct stat st {};
+    const int rc = ::fstat(fd, &st);
+    (void)::close(fd);
+    if (rc == -1 || st.st_size <= 0 || st.st_nlink == 0)
+    {
+        return std::nullopt;
+    }
+    return SharedObjectIdentity {
+        static_cast<std::uint64_t>(st.st_dev),
+        static_cast<std::uint64_t>(st.st_ino),
+    };
+}
 
 TEST(ShmNormalTest, CreateAttachAndReadWrite)
 {
@@ -297,9 +323,8 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
 TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
 {
     const std::string seg = uniqueTestName("identity_ofd");
-    EXPECT_FALSE(SHM<SHMType::Normal>::probeID(seg).has_value());
+    EXPECT_FALSE(probeNormalShmId(seg).has_value());
     EXPECT_FALSE(SHM<SHMType::Normal>::tryOpenExisting(seg, 64U).has_value());
-    EXPECT_THROW((void)SHM<SHMType::Normal>::probeID("bad/name"), std::invalid_argument);
     EXPECT_THROW((void)SHM<SHMType::Normal>::tryOpenExisting("bad/name"), std::invalid_argument);
 
     SharedObjectIdentity first_id {};
@@ -310,7 +335,7 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         EXPECT_FALSE(owner.isBackingUnlinked());
         EXPECT_FALSE(owner.isBackingReplaced());
 
-        const auto probed = SHM<SHMType::Normal>::probeID(seg);
+        const auto probed = probeNormalShmId(seg);
         ASSERT_TRUE(probed.has_value());
         EXPECT_EQ(*probed, first_id);
 
@@ -329,11 +354,68 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         EXPECT_TRUE(owner.isRangeLocked(192U, 1U));
         EXPECT_FALSE(owner.tryLockRange(192U, 1U));
         EXPECT_FALSE(owner.tryLockRange(0U, 0U));
+        EXPECT_THROW(owner.lockRange(0U, 0U), std::invalid_argument);
         EXPECT_TRUE(attached->unlockRange(192U, 1U));
         EXPECT_FALSE(owner.isRangeLocked(192U, 1U));
         EXPECT_TRUE(owner.tryLockRange(192U, 1U));
         EXPECT_TRUE(owner.unlockRange(192U, 1U));
         EXPECT_TRUE(owner.unlockRange(191U, 1U));
+
+        /* blocking lockRange() validates moved-from handles and waits until peer unlocks */
+        {
+            SHM<SHMType::Normal> moved_src(uniqueTestName("lock_moved"), 4096);
+            SHM<SHMType::Normal> moved_dst(std::move(moved_src));
+            EXPECT_THROW(moved_src.lockRange(0U, 1U), std::invalid_argument);
+        }
+        ASSERT_NO_THROW(owner.lockRange(193U, 1U));
+        EXPECT_TRUE(attached->isRangeLocked(193U, 1U));
+        EXPECT_FALSE(attached->tryLockRange(193U, 1U));
+        EXPECT_TRUE(owner.unlockRange(193U, 1U));
+
+        int block_pipe[2] { -1, -1 };
+        ASSERT_EQ(::pipe(block_pipe), 0);
+        const pid_t holder = ::fork();
+        ASSERT_GE(holder, 0);
+        if (holder == 0)
+        {
+            (void)::close(block_pipe[0]);
+            (void)::close(owner.getFd());
+            (void)::close(attached->getFd());
+            auto child_shm = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
+            if (!child_shm)
+            {
+                ::_exit(2);
+            }
+            try
+            {
+                child_shm->lockRange(194U, 1U);
+            } catch (...)
+            {
+                ::_exit(3);
+            }
+            const char ok = 'B';
+            if (::write(block_pipe[1], &ok, 1) != 1)
+            {
+                ::_exit(4);
+            }
+            (void)::close(block_pipe[1]);
+            ::usleep(15000);
+            (void)child_shm->unlockRange(194U, 1U);
+            ::_exit(0);
+        }
+
+        (void)::close(block_pipe[1]);
+        char block_sig = 0;
+        ASSERT_EQ(::read(block_pipe[0], &block_sig, 1), 1);
+        (void)::close(block_pipe[0]);
+        ASSERT_EQ(block_sig, 'B');
+        EXPECT_FALSE(owner.tryLockRange(194U, 1U));
+        ASSERT_NO_THROW(owner.lockRange(194U, 1U));
+        EXPECT_TRUE(owner.unlockRange(194U, 1U));
+        int holder_st = 0;
+        ASSERT_EQ(::waitpid(holder, &holder_st, 0), holder);
+        ASSERT_TRUE(WIFEXITED(holder_st));
+        EXPECT_EQ(WEXITSTATUS(holder_st), 0);
 
         /* cross-process OFD lock survives SIGSTOP and releases immediately on SIGKILL */
         int ready_pipe[2] { -1, -1 };

@@ -40,7 +40,7 @@
 3. **`mlockall` 下的内存膨胀**：内联双配置表会拉大 `sizeof(Logger)`，同步日志器分配未使用的 MPMC 队列会白占内存，而 glibc 默认 8 MB 线程内存会在 `mlockall` 下把每条日志线程都锁定 8 MB 物理内存。
 4. **运行期过滤规则加锁竞争**：如果每条日志提交都要加互斥锁读取标签过滤表，实时线程之间会互相阻塞。
 
-`utils/logger` 逐项给出了直接解法：定长内联 `LogEvent` 直接构造在队列槽位中，零堆内存分配；`VERBOSE..WARN` 进入 `normal_queue`，`ERROR`/`FATAL` 进入 `critical_queue`（后台每批优先清空关键队列）；异步队列、缓存行隔离计数器和 POSIX 工作线程状态集中在 `async_state_` 中，仅在 `Options::async == true` 时分配；外置双缓冲 `config_slots_[2]` 把内联 `sizeof(Logger)` 压在 512 字节以内并让生产者无锁读取过滤规则；后台线程通过 `pthread_create` 搭配按页对齐的 `Options::worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`，对照 `getMinWorkerStackSize()` 校验）启动；`FileAppender` 用定长缓冲聚合写入、按体积轮转并在 `flush()` 或关键级别调用 `fsync()`。
+`utils/logger` 逐项给出了直接解法：定长内联 `LogEvent` 直接构造在队列槽位中，零堆内存分配；`VERBOSE..WARN` 进入 `normal_queue`，`ERROR`/`FATAL` 进入 `critical_queue`（后台每批优先清空关键队列）；异步队列、缓存行隔离计数器和 POSIX 工作线程状态集中在 `async_state_` 中，仅在 `Option::async == true` 时分配；外置双缓冲 `config_slots_[2]` 把内联 `sizeof(Logger)` 压在 512 字节以内并让生产者无锁读取过滤规则；后台线程通过 `pthread_create` 搭配按页对齐的 `Option::worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`，对照 `getMinWorkerStackSize()` 校验）启动；`FileAppender` 用定长缓冲聚合写入、按体积轮转并在 `flush()` 或关键级别调用 `fsync()`。
 
 ### YAML 配置管理（`utils/yaml_parser`）：启动配置清晰性与防断电原子保存
 
@@ -65,7 +65,7 @@
 
 | 场景 | 前置配置 | 触发动作 | 预期行为 |
 | --- | --- | --- | --- |
-| 锁定内存控制进程中的双队列异步日志 | 在启用 `mlockall` 的开发板上配置 `Options::async = true`、`worker_stack_size = 256 KiB` 与轮转 `FileAppender` 的 `Logger`。 | 高频 `INFO` 日志塞满 `normal_queue`，同时实时线程发出 `LOG_ERROR`。 | `critical_queue` 零堆分配送达并 `fsync()` 错误日志，`getStats()` 准确报告常规队列丢弃数量。 |
+| 锁定内存控制进程中的双队列异步日志 | 在启用 `mlockall` 的开发板上配置 `Option::async = true`、`worker_stack_size = 256 KiB` 与轮转 `FileAppender` 的 `Logger`。 | 高频 `INFO` 日志塞满 `normal_queue`，同时实时线程发出 `LOG_ERROR`。 | `critical_queue` 零堆分配送达并 `fsync()` 错误日志，`getStats()` 准确报告常规队列丢弃数量。 |
 | 防断电损坏的机器人标定参数持久化 | 通过 `YamlConfig::fromFile("calib.yaml")` 打开标定配置文件。 | 调用 `set()` 修改 `sensors.imu.0.bias` 并执行 `save()`。 | 严格 YAML 1.2 强类型检查在加载阶段拦截错误类型，`save()` 经临时文件、`fsync()`、`rename()` 与父目录 `fsync()` 完成原子更新。 |
 
 ## 接口与用法
@@ -87,7 +87,7 @@ const char payload[] = "123456789";
 const auto sum = crc32c(payload, 9);
 
 // 3. 异步日志诊断计数读取
-Logger::Options opts {};
+Logger::Option opts {};
 opts.async = true;
 Logger logger("app", LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
@@ -117,7 +117,7 @@ const auto stats = logger.getStats();
 ![miniAWARCH 双队列异步日志流水线](../assets/diagrams/utils-logger-pipeline.zh_CN.svg)
 
 - 定长内联 `LogEvent`（单调与墙上微秒时间戳、缓存 PID/TID、源码位置、序号、内联 `host_`/`tag_`/`msg_`、`isTruncated()`）。
-- 按需分配 `async_state_`（`Options::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、`hexdump()` 与 `AssertHook`。
+- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、`hexdump()` 与 `AssertHook`。
 
 ### YAML 配置（`utils/yaml_parser`）
 

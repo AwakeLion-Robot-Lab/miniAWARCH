@@ -58,6 +58,9 @@ static_assert(!CanSubtractCpt<MonotonicTimePoint, RealtimeTimePoint>);
 static_assert(!CanSubtractCpt<RealtimeTimePoint, MonotonicTimePoint>);
 static_assert(!CanCompareEqualCpt<MonotonicTimePoint, RealtimeTimePoint>);
 static_assert(!CanCompareLessCpt<MonotonicTimePoint, RealtimeTimePoint>);
+static_assert(!std::is_constructible_v<Duration, std::int64_t>);
+static_assert(!std::is_constructible_v<MonotonicTimePoint, std::int64_t>);
+static_assert(!std::is_constructible_v<RealtimeTimePoint, std::int64_t>);
 
 static_assert(std::is_same_v<decltype(MonotonicTimePoint::epoch() + Duration::zero()),
                              MonotonicTimePoint>);
@@ -141,7 +144,7 @@ TEST(TimeDurationTest, SaturatingArithmeticAndTimespecRoundTrip)
     };
     for (const std::int64_t ns : samples)
     {
-        const Duration d(ns);
+        const Duration d = Duration::fromNanoseconds(ns);
         const struct timespec ts = d.toTimespec();
         EXPECT_GE(ts.tv_nsec, 0);
         EXPECT_LT(ts.tv_nsec, 1'000'000'000L);
@@ -171,7 +174,7 @@ TEST(TimePointTest, ArithmeticAndLiveClocks)
 
     const RealtimeTimePoint r1 = RealtimeTimePoint::now();
     /* 2020-01-01T00:00:00Z in seconds */
-    EXPECT_GT(r1.seconds(), 1577836800.0);
+    EXPECT_GT(r1.sinceEpoch().seconds(), 1577836800.0);
 }
 
 TEST(TimeWaitTest, SleepAndSpinBounds)
