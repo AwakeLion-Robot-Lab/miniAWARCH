@@ -11,7 +11,7 @@
 ### 新增
 
 - 支持本地共享内存发布者与订阅者，覆盖小载荷内联传输、定长或变长共享内存帧，以及支持原地校验的 FlatBuffers 表格。
-- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`slot_ctrl_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getVersion()`、`has()`、`isExpired()`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
+- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`ctrl_slot_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
 - 新增按序消费保留样本的 `ReceivePolicy::Sequential`、报告序列号、跳过提交数与重连事件的 `ReceiveInfo`，以及单订阅者遗漏计数 `getMissedCount()`。
 - 新增多通道同步器：`SEAMSynchronizer`（通过 `setMaxBuffered()` 与 `setMaxPendingSpan()` 约束缓冲深度与时间差跨度）和 `LatestTimeSynchronizer`（通过 `setPivotTimeout()` 与 `setMaxAge()` 驱动高频枢轴通道同步）。
 - 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers` 与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`）。

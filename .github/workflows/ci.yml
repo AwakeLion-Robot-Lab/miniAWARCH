@@ -32,7 +32,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake
-          key: ${{ matrix.os }}-xmake-${{ matrix.mode }}-${{ hashFiles('xmake.lua') }}
+          key: ${{ matrix.os }}-xmake-${{ matrix.mode }}-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
           restore-keys: |
             ${{ matrix.os }}-xmake-${{ matrix.mode }}-
 
@@ -65,7 +65,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake
-          key: ${{ matrix.os }}-xmake-asan-ubsan-${{ hashFiles('xmake.lua') }}
+          key: ${{ matrix.os }}-xmake-asan-ubsan-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
           restore-keys: |
             ${{ matrix.os }}-xmake-asan-ubsan-
 

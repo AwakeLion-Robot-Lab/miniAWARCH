@@ -56,13 +56,13 @@ namespace comm {
     /***
      * @brief lock-free-read, hierarchical shared-memory key-value blackboard over `/dev/shm`
      * @details maps a 64-byte-aligned `/dev/shm/aw_bb_<encoded_name>` segment holding a
-     *          creation-time frozen open-addressing hash index, double-buffered `slot_ctrl_t`
+     *          creation-time frozen open-addressing hash index, double-buffered `ctrl_slot_t`
      *          value slots, and immutable parent links. Each `Blackboard` instance is move-only
      *          and owns an independent shared-memory file descriptor per segment in its chain.
      *          The first `set()` for a given key lazily claims a non-blocking per-slot Linux OFD
      *          byte lock held until `releaseWrite()`, object destruction, or process termination;
      *          subsequent `set()` calls update the inactive buffer purely in user space with zero
-     *          mutexes and zero system calls. Real-time `get()`, `getVersion()`, `has()`, and
+     *          mutexes and zero system calls. Real-time `get()`, `getCount()`, `has()`, and
      *          `isExpired()` paths are lock-free, heap-free, `noexcept`, and safe to invoke
      *          concurrently on a shared `const Blackboard&`. Do not share active instances across
      *          `fork()` without `exec()` because inherited descriptors share OFD locks.
@@ -216,7 +216,7 @@ namespace comm {
         void create(osal::SHMOpenMode open_mode = osal::SHMOpenMode::CreateOrRecover);
 
         /***
-         * @brief atomically update an existing value slot via double-buffered `slot_ctrl_t`
+         * @brief atomically update an existing value slot via double-buffered `ctrl_slot_t`
          * @tparam T trivially copyable standard-layout payload type matching the frozen schema
          * @param key entry key or local alias
          * @param value payload value to store into the inactive buffer and publish
@@ -264,11 +264,11 @@ namespace comm {
         ) const noexcept;
 
         /***
-         * @brief read the monotonic active commit version of `key` without copying payload bytes
+         * @brief read the monotonic write count of `key` without copying payload bytes
          * @param key entry key or local alias
-         * @return active commit version (`>= 1` for live keys), or `0` when missing or unready
+         * @return monotonic commit count (`>= 1` for live keys), or `0` when missing or unready
          */
-        [[nodiscard]] std::uint64_t getVersion(std::string_view key) const noexcept;
+        [[nodiscard]] std::uint64_t getCount(std::string_view key) const noexcept;
 
         /***
          * @brief check whether `key` exists in this blackboard or its ancestor chain
@@ -336,7 +336,7 @@ namespace comm {
          */
         enum class entry_type_t : std::uint32_t {
             /***
-             * @brief local double-buffered data entry stored in `slot_ctrls[]` and `data_pool`
+             * @brief local double-buffered data entry stored in `ctrl_slots[]` and `data_pool`
              */
             LocalData = 0U,
 
@@ -348,13 +348,13 @@ namespace comm {
 
         struct alignas(kCacheLineSize) header_t;
         struct alignas(kCacheLineSize) entry_t;
-        struct alignas(kCacheLineSize) slot_ctrl_t;
+        struct alignas(kCacheLineSize) ctrl_slot_t;
         struct staging_t;
         struct storage_t;
         struct scope_t;
 
         /***
-         * @brief zero-allocation typed view binding an `entry_t`, `slot_ctrl_t`, and A/B buffers
+         * @brief zero-allocation typed view binding an `entry_t`, `ctrl_slot_t`, and A/B buffers
          * @tparam T trivially copyable standard-layout payload type
          */
         template<typename T>
@@ -364,7 +364,7 @@ namespace comm {
             /***
              * @brief construct view over an existing local entry, control block, and A/B data pair
              */
-            slot_view_t(const entry_t* entry, slot_ctrl_t* ctrl, std::byte* base_buf) noexcept;
+            slot_view_t(const entry_t* entry, ctrl_slot_t* ctrl, std::byte* base_buf) noexcept;
 
             /***
              * @brief verify that the entry is `LocalData` matching `T`'s type ID, size, and
@@ -374,7 +374,7 @@ namespace comm {
 
             /***
              * @brief atomically store `value`, `now`, and `expiration` into the inactive buffer
-             *        and advance `active_ver`
+             *        and advance `count`
              */
             void write(
                 const T& value,
@@ -391,7 +391,7 @@ namespace comm {
             [[nodiscard]] std::byte* bufferPtr(std::size_t buf_idx) const noexcept;
 
             const entry_t* entry_;
-            slot_ctrl_t* ctrl_;
+            ctrl_slot_t* ctrl_;
             std::byte* base_buf_;
         };
 

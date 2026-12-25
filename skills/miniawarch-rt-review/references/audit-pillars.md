@@ -22,9 +22,9 @@ Consult during Step 2 of `miniawarch-rt-review`.
 
 ## Pillar 3: Real-time hot path and shared-state discipline
 
-- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getVersion()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
+- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
 - **Shared-state serialization smell**: flag `std::mutex` or blocking `fcntl(F_OFD_SETLKW)` placed on a hot write/read path when single-writer ownership or a cold-path handle lock eliminates per-call locking.
-- **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::slot_ctrl_t` 64 B, and double-buffered `data_pool` slots) sit on distinct `alignas(64)` cache lines.
+- **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::ctrl_slot_t` 64 B, and double-buffered `data_pool` slots) sit on distinct `alignas(64)` cache lines.
 - **Bounded memory**: background worker threads bound thread memory explicitly for `osal::lockProcessMemory()` (`mlockall`) compatibility.
 - **Exception discipline**: cold-path errors fail immediately with typed exceptions; `try*` methods stay `noexcept` and `[[nodiscard]]`.
 

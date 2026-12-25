@@ -65,7 +65,7 @@ namespace comm {
             std::uint32_t data_pool_bytes { 0U };
             std::uint64_t buckets_offset { 0ULL };
             std::uint64_t entries_offset { 0ULL };
-            std::uint64_t slot_ctrls_offset { 0ULL };
+            std::uint64_t ctrl_slots_offset { 0ULL };
             std::uint64_t key_pool_offset { 0ULL };
             std::uint64_t data_pool_offset { 0ULL };
             std::uint64_t total_bytes { 0ULL };
@@ -144,14 +144,14 @@ namespace comm {
                 return false;
             }
             const std::size_t entries_bytes = entry_count * Blackboard::kCacheLineSize;
-            const std::size_t slot_ctrls_offset = entries_offset + entries_bytes;
+            const std::size_t ctrl_slots_offset = entries_offset + entries_bytes;
 
-            if (slot_count > (kMaxOff - slot_ctrls_offset) / Blackboard::kCacheLineSize)
+            if (slot_count > (kMaxOff - ctrl_slots_offset) / Blackboard::kCacheLineSize)
             {
                 return false;
             }
-            const std::size_t slot_ctrls_bytes = slot_count * Blackboard::kCacheLineSize;
-            const std::size_t key_pool_offset = slot_ctrls_offset + slot_ctrls_bytes;
+            const std::size_t ctrl_slots_bytes = slot_count * Blackboard::kCacheLineSize;
+            const std::size_t key_pool_offset = ctrl_slots_offset + ctrl_slots_bytes;
 
             if (key_aligned > kMaxOff - key_pool_offset)
             {
@@ -172,7 +172,7 @@ namespace comm {
             out.data_pool_bytes = static_cast<std::uint32_t>(data_aligned);
             out.buckets_offset = static_cast<std::uint64_t>(Blackboard::kHeaderSize);
             out.entries_offset = static_cast<std::uint64_t>(entries_offset);
-            out.slot_ctrls_offset = static_cast<std::uint64_t>(slot_ctrls_offset);
+            out.ctrl_slots_offset = static_cast<std::uint64_t>(ctrl_slots_offset);
             out.key_pool_offset = static_cast<std::uint64_t>(key_pool_offset);
             out.data_pool_offset = static_cast<std::uint64_t>(data_pool_offset);
             out.total_bytes = static_cast<std::uint64_t>(total_bytes);
@@ -210,7 +210,7 @@ namespace comm {
         std::uint32_t parent_name_len;
         std::uint64_t buckets_offset;
         std::uint64_t entries_offset;
-        std::uint64_t slot_ctrls_offset;
+        std::uint64_t ctrl_slots_offset;
 
         alignas(kCacheLineSize) std::uint64_t key_pool_offset;
         std::uint64_t data_pool_offset;
@@ -233,8 +233,8 @@ namespace comm {
         std::uint8_t reserved[16];
     };
 
-    struct alignas(Blackboard::kCacheLineSize) Blackboard::slot_ctrl_t {
-        std::atomic<std::uint64_t> active_ver;
+    struct alignas(Blackboard::kCacheLineSize) Blackboard::ctrl_slot_t {
+        std::atomic<std::uint64_t> count;
         std::atomic<std::uint64_t> slot_seq[2];
         std::atomic<std::int64_t> timestamp_ns[2];
         std::atomic<std::int64_t> expiration_ns[2];
@@ -280,8 +280,8 @@ namespace comm {
             "Blackboard::header_t must be 64-byte aligned"
         );
         static_assert(
-            offsetof(header_t, slot_ctrls_offset) == 56U,
-            "Blackboard::header_t::slot_ctrls_offset must reside at byte offset 56"
+            offsetof(header_t, ctrl_slots_offset) == 56U,
+            "Blackboard::header_t::ctrl_slots_offset must reside at byte offset 56"
         );
         static_assert(
             offsetof(header_t, key_pool_offset) == kCacheLineSize,
@@ -309,21 +309,21 @@ namespace comm {
             "Blackboard::entry_t::slot_index must reside at byte offset 40"
         );
         static_assert(
-            sizeof(slot_ctrl_t) == kCacheLineSize,
-            "Blackboard::slot_ctrl_t must occupy exactly 64 bytes"
+            sizeof(ctrl_slot_t) == kCacheLineSize,
+            "Blackboard::ctrl_slot_t must occupy exactly 64 bytes"
         );
         static_assert(
-            alignof(slot_ctrl_t) == kCacheLineSize,
-            "Blackboard::slot_ctrl_t must be 64-byte aligned"
+            alignof(ctrl_slot_t) == kCacheLineSize,
+            "Blackboard::ctrl_slot_t must be 64-byte aligned"
         );
         static_assert(
-            offsetof(slot_ctrl_t, active_ver) == 0U && offsetof(slot_ctrl_t, slot_seq) == 8U
-                && offsetof(slot_ctrl_t, timestamp_ns) == 24U
-                && offsetof(slot_ctrl_t, expiration_ns) == 40U
-                && offsetof(slot_ctrl_t, reserved) == 56U
-                && offsetof(slot_ctrl_t, reserved) <= details::kBBSlotLockByteOffset
-                && details::kBBSlotLockByteOffset < sizeof(slot_ctrl_t),
-            "Blackboard::slot_ctrl_t field layout and OFD lock byte mismatch"
+            offsetof(ctrl_slot_t, count) == 0U && offsetof(ctrl_slot_t, slot_seq) == 8U
+                && offsetof(ctrl_slot_t, timestamp_ns) == 24U
+                && offsetof(ctrl_slot_t, expiration_ns) == 40U
+                && offsetof(ctrl_slot_t, reserved) == 56U
+                && offsetof(ctrl_slot_t, reserved) <= details::kBBSlotLockByteOffset
+                && details::kBBSlotLockByteOffset < sizeof(ctrl_slot_t),
+            "Blackboard::ctrl_slot_t field layout and OFD lock byte mismatch"
         );
         static_assert(
             std::atomic<std::uint64_t>::is_always_lock_free
@@ -337,7 +337,7 @@ namespace comm {
         header_t* header { nullptr };
         const std::uint32_t* buckets { nullptr };
         const entry_t* entries { nullptr };
-        slot_ctrl_t* slot_ctrls { nullptr };
+        ctrl_slot_t* ctrl_slots { nullptr };
         const char* key_pool { nullptr };
         std::byte* data_pool { nullptr };
         std::uint32_t bucket_mask { 0U };
@@ -386,7 +386,7 @@ namespace comm {
             }
             if (hdr->buckets_offset != expected.buckets_offset
                 || hdr->entries_offset != expected.entries_offset
-                || hdr->slot_ctrls_offset != expected.slot_ctrls_offset
+                || hdr->ctrl_slots_offset != expected.ctrl_slots_offset
                 || hdr->key_pool_offset != expected.key_pool_offset
                 || hdr->data_pool_offset != expected.data_pool_offset
                 || hdr->total_bytes != expected.total_bytes
@@ -407,7 +407,7 @@ namespace comm {
         }
 
         [[nodiscard]] static bool
-        isSlotExpired(const slot_ctrl_t* ctrl, osal::MonotonicTimePoint now) noexcept
+        isSlotExpired(const ctrl_slot_t* ctrl, osal::MonotonicTimePoint now) noexcept
         {
             if (ctrl == nullptr)
             {
@@ -415,12 +415,12 @@ namespace comm {
             }
             for (std::size_t attempt = 0U; attempt < utils::details::kSeqlockMaxAttempts; ++attempt)
             {
-                const std::uint64_t ver = ctrl->active_ver.load(std::memory_order_acquire);
-                if (ver == 0ULL)
+                const std::uint64_t cur_count = ctrl->count.load(std::memory_order_acquire);
+                if (cur_count == 0ULL)
                 {
                     return true;
                 }
-                const std::size_t buf_idx = static_cast<std::size_t>((ver - 1ULL) & 1ULL);
+                const std::size_t buf_idx = static_cast<std::size_t>((cur_count - 1ULL) & 1ULL);
                 const std::uint64_t s1 = ctrl->slot_seq[buf_idx].load(std::memory_order_acquire);
                 if (s1 == 0ULL || (s1 & 1ULL) != 0ULL)
                 {
@@ -452,10 +452,10 @@ namespace comm {
                     base + static_cast<std::size_t>(header->entries_offset)
                 )
             );
-            slot_ctrls = (header->slot_count > 0U)
+            ctrl_slots = (header->slot_count > 0U)
                 ? std::launder(
-                      reinterpret_cast<slot_ctrl_t*>(
-                          base + static_cast<std::size_t>(header->slot_ctrls_offset)
+                      reinterpret_cast<ctrl_slot_t*>(
+                          base + static_cast<std::size_t>(header->ctrl_slots_offset)
                       )
                   )
                 : nullptr;
@@ -473,8 +473,8 @@ namespace comm {
 
         [[nodiscard]] std::size_t slotLockOffset(std::uint32_t slot_index) const noexcept
         {
-            return static_cast<std::size_t>(header->slot_ctrls_offset)
-                + static_cast<std::size_t>(slot_index) * sizeof(slot_ctrl_t)
+            return static_cast<std::size_t>(header->ctrl_slots_offset)
+                + static_cast<std::size_t>(slot_index) * sizeof(ctrl_slot_t)
                 + details::kBBSlotLockByteOffset;
         }
 
@@ -495,7 +495,7 @@ namespace comm {
             {
                 return false;
             }
-            if (entry->slot_index >= header->slot_count || slot_ctrls == nullptr
+            if (entry->slot_index >= header->slot_count || ctrl_slots == nullptr
                 || data_pool == nullptr)
             {
                 return false;
@@ -888,7 +888,7 @@ namespace comm {
             hdr->parent_name_len = static_cast<std::uint32_t>(staging.parent_name.size());
             hdr->buckets_offset = plan.buckets_offset;
             hdr->entries_offset = plan.entries_offset;
-            hdr->slot_ctrls_offset = plan.slot_ctrls_offset;
+            hdr->ctrl_slots_offset = plan.ctrl_slots_offset;
             hdr->key_pool_offset = plan.key_pool_offset;
             hdr->data_pool_offset = plan.data_pool_offset;
             hdr->parent_name_offset = 0U;
@@ -903,7 +903,7 @@ namespace comm {
             }
 
             std::byte* entries_base = base + static_cast<std::size_t>(plan.entries_offset);
-            std::byte* slot_ctrls_base = base + static_cast<std::size_t>(plan.slot_ctrls_offset);
+            std::byte* ctrl_slots_base = base + static_cast<std::size_t>(plan.ctrl_slots_offset);
             char* key_pool =
                 reinterpret_cast<char*>(base + static_cast<std::size_t>(plan.key_pool_offset));
             std::byte* data_pool = base + static_cast<std::size_t>(plan.data_pool_offset);
@@ -964,8 +964,8 @@ namespace comm {
                     entry->type = entry_type_t::LocalData;
 
                     auto* ctrl = ::new (
-                        slot_ctrls_base + static_cast<std::size_t>(slot_idx) * sizeof(slot_ctrl_t)
-                    ) slot_ctrl_t {};
+                        ctrl_slots_base + static_cast<std::size_t>(slot_idx) * sizeof(ctrl_slot_t)
+                    ) ctrl_slot_t {};
 
                     utils::details::seqlockAtomicStoreBytes(
                         data_pool + data_cursor,
@@ -978,7 +978,7 @@ namespace comm {
                     ctrl->timestamp_ns[1].store(0, std::memory_order_relaxed);
                     ctrl->expiration_ns[1].store(0, std::memory_order_relaxed);
                     ctrl->slot_seq[1].store(0ULL, std::memory_order_relaxed);
-                    ctrl->active_ver.store(1ULL, std::memory_order_relaxed);
+                    ctrl->count.store(1ULL, std::memory_order_relaxed);
 
                     data_cursor += stride * 2U;
                 }
@@ -1008,7 +1008,7 @@ namespace comm {
         requires layout::RawPodMessageCpt<T>
     inline Blackboard::slot_view_t<T>::slot_view_t(
         const entry_t* entry,
-        slot_ctrl_t* ctrl,
+        ctrl_slot_t* ctrl,
         std::byte* base_buf
     ) noexcept:
         entry_(entry),
@@ -1041,8 +1041,8 @@ namespace comm {
         osal::MonotonicTimePoint now
     ) noexcept
     {
-        const std::uint64_t ver = ctrl_->active_ver.load(std::memory_order_relaxed);
-        const std::size_t next_buf = static_cast<std::size_t>(ver & 1ULL);
+        const std::uint64_t cur_count = ctrl_->count.load(std::memory_order_relaxed);
+        const std::size_t next_buf = static_cast<std::size_t>(cur_count & 1ULL);
 
         /* recover cleanly if a prior writer died mid-write on next_buf leaving an odd slot_seq */
         const std::uint64_t old_seq = ctrl_->slot_seq[next_buf].load(std::memory_order_relaxed);
@@ -1057,7 +1057,7 @@ namespace comm {
         ctrl_->expiration_ns[next_buf].store(expiration.nanoseconds(), std::memory_order_relaxed);
 
         ctrl_->slot_seq[next_buf].store(start_seq + 1ULL, std::memory_order_release);
-        ctrl_->active_ver.store(ver + 1ULL, std::memory_order_release);
+        ctrl_->count.store(cur_count + 1ULL, std::memory_order_release);
     }
 
     template<typename T>
@@ -1072,12 +1072,12 @@ namespace comm {
 
         for (std::size_t attempt = 0U; attempt < utils::details::kSeqlockMaxAttempts; ++attempt)
         {
-            const std::uint64_t ver = ctrl_->active_ver.load(std::memory_order_acquire);
-            if (ver == 0ULL)
+            const std::uint64_t cur_count = ctrl_->count.load(std::memory_order_acquire);
+            if (cur_count == 0ULL)
             {
                 return std::nullopt;
             }
-            const std::size_t buf_idx = static_cast<std::size_t>((ver - 1ULL) & 1ULL);
+            const std::size_t buf_idx = static_cast<std::size_t>((cur_count - 1ULL) & 1ULL);
             const std::uint64_t s1 = ctrl_->slot_seq[buf_idx].load(std::memory_order_acquire);
             if (s1 == 0ULL || (s1 & 1ULL) != 0ULL)
             {
@@ -1279,7 +1279,7 @@ namespace comm {
 
         slot_view_t<T> view(
             resolved.entry,
-            &target_storage.slot_ctrls[resolved.entry->slot_index],
+            &target_storage.ctrl_slots[resolved.entry->slot_index],
             target_storage.data_pool + resolved.entry->value_offset
         );
         if (!view.check())
@@ -1334,13 +1334,13 @@ namespace comm {
         const auto& target_storage = resolved.scope->storage;
         const slot_view_t<T> view(
             resolved.entry,
-            &target_storage.slot_ctrls[resolved.entry->slot_index],
+            &target_storage.ctrl_slots[resolved.entry->slot_index],
             target_storage.data_pool + resolved.entry->value_offset
         );
         return view.read(now);
     }
 
-    inline std::uint64_t Blackboard::getVersion(std::string_view key) const noexcept
+    inline std::uint64_t Blackboard::getCount(std::string_view key) const noexcept
     {
         if (scope_ == nullptr)
         {
@@ -1351,7 +1351,7 @@ namespace comm {
         {
             return 0ULL;
         }
-        return resolved.scope->storage.slot_ctrls[resolved.entry->slot_index].active_ver.load(
+        return resolved.scope->storage.ctrl_slots[resolved.entry->slot_index].count.load(
             std::memory_order_acquire
         );
     }
@@ -1379,7 +1379,7 @@ namespace comm {
             return true;
         }
         return storage_t::isSlotExpired(
-            &resolved.scope->storage.slot_ctrls[resolved.entry->slot_index],
+            &resolved.scope->storage.ctrl_slots[resolved.entry->slot_index],
             now
         );
     }

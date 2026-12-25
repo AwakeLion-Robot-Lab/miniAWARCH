@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1832" width="1520" height="1832" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Shared-Memory Blackboard Pipeline</title>
-  <desc id="desc">Hierarchical shared-memory key-value blackboard over /dev/shm: creation-time frozen hash index, 64-byte double-buffered slot_ctrl_t metadata, move-only independent descriptors with lazy per-slot Linux OFD locks, monotonic TTL expiration, parent-child alias forwarding, and SIGKILL snapshot preservation with odd slot_seq self-healing.</desc>
+  <desc id="desc">Hierarchical shared-memory key-value blackboard over /dev/shm: creation-time frozen hash index, 64-byte double-buffered ctrl_slot_t metadata, move-only independent descriptors with lazy per-slot Linux OFD locks, monotonic TTL expiration, parent-child alias forwarding, and SIGKILL snapshot preservation with odd slot_seq self-healing.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif; }
@@ -42,7 +42,7 @@
     <text x="24" y="36" class="sans title">miniAWARCH Shared-Memory Blackboard Pipeline</text>
     <rect x="548" y="16" width="132" height="24" rx="5" fill="#0F766E"/>
     <text x="614" y="32" text-anchor="middle" class="sans badge-text">Hierarchical KV</text>
-    <text x="24" y="59" class="sans subtitle">Frozen static schema, double-buffered slot_ctrl_t, move-only independent fds, lazy per-slot OFD locks, zero std::mutex.</text>
+    <text x="24" y="59" class="sans subtitle">Frozen static schema, double-buffered ctrl_slot_t, move-only independent fds, lazy per-slot OFD locks, zero std::mutex.</text>
 
     <!-- Two-row Legend -->
     <g transform="translate(768, 8)">
@@ -88,14 +88,14 @@
     <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. Creation-Time Frozen Schema &amp; 64 B Isolation</text>
     <text x="52" y="162" class="sans body">• add() registers keys/aliases; create() sizes exact 6 regions &amp; freezes.</text>
     <text x="52" y="181" class="sans body">• buckets[] (plain uint32_t), entries[], key_pool stay read-only forever.</text>
-    <text x="52" y="200" class="sans muted">• Hot 64 B slot_ctrl_t and A/B data_pool split cleanly from read-only metadata.</text>
+    <text x="52" y="200" class="sans muted">• 64 B mutable ctrl_slot_t and A/B data_pool split cleanly from read-only metadata.</text>
 
     <!-- Primer Card B -->
     <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
     <text x="538" y="143" class="sans card-title" fill="#047857">2. Immutable Hierarchy &amp; Overloaded Alias</text>
     <text x="538" y="162" class="sans body">• Blackboard(name, parent).add("pid", "control/pid").create() (&lt;= 16 hops).</text>
     <text x="538" y="181" class="sans body">• create() validates acyclic chain and verifies every ParentLink target exists.</text>
-    <text x="538" y="200" class="sans muted">• get(), getVersion(), has(), isExpired() stay lock-free, heap-free &amp; noexcept.</text>
+    <text x="538" y="200" class="sans muted">• get(), getCount(), has(), isExpired() stay lock-free, heap-free &amp; noexcept.</text>
 
     <!-- Primer Card C -->
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
@@ -138,7 +138,7 @@
     <text x="156" y="427" text-anchor="middle" class="mono badge-text">storage_t · Local View</text>
     <rect x="330" y="413" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
     <text x="404" y="427" text-anchor="middle" class="sans view-pill" fill="#78350F">Maps [1]..[6] · VA_A</text>
-    <text x="50" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="50" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), ctrl_slots([4])</text>
     <text x="50" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[slot_count]</text>
     <text x="50" y="489" class="sans body">• Zero std::mutex; independent SHM fd arbitrates threads &amp; processes.</text>
     <text x="50" y="508" class="sans body">• findEntry(key, fnv1a64) probes read-only plain uint32_t buckets[].</text>
@@ -158,7 +158,7 @@
     <text x="406" y="617" text-anchor="middle" class="sans view-pill" fill="#005A9E">24 B · Zero Heap</text>
     <text x="50" y="640" class="mono code">fields: { entry_ ([3]), ctrl_ ([4]), base_buf_ ([6]) }</text>
     <text x="50" y="660" class="sans body" font-weight="700" fill="#065F46">• check() validates LocalData, type_id, sizeof(T), alignof(T) pre-lock.</text>
-    <text x="50" y="680" class="sans body">• write(): next = active_ver &amp; 1 -&gt; odd seq -&gt; store buf[next] -&gt; even -&gt; ver+1.</text>
+    <text x="50" y="680" class="sans body">• write(): next = count &amp; 1 -&gt; odd seq -&gt; store buf[next] -&gt; even -&gt; count+1.</text>
     <text x="50" y="700" class="sans muted">• Heals odd slot_seq[next] from crashed writer via (old &amp; 1) ? old+2 : old+1.</text>
 
     <!-- ========== PROCESS B: CHILD BLACKBOARD (ALIAS + PARENT) ========== -->
@@ -207,7 +207,7 @@
     <rect x="832" y="603" width="144" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="904" y="617" text-anchor="middle" class="sans view-pill" fill="#065F46">Lock-Free · noexcept</text>
     <text x="548" y="640" class="mono code">fields: { entry_ (#0), ctrl_ (#0), base_buf_ (VA_B2 + 0) }</text>
-    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now): buf=(ver-1)&amp;1 -&gt; even seq -&gt; TTL -&gt; copy -&gt; verify seq.</text>
+    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now): buf=(count-1)&amp;1 -&gt; even seq -&gt; TTL -&gt; copy -&gt; verify seq.</text>
     <text x="548" y="680" class="sans body">• Returns std::bit_cast&lt;Pid&gt;(raw) without requiring default ctor.</text>
     <text x="548" y="700" class="sans muted">• Double buffer keeps active buf untouched during concurrent writes.</text>
 
@@ -224,7 +224,7 @@
     <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">isOwner() == false</text>
     <text x="1046" y="324" class="mono code">Blackboard("robot/state", SHMOpenMode::OpenExisting)</text>
-    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">API: get&lt;Pid&gt;() | getVersion() | has() | isExpired()</text>
+    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">API: get&lt;Pid&gt;() | getCount() | has() | isExpired()</text>
     <text x="1046" y="362" class="sans muted">Waits up to 50 ms on attach for magic="AWBB", verifies header &amp; byte 127.</text>
 
     <!-- Arrow C1 -> C2 -->
@@ -238,11 +238,11 @@
     <text x="1156" y="427" text-anchor="middle" class="mono badge-text">storage_t · Local View</text>
     <rect x="1328" y="413" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
     <text x="1400" y="427" text-anchor="middle" class="sans view-pill" fill="#4C1D95">Maps [1]..[6] · VA_C</text>
-    <text x="1046" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="1046" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), ctrl_slots([4])</text>
     <text x="1046" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[]</text>
     <text x="1046" y="489" class="sans body">• Real-time reads never acquire mutexes or OFD locks.</text>
-    <text x="1046" y="508" class="sans body">• getVersion(key) loads active_ver without copying payload bytes.</text>
-    <text x="1046" y="526" class="sans body">• isExpired(key, now) checks slot_ctrl_t without knowing T.</text>
+    <text x="1046" y="508" class="sans body">• getCount(key) loads count without copying payload bytes.</text>
+    <text x="1046" y="526" class="sans body">• isExpired(key, now) checks ctrl_slot_t without knowing T.</text>
     <text x="1046" y="546" class="sans muted">• Multiple reader threads safely share one const Blackboard&amp;.</text>
 
     <!-- Arrow C2 -> C3 -->
@@ -307,7 +307,7 @@
       <text x="64" y="1054" class="sans card-title" fill="#312E81">CL0 · Frozen Schema (0..63 B)</text>
       <text x="64" y="1073" class="mono code" font-weight="700">magic="AWBB" (last, release)</text>
       <text x="64" y="1092" class="mono code">entry_count | slot_count | buckets</text>
-      <text x="64" y="1111" class="mono code">buckets/entries/slot_ctrls off</text>
+      <text x="64" y="1111" class="mono code">buckets/entries/ctrl_slots off</text>
 
       <!-- Cache Line 1 -->
       <rect x="54" y="1134" width="280" height="100" rx="7" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.5"/>
@@ -363,25 +363,25 @@
       <text x="676" y="1220" class="sans muted">and store parent_key target bytes in key_pool.</text>
     </g>
 
-    <!-- Block 3D: [4] slot_ctrls[] (64 B hot) -->
-    <g id="block-slot-ctrls">
+    <!-- Block 3D: [4] ctrl_slots[] (64 B RW control) -->
+    <g id="block-ctrl-slots">
       <rect x="1054" y="990" width="410" height="254" rx="10" fill="#FFF7ED" stroke="#0F172A" stroke-width="2"/>
-      <text x="1259" y="1011" text-anchor="middle" class="sans card-title" fill="#9A3412">[4] slot_ctrls[slot_count] · 64 B Hot Control</text>
-      <text x="1259" y="1027" text-anchor="middle" class="mono muted">Per-slot A/B version + OFD lock at byte 63</text>
+      <text x="1259" y="1011" text-anchor="middle" class="sans card-title" fill="#9A3412">[4] ctrl_slots[slot_count] · 64 B RW Control</text>
+      <text x="1259" y="1027" text-anchor="middle" class="mono muted">Per-slot A/B write count + OFD lock at byte 63</text>
 
       <rect x="1066" y="1038" width="386" height="196" rx="8" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.8"/>
       <rect x="1076" y="1046" width="236" height="20" rx="4" fill="#EA580C"/>
-      <text x="1194" y="1060" text-anchor="middle" class="mono badge-text">slot_ctrls[0] · Active Buf = (ver-1)&amp;1</text>
+      <text x="1194" y="1060" text-anchor="middle" class="mono badge-text">ctrl_slots[0] · Active = (count-1)&amp;1</text>
       <rect x="1324" y="1046" width="118" height="20" rx="4" fill="#FFF7ED" stroke="#EA580C" stroke-width="1"/>
       <text x="1383" y="1060" text-anchor="middle" class="mono view-pill" fill="#9A3412">alignas(64)</text>
 
-      <text x="1076" y="1086" class="mono code" font-weight="700" fill="#9A3412">0..7 B:   atomic active_ver = 2 (reads buf[1])</text>
+      <text x="1076" y="1086" class="mono code" font-weight="700" fill="#9A3412">0..7 B:   atomic count = 2 (reads buf[1])</text>
       <text x="1076" y="1106" class="mono code">8..23 B:  atomic slot_seq[2] = { 2, 2 }</text>
       <text x="1076" y="1126" class="mono code">24..39 B: atomic timestamp_ns[2]</text>
       <text x="1076" y="1146" class="mono code">40..55 B: atomic expiration_ns[2]</text>
       <rect x="1076" y="1158" width="366" height="26" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
       <text x="1259" y="1175" text-anchor="middle" class="mono code" font-weight="700" fill="#5B21B6">Byte 63: Per-Slot OFD Write Lock (F_OFD_SETLK)</text>
-      <text x="1076" y="1202" class="sans body">• Writer modifies inactive buf[ver &amp; 1] only.</text>
+      <text x="1076" y="1202" class="sans body">• Writer updates inactive buf[count &amp; 1], then increments count.</text>
       <text x="1076" y="1220" class="sans muted">• Readers check slot_seq[active] without blocking.</text>
     </g>
 
@@ -431,13 +431,13 @@
 
       <rect x="912" y="1312" width="286" height="72" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2.2"/>
       <text x="922" y="1331" class="mono code" font-weight="700" fill="#064E3B">Slot #0 · buf[1] (offset 64) · Active</text>
-      <text x="922" y="1350" class="sans body" fill="#064E3B">Written atomically -&gt; flipped via ver</text>
+      <text x="922" y="1350" class="sans body" fill="#064E3B">Written atomically -&gt; switched via count</text>
       <text x="922" y="1369" class="sans body" fill="#064E3B">Read lock-free by Process B &amp; C</text>
 
       <rect x="1208" y="1312" width="244" height="72" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3"/>
       <text x="1218" y="1331" class="mono code" font-weight="700">Slot #1 · buf[0] &amp; buf[1]</text>
       <text x="1218" y="1350" class="mono muted">offset = 128 B · 2 × stride</text>
-      <text x="1218" y="1369" class="sans muted">Controlled by slot_ctrls[1]</text>
+      <text x="1218" y="1369" class="sans muted">Controlled by ctrl_slots[1]</text>
     </g>
 
     <!-- Contiguous Physical Byte-Offset Strip -->
@@ -451,7 +451,7 @@
     <text x="542" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] entries[] · N×64 B (RO)</text>
 
     <rect x="660" y="1434" width="256" height="30" rx="0" fill="#FFF7ED" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="788" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#9A3412">[4] slot_ctrls[] · S×64 B (RW)</text>
+    <text x="788" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#9A3412">[4] ctrl_slots[] · S×64 B (RW)</text>
 
     <rect x="916" y="1434" width="212" height="30" rx="0" fill="#F1F5F9" stroke="#0F172A" stroke-width="1.6"/>
     <text x="1022" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">[5] key_pool (RO)</text>
@@ -475,20 +475,20 @@
     <rect x="276" y="857" width="218" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
     <text x="385" y="872" text-anchor="middle" class="sans arrow-label" fill="#005A9E">2) Freeze schema + magic</text>
 
-    <!-- Arrow 3: Process A -> slot_ctrls[0] lazy OFD + A/B write -->
+    <!-- Arrow 3: Process A -> ctrl_slots[0] lazy OFD + A/B write -->
     <path d="M 290 835 L 290 898 L 1160 898 L 1160 988" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
     <rect x="730" y="887" width="286" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="873" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) Lazy byte 63 OFD + A/B write (ver+1)</text>
+    <text x="873" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) Lazy byte 63 OFD + A/B write (count+1)</text>
 
     <!-- Arrow 4: Process B -> parent buckets[] probe -->
     <path d="M 590 835 L 590 868 L 548 868 L 548 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
     <rect x="514" y="857" width="194" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
     <text x="611" y="872" text-anchor="middle" class="sans arrow-label" fill="#065F46">4) Probe RO parent buckets[]</text>
 
-    <!-- Arrow 5: Process B -> slot_ctrls[0] lock-free read -->
+    <!-- Arrow 5: Process B -> ctrl_slots[0] lock-free read -->
     <path d="M 1220 835 L 1220 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
     <rect x="1038" y="914" width="268" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="1172" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">5) Load active_ver + even slot_seq + TTL</text>
+    <text x="1172" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">5) Load count + even slot_seq + TTL</text>
 
     <!-- Arrow 6: Process C concurrent lock-free read bus -> data_pool Slot #0 buf[1] -->
     <path d="M 1360 835 L 1360 928 L 1480 928 L 1480 1412 L 1055 1412 L 1055 1386" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
@@ -522,11 +522,11 @@
     <rect x="450" y="1599" width="212" height="19" rx="4" fill="#0078D4"/>
     <text x="556" y="1612" text-anchor="middle" class="mono badge-text">Parent: aw_bb_robot_state_*</text>
     <text x="450" y="1635" class="mono code">entries[0]: LocalData (slot=0)</text>
-    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" -&gt; slot_ctrls[0]</text>
+    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" -&gt; ctrl_slots[0]</text>
 
     <rect x="60" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
     <text x="72" y="1702" class="sans body">• Schema setup: add("pid", "control/pid") stages ParentLink; create() checks target in parent chain.</text>
-    <text x="72" y="1723" class="sans body">• Unified lookup: get / getVersion / has / isExpired / set / releaseWrite share resolveValue().</text>
+    <text x="72" y="1723" class="sans body">• Unified lookup: get / getCount / has / isExpired / set / releaseWrite share resolveValue().</text>
     <text x="72" y="1744" class="sans body">• Shadowing: declaring a local key with the same name overrides parent reads &amp; writes locally.</text>
     <text x="72" y="1766" class="sans muted">• Independent fds: each child scope_t holds its own parent SHM fd for per-slot OFD arbitration.</text>
 
@@ -537,7 +537,7 @@
     <!-- 3-step self-healing strip -->
     <rect x="786" y="1592" width="204" height="76" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
     <text x="888" y="1612" text-anchor="middle" class="sans card-title" fill="#991B1B">1. Mid-Write SIGKILL</text>
-    <text x="888" y="1633" text-anchor="middle" class="mono code">slot_seq[1]=1 (odd), ver=1</text>
+    <text x="888" y="1633" text-anchor="middle" class="mono code">slot_seq[1]=1 (odd), count=1</text>
     <text x="888" y="1653" text-anchor="middle" class="sans muted">Readers still see intact buf[0]</text>
 
     <line x1="990" y1="1630" x2="1018" y2="1630" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
@@ -545,13 +545,13 @@
     <rect x="1022" y="1592" width="218" height="76" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
     <text x="1131" y="1612" text-anchor="middle" class="sans card-title" fill="#005A9E">2. Next Writer Heals</text>
     <text x="1131" y="1633" text-anchor="middle" class="mono code">tryLock(63) OK; seq 1-&gt;3-&gt;4</text>
-    <text x="1131" y="1653" text-anchor="middle" class="sans muted">Write buf[1] -&gt; release ver=2</text>
+    <text x="1131" y="1653" text-anchor="middle" class="sans muted">Write buf[1] -&gt; store count=2</text>
 
     <line x1="1240" y1="1630" x2="1270" y2="1630" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
 
     <rect x="1274" y="1592" width="186" height="76" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.5"/>
-    <text x="1367" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. Seamless Flip</text>
-    <text x="1367" y="1633" text-anchor="middle" class="mono code">ver=2 -&gt; buf[1] (seq=4)</text>
+    <text x="1367" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. Atomic Switch</text>
+    <text x="1367" y="1633" text-anchor="middle" class="mono code">count=2 -&gt; buf[1] (seq=4)</text>
     <text x="1367" y="1653" text-anchor="middle" class="sans muted">Zero downtime across crash</text>
 
     <rect x="786" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2"/>

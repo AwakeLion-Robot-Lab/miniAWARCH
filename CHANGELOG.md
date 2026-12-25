@@ -11,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Local publishers and subscribers for small inline samples, fixed or variable-length shared-memory frames, and FlatBuffers tables with in-place verification.
-- Hierarchical shared-memory blackboard (`Blackboard` in `comm/blackboard`) with creation-time static schema freezing (`add()` / `create()`), move-only independent descriptors, lazy per-slot Linux OFD write locks with `releaseWrite()`, double-buffered `slot_ctrl_t` slots, lock-free zero-allocation reads (`get()`, `getVersion()`, `has()`, `isExpired()`), per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
+- Hierarchical shared-memory blackboard (`Blackboard` in `comm/blackboard`) with creation-time static schema freezing (`add()` / `create()`), move-only independent descriptors, lazy per-slot Linux OFD write locks with `releaseWrite()`, double-buffered `ctrl_slot_t` slots, lock-free zero-allocation reads (`get()`, `getCount()`, `has()`, `isExpired()`), per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
 - `ReceivePolicy::Sequential` for ordered consumption of retained samples, `ReceiveInfo` reporting sequence numbers, skipped commits, and reconnection events, and `getMissedCount()` per subscriber.
 - Multi-channel synchronizers: `SEAMSynchronizer` (bounded timestamp disparity with `setMaxBuffered()` and `setMaxPendingSpan()`) and `LatestTimeSynchronizer` (rate-driven synchronization with `setPivotTimeout()` and `setMaxAge()`).
 - Build-time schema generation via `miniawarch.flatbuffers` and built-in standard messages (`Header`, `Imu`, `Servo`, and `Log`) under `miniawarch-comm-msgs`.

@@ -65,7 +65,7 @@ flowchart TB
 
 - **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
 - **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`utils::kCacheLineSize`）上，避免多核伪共享。
-- **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `slot_ctrl_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
+- **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `ctrl_slot_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
 - **接入期严格布局校验**：`TopicHeader`、`Blackboard::header_t`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、布局偏移、类型标识、内存对齐与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一段的所有进程。
 - **统一的接口命名与头文件自包含**：公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
 
@@ -85,7 +85,7 @@ flowchart TB
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`、`Persistent` 与 `memfd_create()` 尺寸封存 `Anonymous` 映射、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁与 `SIGKILL` 崩溃残留恢复且保持旧映射有效。 |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64 字节对齐、24 字节 `WriteHandle` 与 32 字节 `ReadHandle` 生命周期、`(offset, size)` 溢出拦截、`as<T>()` 校验、未提交槽位自动归还、48 位代次防 ABA 以及多线程压力测试。 |
 | [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
-| [test_blackboard.cpp](../../test/test_blackboard.cpp) | 创建期静态键表注册（`add()` / `create()`）与 `OpenExisting` 附着、仅可移动语义、`RawPodMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、`getVersion()`、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、纯别名子黑板、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈。 |
+| [test_blackboard.cpp](../../test/test_blackboard.cpp) | 创建期静态键表注册（`add()` / `create()`）与 `OpenExisting` 附着、仅可移动语义、`RawPodMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、`getCount()`、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、纯别名子黑板、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈。 |
 | [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念、三通道编译期分派、零堆内存 `FixedSlotAllocator`、`tryView()`、错误计数、`TopicHeader` 校验、`fork()` 跨进程零拷贝、发布者反复重启重连、终止与挂起订阅者清理以及顺序读取遗漏统计。 |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`）：跨文件引用、`channel_mode_v`、`TypeTag`、`FlatBuffersTableMeta`、`force_align: 16`、解包清空旧字段、`TimestampTraits` 自动探测以及多进程往返验证。 |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |

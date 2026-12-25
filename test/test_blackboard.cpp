@@ -143,7 +143,7 @@ static_assert(
     && !kCanGet<NonStandardLayoutPod>
 );
 
-TEST(BlackboardTest, BasicCreateAddSetGetVersionAndTypeSafety)
+TEST(BlackboardTest, BasicCreateAddSetGetCountAndTypeSafety)
 {
     const std::string name = "bb/" + uniqueTestName("basic");
     Blackboard bb(name);
@@ -155,7 +155,7 @@ TEST(BlackboardTest, BasicCreateAddSetGetVersionAndTypeSafety)
     EXPECT_EQ(bb.getEntryCount(), 0U);
     EXPECT_EQ(bb.getSlotCount(), 0U);
     EXPECT_FALSE(bb.has("count"));
-    EXPECT_EQ(bb.getVersion("count"), 0ULL);
+    EXPECT_EQ(bb.getCount("count"), 0ULL);
     EXPECT_EQ(bb.get<std::int32_t>("count"), std::nullopt);
     EXPECT_THROW(bb.set("count", std::int32_t { 1 }), std::logic_error);
     EXPECT_THROW(bb.releaseWrite("count"), std::logic_error);
@@ -180,12 +180,12 @@ TEST(BlackboardTest, BasicCreateAddSetGetVersionAndTypeSafety)
 
     EXPECT_FALSE(bb.has("missing"));
     EXPECT_FALSE(bb.has(""));
-    EXPECT_EQ(bb.getVersion("missing"), 0ULL);
+    EXPECT_EQ(bb.getCount("missing"), 0ULL);
     EXPECT_EQ(bb.get<std::int32_t>("missing"), std::nullopt);
     EXPECT_EQ(bb.get<std::int32_t>(""), std::nullopt);
 
     EXPECT_TRUE(bb.has("count"));
-    EXPECT_EQ(bb.getVersion("count"), 1ULL);
+    EXPECT_EQ(bb.getCount("count"), 1ULL);
     ASSERT_EQ(bb.get<std::int32_t>("count"), 42);
     ASSERT_EQ(bb.get<PidParams>("control/pid"), pid);
     ASSERT_EQ(bb.get<NoDefaultPod>("no_default"), ndp);
@@ -193,7 +193,7 @@ TEST(BlackboardTest, BasicCreateAddSetGetVersionAndTypeSafety)
     ASSERT_EQ(bb.get<char>("tag"), 'A');
 
     bb.set("count", std::int32_t { 99 });
-    EXPECT_EQ(bb.getVersion("count"), 2ULL);
+    EXPECT_EQ(bb.getCount("count"), 2ULL);
     ASSERT_EQ(bb.get<std::int32_t>("count"), 99);
 
     EXPECT_THROW(bb.set("missing", std::int32_t { 1 }), std::out_of_range);
@@ -202,7 +202,7 @@ TEST(BlackboardTest, BasicCreateAddSetGetVersionAndTypeSafety)
     EXPECT_THROW(bb.releaseWrite(""), std::invalid_argument);
 
     EXPECT_THROW(bb.set("count", std::uint64_t { 123ULL }), std::runtime_error);
-    EXPECT_EQ(bb.getVersion("count"), 2ULL);
+    EXPECT_EQ(bb.getCount("count"), 2ULL);
     EXPECT_EQ(bb.get<std::uint64_t>("count"), std::nullopt);
     ASSERT_EQ(bb.get<std::int32_t>("count"), 99);
 
@@ -233,7 +233,7 @@ TEST(BlackboardTest, MoveAndMovedFromSafety)
     ASSERT_EQ(moved_live.get<std::uint32_t>("value"), 2345U);
     moved_live.set("value", std::uint32_t { 3456U });
     ASSERT_EQ(moved_live.get<std::uint32_t>("value"), 3456U);
-    EXPECT_EQ(moved_live.getVersion("value"), 3ULL);
+    EXPECT_EQ(moved_live.getCount("value"), 3ULL);
 
     EXPECT_FALSE(moved_staged.hasParent());
     EXPECT_FALSE(moved_staged.isOwner());
@@ -241,7 +241,7 @@ TEST(BlackboardTest, MoveAndMovedFromSafety)
     EXPECT_TRUE(moved_staged.getName().empty());
     EXPECT_EQ(moved_staged.getEntryCount(), 0U);
     EXPECT_EQ(moved_staged.getSlotCount(), 0U);
-    EXPECT_EQ(moved_staged.getVersion("value"), 0ULL);
+    EXPECT_EQ(moved_staged.getCount("value"), 0ULL);
     EXPECT_FALSE(moved_staged.has("value"));
     EXPECT_TRUE(moved_staged.isExpired("value"));
     EXPECT_EQ(moved_staged.get<std::uint32_t>("value"), std::nullopt);
@@ -325,7 +325,7 @@ TEST(BlackboardTest, ValidationOpenModesAndSchemaErrors)
 
     joiner.set("k", std::int32_t { 11 });
     ASSERT_EQ(owner.get<std::int32_t>("k"), 11);
-    EXPECT_EQ(owner.getVersion("k"), 2ULL);
+    EXPECT_EQ(owner.getCount("k"), 2ULL);
 }
 
 TEST(BlackboardTest, ExpirationAndMonotonicClock)
@@ -473,14 +473,14 @@ TEST(BlackboardTest, HierarchyPureAliasShadowingAndOverloadResolution)
     ASSERT_EQ(root.get<PidParams>("control/pid"), p2);
     ASSERT_EQ(child.get<PidParams>("pid"), p2);
     ASSERT_EQ(grandchild.get<PidParams>("g_pid"), p2);
-    EXPECT_EQ(grandchild.getVersion("g_pid"), 2ULL);
+    EXPECT_EQ(grandchild.getCount("g_pid"), 2ULL);
 
     child.releaseWrite("pid");
     grandchild.set("g_pid", p3);
     ASSERT_EQ(root.get<PidParams>("control/pid"), p3);
     ASSERT_EQ(child.get<PidParams>("pid"), p3);
     ASSERT_EQ(grandchild.get<PidParams>("g_pid"), p3);
-    EXPECT_EQ(root.getVersion("control/pid"), 3ULL);
+    EXPECT_EQ(root.getCount("control/pid"), 3ULL);
 
     EXPECT_THROW(
         (void)Blackboard(child_name, other_root_name, SHMOpenMode::OpenExisting),
@@ -576,7 +576,7 @@ TEST(BlackboardTest, PerSlotExclusivityReleaseWriteAndMultiThreadStress)
     std::atomic<bool> stop { false };
     std::atomic<std::uint64_t> torn_reads { 0ULL };
     std::atomic<std::uint64_t> ok_reads { 0ULL };
-    std::atomic<std::uint64_t> non_monotonic_ver { 0ULL };
+    std::atomic<std::uint64_t> non_monotonic_count { 0ULL };
 
     std::vector<std::thread> readers;
     readers.reserve(kReaders);
@@ -585,15 +585,15 @@ TEST(BlackboardTest, PerSlotExclusivityReleaseWriteAndMultiThreadStress)
         readers.emplace_back([&, r]() {
             const Blackboard& shared_reader = owner;
             const char* key = (r % 2U == 0U) ? "hot_a" : "hot_b";
-            std::uint64_t last_ver = 0ULL;
+            std::uint64_t last_count = 0ULL;
             while (!stop.load(std::memory_order_acquire))
             {
-                const std::uint64_t ver = shared_reader.getVersion(key);
-                if (ver < last_ver)
+                const std::uint64_t cur_count = shared_reader.getCount(key);
+                if (cur_count < last_count)
                 {
-                    non_monotonic_ver.fetch_add(1ULL, std::memory_order_relaxed);
+                    non_monotonic_count.fetch_add(1ULL, std::memory_order_relaxed);
                 }
-                last_ver = ver;
+                last_count = cur_count;
 
                 const auto val = shared_reader.get<StampedPayload>(key);
                 if (val.has_value())
@@ -641,19 +641,19 @@ TEST(BlackboardTest, PerSlotExclusivityReleaseWriteAndMultiThreadStress)
     }
 
     EXPECT_EQ(torn_reads.load(), 0ULL);
-    EXPECT_EQ(non_monotonic_ver.load(), 0ULL);
+    EXPECT_EQ(non_monotonic_count.load(), 0ULL);
     EXPECT_GT(ok_reads.load(), 0ULL);
 
     const auto final_a = owner.get<StampedPayload>("hot_a");
     ASSERT_TRUE(final_a.has_value());
     EXPECT_EQ(final_a->seq, kIterations);
     EXPECT_EQ(final_a->checksum, final_a->seq ^ final_a->x ^ final_a->y);
-    EXPECT_EQ(owner.getVersion("hot_a"), kIterations + 1ULL);
+    EXPECT_EQ(owner.getCount("hot_a"), kIterations + 1ULL);
 
     const auto final_b = owner.get<StampedPayload>("hot_b");
     ASSERT_TRUE(final_b.has_value());
     EXPECT_EQ(final_b->seq, kIterations);
-    EXPECT_EQ(owner.getVersion("hot_b"), kIterations + 1ULL);
+    EXPECT_EQ(owner.getCount("hot_b"), kIterations + 1ULL);
 }
 
 TEST(BlackboardTest, CrossProcessSharingExclusivityAndNormalTeardown)
@@ -907,7 +907,7 @@ TEST(BlackboardTest, CrossProcessSigkillDetectionRecoveryAndWriterLockRelease)
         EXPECT_TRUE(owner.isSessionOk());
         owner.set("pose", std::uint64_t { 30ULL });
         ASSERT_EQ(owner.get<std::uint64_t>("pose"), 30ULL);
-        EXPECT_EQ(owner.getVersion("pose"), 3ULL);
+        EXPECT_EQ(owner.getCount("pose"), 3ULL);
     }
 }
 
@@ -917,37 +917,37 @@ TEST(BlackboardTest, DoubleBufferMidWriteSigkillPreservesOldSnapshotAndSelfHeals
     Blackboard bb(name);
     bb.add("heal", std::uint64_t { 12345ULL }).create();
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
-    EXPECT_EQ(bb.getVersion("heal"), 1ULL);
+    EXPECT_EQ(bb.getCount("heal"), 1ULL);
 
     const std::string shm_name = "bb_" + miniawarch::comm::layout::encodeTopicShmName(name);
     SHM<SHMType::Normal> raw(shm_name, 0U, SHMOpenMode::OpenExisting);
     std::byte* base = raw.getData();
     ASSERT_NE(base, nullptr);
 
-    /* header_t::slot_ctrls_offset resides at byte 56; data_pool_offset resides at byte 72 */
-    std::uint64_t slot_ctrls_offset = 0ULL;
+    /* header_t::ctrl_slots_offset resides at byte 56; data_pool_offset resides at byte 72 */
+    std::uint64_t ctrl_slots_offset = 0ULL;
     std::uint64_t data_pool_offset = 0ULL;
-    std::memcpy(&slot_ctrls_offset, base + 56U, sizeof(slot_ctrls_offset));
+    std::memcpy(&ctrl_slots_offset, base + 56U, sizeof(ctrl_slots_offset));
     std::memcpy(&data_pool_offset, base + 72U, sizeof(data_pool_offset));
-    ASSERT_GE(slot_ctrls_offset, Blackboard::kHeaderSize);
+    ASSERT_GE(ctrl_slots_offset, Blackboard::kHeaderSize);
 
-    auto* active_ver_ptr = std::launder(
+    auto* count_ptr = std::launder(
         reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(slot_ctrls_offset) + 0U
+            base + static_cast<std::size_t>(ctrl_slots_offset) + 0U
         )
     );
     auto* slot_seq0_ptr = std::launder(
         reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(slot_ctrls_offset) + 8U
+            base + static_cast<std::size_t>(ctrl_slots_offset) + 8U
         )
     );
     auto* slot_seq1_ptr = std::launder(
         reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(slot_ctrls_offset) + 16U
+            base + static_cast<std::size_t>(ctrl_slots_offset) + 16U
         )
     );
 
-    ASSERT_EQ(active_ver_ptr->load(std::memory_order_acquire), 1ULL);
+    ASSERT_EQ(count_ptr->load(std::memory_order_acquire), 1ULL);
     ASSERT_EQ(slot_seq0_ptr->load(std::memory_order_acquire), 2ULL);
     ASSERT_EQ(slot_seq1_ptr->load(std::memory_order_acquire), 0ULL);
 
@@ -960,16 +960,16 @@ TEST(BlackboardTest, DoubleBufferMidWriteSigkillPreservesOldSnapshotAndSelfHeals
         sizeof(garbage)
     );
 
-    /* active_ver still points to intact buf[0], so readers continue seeing 12345 without interruption */
+    /* count still points to intact buf[0], so readers continue seeing 12345 without interruption */
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
     EXPECT_FALSE(bb.isExpired("heal"));
 
-    /* next write heals odd slot_seq[1] (1 -> 3 -> 4) and flips active_ver to 2 */
+    /* next write heals odd slot_seq[1] (1 -> 3 -> 4) and advances count to 2 */
     bb.set("heal", std::uint64_t { 67890ULL });
-    EXPECT_EQ(active_ver_ptr->load(std::memory_order_acquire), 2ULL);
+    EXPECT_EQ(count_ptr->load(std::memory_order_acquire), 2ULL);
     EXPECT_EQ(slot_seq1_ptr->load(std::memory_order_acquire), 4ULL);
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 67890ULL);
-    EXPECT_EQ(bb.getVersion("heal"), 2ULL);
+    EXPECT_EQ(bb.getCount("heal"), 2ULL);
     EXPECT_FALSE(bb.isExpired("heal"));
 }
 
