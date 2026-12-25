@@ -1,53 +1,53 @@
 # miniAWARCH Six-Pillar Audit Reference
 
-Consult during Step 2 of `miniawarch-rt-review`. Check every bullet matching the touched paths.
+Consult during Step 2 of `miniawarch-rt-review`.
 
-## Pillar 1: Concurrency, Atomics & Memory Model
+## Pillar 1: Concurrency, atomics, and memory model
 
-- **Release/acquire pairing**: every `memory_order_release` store must pair with a matching `memory_order_acquire` load on the same atomic. Verify `memory_order_release` precedes publishing an index, magic word, or bucket slot so readers observe initialized metadata and payload bytes.
-- **Seqlock data-race freedom**: shared payloads read concurrently with writes must transfer bytes through `utils::details::seqlockAtomicStoreBytes()` and `seqlockAtomicLoadBytes()` (`std::atomic_ref`), bracketed by `std::atomic_thread_fence(std::memory_order_release)` on write and `std::atomic_thread_fence(std::memory_order_acquire)` plus sequence re-check on read.
-- **ABA & generation checks**: `MemPool` and `PacketBuffer` must validate the 48-bit slot `generation` after loading payload coordinates and preserve bit-63 allocation-in-progress guards.
-- **Lock ordering**: when combining process-local `std::mutex` and cross-process Linux `F_OFD_SETLKW` locks, verify identical acquisition order (local mutex first, then OFD lock) and strict DAG order across hierarchies (`child -> parent` in `Blackboard`).
-- **Moved-from & self-assignment safety**: verify `operator=(&&)` handles self-move and moved-from objects behave safely on all `noexcept` queries and destructors.
+- **Release/acquire pairing**: every `memory_order_release` store pairs with a `memory_order_acquire` load on the same atomic. Release stores precede publishing any index, magic word, or bucket slot.
+- **Seqlock data-race freedom**: concurrent shared payloads transfer bytes via `utils::details::seqlockAtomicStoreBytes()` and `seqlockAtomicLoadBytes()` (`std::atomic_ref`), bracketed by `std::atomic_thread_fence(std::memory_order_release)` on write and `std::atomic_thread_fence(std::memory_order_acquire)` plus sequence re-check on read.
+- **ABA and generation checks**: `MemPool` and `PacketBuffer` validate the 48-bit slot `generation` after reading payload coordinates and preserve bit-63 allocation-in-progress guards.
+- **Lock ordering**: when combining process-local `std::mutex` and Linux `F_OFD_SETLKW`, verify identical acquisition order (local mutex first, then OFD lock) and strict DAG order across hierarchies (`child -> parent`).
+- **Moved-from and self-move safety**: verify `operator=(&&)` handles self-move and moved-from objects stay safe across all `noexcept` queries and destructors.
 
-## Pillar 2: Shared-Memory Lifecycle, OFD Locks & Crash Boundaries
+## Pillar 2: Shared-memory lifecycle, OFD locks, and crash boundaries
 
-- **Magic publication**: `TopicHeader::magic` (`AWIPC`) and `Blackboard::header_t::magic` (`AWBB`) must be written last with `memory_order_release` after all buckets, slots, and offsets are initialized and after acquiring the owner OFD byte lock.
-- **`SIGKILL` vs. `SIGSTOP`**: liveness checks must rely on kernel-released Linux OFD locks (`F_OFD_SETLK` / `F_OFD_GETLK`), preserving suspended (`SIGSTOP`) readers while reclaiming `SIGKILL`ed owners or subscribers.
-- **Owner's own OFD probe**: Linux `F_OFD_GETLK` reports `F_UNLCK` when probed on the lock holder's own open file description; owner liveness checks (`isSessionOk()`) must gate `isRangeLocked()` on `!shm.isOwner()`.
-- **`fork()` boundary**: warn if code or tests construct `SHM`, `Publisher`, `Subscriber`, or `Blackboard` before `fork()` without `exec()` (inherited fds keep OFD locks held past owner exit).
-- **Surviving handle safety**: `Subscriber::tryReconnect()` must keep detached `session_t` mappings alive while any old `ReadHandle` remains live; releasing the final old handle runs outside hot loops.
-- **Mid-write odd-`seq` recovery**: multi-writer or cross-process seqlock entries (`Blackboard::entry_view_t::write`) must recover an odd `seq` left by a `SIGKILL`ed writer cleanly (`(old_seq & 1) ? old_seq + 2 : old_seq + 1`).
-- **Teardown race**: `CreateOrRecover` falling back to attach on `EWOULDBLOCK` must handle the brief window between owner `Closed` state / lock unlock and `shm_unlink()`.
+- **Magic publication**: `TopicHeader::magic` (`AWIPC`) and `Blackboard::header_t::magic` (`AWBB`) store last with `memory_order_release` after all geometry, buckets, and slots are initialized and after acquiring the owner OFD lock.
+- **`SIGKILL` vs `SIGSTOP`**: liveness checks rely on kernel-released Linux OFD locks (`F_OFD_SETLK` / `F_OFD_GETLK`), preserving suspended (`SIGSTOP`) readers while reclaiming `SIGKILL`ed owners or subscribers.
+- **Owner's own OFD probe**: Linux `F_OFD_GETLK` returns `F_UNLCK` when probed on the lock holder's own open file description; `isSessionOk()` must gate `isRangeLocked()` on `!shm.isOwner()`.
+- **`fork()` boundary**: flag code or tests constructing `SHM`, `Publisher`, `Subscriber`, or `Blackboard` before `fork()` without `exec()` (inherited fds keep OFD locks held past owner exit).
+- **Surviving handle safety**: `Subscriber::tryReconnect()` keeps detached `session_t` mappings alive while any old `ReadHandle` survives; final release runs outside hot loops.
+- **Mid-write odd-`seq` recovery**: cross-process seqlock writers recover an odd `seq` left by a `SIGKILL`ed writer (`(old_seq & 1) ? old_seq + 2 : old_seq + 1`).
+- **Teardown race**: `CreateOrRecover` falling back to attach on `EWOULDBLOCK` handles the window between `Closed` / unlock and `shm_unlink()`.
 
-## Pillar 3: Real-Time Hot-Path & `mlockall` Safety
+## Pillar 3: Real-time hot path and shared-state discipline
 
-- **Zero heap on hot paths**: verify `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`has()`/`isExpired()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations (`std::string`, `std::vector`, `std::make_shared`, `new`).
-- **Zero blocking on hot paths**: verify no `std::mutex`, blocking `fcntl(F_OFD_SETLKW)`, `sleep`, or unbounded spin loops execute on `noexcept` read/publish hot paths.
-- **False sharing**: verify independently updated atomic fields (`head`, `tail`, `dropped`, `entry_count`, `TopicHeader` lines 0–3, `Blackboard::header_t` lines 0–1, `Blackboard::entry_t` 64 B) are separated onto distinct `alignas(64)` cache lines.
-- **Bounded memory**: check any new background thread honors explicit stack/memory sizing compatible with `osal::lockProcessMemory()` (`mlockall`).
+- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getVersion()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
+- **Shared-state serialization smell**: flag `std::mutex` or blocking `fcntl(F_OFD_SETLKW)` placed on a hot write/read path when single-writer ownership or a cold-path handle lock eliminates per-call locking.
+- **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::slot_ctrl_t` 64 B, and double-buffered `data_pool` slots) sit on distinct `alignas(64)` cache lines.
+- **Bounded memory**: background worker threads bound thread memory explicitly for `osal::lockProcessMemory()` (`mlockall`) compatibility.
 - **Exception discipline**: cold-path errors fail immediately with typed exceptions; `try*` methods stay `noexcept` and `[[nodiscard]]`.
 
-## Pillar 4: Wire Layout, Arithmetic & Narrowing Boundaries
+## Pillar 4: Wire layout, arithmetic, and narrowing
 
-- **Compile-time layout locks**: every shared-memory header and slot metadata struct must have `static_assert` on `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free`.
-- **Overflow-checked sizing**: pool, ring, bucket, and byte-offset math must guard subtraction/multiplication before execution (`alignUp`, `roundUpPow2` returning `0` on overflow; checking `off <= max_off && len <= max_off - off`).
-- **32-bit ARM / narrowing casts**: cast `std::uint64_t` offsets to `std::size_t` before pointer arithmetic after verifying `mapped_size >= total_bytes`; check `size_t -> uint32_t` and `size_t -> off_t` bounds.
-- **Attach-time hardening**: untrusted offsets read from shared memory (`key_offset`, `value_offset`, `parent_name_offset`, `bucket_slot`, `entry_idx`) must be bounds-checked against pool lengths before dereferencing.
-- **Non-default-constructible PODs**: value reads (`seqlock`, `Blackboard::entry_view_t::read`) should reconstruct `RawPodMessageCpt<T>` via `std::bit_cast<T>` so POD structs with deleted default constructors work cleanly.
+- **Compile-time layout locks**: every shared-memory header and slot metadata struct locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` with `static_assert`.
+- **Overflow-checked sizing**: pool, ring, bucket, and offset math checks overflow before executing (`alignUp` and `roundUpPow2` returning `0`; `off <= max_off && len <= max_off - off`).
+- **32-bit ARM and narrowing**: cast `std::uint64_t` offsets to `std::size_t` only after verifying `mapped_size >= total_bytes`; check `size_t -> uint32_t` and `size_t -> off_t` bounds.
+- **Attach-time hardening**: bounds-check every untrusted offset loaded from `/dev/shm` (`key_offset`, `value_offset`, `parent_name_offset`, `bucket_slot`, `entry_idx`) against pool lengths before dereferencing.
+- **Non-default-constructible PODs**: value reads reconstruct `RawPodMessageCpt<T>` via `std::bit_cast<T>` so deleted default constructors compile cleanly.
 
-## Pillar 5: Public Interface, Concepts & Build Wiring
+## Pillar 5: Public interface, concepts, and build wiring
 
-- **Core boundary (`AGENTS.md`)**: flag any vendor SDK symbol, board pinout, sensor part number, robot morphology, or business state machine inside `include/miniawarch/`.
-- **Private access & standalone compile**: verify helper functions touching private nested types (`header_t`, `entry_t`, `scope_t`) live inside nested member scope (legal under C++20) and every modified `.hpp` / `impl/*_impl.hpp` includes all headers it directly uses.
-- **Naming & guards (`CONTRIBUTING.md`)**: verify `<LAYER>__<FILE>_HPP` / `IMPL__<LAYER>__<FILE>_IMPL_HPP`, `get*`/`set*` prefixes, `PascalCaseCpt`, `snake_case_t`, and sorted grouped `#include`s.
-- **`xmake.lua` install export**: verify every new header directory is covered by `add_headerfiles(...)` in its `target("miniawarch-*")`, and FlatBuffers tests wire `add_rules("miniawarch.flatbuffers")`.
-- **FlatBuffers traits (`tools/fbs_traits_gen.cpp`)**: verify `(raw_variable)` is rejected on `table`, `force_align > 64` fails at build time, and wire-view `Foo` is rejected by `TopicContract`.
+- **Core boundary**: flag vendor SDK symbols, board pinouts, sensor part numbers, robot morphologies, or business state machines inside `include/miniawarch/`.
+- **Private access and standalone compile**: verify helpers touching private nested types stay inside nested member scope and every modified header includes everything it uses directly.
+- **`xmake.lua` target wiring**: verify new header directories appear in `add_headerfiles(...)` on the right target (`miniawarch-comm-ipc` vs `miniawarch-comm-web`), FlatBuffers tests wire `add_rules("miniawarch.flatbuffers")`, and global `option(...)` stays unchanged.
+- **FlatBuffers traits (`tools/fbs_traits_gen.cpp`)**: `(raw_variable)` on a `table` fails the build, `force_align > 64` fails the build, and `TopicContract` rejects wire-view `Foo`.
 
-## Pillar 6: Test Integrity & Documentation Sync
+## Pillar 6: Test, benchmark, and documentation integrity
 
-- **Zero mocks or tautologies**: tests must exercise real `/dev/shm`, `eventfd`, `pthread`, and `fork()` paths with independent expected values.
-- **`fork()` teardown trap**: child processes testing normal destructor teardown (`Closed` state, `shm_unlink`) must let RAII handles exit scope before calling `::_exit()`.
-- **Multi-process cleanup**: `SIGKILL` tests must recover or unlink `/dev/shm` entries before test exit so `/dev/shm` stays clean.
-- **Clang `-Wall -Wextra -Werror` traps**: watch for unused private fields in test-only non-standard-layout helper structs, unused parameters, and signed/unsigned comparisons.
-- **Documentation drift**: if public APIs, wire layouts, channel limits, target files, or requirement statuses changed, flag missing updates to `CHANGELOG.md`, `docs/PRD*.md`, `docs/design/README*.md`, and the matching `docs/design/*.md` pair (invoke `miniawarch-docs-sync`).
+- **Zero mocks or tautologies**: tests exercise real `/dev/shm`, `eventfd`, `pthread`, and `fork()` paths against independent expected values.
+- **`fork()` teardown trap**: child processes verifying destructor teardown (`Closed`, `shm_unlink`) exit the RAII scope before calling `::_exit()`.
+- **Multi-process cleanup**: `SIGKILL` tests recover or unlink `/dev/shm` entries before exiting.
+- **Clang `-Wall -Wextra -Werror` traps**: flag unused private fields in test helper structs, unused parameters, and signed/unsigned comparisons.
+- **Benchmark validity**: verify non-zero sample buffer pre-touch (no COW page faults in timed loops), explicit error/drop/`nullopt` counts, identical release flags and data paths across competitors, and named limiters (per `benchmark-checklist`).
+- **Documentation drift**: flag missing updates to `CHANGELOG.md`, `docs/PRD*.md`, `docs/design/README*.md`, and the owning `docs/design/*.md` pair when public APIs, wire layouts, targets, or measured numbers changed.

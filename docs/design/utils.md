@@ -1,4 +1,4 @@
-# Utilities Layer Design (`miniawarch-utils`)
+# Utilities layer design (`miniawarch-utils`)
 
 English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
@@ -12,14 +12,14 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 ## Overview
 
-`miniawarch-utils` supplies the core lock-free building blocks, cross-process shared-memory storage, logging, configuration, and checksum primitives used by `miniawarch-comm` and downstream robotics applications:
+`miniawarch-utils` supplies lock-free concurrency helpers, cross-process shared-memory storage, logging, configuration, and checksum routines used by `miniawarch-comm-ipc` and downstream robotics applications:
 
-- **Alignment and lock-free primitives**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
+- **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
 - **Logging, YAML 1.2 config, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
-- **Planned Phase 2 math utilities**: `utils/eigen.hpp` (fixed-size SIMD helpers over `eigen 5.0.0`) and `utils/tf.hpp` (rigid-body coordinate transforms).
+- **Planned Phase 2 robotics utilities**: `utils/tf.hpp` (rigid-body coordinate transforms over `eigen 5.0.0` and `manif 0.0.5`, built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`) and `utils/urdf_parser.hpp` (URDF model parsing).
 
-## Design Thinking
+## Design thinking
 
 ### Lock-free rings and `Seqlock`: eliminating false sharing and C++ data races
 
@@ -40,35 +40,40 @@ On an embedded board, logging directly to a serial console or SD/eMMC file insid
 3. **Oversized object and worker footprint under `mlockall`**: inline config tables inflate `sizeof(Logger)`, a synchronous logger would waste memory allocating unused MPMC rings, and glibc's default 8 MB thread stack locks 8 MB of board RAM per logger under `mlockall`.
 4. **Runtime filter locking**: taking a mutex to read per-tag levels on every log call contends across real-time threads.
 
-`utils/logger` solves all four cleanly: fixed-capacity inline `LogEvent` records live inside queue cells with zero heap allocation; `VERBOSE..WARN` route to `normal_queue` while `ERROR`/`FATAL` route to `critical_queue` (drained first every batch); all async queues, cache-line-isolated counters, and POSIX worker handles live in `async_state_` allocated only when `Option::async == true`; out-of-line double-buffered `config_slots_[2]` keep `sizeof(Logger) <= 512` bytes and let hot producers read filters lock-free; the worker launches via `pthread_create` with page-aligned `Option::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`); and `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities.
+`utils/logger` addresses all four:
+
+- Fixed-capacity inline `LogEvent` records live inside queue cells with zero heap allocation.
+- `VERBOSE..WARN` route to `normal_queue` while `ERROR` and `FATAL` route to `critical_queue`, which the worker drains first on every batch.
+- All async queues, cache-line-isolated counters, and POSIX worker handles live in `async_state_`, allocated only when `Option::async == true`. Out-of-line double-buffered `config_slots_[2]` keep `sizeof(Logger) <= 512` bytes and let hot producers read filters without locks.
+- The worker launches via `pthread_create` with page-aligned `Option::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`). `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities.
 
 ### `YamlConfig`: startup configuration clarity and power-loss-safe saves
 
-Parsing text and writing files belong strictly to startup, tooling, and maintenance paths. `YamlConfig` wraps `rapidyaml 0.16.0` as a clean value-semantic document (`copy`, `noexcept move`, lock-free concurrent reads through `const YamlConfig`) with zero-allocation dot-path traversal (`sensors.imu.0.rate_hz` sliced over `std::string_view`), lazy parent-link path formatting on errors, strict YAML 1.2 typed `get<T>()`/`set<T>()`, direct native read-only `getRoot()` (`ryml::ConstNodeRef`), and automatic internal arena compaction on `set()`/`erase()`.
+Parsing text and writing files belong strictly to startup, tooling, and maintenance paths. `YamlConfig` wraps `rapidyaml 0.16.0` as a value-semantic document supporting copy, `noexcept` move, and lock-free concurrent reads through `const YamlConfig`. Dot-path traversal (`sensors.imu.0.rate_hz`) slices `std::string_view` with zero heap allocation and formats full error paths lazily along parent links. The API provides strict YAML 1.2 typed `get<T>()`/`set<T>()`, native read-only `getRoot()` (`ryml::ConstNodeRef`), and automatic internal arena compaction on `set()`/`erase()`.
 
-Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. (Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YamlConfig`.)
+Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YamlConfig`.
 
 ### `Crc`: portable runtime hardware dispatch with zero global ISA flags
 
 Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64; ARMv8 `+crc` on AArch64) run an order of magnitude faster than byte-by-byte loops, yet enabling them globally with `-mavx512f` or `-march=armv8-a+crc` breaks binaries on older boards.
 
-`utils/crc` compiles each hardware kernel behind function-level `target` attributes and probes CPU support once into a relaxed atomic cache (`__builtin_cpu_supports` on x86_64, `getauxval(AT_HWCAP)` on Linux AArch64). Boards lacking a given instruction fall back automatically to deduplicated compile-time `8 x 256` `Slicing-by-8` tables shared across presets with identical `(WidthT, Poly, RefIn)`, while `std::is_constant_evaluated()` enables full `constexpr` compile-time evaluation and `combine()` merges split-buffer checksums without rereading payloads.
+`utils/crc` compiles each hardware kernel behind function-level `target` attributes and probes CPU support once into a relaxed atomic cache (`__builtin_cpu_supports` on x86_64, `getauxval(AT_HWCAP)` on Linux AArch64). Boards lacking an instruction fall back to deduplicated compile-time `8 x 256` `Slicing-by-8` tables shared across presets with identical `(WidthT, Poly, RefIn)`. `std::is_constant_evaluated()` enables full `constexpr` compile-time evaluation, and `combine()` merges split-buffer checksums without rereading payloads.
 
-## Requirements and Real-Time Boundaries
+## Requirements and real-time boundaries
 
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-07`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, and all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls.
 - **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, and invalid capacity or alignment configurations throw typed exceptions immediately.
 
-## Use Cases
+## Use cases
 
 | Scenario | Setup | Trigger | Expected behavior |
 | --- | --- | --- | --- |
 | Dual-queue async logging under `mlockall` | `Logger` configured with `Option::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender` on a memory-locked board. | High-rate `INFO` traffic saturates `normal_queue` while a real-time thread emits `LOG_ERROR`. | `critical_queue` delivers and `fsync()`s the error record with zero heap allocation while `getStats()` reports exact normal-queue drops. |
 | Power-loss-safe calibration persistence | Calibration document opened via `YamlConfig::fromFile("calib.yaml")`. | Tool updates `sensors.imu.0.bias` via `set()` and calls `save()`. | Strict YAML 1.2 typing rejects invalid types at load time, and `save()` updates the target atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`. |
 
-## Usage and Public API
+## Usage and public API
 
 ```cpp
 #include "miniawarch/utils/crc.hpp"

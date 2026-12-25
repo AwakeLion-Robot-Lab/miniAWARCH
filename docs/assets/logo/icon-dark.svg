@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
   <title id="title">miniAWARCH Icon Dark</title>
   <g id="symbol">
-    <path fill="#4CC2FF" d="M46 176 C70 132 102 86 140 46 C152 34 180 38 174 60 C154 96 132 130 112 158 L46 176 Z"/>
-    <path fill="#67E8F9" d="M40 196 L148 167 L159 208 H33 Z"/>
-    <path fill="#2899F5" d="M188 81 L222 208 H178 L158 133 Z"/>
+    <circle cx="56" cy="56" r="22" fill="#FF6B2C"/>
+    <rect x="34" y="106" width="44" height="116" rx="22" fill="#2997FF"/>
+    <rect x="106" y="34" width="44" height="116" rx="22" fill="#2997FF"/>
+    <circle cx="128" cy="200" r="22" fill="#FF6B2C"/>
+    <circle cx="200" cy="56" r="22" fill="#FF6B2C"/>
+    <rect x="178" y="106" width="44" height="116" rx="22" fill="#2997FF"/>
   </g>
 </svg>

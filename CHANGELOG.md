@@ -1,5 +1,7 @@
 # Changelog
 
+English | [简体中文](docs/CHANGELOG.zh_CN.md)
+
 All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -9,7 +11,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Local publishers and subscribers for small inline samples, fixed or variable-length shared-memory frames, and FlatBuffers tables with in-place verification.
-- Hierarchical shared-memory blackboard (`Blackboard` and `BlackboardOption` in `comm/blackboard`) with lock-free zero-allocation reads, per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
+- Hierarchical shared-memory blackboard (`Blackboard` in `comm/blackboard`) with creation-time static schema freezing (`add()` / `create()`), move-only independent descriptors, lazy per-slot Linux OFD write locks with `releaseWrite()`, double-buffered `slot_ctrl_t` slots, lock-free zero-allocation reads (`get()`, `getVersion()`, `has()`, `isExpired()`), per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
 - `ReceivePolicy::Sequential` for ordered consumption of retained samples, `ReceiveInfo` reporting sequence numbers, skipped commits, and reconnection events, and `getMissedCount()` per subscriber.
 - Multi-channel synchronizers: `SEAMSynchronizer` (bounded timestamp disparity with `setMaxBuffered()` and `setMaxPendingSpan()`) and `LatestTimeSynchronizer` (rate-driven synchronization with `setPivotTimeout()` and `setMaxAge()`).
 - Build-time schema generation via `miniawarch.flatbuffers` and built-in standard messages (`Header`, `Imu`, `Servo`, and `Log`) under `miniawarch-comm-msgs`.
@@ -18,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Monotonic and wall-clock time types, a phase-locked periodic timer reporting jitter and missed ticks, and a stopwatch in `osal/time`.
 - Value-semantic YAML 1.2 configuration (`YamlConfig`) with strict typed dot-path access, `std::optional` support, read-only root inspection, and power-loss-safe atomic saves.
 - Overflow-checked alignment and power-of-two capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
-- Repository [Agent Skills](skills/README.md) (`miniawarch-explore`, `miniawarch-design-module`, `miniawarch-rt-review`, and `miniawarch-docs-sync`) for navigating, extending, auditing, and documenting the codebase.
+- Repository [Agent Skills](skills/README.md) (`miniawarch-explore`, `miniawarch-design-module`, `miniawarch-rt-review`, `miniawarch-docs-sync`, and `miniawarch-paper-figures`) for navigating, extending, auditing, documenting, and plotting benchmarks for the codebase.
 - GoogleTest suites covering OSAL, utilities, local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
 
 ### Changed
@@ -30,7 +32,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Separated critical events from regular traffic in the asynchronous logger, exposed drop and completion counters through `getStats()`, and skipped queue allocation in synchronous mode.
 - Exported public headers, generated message headers, CMake components, and `pkg-config` metadata via `xmake install`, running schema tools on the host during cross-builds.
 - Unified public accessor and mutator naming on explicit `get*` / `set*` prefixes across `osal`, `utils`, and `comm` (preserving `std::chrono`-style time APIs in `osal/time.hpp`, and standardizing identity queries on `getID()` / `getFileID()`).
-- Unified option struct and accessor naming on singular `Option` across modules (`ThreadOption` with `this_thread::setOption()` / `getOption()`, `RateOption` with `setRateOption()` / `getRateOption()`, `Logger::Option`, and `BlackboardOption`).
+- Unified option struct and accessor naming on singular `Option` across modules (`ThreadOption` with `this_thread::setOption()` / `getOption()`, `RateOption` with `setRateOption()` / `getRateOption()`, and `Logger::Option`).
 - Added blocking `SHM::lockRange()` for shared-memory byte-range locking, standardized raw nanosecond construction on `fromNanoseconds()` with floating-point unit accessors on `Duration`, and standardized event readiness checks on `Event::valid()` and `WaitResult::status`.
 - Reorganized documentation across the [setup guide](docs/DEV_SETUP.md), [PRD](docs/PRD.md), and modular [design guide](docs/design/README.md) covering `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
 

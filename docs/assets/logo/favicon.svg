@@ -1,9 +1,13 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="title">
   <title id="title">miniAWARCH Favicon</title>
-  <rect x="0" y="0" width="256" height="256" rx="56" fill="#0078D4"/>
-  <g id="symbol" transform="translate(32 32) scale(0.75)">
-    <path fill="#FFFFFF" d="M46 176 C70 132 102 86 140 46 C152 34 180 38 174 60 C154 96 132 130 112 158 L46 176 Z"/>
-    <path fill="#BAE6FD" d="M40 196 L148 167 L159 208 H33 Z"/>
-    <path fill="#FFFFFF" d="M188 81 L222 208 H178 L158 133 Z"/>
+  <path d="M 75.2 8 L 180.8 8 C 227.6 8 248 28.4 248 75.2 L 248 180.8 C 248 227.6 227.6 248 180.8 248 L 75.2 248 C 28.4 248 8 227.6 8 180.8 L 8 75.2 C 8 28.4 28.4 8 75.2 8 Z" fill="#111622"/>
+  <path d="M 75.64 9 L 180.36 9 C 226.77 9 247 29.23 247 75.64 L 247 180.36 C 247 226.77 226.77 247 180.36 247 L 75.64 247 C 29.23 247 9 226.77 9 180.36 L 9 75.64 C 9 29.23 29.23 9 75.64 9 Z" fill="none" stroke="#FFFFFF" stroke-opacity="0.1" stroke-width="1.5"/>
+  <g id="symbol" transform="translate(35.84 35.84) scale(0.72)">
+    <circle cx="56" cy="56" r="22" fill="#FF6B2C"/>
+    <rect x="34" y="106" width="44" height="116" rx="22" fill="#2997FF"/>
+    <rect x="106" y="34" width="44" height="116" rx="22" fill="#2997FF"/>
+    <circle cx="128" cy="200" r="22" fill="#FF6B2C"/>
+    <circle cx="200" cy="56" r="22" fill="#FF6B2C"/>
+    <rect x="178" y="106" width="44" height="116" rx="22" fill="#2997FF"/>
   </g>
 </svg>

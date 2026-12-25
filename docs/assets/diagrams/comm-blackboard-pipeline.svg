@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1832" width="1520" height="1832" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Shared-Memory Blackboard Pipeline</title>
-  <desc id="desc">Hierarchical shared-memory key-value blackboard over /dev/shm: append-only open-addressing hash index, 64-byte per-entry Seqlock metadata, monotonic TTL expiration, parent-child alias forwarding, and multi-writer Linux OFD byte locks with odd-seq self-healing.</desc>
+  <desc id="desc">Hierarchical shared-memory key-value blackboard over /dev/shm: creation-time frozen hash index, 64-byte double-buffered slot_ctrl_t metadata, move-only independent descriptors with lazy per-slot Linux OFD locks, monotonic TTL expiration, parent-child alias forwarding, and SIGKILL snapshot preservation with odd slot_seq self-healing.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif; }
@@ -32,40 +32,36 @@
     <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#334155"/>
     </marker>
-    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
-    </pattern>
   </defs>
 
   <!-- Background -->
   <rect x="0" y="0" width="1520" height="1832" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1520" height="1832" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header Banner -->
   <g id="header">
     <text x="24" y="36" class="sans title">miniAWARCH Shared-Memory Blackboard Pipeline</text>
     <rect x="548" y="16" width="132" height="24" rx="5" fill="#0F766E"/>
     <text x="614" y="32" text-anchor="middle" class="sans badge-text">Hierarchical KV</text>
-    <text x="24" y="59" class="sans subtitle">Lock-free real-time reads via open-addressing + per-entry Seqlock; multi-writer OFD locks &amp; parent chains.</text>
+    <text x="24" y="59" class="sans subtitle">Frozen static schema, double-buffered slot_ctrl_t, move-only independent fds, lazy per-slot OFD locks, zero std::mutex.</text>
 
     <!-- Two-row Legend -->
     <g transform="translate(768, 8)">
       <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
       <!-- Row 1: Arrows -->
       <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-      <text x="36" y="25" class="sans legend-text">Bucket &amp; Alloc</text>
+      <text x="36" y="25" class="sans legend-text">Schema Publish</text>
 
-      <line x1="138" y1="21" x2="156" y2="21" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-      <text x="162" y="25" class="sans legend-text">Seqlock &amp; Alias</text>
+      <line x1="142" y1="21" x2="160" y2="21" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <text x="166" y="25" class="sans legend-text">A/B Write &amp; Alias</text>
 
-      <line x1="268" y1="21" x2="286" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-      <text x="292" y="25" class="sans legend-text">Lock-Free Read</text>
+      <line x1="278" y1="21" x2="296" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <text x="302" y="25" class="sans legend-text">Lock-Free Read</text>
 
-      <line x1="396" y1="21" x2="414" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-      <text x="420" y="25" class="sans legend-text">OFD Byte Lock</text>
+      <line x1="406" y1="21" x2="424" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+      <text x="430" y="25" class="sans legend-text">Lazy OFD Lock</text>
 
-      <line x1="522" y1="21" x2="540" y2="21" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
-      <text x="546" y="25" class="sans legend-text">Dashed: Index / Offset</text>
+      <line x1="530" y1="21" x2="548" y2="21" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+      <text x="554" y="25" class="sans legend-text">Dashed: Index / Offset</text>
 
       <!-- Row 2: Container semantics -->
       <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
@@ -75,10 +71,10 @@
       <text x="216" y="54" class="sans legend-text">Dashed: scope_t / storage_t</text>
 
       <rect x="382" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
-      <text x="408" y="54" class="sans legend-text">Solid Tint: entry_view_t&lt;T&gt;</text>
+      <text x="408" y="54" class="sans legend-text">Solid Tint: slot_view_t&lt;T&gt;</text>
 
       <rect x="576" y="41" width="138" height="18" rx="4" fill="#1E293B"/>
-      <text x="645" y="54" text-anchor="middle" class="sans badge-text">[1]..[5] 1:1 Map</text>
+      <text x="645" y="54" text-anchor="middle" class="sans badge-text">[1]..[6] 1:1 Map</text>
     </g>
   </g>
 
@@ -89,24 +85,24 @@
 
     <!-- Primer Card A -->
     <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
-    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. Append-Only Index &amp; 64-Byte Isolation</text>
-    <text x="52" y="162" class="sans body">• /dev/shm/aw_bb_&lt;encoded_name&gt; isolates state from pub/sub topics.</text>
-    <text x="52" y="181" class="sans body">• Open-addressing buckets[] (load &lt;= 0.5) never relocate existing entries.</text>
-    <text x="52" y="200" class="sans muted">• header_t (128 B), entry_t (64 B), and data_pool slots align to 64 B.</text>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. Creation-Time Frozen Schema &amp; 64 B Isolation</text>
+    <text x="52" y="162" class="sans body">• add() registers keys/aliases; create() sizes exact 6 regions &amp; freezes.</text>
+    <text x="52" y="181" class="sans body">• buckets[] (plain uint32_t), entries[], key_pool stay read-only forever.</text>
+    <text x="52" y="200" class="sans muted">• Hot 64 B slot_ctrl_t and A/B data_pool split cleanly from read-only metadata.</text>
 
     <!-- Primer Card B -->
     <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
-    <text x="538" y="143" class="sans card-title" fill="#047857">2. Immutable Hierarchy &amp; Alias Forwarding</text>
-    <text x="538" y="162" class="sans body">• create(name, parent, opt) attaches parent by name (&lt;= 16 hops, acyclic).</text>
-    <text x="538" y="181" class="sans body">• get(), has(), isExpired() run resolveValue() lock-free &amp; noexcept.</text>
-    <text x="538" y="200" class="sans muted">• set(k, local_key, v, ttl) writes parent first, then publishes local Alias.</text>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. Immutable Hierarchy &amp; Overloaded Alias</text>
+    <text x="538" y="162" class="sans body">• Blackboard(name, parent).add("pid", "control/pid").create() (&lt;= 16 hops).</text>
+    <text x="538" y="181" class="sans body">• create() validates acyclic chain and verifies every ParentLink target exists.</text>
+    <text x="538" y="200" class="sans muted">• get(), getVersion(), has(), isExpired() stay lock-free, heap-free &amp; noexcept.</text>
 
     <!-- Primer Card C -->
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
-    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Multi-Writer OFD Locks &amp; SIGKILL Healing</text>
-    <text x="1024" y="162" class="sans body">• Inserts lock byte 127; updates lock entry byte via SHM::lockRange().</text>
-    <text x="1024" y="181" class="sans body">• Owner holds byte 126 + BBState::Active; SIGKILL releases kernel locks.</text>
-    <text x="1024" y="200" class="sans muted">• entry_view_t::write() heals odd seq left by a mid-write SIGKILL.</text>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Zero-Mutex Lazy OFD &amp; A/B SIGKILL Safety</text>
+    <text x="1024" y="162" class="sans body">• Move-only independent fd; 1st set() claims slot byte 63 via tryLockRange().</text>
+    <text x="1024" y="181" class="sans body">• 2nd+ set() runs purely in user space; releaseWrite() hands off ownership.</text>
+    <text x="1024" y="200" class="sans muted">• A/B double buffer preserves old snapshot on mid-write SIGKILL + self-heals.</text>
   </g>
 
   <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS ==================== -->
@@ -114,62 +110,62 @@
     <!-- ========== PROCESS A: ROOT OWNER / WRITER ========== -->
     <rect x="24" y="240" width="478" height="496" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
     <text x="40" y="264" class="sans zone-title" fill="#005A9E">Process A · Root Owner / Writer</text>
-    <rect x="286" y="248" width="200" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
-    <text x="386" y="263" text-anchor="middle" class="mono view-pill" fill="#1E3A8A">create("robot/state")</text>
+    <rect x="278" y="248" width="208" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
+    <text x="382" y="263" text-anchor="middle" class="mono view-pill" fill="#1E3A8A">add(...).create()</text>
 
     <!-- Handle Card A1: Blackboard -> scope_t -->
     <rect x="40" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
     <rect x="48" y="287" width="212" height="20" rx="4" fill="#4338CA"/>
-    <text x="154" y="301" text-anchor="middle" class="mono badge-text">Blackboard · scope_t</text>
+    <text x="154" y="301" text-anchor="middle" class="mono badge-text">Blackboard · unique scope_t</text>
     <rect x="330" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
-    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">isOwner() == true</text>
+    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">Move-Only · Owner</text>
     <text x="50" y="324" class="mono code">scope_: { name="robot/state", parent=nullptr, storage }</text>
-    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">API: set("control/pid", pid, 200ms) | isSessionOk()</text>
-    <text x="50" y="362" class="sans muted">Acquires byte 126 OFD lock, initializes pools, release-stores magic="AWBB".</text>
+    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">API: set("control/pid", pid) | releaseWrite() | isSessionOk()</text>
+    <text x="50" y="362" class="sans muted">Holds byte 127 Owner OFD lock, frees staging_, release-stores magic="AWBB".</text>
 
     <!-- Arrows A1 -> A2 -->
     <line x1="142" y1="372" x2="142" y2="404" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
     <rect x="46" y="378" width="192" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
-    <text x="142" y="391" text-anchor="middle" class="mono view-pill" fill="#5B21B6">1) lock byte 127 (new)</text>
+    <text x="142" y="391" text-anchor="middle" class="mono view-pill" fill="#5B21B6">1st set(): tryLockRange(63)</text>
 
     <line x1="364" y1="372" x2="364" y2="404" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
     <rect x="258" y="378" width="212" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="364" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">2) lock entry offset (set)</text>
+    <text x="364" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">2nd+ set(): zero syscall</text>
 
     <!-- View Card A2: storage_t -->
     <rect x="40" y="406" width="446" height="156" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
     <rect x="48" y="413" width="216" height="20" rx="4" fill="#B45309"/>
     <text x="156" y="427" text-anchor="middle" class="mono badge-text">storage_t · Local View</text>
     <rect x="330" y="413" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
-    <text x="404" y="427" text-anchor="middle" class="sans view-pill" fill="#78350F">Maps [1]..[5] · VA_A</text>
-    <text x="50" y="450" class="mono code">ptrs: header_([1]), buckets_([2]), entries_([3])</text>
-    <text x="50" y="468" class="mono code">      key_pool_([4]), data_pool_([5]), bucket_mask</text>
-    <text x="50" y="489" class="sans body">• findEntry(key, fnv1a64) probes buckets[] lock-free first.</text>
-    <text x="50" y="508" class="sans body">• New key: local_table_mutex + byte 127 OFD lock; bump pools;</text>
-    <text x="50" y="526" class="sans body">  write entry_t + payload; store bucket index with release order.</text>
-    <text x="50" y="546" class="sans muted">• Update: local_entry_mutexes[idx &amp; 15] + entry byte OFD lock.</text>
+    <text x="404" y="427" text-anchor="middle" class="sans view-pill" fill="#78350F">Maps [1]..[6] · VA_A</text>
+    <text x="50" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="50" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[slot_count]</text>
+    <text x="50" y="489" class="sans body">• Zero std::mutex; independent SHM fd arbitrates threads &amp; processes.</text>
+    <text x="50" y="508" class="sans body">• findEntry(key, fnv1a64) probes read-only plain uint32_t buckets[].</text>
+    <text x="50" y="526" class="sans body">• owned_slots[idx]==0 triggers one F_OFD_SETLK; fails EWOULDBLOCK on clash.</text>
+    <text x="50" y="546" class="sans muted">• releaseWrite(key) unlocks byte 63 and resets owned_slots[idx] = 0.</text>
 
     <!-- Arrow A2 -> A3 -->
     <line x1="263" y1="562" x2="263" y2="594" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
     <rect x="116" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1"/>
-    <text x="263" y="581" text-anchor="middle" class="sans view-pill" fill="#005A9E">Construct transient entry_view_t&lt;Pid&gt; via VA_A</text>
+    <text x="263" y="581" text-anchor="middle" class="sans view-pill" fill="#005A9E">Construct transient slot_view_t&lt;Pid&gt; via VA_A</text>
 
-    <!-- Transient Card A3: entry_view_t<T> -->
+    <!-- Transient Card A3: slot_view_t<T> -->
     <rect x="40" y="596" width="446" height="126" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
     <rect x="48" y="603" width="232" height="20" rx="4" fill="#0078D4"/>
-    <text x="164" y="617" text-anchor="middle" class="mono badge-text">entry_view_t&lt;T&gt; · Local</text>
+    <text x="164" y="617" text-anchor="middle" class="mono badge-text">slot_view_t&lt;T&gt; · Local</text>
     <rect x="334" y="603" width="144" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
-    <text x="406" y="617" text-anchor="middle" class="sans view-pill" fill="#005A9E">16 B · Zero Heap</text>
-    <text x="50" y="640" class="mono code">fields: { entry_ (-&gt; entries_[0]), value_data_ (-&gt; Slot #0) }</text>
-    <text x="50" y="660" class="sans body" font-weight="700" fill="#065F46">• check() validates kind=Value, type_id, sizeof(T), alignof(T).</text>
-    <text x="50" y="680" class="sans body">• write(): odd seq -&gt; seqlockAtomicStoreBytes() -&gt; ts/ttl -&gt; even.</text>
-    <text x="50" y="700" class="sans muted">• Heals odd seq from a crashed writer via (old &amp; 1) ? old+2 : old+1.</text>
+    <text x="406" y="617" text-anchor="middle" class="sans view-pill" fill="#005A9E">24 B · Zero Heap</text>
+    <text x="50" y="640" class="mono code">fields: { entry_ ([3]), ctrl_ ([4]), base_buf_ ([6]) }</text>
+    <text x="50" y="660" class="sans body" font-weight="700" fill="#065F46">• check() validates LocalData, type_id, sizeof(T), alignof(T) pre-lock.</text>
+    <text x="50" y="680" class="sans body">• write(): next = active_ver &amp; 1 -&gt; odd seq -&gt; store buf[next] -&gt; even -&gt; ver+1.</text>
+    <text x="50" y="700" class="sans muted">• Heals odd slot_seq[next] from crashed writer via (old &amp; 1) ? old+2 : old+1.</text>
 
     <!-- ========== PROCESS B: CHILD BLACKBOARD (ALIAS + PARENT) ========== -->
     <rect x="522" y="240" width="478" height="496" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
     <text x="538" y="264" class="sans zone-title" fill="#0F766E">Process B · Child Scope (Alias)</text>
     <rect x="758" y="248" width="226" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
-    <text x="871" y="263" text-anchor="middle" class="mono view-pill" fill="#065F46">create("robot/arm", "robot/state")</text>
+    <text x="871" y="263" text-anchor="middle" class="mono view-pill" fill="#065F46">Blackboard("arm", "state")</text>
 
     <!-- Handle Card B1 -->
     <rect x="538" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -177,14 +173,14 @@
     <text x="655" y="301" text-anchor="middle" class="mono badge-text">Blackboard · child scope_t</text>
     <rect x="828" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">hasParent() == true</text>
-    <text x="548" y="324" class="mono code">chain: scope_("robot/arm") --parent--&gt; scope_("robot/state")</text>
-    <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">API: set("control/pid", "pid", v, ttl) | get&lt;Pid&gt;("pid")</text>
-    <text x="548" y="362" class="sans muted">Private attach() verifies acyclic chain (&lt;= 16 hops) using visited_chain_t.</text>
+    <text x="548" y="324" class="mono code">chain: scope_("robot/arm") --unique_ptr--&gt; scope_("robot/state")</text>
+    <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">API: add("pid", "control/pid").create() | get&lt;Pid&gt;("pid")</text>
+    <text x="548" y="362" class="sans muted">Each level owns an independent SHM fd; pure-alias child has slot_count = 0.</text>
 
     <!-- Arrow B1 -> B2 -->
     <line x1="761" y1="372" x2="761" y2="404" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
     <rect x="614" y="378" width="294" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="761" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">resolveValue("pid") / alias write</text>
+    <text x="761" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">resolveValue("pid") -&gt; parent slot #0</text>
 
     <!-- View Card B2: Dual Segment Mapping -->
     <rect x="538" y="406" width="446" height="156" rx="8" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -193,27 +189,27 @@
     <rect x="828" y="413" width="148" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="902" y="427" text-anchor="middle" class="sans view-pill" fill="#065F46">VA_B1 + VA_B2</text>
     <text x="548" y="450" class="mono code">Child (VA_B1): /dev/shm/aw_bb_robot_arm_&lt;hash&gt;</text>
-    <text x="548" y="468" class="mono code">  entry_t { kind=Alias, "pid" -&gt; "control/pid" }</text>
+    <text x="548" y="468" class="mono code">  entry_t { type=ParentLink, slot_index=UINT32_MAX }</text>
     <text x="548" y="490" class="mono code" fill="#065F46">Parent (VA_B2): /dev/shm/aw_bb_robot_state_&lt;hash&gt;</text>
-    <text x="548" y="508" class="sans body">• Alias write updates parent Value first, then publishes local Alias.</text>
-    <text x="548" y="527" class="sans body">• Alias lookup redirects cur_key to "control/pid" and hops to parent.</text>
-    <text x="548" y="546" class="sans muted">• Lookup miss in child also falls back along parent chain automatically.</text>
+    <text x="548" y="508" class="sans body">• create() verifies ParentLink target exists before creating child SHM.</text>
+    <text x="548" y="527" class="sans body">• Lookup redirects "pid" to "control/pid" and hops into parent.</text>
+    <text x="548" y="546" class="sans muted">• Miss in child falls back along parent chain for get/set/releaseWrite.</text>
 
     <!-- Arrow B2 -> B3 -->
     <line x1="761" y1="562" x2="761" y2="594" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="614" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
-    <text x="761" y="581" text-anchor="middle" class="sans view-pill" fill="#065F46">Construct entry_view_t&lt;Pid&gt; on parent VA_B2</text>
+    <text x="761" y="581" text-anchor="middle" class="sans view-pill" fill="#065F46">Construct slot_view_t&lt;Pid&gt; on parent VA_B2</text>
 
     <!-- Transient Card B3 -->
     <rect x="538" y="596" width="446" height="126" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
     <rect x="546" y="603" width="232" height="20" rx="4" fill="#0F766E"/>
-    <text x="662" y="617" text-anchor="middle" class="mono badge-text">entry_view_t&lt;Pid&gt; · Read</text>
+    <text x="662" y="617" text-anchor="middle" class="mono badge-text">slot_view_t&lt;Pid&gt; · Read</text>
     <rect x="832" y="603" width="144" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="904" y="617" text-anchor="middle" class="sans view-pill" fill="#065F46">Lock-Free · noexcept</text>
-    <text x="548" y="640" class="mono code">fields: { entry_ (parent #0), value_data_ (VA_B2 + off) }</text>
-    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now): acquire even seq -&gt; check TTL -&gt; copy bytes -&gt; verify seq.</text>
+    <text x="548" y="640" class="mono code">fields: { entry_ (#0), ctrl_ (#0), base_buf_ (VA_B2 + 0) }</text>
+    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now): buf=(ver-1)&amp;1 -&gt; even seq -&gt; TTL -&gt; copy -&gt; verify seq.</text>
     <text x="548" y="680" class="sans body">• Returns std::bit_cast&lt;Pid&gt;(raw) without requiring default ctor.</text>
-    <text x="548" y="700" class="sans muted">• Max 16 Seqlock retries; expired or mismatched type returns std::nullopt.</text>
+    <text x="548" y="700" class="sans muted">• Double buffer keeps active buf untouched during concurrent writes.</text>
 
     <!-- ========== PROCESS C: REAL-TIME CONTROL READER ========== -->
     <rect x="1020" y="240" width="476" height="496" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
@@ -227,9 +223,9 @@
     <text x="1160" y="301" text-anchor="middle" class="mono badge-text">Blackboard · attached scope_t</text>
     <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">isOwner() == false</text>
-    <text x="1046" y="324" class="mono code">scope_: { name="robot/state", parent=nullptr, storage }</text>
-    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">API: get&lt;Pid&gt;("control/pid", now) | has() | isExpired()</text>
-    <text x="1046" y="362" class="sans muted">Waits up to 50 ms on attach for magic="AWBB", verifies header &amp; byte 126.</text>
+    <text x="1046" y="324" class="mono code">Blackboard("robot/state", SHMOpenMode::OpenExisting)</text>
+    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">API: get&lt;Pid&gt;() | getVersion() | has() | isExpired()</text>
+    <text x="1046" y="362" class="sans muted">Waits up to 50 ms on attach for magic="AWBB", verifies header &amp; byte 127.</text>
 
     <!-- Arrow C1 -> C2 -->
     <line x1="1258" y1="372" x2="1258" y2="404" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
@@ -241,18 +237,18 @@
     <rect x="1044" y="413" width="224" height="20" rx="4" fill="#6D28D9"/>
     <text x="1156" y="427" text-anchor="middle" class="mono badge-text">storage_t · Local View</text>
     <rect x="1328" y="413" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
-    <text x="1400" y="427" text-anchor="middle" class="sans view-pill" fill="#4C1D95">Maps [1]..[5] · VA_C</text>
-    <text x="1046" y="450" class="mono code">ptrs: header_([1]), buckets_([2]), entries_([3])</text>
-    <text x="1046" y="468" class="mono code">      key_pool_([4]), data_pool_([5]), bucket_mask</text>
-    <text x="1046" y="489" class="sans body">• Real-time reads never acquire local mutexes or OFD locks.</text>
-    <text x="1046" y="508" class="sans body">• isExpired(key, now) calls storage_t::isEntryExpired() directly</text>
-    <text x="1046" y="526" class="sans body">  without knowing payload type T.</text>
-    <text x="1046" y="546" class="sans muted">• Copying Blackboard shares scope_t via std::shared_ptr (zero SHM reopen).</text>
+    <text x="1400" y="427" text-anchor="middle" class="sans view-pill" fill="#4C1D95">Maps [1]..[6] · VA_C</text>
+    <text x="1046" y="450" class="mono code">ptrs: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="1046" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[]</text>
+    <text x="1046" y="489" class="sans body">• Real-time reads never acquire mutexes or OFD locks.</text>
+    <text x="1046" y="508" class="sans body">• getVersion(key) loads active_ver without copying payload bytes.</text>
+    <text x="1046" y="526" class="sans body">• isExpired(key, now) checks slot_ctrl_t without knowing T.</text>
+    <text x="1046" y="546" class="sans muted">• Multiple reader threads safely share one const Blackboard&amp;.</text>
 
     <!-- Arrow C2 -> C3 -->
     <line x1="1258" y1="562" x2="1258" y2="594" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="1124" y="568" width="268" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
-    <text x="1258" y="581" text-anchor="middle" class="sans view-pill" fill="#115E59">Reads Slot #0 via VA_C + checks liveness</text>
+    <text x="1258" y="581" text-anchor="middle" class="sans view-pill" fill="#115E59">Reads active buf via VA_C + checks liveness</text>
 
     <!-- Transient Card C3 -->
     <rect x="1036" y="596" width="444" height="126" rx="8" fill="#CCFBF1" stroke="#0D9488" stroke-width="2.2"/>
@@ -260,9 +256,9 @@
     <text x="1168" y="617" text-anchor="middle" class="mono badge-text">Hot-Path Read &amp; Liveness</text>
     <rect x="1334" y="603" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
     <text x="1403" y="617" text-anchor="middle" class="sans view-pill" fill="#115E59">Zero-Alloc · RT Safe</text>
-    <text x="1046" y="640" class="mono code">data_ptr = VA_C + data_pool_offset + value_offset</text>
-    <text x="1046" y="660" class="sans body" font-weight="700" fill="#115E59">• Reads consistent { ts_ns, exp_ns, payload } under one Seqlock check.</text>
-    <text x="1046" y="680" class="sans body">• isSessionOk() checks BBState::Active, byte 126 lock, and inode ID.</text>
+    <text x="1046" y="640" class="mono code">buf_ptr = VA_C + data_pool_off + val_off + buf_idx*stride</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#115E59">• Reads consistent { ts_ns, exp_ns, payload } from active buf.</text>
+    <text x="1046" y="680" class="sans body">• isSessionOk() checks BBState::Active, byte 127 lock, and inode ID.</text>
     <text x="1046" y="700" class="sans muted">• Detects owner SIGKILL or segment replacement immediately across chain.</text>
   </g>
 
@@ -293,224 +289,227 @@
   <g id="zone-shm">
     <rect x="24" y="950" width="1472" height="550" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.4"/>
 
-    <!-- Zone 3 Header badges strictly in arrow-free spans -->
+    <!-- Zone 3 Header badges -->
     <rect x="142" y="958" width="310" height="24" rx="5" fill="#0F172A"/>
     <text x="297" y="974" text-anchor="middle" class="sans badge-text">Shared Object · /dev/shm/aw_bb_*</text>
 
     <rect x="1004" y="958" width="440" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
-    <text x="1224" y="974" text-anchor="middle" class="sans card-title" fill="#4C1D95">Root "robot/state" · 64-Byte Aligned · 5 Regions [1]..[5]</text>
+    <text x="1224" y="974" text-anchor="middle" class="sans card-title" fill="#4C1D95">Root "robot/state" · 64-Byte Aligned · 6 Regions [1]..[6]</text>
 
     <!-- Block 3A: [1] header_t (128 B) -->
     <g id="block-header">
-      <rect x="44" y="990" width="320" height="254" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="204" y="1011" text-anchor="middle" class="sans card-title" fill="#312E81">[1] header_t · 128 B (2 × 64 B Lines)</text>
-      <text x="204" y="1027" text-anchor="middle" class="mono muted">comm/blackboard_impl.hpp · offsets 0..127</text>
+      <rect x="44" y="990" width="300" height="254" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="194" y="1011" text-anchor="middle" class="sans card-title" fill="#312E81">[1] header_t · 128 B (2 × 64 B)</text>
+      <text x="194" y="1027" text-anchor="middle" class="mono muted">offsets 0..127</text>
 
       <!-- Cache Line 0 -->
-      <rect x="54" y="1036" width="300" height="90" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
-      <text x="64" y="1054" class="sans card-title" fill="#312E81">Cache Line 0 · Immutable Geometry (0..63 B)</text>
-      <text x="64" y="1073" class="mono code" font-weight="700">magic = "AWBB" (stored last, release)</text>
-      <text x="64" y="1092" class="mono code">total_bytes | max_entries | bucket_count</text>
-      <text x="64" y="1111" class="mono code">key_pool_bytes | data_pool_bytes | offsets</text>
+      <rect x="54" y="1036" width="280" height="90" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
+      <text x="64" y="1054" class="sans card-title" fill="#312E81">CL0 · Frozen Schema (0..63 B)</text>
+      <text x="64" y="1073" class="mono code" font-weight="700">magic="AWBB" (last, release)</text>
+      <text x="64" y="1092" class="mono code">entry_count | slot_count | buckets</text>
+      <text x="64" y="1111" class="mono code">buckets/entries/slot_ctrls off</text>
 
       <!-- Cache Line 1 -->
-      <rect x="54" y="1134" width="300" height="100" rx="7" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.5"/>
-      <text x="64" y="1152" class="sans card-title" fill="#312E81">Cache Line 1 · Counters &amp; Locks (64..127 B)</text>
-      <text x="64" y="1171" class="mono code">entry_count | key_bump | data_bump</text>
-      <text x="64" y="1190" class="mono code">bb_state (Active/Closed) | parent_name</text>
-      <rect x="62" y="1200" width="284" height="26" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
-      <text x="204" y="1217" text-anchor="middle" class="mono code" font-weight="700" fill="#991B1B">Byte 126: Owner OFD | Byte 127: Table OFD</text>
+      <rect x="54" y="1134" width="280" height="100" rx="7" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.5"/>
+      <text x="64" y="1152" class="sans card-title" fill="#312E81">CL1 · Pools &amp; Owner (64..127 B)</text>
+      <text x="64" y="1171" class="mono code">key_pool_off | data_pool_off</text>
+      <text x="64" y="1190" class="mono code">bb_state (Active / Closed)</text>
+      <rect x="62" y="1200" width="264" height="26" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
+      <text x="194" y="1217" text-anchor="middle" class="mono code" font-weight="700" fill="#991B1B">Byte 127: Owner Liveness OFD</text>
     </g>
 
     <!-- Block 3B: [2] buckets[] -->
     <g id="block-buckets">
-      <rect x="384" y="990" width="332" height="254" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="550" y="1011" text-anchor="middle" class="sans card-title" fill="#92400E">[2] buckets[bucket_count] · Hash Index</text>
-      <text x="550" y="1027" text-anchor="middle" class="mono muted">atomic&lt;uint32_t&gt;[] · roundUpPow2(max * 2)</text>
+      <rect x="358" y="990" width="280" height="254" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="498" y="1011" text-anchor="middle" class="sans card-title" fill="#92400E">[2] buckets[] · Read-Only</text>
+      <text x="498" y="1027" text-anchor="middle" class="mono muted">uint32_t[] · pow2(entries*2)</text>
 
-      <rect x="396" y="1036" width="308" height="32" rx="6" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
-      <text x="550" y="1056" text-anchor="middle" class="mono code" font-weight="700">slot = fnv1a64(key) &amp; (bucket_count - 1)</text>
+      <rect x="368" y="1036" width="260" height="32" rx="6" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+      <text x="498" y="1056" text-anchor="middle" class="mono code" font-weight="700">fnv1a64(key) &amp; bucket_mask</text>
 
-      <!-- Bucket entries -->
-      <rect x="396" y="1076" width="308" height="34" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
-      <text x="406" y="1097" class="mono code" font-weight="700" fill="#065F46">buckets[k] = 0</text>
-      <text x="536" y="1097" class="sans body" fill="#065F46">release -&gt; entries_[0]</text>
+      <rect x="368" y="1076" width="260" height="34" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="378" y="1097" class="mono code" font-weight="700" fill="#065F46">buckets[k] = 0 -&gt; entries[0]</text>
 
-      <rect x="396" y="1116" width="308" height="30" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="406" y="1135" class="mono code" font-weight="700" fill="#854D0E">buckets[k+1] = 1</text>
-      <text x="546" y="1135" class="sans muted">linear probe -&gt; entries_[1]</text>
+      <rect x="368" y="1116" width="260" height="30" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="378" y="1135" class="mono code" font-weight="700" fill="#854D0E">buckets[k+1] = 1 -&gt; entries[1]</text>
 
-      <rect x="396" y="1152" width="308" height="28" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="406" y="1170" class="mono code">buckets[... ] = UINT32_MAX</text>
-      <text x="614" y="1170" class="sans muted">empty stop</text>
+      <rect x="368" y="1152" width="260" height="28" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="378" y="1170" class="mono code">buckets[...] = UINT32_MAX</text>
 
-      <rect x="396" y="1188" width="308" height="46" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
-      <text x="406" y="1206" class="sans body">• Append-only: published last with release order.</text>
-      <text x="406" y="1224" class="sans muted">• Load &lt;= 0.5 keeps acquire probes O(1) lock-free.</text>
+      <rect x="368" y="1188" width="260" height="46" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
+      <text x="378" y="1206" class="sans body">• Plain uint32_t: frozen on create.</text>
+      <text x="378" y="1224" class="sans muted">• Load &lt;= 0.5, zero atomic probe cost.</text>
     </g>
 
-    <!-- Block 3C: [3] entries[max_entries] -->
+    <!-- Block 3C: [3] entries[] (read-only) -->
     <g id="block-entries">
-      <rect x="736" y="990" width="728" height="254" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="1100" y="1011" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] entries[max_entries] · 64 B Cache-Line Metadata per Entry</text>
-      <text x="1100" y="1027" text-anchor="middle" class="mono muted">Per-entry OFD write lock at entries_offset + idx * 64 (length 1 B)</text>
+      <rect x="652" y="990" width="388" height="254" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="846" y="1011" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] entries[entry_count] · 64 B Read-Only</text>
+      <text x="846" y="1027" text-anchor="middle" class="mono muted">Immutable descriptor per LocalData / ParentLink</text>
 
-      <!-- Active Entry #0 -->
-      <rect x="748" y="1038" width="440" height="196" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="2"/>
-      <rect x="758" y="1046" width="234" height="20" rx="4" fill="#0F766E"/>
-      <text x="875" y="1060" text-anchor="middle" class="mono badge-text">entries_[0] · Value ("control/pid")</text>
-      <rect x="1018" y="1046" width="160" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
-      <text x="1098" y="1060" text-anchor="middle" class="mono view-pill" fill="#065F46">sizeof = 64 B</text>
+      <rect x="664" y="1038" width="364" height="114" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="2"/>
+      <rect x="674" y="1046" width="234" height="20" rx="4" fill="#0F766E"/>
+      <text x="791" y="1060" text-anchor="middle" class="mono badge-text">entries[0] · LocalData ("control/pid")</text>
+      <rect x="920" y="1046" width="98" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+      <text x="969" y="1060" text-anchor="middle" class="mono view-pill" fill="#065F46">64 B RO</text>
+      <text x="674" y="1084" class="mono code">0..15:  key_hash | type_id = getTypeID&lt;Pid&gt;()</text>
+      <text x="674" y="1102" class="mono code">16..35: key_off=0,len=11 | val_off=0,sz=24,al=8</text>
+      <text x="674" y="1120" class="mono code">36..47: slot_stride=64 | slot_index=0 | LocalData</text>
+      <text x="674" y="1138" class="sans muted">Never written after magic release (zero cache bounce)</text>
 
-      <rect x="758" y="1074" width="420" height="74" rx="6" fill="#FFFFFF" stroke="#10B981" stroke-width="1.2"/>
-      <text x="768" y="1092" class="mono code">0..15 B:  key_hash (FNV64) | type_id = getTypeID&lt;Pid&gt;()</text>
-      <text x="768" y="1111" class="mono code">16..31 B: key_offset=0, len=11 | val_offset=0, size=24</text>
-      <text x="768" y="1130" class="mono code">32..39 B: value_align = 8  |  kind = Value (0)</text>
-
-      <rect x="758" y="1156" width="420" height="44" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5"/>
-      <text x="768" y="1174" class="mono code" font-weight="700" fill="#92400E">40..63 B: atomic seq=4 (even) | timestamp_ns | expiration_ns</text>
-      <text x="768" y="1192" class="sans muted">Seqlock + CLOCK_MONOTONIC TTL verified in one atomic snapshot</text>
-
-      <text x="758" y="1220" class="mono code" fill="#5B21B6">OFD lock byte: entries_offset + 0 * 64 (SHM::lockRange)</text>
-
-      <!-- Entry #1 -->
-      <rect x="1200" y="1038" width="252" height="92" rx="7" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.4"/>
-      <text x="1212" y="1058" class="mono code" font-weight="700" fill="#854D0E">entries_[1] · Value ("tf/odom")</text>
-      <text x="1212" y="1078" class="mono code">kind=Value | val_offset=64</text>
-      <text x="1212" y="1097" class="mono code">seq=12 (even) | TTL active</text>
-      <text x="1212" y="1117" class="sans muted">Independent 64 B cache line</text>
-
-      <!-- Entries #2..N-1 -->
-      <rect x="1200" y="1142" width="252" height="92" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
-      <text x="1212" y="1162" class="mono code" font-weight="700">entries_[2..max_entries-1]</text>
-      <text x="1212" y="1182" class="sans body">Monotonic bump via entry_count.</text>
-      <text x="1212" y="1201" class="sans body">In child segments, kind=Alias</text>
-      <text x="1212" y="1219" class="sans muted">stores target key slice in key_pool.</text>
+      <rect x="664" y="1162" width="364" height="72" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+      <text x="676" y="1182" class="mono code" font-weight="700">entries[1..entry_count-1]</text>
+      <text x="676" y="1201" class="sans body">ParentLink entries set slot_index = UINT32_MAX</text>
+      <text x="676" y="1220" class="sans muted">and store parent_key target bytes in key_pool.</text>
     </g>
 
-    <!-- Internal arrows: buckets -> entries -> key_pool & data_pool -->
-    <g id="internal-shm-links" fill="none">
-      <!-- buckets[k] -> entries_[0] -->
-      <path d="M 704 1093 L 746 1093" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+    <!-- Block 3D: [4] slot_ctrls[] (64 B hot) -->
+    <g id="block-slot-ctrls">
+      <rect x="1054" y="990" width="410" height="254" rx="10" fill="#FFF7ED" stroke="#0F172A" stroke-width="2"/>
+      <text x="1259" y="1011" text-anchor="middle" class="sans card-title" fill="#9A3412">[4] slot_ctrls[slot_count] · 64 B Hot Control</text>
+      <text x="1259" y="1027" text-anchor="middle" class="mono muted">Per-slot A/B version + OFD lock at byte 63</text>
 
-      <!-- entries_[0] key_offset -> key_pool -->
-      <path d="M 792 1244 L 792 1262 L 154 1262 L 154 1278" stroke="#334155" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
+      <rect x="1066" y="1038" width="386" height="196" rx="8" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.8"/>
+      <rect x="1076" y="1046" width="236" height="20" rx="4" fill="#EA580C"/>
+      <text x="1194" y="1060" text-anchor="middle" class="mono badge-text">slot_ctrls[0] · Active Buf = (ver-1)&amp;1</text>
+      <rect x="1324" y="1046" width="118" height="20" rx="4" fill="#FFF7ED" stroke="#EA580C" stroke-width="1"/>
+      <text x="1383" y="1060" text-anchor="middle" class="mono view-pill" fill="#9A3412">alignas(64)</text>
+
+      <text x="1076" y="1086" class="mono code" font-weight="700" fill="#9A3412">0..7 B:   atomic active_ver = 2 (reads buf[1])</text>
+      <text x="1076" y="1106" class="mono code">8..23 B:  atomic slot_seq[2] = { 2, 2 }</text>
+      <text x="1076" y="1126" class="mono code">24..39 B: atomic timestamp_ns[2]</text>
+      <text x="1076" y="1146" class="mono code">40..55 B: atomic expiration_ns[2]</text>
+      <rect x="1076" y="1158" width="366" height="26" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+      <text x="1259" y="1175" text-anchor="middle" class="mono code" font-weight="700" fill="#5B21B6">Byte 63: Per-Slot OFD Write Lock (F_OFD_SETLK)</text>
+      <text x="1076" y="1202" class="sans body">• Writer modifies inactive buf[ver &amp; 1] only.</text>
+      <text x="1076" y="1220" class="sans muted">• Readers check slot_seq[active] without blocking.</text>
+    </g>
+
+    <!-- Internal arrows -->
+    <g id="internal-shm-links" fill="none">
+      <path d="M 628 1093 L 662 1093" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+      <path d="M 1028 1118 L 1064 1118" stroke="#EA580C" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+
+      <path d="M 700 1244 L 700 1262 L 154 1262 L 154 1278" stroke="#334155" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
       <rect x="296" y="1252" width="218" height="19" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
       <text x="405" y="1265" text-anchor="middle" class="mono view-pill" fill="#334155">key_offset=0, key_len=11</text>
 
-      <!-- entries_[0] value_offset -> data_pool Slot #0 -->
-      <path d="M 904 1244 L 904 1278" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-      <rect x="916" y="1252" width="240" height="19" rx="4" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
-      <text x="1036" y="1265" text-anchor="middle" class="mono view-pill" fill="#065F46">value_offset=0 · Seqlock bytes</text>
+      <path d="M 1160 1244 L 1160 1278" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <rect x="1172" y="1252" width="236" height="19" rx="4" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
+      <text x="1290" y="1265" text-anchor="middle" class="mono view-pill" fill="#065F46">buf[0] / buf[1] · 2 × slot_stride</text>
     </g>
 
-    <!-- Block 3D: [4] key_pool -->
+    <!-- Block 3E: [5] key_pool -->
     <g id="block-key-pool">
-      <rect x="44" y="1280" width="572" height="116" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="58" y="1301" class="sans card-title" fill="#0F172A">[4] key_pool · 64-Byte Aligned Immutable Byte Arena (bump: key_bump)</text>
+      <rect x="44" y="1280" width="540" height="116" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="58" y="1301" class="sans card-title" fill="#0F172A">[5] key_pool · Read-Only 64 B Aligned Key Arena</text>
 
-      <rect x="58" y="1312" width="192" height="46" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
-      <text x="154" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"control/pid"</text>
-      <text x="154" y="1349" text-anchor="middle" class="mono muted">[0..11) · entries_[0]</text>
+      <rect x="58" y="1312" width="182" height="46" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+      <text x="149" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"control/pid"</text>
+      <text x="149" y="1349" text-anchor="middle" class="mono muted">[0..11) · entries[0]</text>
 
-      <rect x="256" y="1312" width="142" height="46" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="327" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#854D0E">"tf/odom"</text>
-      <text x="327" y="1349" text-anchor="middle" class="mono muted">[11..18) · entries_[1]</text>
+      <rect x="246" y="1312" width="142" height="46" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="317" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#854D0E">"tf/odom"</text>
+      <text x="317" y="1349" text-anchor="middle" class="mono muted">[11..18) · entries[1]</text>
 
-      <rect x="404" y="1312" width="198" height="46" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
-      <text x="503" y="1331" text-anchor="middle" class="sans body" fill="#64748B">Free Key Arena</text>
-      <text x="503" y="1349" text-anchor="middle" class="mono muted">[key_bump .. key_pool_bytes)</text>
+      <rect x="394" y="1312" width="176" height="46" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
+      <text x="482" y="1331" text-anchor="middle" class="sans body" fill="#64748B">64 B Pad</text>
+      <text x="482" y="1349" text-anchor="middle" class="mono muted">Exact fit on create()</text>
 
-      <text x="58" y="1380" class="sans muted">Child segments also store parent_name at [0..parent_name_len) and Alias key pairs here.</text>
+      <text x="58" y="1380" class="sans muted">Child segments store parent_name at [0..parent_name_len) and ParentLink key pairs.</text>
     </g>
 
-    <!-- Block 3E: [5] data_pool -->
+    <!-- Block 3F: [6] data_pool -->
     <g id="block-data-pool">
-      <rect x="636" y="1280" width="828" height="116" rx="10" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
-      <text x="650" y="1301" class="sans card-title" fill="#065F46">[5] data_pool · 64-Byte Aligned Value Slots (bump: data_bump, stride = alignUp(sizeof(T), 64))</text>
+      <rect x="604" y="1280" width="860" height="116" rx="10" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
+      <text x="618" y="1301" class="sans card-title" fill="#065F46">[6] data_pool · A/B Double-Buffered Slots (2 × alignUp(sizeof(T), 64) per LocalData)</text>
 
-      <rect x="648" y="1312" width="368" height="72" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
-      <text x="658" y="1331" class="mono code" font-weight="700" fill="#064E3B">Slot #0 · PidParams (24 B + 40 B pad) · offset 0</text>
-      <text x="658" y="1350" class="sans body" fill="#064E3B">Written via seqlockAtomicStoreBytes() (Process A)</text>
-      <text x="658" y="1369" class="sans body" fill="#064E3B">Read lock-free via seqlockAtomicLoadBytes() (B &amp; C)</text>
+      <rect x="616" y="1312" width="286" height="72" rx="6" fill="#DCFCE7" stroke="#047857" stroke-width="1.8"/>
+      <text x="626" y="1331" class="mono code" font-weight="700" fill="#064E3B">Slot #0 · buf[0] (offset 0)</text>
+      <text x="626" y="1350" class="sans body" fill="#064E3B">Initial value or previous snapshot</text>
+      <text x="626" y="1369" class="sans muted">64 B aligned · intact on SIGKILL</text>
 
-      <rect x="1026" y="1312" width="224" height="72" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3"/>
-      <text x="1036" y="1331" class="mono code" font-weight="700">Slot #1 · Transform</text>
-      <text x="1036" y="1350" class="mono muted">offset = 64 B · 64 B aligned</text>
-      <text x="1036" y="1369" class="sans muted">Protected by entries_[1].seq</text>
+      <rect x="912" y="1312" width="286" height="72" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2.2"/>
+      <text x="922" y="1331" class="mono code" font-weight="700" fill="#064E3B">Slot #0 · buf[1] (offset 64) · Active</text>
+      <text x="922" y="1350" class="sans body" fill="#064E3B">Written atomically -&gt; flipped via ver</text>
+      <text x="922" y="1369" class="sans body" fill="#064E3B">Read lock-free by Process B &amp; C</text>
 
-      <rect x="1260" y="1312" width="192" height="72" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
-      <text x="1356" y="1339" text-anchor="middle" class="sans body" fill="#64748B">Unused Data Pool</text>
-      <text x="1356" y="1360" text-anchor="middle" class="mono muted">[data_bump .. budget)</text>
+      <rect x="1208" y="1312" width="244" height="72" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3"/>
+      <text x="1218" y="1331" class="mono code" font-weight="700">Slot #1 · buf[0] &amp; buf[1]</text>
+      <text x="1218" y="1350" class="mono muted">offset = 128 B · 2 × stride</text>
+      <text x="1218" y="1369" class="sans muted">Controlled by slot_ctrls[1]</text>
     </g>
 
     <!-- Contiguous Physical Byte-Offset Strip -->
-    <rect x="44" y="1434" width="212" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="150" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..127 B · header_t</text>
+    <rect x="44" y="1434" width="186" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="137" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..127 header_t</text>
 
-    <rect x="256" y="1434" width="216" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="364" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 128.. · buckets[]</text>
+    <rect x="230" y="1434" width="194" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="327" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] buckets[] (RO)</text>
 
-    <rect x="472" y="1434" width="300" height="30" rx="0" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="622" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] entries[] · max_entries × 64 B</text>
+    <rect x="424" y="1434" width="236" height="30" rx="0" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="542" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] entries[] · N×64 B (RO)</text>
 
-    <rect x="772" y="1434" width="276" height="30" rx="0" fill="#F1F5F9" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="910" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">[4] key_pool (64 B align)</text>
+    <rect x="660" y="1434" width="256" height="30" rx="0" fill="#FFF7ED" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="788" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#9A3412">[4] slot_ctrls[] · S×64 B (RW)</text>
 
-    <rect x="1048" y="1434" width="416" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1256" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[5] data_pool · 64 B Aligned Value Slots</text>
+    <rect x="916" y="1434" width="212" height="30" rx="0" fill="#F1F5F9" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1022" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">[5] key_pool (RO)</text>
+
+    <rect x="1128" y="1434" width="336" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1296" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[6] data_pool · A/B Double-Buffered Slots</text>
 
     <!-- Bottom POSIX SHM path note -->
-    <text x="44" y="1484" class="mono muted">POSIX SHM: /dev/shm/aw_bb_&lt;encoded_name&gt; · Default BlackboardOption: max_entries=256 (512 buckets), key_pool=16 KiB, data_pool=64 KiB</text>
+    <text x="44" y="1484" class="mono muted">POSIX SHM: /dev/shm/aw_bb_&lt;encoded_name&gt; · Exact segment sizing computed by create(); pure-alias children have slot_count = 0, data_pool_bytes = 0.</text>
   </g>
 
   <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
   <g id="pipeline-arrows" fill="none">
-    <!-- Arrow 1: Process A -> header_t OFD lock bytes 126/127 -->
+    <!-- Arrow 1: Process A -> header_t OFD lock byte 127 -->
     <path d="M 120 835 L 120 988" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-    <rect x="26" y="886" width="230" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-    <text x="141" y="901" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">1) Owner/Table OFD locks (126/127)</text>
+    <rect x="26" y="886" width="218" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="135" y="901" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">1) Owner OFD lock (byte 127)</text>
 
-    <!-- Arrow 2: Process A -> buckets[] -->
-    <path d="M 410 835 L 410 868 L 490 868 L 490 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-    <rect x="310" y="857" width="224" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="422" y="872" text-anchor="middle" class="sans arrow-label" fill="#005A9E">2) Publish bucket index (release)</text>
+    <!-- Arrow 2: Process A -> buckets[] schema publish -->
+    <path d="M 380 835 L 380 868 L 470 868 L 470 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="276" y="857" width="218" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="385" y="872" text-anchor="middle" class="sans arrow-label" fill="#005A9E">2) Freeze schema + magic</text>
 
-    <!-- Arrow 3: Process A -> entries_[0] Seqlock write -->
-    <path d="M 290 835 L 290 898 L 930 898 L 930 988" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
-    <rect x="670" y="887" width="248" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="794" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) Entry OFD lock + Seqlock write</text>
+    <!-- Arrow 3: Process A -> slot_ctrls[0] lazy OFD + A/B write -->
+    <path d="M 290 835 L 290 898 L 1160 898 L 1160 988" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+    <rect x="730" y="887" width="286" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="873" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">3) Lazy byte 63 OFD + A/B write (ver+1)</text>
 
     <!-- Arrow 4: Process B -> parent buckets[] probe -->
-    <path d="M 648 835 L 648 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-    <rect x="556" y="857" width="186" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="649" y="872" text-anchor="middle" class="sans arrow-label" fill="#065F46">4) Probe parent buckets[]</text>
+    <path d="M 590 835 L 590 868 L 548 868 L 548 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="514" y="857" width="194" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="611" y="872" text-anchor="middle" class="sans arrow-label" fill="#065F46">4) Probe RO parent buckets[]</text>
 
-    <!-- Arrow 5: Process B -> entries_[0] lock-free Seqlock + TTL check -->
-    <path d="M 968 835 L 968 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-    <rect x="980" y="914" width="236" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="1098" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">5) Verify even seq + TTL (lock-free)</text>
+    <!-- Arrow 5: Process B -> slot_ctrls[0] lock-free read -->
+    <path d="M 1220 835 L 1220 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1038" y="914" width="268" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="1172" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">5) Load active_ver + even slot_seq + TTL</text>
 
-    <!-- Arrow 6: Process C concurrent lock-free read bus -> data_pool Slot #0 -->
-    <path d="M 1360 835 L 1360 928 L 1480 928 L 1480 1412 L 832 1412 L 832 1386" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
-    <rect x="900" y="1401" width="516" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
-    <text x="1158" y="1416" text-anchor="middle" class="sans arrow-label" fill="#115E59">6) Concurrent lock-free reads: Process B &amp; C copy Slot #0 via Seqlock</text>
+    <!-- Arrow 6: Process C concurrent lock-free read bus -> data_pool Slot #0 buf[1] -->
+    <path d="M 1360 835 L 1360 928 L 1480 928 L 1480 1412 L 1055 1412 L 1055 1386" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
+    <rect x="860" y="1401" width="560" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <text x="1140" y="1416" text-anchor="middle" class="sans arrow-label" fill="#115E59">6) Concurrent lock-free reads: Process B &amp; C read active buf[1] without blocking writer</text>
   </g>
 
   <!-- ==================== ZONE 4: HIERARCHY, ALIAS & FAULT PROTOCOLS ==================== -->
   <g id="zone-protocols">
     <rect x="24" y="1516" width="1472" height="296" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
-    <text x="44" y="1542" class="sans zone-title" fill="#005A9E">Hierarchy Forwarding, Multi-Writer Locking &amp; Crash Self-Healing Protocols</text>
+    <text x="44" y="1542" class="sans zone-title" fill="#005A9E">Hierarchy Forwarding, Lazy Per-Slot OFD Exclusivity &amp; Double-Buffered Crash Safety</text>
 
     <!-- Left Panel: Hierarchy & Alias Forwarding -->
     <rect x="44" y="1556" width="706" height="240" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
-    <text x="60" y="1578" class="sans card-title" fill="#0F766E">A. Hierarchical Lookup &amp; Immutable Alias Forwarding (up to 16 Hops)</text>
+    <text x="60" y="1578" class="sans card-title" fill="#0F766E">A. Static Hierarchy &amp; Overloaded Alias Forwarding (up to 16 Hops)</text>
 
     <!-- Child segment mini card -->
     <rect x="60" y="1592" width="286" height="76" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
     <rect x="68" y="1599" width="196" height="19" rx="4" fill="#0F766E"/>
     <text x="166" y="1612" text-anchor="middle" class="mono badge-text">Child: aw_bb_robot_arm_*</text>
-    <text x="68" y="1635" class="mono code">entries_[0]: kind = Alias (1)</text>
+    <text x="68" y="1635" class="mono code">entries[0]: ParentLink (slot=MAX)</text>
     <text x="68" y="1654" class="mono code" fill="#92400E">"pid"  -&gt;  "control/pid"</text>
 
     <!-- Hop arrow -->
@@ -522,43 +521,43 @@
     <rect x="442" y="1592" width="292" height="76" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.6"/>
     <rect x="450" y="1599" width="212" height="19" rx="4" fill="#0078D4"/>
     <text x="556" y="1612" text-anchor="middle" class="mono badge-text">Parent: aw_bb_robot_state_*</text>
-    <text x="450" y="1635" class="mono code">entries_[0]: kind = Value (0)</text>
-    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" -&gt; data_pool[0]</text>
+    <text x="450" y="1635" class="mono code">entries[0]: LocalData (slot=0)</text>
+    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" -&gt; slot_ctrls[0]</text>
 
     <rect x="60" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
-    <text x="72" y="1702" class="sans body">• Read (get / has / isExpired): probe child buckets[]; Alias redirects to parent; miss walks parent.</text>
-    <text x="72" y="1723" class="sans body">• Alias write set("control/pid", "pid", v, ttl): lock byte 127 -&gt; write parent -&gt; publish Alias.</text>
-    <text x="72" y="1744" class="sans body">• Local write set(k, v, ttl): updates Value, forwards existing Alias, or adds local Value only.</text>
-    <text x="72" y="1766" class="sans muted">• Conflict guard: reusing local_key for another target or local Value throws std::logic_error.</text>
+    <text x="72" y="1702" class="sans body">• Schema setup: add("pid", "control/pid") stages ParentLink; create() checks target in parent chain.</text>
+    <text x="72" y="1723" class="sans body">• Unified lookup: get / getVersion / has / isExpired / set / releaseWrite share resolveValue().</text>
+    <text x="72" y="1744" class="sans body">• Shadowing: declaring a local key with the same name overrides parent reads &amp; writes locally.</text>
+    <text x="72" y="1766" class="sans muted">• Independent fds: each child scope_t holds its own parent SHM fd for per-slot OFD arbitration.</text>
 
-    <!-- Right Panel: Multi-Writer OFD Locks, SIGKILL Odd-Seq Self-Healing & TTL -->
+    <!-- Right Panel: Double-Buffer SIGKILL Preservation & Self-Healing -->
     <rect x="770" y="1556" width="706" height="240" rx="9" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8"/>
-    <text x="786" y="1578" class="sans card-title" fill="#5B21B6">B. Multi-Writer Serialization, SIGKILL Odd-seq Healing &amp; Monotonic TTL</text>
+    <text x="786" y="1578" class="sans card-title" fill="#5B21B6">B. Double-Buffered Mid-Write SIGKILL Preservation &amp; Self-Healing</text>
 
     <!-- 3-step self-healing strip -->
-    <rect x="786" y="1592" width="194" height="76" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
-    <text x="883" y="1612" text-anchor="middle" class="sans card-title" fill="#991B1B">1. Mid-Write SIGKILL</text>
-    <text x="883" y="1633" text-anchor="middle" class="mono code">seq = 3 (odd)</text>
-    <text x="883" y="1653" text-anchor="middle" class="sans muted">Kernel frees OFD lock</text>
+    <rect x="786" y="1592" width="204" height="76" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="888" y="1612" text-anchor="middle" class="sans card-title" fill="#991B1B">1. Mid-Write SIGKILL</text>
+    <text x="888" y="1633" text-anchor="middle" class="mono code">slot_seq[1]=1 (odd), ver=1</text>
+    <text x="888" y="1653" text-anchor="middle" class="sans muted">Readers still see intact buf[0]</text>
 
-    <line x1="980" y1="1630" x2="1014" y2="1630" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <line x1="990" y1="1630" x2="1018" y2="1630" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
 
-    <rect x="1018" y="1592" width="222" height="76" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
-    <text x="1129" y="1612" text-anchor="middle" class="sans card-title" fill="#005A9E">2. Next Writer Heals</text>
-    <text x="1129" y="1633" text-anchor="middle" class="mono code">start = (3&amp;1) ? 3+2 : 3+1 = 5</text>
-    <text x="1129" y="1653" text-anchor="middle" class="sans muted">Write bytes -&gt; store seq = 6</text>
+    <rect x="1022" y="1592" width="218" height="76" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="1131" y="1612" text-anchor="middle" class="sans card-title" fill="#005A9E">2. Next Writer Heals</text>
+    <text x="1131" y="1633" text-anchor="middle" class="mono code">tryLock(63) OK; seq 1-&gt;3-&gt;4</text>
+    <text x="1131" y="1653" text-anchor="middle" class="sans muted">Write buf[1] -&gt; release ver=2</text>
 
-    <line x1="1240" y1="1630" x2="1274" y2="1630" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <line x1="1240" y1="1630" x2="1270" y2="1630" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
 
-    <rect x="1278" y="1592" width="182" height="76" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.5"/>
-    <text x="1369" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. Readers Resume</text>
-    <text x="1369" y="1633" text-anchor="middle" class="mono code">seq = 6 (even)</text>
-    <text x="1369" y="1653" text-anchor="middle" class="sans muted">Single-snapshot read OK</text>
+    <rect x="1274" y="1592" width="186" height="76" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="1367" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. Seamless Flip</text>
+    <text x="1367" y="1633" text-anchor="middle" class="mono code">ver=2 -&gt; buf[1] (seq=4)</text>
+    <text x="1367" y="1653" text-anchor="middle" class="sans muted">Zero downtime across crash</text>
 
     <rect x="786" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2"/>
-    <text x="798" y="1702" class="sans body">• Lock order: local mutex (table or 16-shard entry) first, then SHM::lockRange() (F_OFD_SETLKW).</text>
-    <text x="798" y="1723" class="sans body">• Liveness: isSessionOk() walks child -&gt; root checking BBState::Active, byte 126, and inode ID.</text>
-    <text x="798" y="1744" class="sans body">• Monotonic TTL: compares CLOCK_MONOTONIC timestamps inside the same Seqlock check window.</text>
-    <text x="798" y="1766" class="sans muted">• Type freeze: type_id, sizeof(T), alignof(T) lock on create; mismatches throw std::runtime_error.</text>
+    <text x="798" y="1702" class="sans body">• Exclusivity: distinct keys write in parallel; two instances writing the same key fail EWOULDBLOCK.</text>
+    <text x="798" y="1723" class="sans body">• Liveness: isSessionOk() walks child -&gt; root checking BBState::Active, byte 127, and inode ID.</text>
+    <text x="798" y="1744" class="sans body">• Monotonic TTL: compares CLOCK_MONOTONIC inside the active buffer's slot_seq bracket.</text>
+    <text x="798" y="1766" class="sans muted">• Type freeze: type_id, sizeof(T), alignof(T) validate before locking; mismatches throw runtime_error.</text>
   </g>
 </svg>

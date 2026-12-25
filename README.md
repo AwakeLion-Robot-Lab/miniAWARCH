@@ -15,15 +15,17 @@ English | [简体中文](docs/README.zh_CN.md)
 </div>
 
 > [!NOTE]
-> `miniAWARCH` (`0.0.1-alpha`) is still in an early development phase — please stay tuned! We hope you enjoy using it once we ship the first stable release. :>
+> `miniAWARCH` (`0.0.1-alpha`) is still in an early development phase. Stay tuned! We hope you enjoy using it once we ship the first stable release. :>
 
 ## Contents
 
 - [Introduction](#introduction)
   - [What is miniAWARCH?](#what-is-miniawarch)
-  - [Highlights and Limitations](#highlights-and-limitations)
+  - [What it can and cannot do](#what-it-can-and-cannot-do)
+    - [What it can do](#what-it-can-do)
+    - [What it cannot do](#what-it-cannot-do)
   - [Where does it fit?](#where-does-it-fit)
-- [Supported Platforms](#supported-platforms)
+- [Supported platforms](#supported-platforms)
 - [Quickstart](#quickstart)
   - [Build and run tests](#build-and-run-tests)
   - [Your first zero-copy Pub/Sub](#your-first-zero-copy-pubsub)
@@ -40,26 +42,23 @@ English | [简体中文](docs/README.zh_CN.md)
 
 ### What is miniAWARCH?
 
-Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework built for resource-constrained Linux single-board computers.
+Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for resource-constrained Linux single-board computers.
 
-If you run acquisition, state estimation, closed-loop control, and recording as separate Linux processes on one board, `miniAWARCH` lets them share data directly over shared memory with no central broker daemon. Hot paths stay lock-free and free of heap allocations, and surviving processes recover cleanly when a publisher or subscriber exits unexpectedly.
+### What it can and cannot do
 
-### Highlights and Limitations
+#### What it can do
 
-**Highlights**
+- **Build real-time Linux control loops with header-only C++20 components.**
+- **Exchange data directly over shared memory between independent processes on one Linux board, with no central broker daemon.**
+- **Serve control loops and recorders from the same topic:** each subscriber reads either the latest frame or consecutive retained history frames in order, matching ROS 2 QoS semantics.
+- **Share typed state data and runtime parameters across processes through a shared-memory blackboard:** real-time threads read values on a lock-free, heap-free path and resolve inherited keys across parent-child blackboards, **enabling live debug parameter tuning**.
+- **Synchronize frames across multiple topics with zero heap allocations:** synchronizers pair frames within a fixed timestamp disparity bound or follow the fastest active topic with automatic failover when an input stalls.
+- **Recover links after a publisher restarts or a subscriber is force-terminated without blocking live processes:** surviving subscribers reconnect to the restarted publisher, and already-borrowed frames stay readable until released.
 
-- Processes on the same board exchange data peer-to-peer over shared memory with no central broker daemon. The transport path is chosen at compile time by message shape: small fixed structures write inline, large fixed and variable-length frames share physical memory pages with zero copies, and dynamic FlatBuffers messages encode and verify in place.
-- One topic serves mixed readers without duplicating streams. Control loops read the latest state by default, while estimators and recorders drain consecutive historical samples and inspect exact skip counts on each read.
-- A crashed process does not wedge the rest of the pipeline. After a publisher restarts, surviving subscribers switch cleanly to the replacement channel while frames already in use remain readable. When a subscriber terminates unexpectedly, the kernel releases its ownership automatically so the publisher can reclaim leftover slots without disturbing live readers.
-- Multi-sensor time synchronization and real-time system utilities follow the same lock-free, zero-heap hot-path contract with bounded memory locking. Everything ships as header-only C++20 targets, keeping vendor board SDKs and application control policies outside core headers.
+#### What it cannot do
 
-**Limitations**
-
-- Linux only. The framework relies on Linux kernel IPC and real-time facilities, so Windows, macOS, and bare-metal RTOS targets are unsupported.
-- Single-host foundation only at this stage. Remote visualization bridging, the node and executor runtime, and generic board peripheral drivers are still under development, so applications currently manage their own processes and main loops.
-- Shared-memory capacity and fan-out limits are fixed at creation. Channels preallocate worst-case frame size and queue depth upfront with no runtime resizing, and each pool topic accepts up to 62 concurrent subscribers.
-- Reconnection and slot cleanup require explicit maintenance calls. The framework starts no hidden background watchdog threads, so applications trigger reconnection after a publisher restarts and reclaim slots after a subscriber exits unexpectedly.
-- Early alpha (`0.0.1-alpha`). Building requires a modern C++20 compiler (GCC or Clang), and shared-memory layouts carry no cross-version compatibility guarantees; rebuild and restart all processes sharing a topic together after layout changes.
+- **Run on Windows, macOS, or bare-metal RTOS targets:** the framework depends directly on Linux shared memory, file locking, and real-time scheduling interfaces. On Windows hosts, develop and test inside WSL2 or a Linux container.
+- **Guarantee cross-version shared-memory layout compatibility or build with pre-C++20 compilers:** during `0.0.1-alpha`, shared-memory layouts may change between versions. Rebuild and restart all processes sharing a topic or blackboard after any layout change. Building requires a GCC or Clang compiler supporting C++20.
 
 ### Where does it fit?
 
@@ -67,16 +66,16 @@ If you run acquisition, state estimation, closed-loop control, and recording as 
 - **Multi-process perception and estimation**: publish one camera frame or LiDAR cloud so perception, VIO, and recording processes borrow the same physical memory concurrently and survive individual process crashes.
 - **Compact ARM64 boards**: keep binary footprint, resident memory, and memory-locking overhead predictable on resource-constrained Linux single-board computers.
 
-## Supported Platforms
+## Supported platforms
 
-| Platform / Tool  | Requirement                                                                | Notes                                                                                                 |
-| ---------------- | -------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------- |
-| `aarch64` Linux  | Primary embedded target                                                    | Runs on standard kernels; evaluate `PREEMPT_RT` for real-time FIFO or round-robin control workloads.  |
-| `x86_64` Linux   | Host development and CI                                                    | Tested on Ubuntu 22.04 and 24.04; Windows hosts work via WSL2 or Linux containers.                    |
-| Compiler         | GCC or Clang (`gnu17`, `gnuxx20`)                                          | Cross-compilation uses the `aarch64-linux-gnu` toolchain.                                             |
-| Build system     | `xmake >= 2.9.8`                                                           | Configured in [xmake.lua](xmake.lua) under namespace `fosu-awakelion`.                                |
-| System libraries | `pthread`, `rt`, `m`, `dl`                                                 | Standard POSIX Linux runtime libraries.                                                               |
-| Pinned packages  | `eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `gtest 1.17.0` | Fetched automatically from `awakelion-xmake-repo` and `xmake-repo`.                                   |
+| Platform / Tool | Requirement | Notes |
+| --- | --- | --- |
+| `aarch64` Linux | Primary embedded target | Runs on standard kernels; evaluate `PREEMPT_RT` for real-time FIFO or round-robin control workloads. |
+| `x86_64` Linux | Host development and CI | Tested on Ubuntu 22.04 and 24.04; Windows hosts work via WSL2 or Linux containers. |
+| Compiler | GCC or Clang (`gnu17`, `gnuxx20`) | Cross-compilation uses the `aarch64-linux-gnu` toolchain. |
+| Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](xmake.lua) under namespace `fosu-awakelion`. |
+| System libraries | `pthread`, `rt`, `m`, `dl` | Standard POSIX Linux runtime libraries. |
+| Pinned packages | `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched automatically from `awakelion-xmake-repo` and `xmake-repo`. |
 
 ## Quickstart
 
@@ -154,8 +153,8 @@ xmake install -o /path/to/prefix
 Then pull the components you need in CMake:
 
 ```cmake
-find_package(miniAWARCH REQUIRED COMPONENTS miniawarch-comm miniawarch-comm-msgs)
-target_link_libraries(your_app PRIVATE miniAWARCH::miniawarch-comm miniAWARCH::miniawarch-comm-msgs)
+find_package(miniAWARCH REQUIRED COMPONENTS miniawarch-comm-ipc miniawarch-comm-msgs)
+target_link_libraries(your_app PRIVATE miniAWARCH::miniawarch-comm-ipc miniAWARCH::miniawarch-comm-msgs)
 ```
 
 You can also consume `miniAWARCH` directly through `awakelion-xmake-repo` (`add_requires("miniawarch")`), `xrepo-cmake`, or `pkg-config`.
@@ -169,28 +168,32 @@ flowchart TB
     App["Application / Board Adapter"]
     Core["miniawarch-core"]
     Msgs["miniawarch-comm-msgs"]
-    Comm["miniawarch-comm"]
+    CommWeb["miniawarch-comm-web"]
+    CommIpc["miniawarch-comm-ipc"]
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
     App -.-> Core
-    Core -.-> Comm
+    Core -.-> CommIpc
     Core -.-> Utils
     Core -.-> AL
     App --> Msgs
-    App --> Comm
-    Msgs --> Comm
-    Comm --> Utils
-    Comm --> AL
+    App -.-> CommWeb
+    App --> CommIpc
+    Msgs --> CommIpc
+    CommWeb -.-> CommIpc
+    CommIpc --> Utils
+    CommIpc --> AL
 ```
 
-| Target                 | Header directory               | Responsibility                                                                                          |
-| ---------------------- | ------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `miniawarch-al`        | `include/miniawarch/osal/`     | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, real-time threads.          |
-| `miniawarch-utils`     | `include/miniawarch/utils/`    | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging, YAML 1.2 config. |
-| `miniawarch-comm`      | `include/miniawarch/comm/`     | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, multi-sensor synchronizers. |
-| `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits.                             |
-| `miniawarch-core`      | `include/miniawarch/core/`     | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates.                  |
+| Target | Header directory | Responsibility |
+| --- | --- | --- |
+| `miniawarch-al` | `include/miniawarch/osal/` | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, and real-time threads. |
+| `miniawarch-utils` | `include/miniawarch/utils/` | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging, and YAML 1.2 config. |
+| `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, and multi-sensor synchronizers. |
+| `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Planned `zenoh-pico` remote communication and visualization bridge wrappers. |
+| `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits. |
+| `miniawarch-core` | `include/miniawarch/core/` | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates. |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
 
@@ -227,17 +230,18 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 
 ## Roadmap
 
-| Scope                                                         | Status  | Highlights                                                                                                           |
-| ------------------------------------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------- |
-| OS abstraction (`miniawarch-al`)                              | Ready   | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads.           |
-| Utilities (`miniawarch-utils`)                                | Ready   | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, hardware CRC.   |
-| Local IPC & standard messages (`miniawarch-comm`)             | Ready   | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, synchronizers, built-in messages. |
-| Remote bridge, RT pub/sub, `examples/`                        | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, real-time pub/sub, runnable demos. |
-| Math utilities, `miniawarch-core`, ReadTheDocs                | Phase 2 | Eigen and rigid-body transform helpers, node lifecycle and executor runtime, atomic parameter updates, cookbook.     |
-| Linux peripheral HAL and ARM64 board bring-up                 | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi.               |
-| 32-bit ARM, RISC-V Linux, and inter-processor communication   | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
+| Scope | Status | Highlights |
+| --- | --- | --- |
+| OS abstraction (`miniawarch-al`) | Ready | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads. |
+| Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, and hardware CRC. |
+| Local IPC and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, synchronizers, and built-in messages. |
+| Remote bridge, RT pub/sub, and `examples/` (`miniawarch-comm-web`) | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, real-time pub/sub, and runnable demos. |
+| Transforms, URDF parsing, `miniawarch-core`, and ReadTheDocs | Phase 2 | Rigid-body transforms over `eigen` and `manif`, URDF parsing, node lifecycle and executor runtime, atomic parameter updates, and cookbook. |
+| Linux peripheral HAL and ARM64 board bring-up | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi. |
+| 32-bit ARM, RISC-V Linux, and inter-processor communication | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
+| Multi-vendor SoC adapters (`miniAWARCH-plugins`) | Companion repo | Vendor SDK integrations kept outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` and Sophgo `CVI` components. |
 
-See [.todo](.todo) and [docs/PRD.md](docs/PRD.md) for numbered requirements and acceptance criteria.
+See [.todo](.todo) ([中文](docs/TODO.zh_CN.todo)) and [docs/PRD.md](docs/PRD.md) for numbered requirements and acceptance criteria.
 
 ## Documentation
 
@@ -252,11 +256,11 @@ See [.todo](.todo) and [docs/PRD.md](docs/PRD.md) for numbered requirements and 
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
-| [Changelog](CHANGELOG.md)                                                                                | All users                     | Notable changes following Keep a Changelog.                                                 |
+| [Changelog](CHANGELOG.md) ([中文](docs/CHANGELOG.zh_CN.md))                                              | All users                     | Notable changes following Keep a Changelog.                                                 |
 
 ## Contributing
 
-Contributions, bug reports, design discussions, and pull requests are welcome. Before opening a PR, please check [CONTRIBUTING.md](CONTRIBUTING.md) for code style, testing rules, and local CI checks. If you are proposing a new core module or wire-protocol change, start a design note using [docs/design/template.md](docs/design/template.md).
+Contributions, bug reports, design discussions, and pull requests are welcome. Before opening a PR, check [CONTRIBUTING.md](CONTRIBUTING.md) for code style, testing rules, and local CI checks. If you are proposing a new core module or wire-protocol change, start a design note using [docs/design/template.md](docs/design/template.md).
 
 ## Acknowledgments
 

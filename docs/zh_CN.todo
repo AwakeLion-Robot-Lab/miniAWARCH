@@ -1,0 +1,41 @@
+日志与系统抽象层 / 通信层集成事项:
+  ✔ 通过 `pthread_attr_setstacksize` 限制异步 `Logger` 工作线程内存大小（按页对齐，提供 `Option::worker_stack_size`、`kDefaultWorkerStackSize = 256 KiB` 与 `getMinWorkerStackSize()`），避免调用 `mlockall(MCL_CURRENT | MCL_FUTURE)` 的实时进程锁定 glibc 默认的 8 MB 预留空间。 @al @medium
+  ✔ 当 `Logger::Option::async == false` 时将异步队列、计数器与工作线程状态隔离在 `async_state_` 中，跳过 `MpmcQueue` 环形缓冲分配。 @utils @low
+  ✔ 将双缓冲 `config_slots_[2]` 移出内联存储并移除冗余的 `tag_level_entry_t::used`，把内联 `sizeof(Logger)` 收缩至 `<= 512` 字节，并通过 `getStats()` 暴露 `Logger::Stats`。 @utils @low
+  ✔ 实现纯头文件、硬件加速且支持 `constexpr` 的 `utils/crc`（`crc.hpp`、`crc_impl.hpp`，含运行期派发的 x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 `ARMv8 +crc` 路径、`Slicing-by-8`、`combine()` 及 `Crc8`/`Crc8Maxim`/`Crc16Ccitt`/`Crc16Modbus`/`Crc32`/`Crc32c`）、内置 `comm/msg/header.fbs` 与 `comm/msg/log.fbs`（`MLOG`），以及 `xmake install` 安装导出（`rule("miniawarch.install_export")` 与 `miniawarch.flatbuffers` `install_headers`）。 @utils @comm @high
+  ☐ 实现 `IpcLogAppender`（继承 `utils::BaseAppender`），通过共享内存 IPC 与 `zenoh-pico` 转发结构化 `miniawarch::msg::Log` 记录，支持命名空间/`hostname` 话题前缀与日志 `Stats` 遥测暴露。 @comm @high
+
+实时参数分发事项:
+  ☐ 通过无锁双缓冲原子存储（`std::is_trivially_copyable_v<T>`）向实时控制环分发经校验的参数快照，启动时由 `YamlConfig` 载入初值，运行期通过 IPC 通道更新。 @utils @core @medium
+
+MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
+  ✔ 实现 64 字节对齐的 `MemPool`，具备轮转起始下标 `idx`、槽位代数、读取者归属位掩码以及 32 字节借用范围对象 `ReadHandle`。 @utils @high
+  ✔ 校验 `TopicHeader` 与 `PacketBuffer`，将描述符存放在内存池之后，并暴露按序投递与跳过计数。 @utils @comm @high
+  ✔ 从 FlatBuffers v25.12.19 Schema 生成 `*_traits.hpp`，编码至预分配槽位并通过 `tryView()` 原地校验借用表格。 @comm @high
+  ✔ 支持存活订阅者自动重连、在 OFD 文件锁保护下回收已终止订阅者，并在两套同步器中约束挂起句柄数与样本年龄上限。 @comm @high
+  ✔ 实现 CRTP 基类 `comm::BasePublisher` 与 `comm::BaseSubscriber`（`base_publisher.hpp`、`base_subscriber.hpp`），将 `comm::ipc::Publisher` 与 `comm::ipc::Subscriber` 重构为编译期三通道派发（`Inline`、定长/变长 `RawPool` 与 FlatBuffers `SerializedPool`），统一 `(topic, capacity, depth)` 构造函数、编译期接口裁剪、错误计数器、布局校验与 O(1) 迟到加入。 @comm @al @high
+  ✔ 加固 `osal/shm`：保证头文件自包含、引入 `SHMOpenMode`、为 `SHMType::Anonymous` 启用带大小封存的 `memfd_create`、支持基于发布者文件锁的残留段自动恢复，并暴露 `isOwner()`/`isCreated()`。 @al @medium
+  ✔ 实现 `osal/event`（`event.hpp`、`event_impl.hpp`），提供 RAII `Event`（`EventMode::Nonblock` 与 `EventMode::Semaphore`、显式模式 `adoptFd(fd, mode)`、`duplicate()`、附带 `EventTransferHeader` 的 `SCM_RIGHTS` `sendTo()`/`receiveFrom()`、保留 `errno` 的异步信号安全 `notify()`、`MonotonicTimePoint`/`Duration` 超时等待）与固定容量零堆分配 `ppoll(2)` 等待集 `WaitSet<MaxEntries>`，并通过 `test_event.cpp` 验证。 @al @high
+  ✔ 实现 `osal/thread`（`thread.hpp`、`thread_impl.hpp`），提供析构自动回收的 RAII `Thread`、`SchedPolicy`（`Other`、`Batch`、`Idle`、`Fifo`、`RR` 及 `SCHED_RESET_ON_FORK`）、`CPUSet`、`ThreadOption`、`PageFaultStats`、`this_thread` 辅助函数、`lockProcessMemory()`/`unlockProcessMemory()` 与零堆分配启动握手，并通过 `test_thread.cpp` 验证；全模块统一公开访问器与修改器为显式 `get*`/`set*`（保留 `osal/time.hpp` 的 `std::chrono` 风格接口）。 @al @utils @comm @high
+  ✔ 实现 CRTP `comm::BaseSynchronizer`（`base_synchronizer.hpp`），将 `comm::ipc::SEAMSynchronizer`（`seam_synchronizer.hpp`、`seam_synchronizer_impl.hpp`）重构至该基类，并新增 `comm::ipc::LatestTimeSynchronizer`（`latest_time_synchronizer.hpp`、`latest_time_synchronizer_impl.hpp`），将 ROS 2 `message_filters::LatestTime` 移植为零堆分配变参 C++20 实现。 @comm @high
+  ✔ 实现基于 `/dev/shm` 的 `comm::Blackboard`（`comm/blackboard.hpp`、`impl/comm/blackboard_impl.hpp`），支持 64 字节对齐开放寻址哈希索引、单键 `Seqlock`（`entry_t`、`entry_view_t<T>`）、单调时钟 TTL 过期、命名父子层级、不可变 `local_key` 别名转发、OFD 字节锁存活探测与写入串行化，以及奇数 `seq` 崩溃自愈，并通过 `test_blackboard.cpp` 验证。 @comm @high
+  ✔ 使用 GoogleTest 单元测试与基于 `fork()` 的多进程测试覆盖对齐、共享内存、池归属、订阅、FlatBuffers、黑板与多通道同步。 @comm @utils @high
+
+阶段二：宿主机框架、数学组件与 ReadTheDocs 文档站:
+  ☐ 实现 `utils/eigen`（`eigen.hpp`）与 `utils/tf`（`tf.hpp`），使不依赖 HAL 的宿主机框架即可直接服务于 VIO 与感知通信应用。 @utils @high
+  ☐ 实现 `miniawarch-core`（`node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`），组合 `osal`、`utils` 与 `comm`。 @core @high
+  ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
+
+阶段三：Linux 外设抽象层与目标开发板验证:
+  ☐ 实现通用 Linux `hal` 驱动（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`），同步完成 ARM64 Cortex-A 目标板适配验证。 @al @medium
+
+阶段四：架构扩展与异构多核间通信（AMP）:
+  ☐ 将工具链与运行时 CI 验证扩展至 32 位 ARM 与 RISC-V Linux 目标平台。 @build @medium
+  ☐ 实现封装 Linux `<linux/rpmsg.h>` 端点的 `osal/rpmsg`，支持非阻塞数据包收发与 `WaitSet` 文件描述符集成。 @al @medium
+  ☐ 基于 `BasePublisher`/`BaseSubscriber` 实现 `comm/amp`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`），包含无宿主机依赖的跨架构线缆头（`TypeTag`、小端定宽字段、可选 `utils/crc`、`session_epoch` 复位检测）、`AmpTransportCpt`（`RpmsgTransport` 与缓存行对齐的 `SharedRingTransport`）、跨核时间戳钩子、宿主机回环测试以及异构 SoC 实测（例如 SG2002 大小核）。 @comm @medium
+
+多厂商 SoC 适配伴生仓库（miniAWARCH-plugins）:
+  ☐ 建立独立伴生仓库 `miniAWARCH-plugins` 承载厂商私有 SoC SDK 集成，通过 `xmake`/`CMake` 包消费 `miniAWARCH` 并保持厂商符号隔离于核心头文件之外。 @plugins @build @medium
+  ☐ 在 `miniAWARCH-plugins` 中新增瑞芯微 `RK` 与 `RV` 系列适配，覆盖 `DMA-BUF` 零拷贝缓冲共享与 `RGA` 硬件 2D 图像处理管线。 @plugins @al @comm @medium
+  ☐ 在 `miniAWARCH-plugins` 中新增算能 `CVI` 组件适配，将 `CVI` 媒体与缓冲组件对接至 `miniAWARCH` IPC 话题。 @plugins @al @comm @medium
+  ☐ 在 `miniAWARCH-plugins` 中提供可复用的厂商适配目录结构与构建模板，便于在不修改核心 `miniAWARCH` 头文件的前提下接入更多芯片平台。 @plugins @al @medium

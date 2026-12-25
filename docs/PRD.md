@@ -1,4 +1,4 @@
-# miniAWARCH Product Requirements Document
+# miniAWARCH product requirements document
 
 English | [简体中文](PRD.zh_CN.md)
 
@@ -7,9 +7,9 @@ On a resource-constrained Linux board, acquisition, estimation, control, and rec
 > [!NOTE]
 > `miniAWARCH` is at version `0.0.1-alpha`. Requirement statuses reflect the current repository state and planned release phases.
 
-## Scope and Isolation Boundaries
+## Scope and isolation boundaries
 
-Core headers under `include/miniawarch/` contain generic Linux mechanisms and runtime abstractions. Hardware pinouts, vendor SDK symbols, sensor part numbers, robot morphologies, control laws, and third-party visualization plugins stay in external board adapters or downstream applications.
+Core headers under `include/miniawarch/` contain generic Linux mechanisms and runtime abstractions. Hardware pinouts, vendor SDK symbols (such as SoC adapters planned for the companion `miniAWARCH-plugins` repository), sensor part numbers, robot morphologies, control laws, and third-party visualization plugins stay in external board adapters or downstream applications.
 
 | Framework responsibility | Application or board adapter responsibility |
 | --- | --- |
@@ -20,20 +20,20 @@ Core headers under `include/miniawarch/` contain generic Linux mechanisms and ru
 
 Changes to `include/miniawarch/` driven by concrete application scenarios pass the four gates in [AGENTS.md](../AGENTS.md): two-column decomposition, Ousterhout interface check, three-scenario stress test, and core boundary enforcement.
 
-## Target Platforms and Dependencies
+## Target platforms and dependencies
 
 | Category | Requirement | Scope |
 | --- | --- | --- |
 | `aarch64` Linux | Primary embedded target | Runs on standard Linux kernels; evaluate `PREEMPT_RT` for real-time FIFO or round-robin control workloads. |
-| `x86_64` Linux | Host development, testing, cross-compilation | Standard Linux kernel; Windows hosts work via WSL2 or Linux containers. |
+| `x86_64` Linux | Host development, testing, and cross-compilation | Standard Linux kernel; Windows hosts work via WSL2 or Linux containers. |
 | Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](../xmake.lua) under namespace `fosu-awakelion`. |
 | Compiler | GCC or Clang (`gnu17`, `gnuxx20`) | Cross-compilation targets `aarch64-linux-gnu`. |
 | System libraries | `pthread`, `rt`, `m`, `dl` | Standard POSIX Linux runtime libraries. |
-| Pinned packages | `eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `gtest 1.17.0` | Fetched from `awakelion-xmake-repo` and `xmake-repo`. |
-| Schema & traits tooling | `flatc` and [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) | `rule("miniawarch.flatbuffers")` generates `*_generated.h` and `*_traits.hpp` on the host. |
-| Remote transport | `zenoh-pico` (Phase 1) | C++ wrappers reusing local shared-memory topic names and borrowed payload slices. |
+| Pinned packages | `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched from `awakelion-xmake-repo` and `xmake-repo`. |
+| Schema and traits tooling | `flatc` and [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) | `rule("miniawarch.flatbuffers")` generates `*_generated.h` and `*_traits.hpp` on the host. |
+| Remote transport | `miniawarch-comm-web` over `zenoh-pico 1.10.2` (Phase 1) | C++ wrappers reusing local shared-memory topic names and borrowed payload slices. |
 
-## Real-Time and Engineering Requirements
+## Real-time and engineering requirements
 
 Measure scheduled wakeup, actual wakeup, capture, and consumption times under expected board load on one common time base to separate scheduling jitter, sample age, and transport latency.
 
@@ -48,7 +48,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 | `R-RT-07` | Memory-lock compatibility | Real-time structures use fixed inline storage, and background or real-time threads bound memory reservations cleanly for processes locking memory into RAM. |
 | `R-RT-08` | API and code consistency | Public types, accessors, and compile-time layout invariants follow [CONTRIBUTING.md](../CONTRIBUTING.md) conventions across every header. |
 
-## Functional Requirements by Layer
+## Functional requirements by layer
 
 ### OSAL and HAL (`miniawarch-al`)
 
@@ -75,9 +75,9 @@ Design reference: [docs/design/utils.md](design/utils.md).
 | `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with isolated critical traffic, synchronous zero-queue mode, bounded worker memory, live tag/keyword filtering, console and rotating file outputs, hex dumps, and assertion hooks. |
 | `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
 | `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
-| `R-UTILS-07` | `utils/eigen`, `utils/tf` | Planned (Phase 2) | Provide fixed-size SIMD matrix helpers over `eigen 5.0.0` and rigid-body coordinate transform utilities. |
+| `R-UTILS-07` | `utils/tf`, `utils/urdf_parser` | Planned (Phase 2) | Provide rigid-body coordinate transforms over `eigen 5.0.0` and `manif 0.0.5`, plus URDF model parsing. |
 
-### Communication (`miniawarch-comm` and `miniawarch-comm-msgs`)
+### Communication (`miniawarch-comm-ipc`, `miniawarch-comm-web`, and `miniawarch-comm-msgs`)
 
 Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/design/comm-synchronizer.md](design/comm-synchronizer.md).
 
@@ -88,7 +88,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-03` | `comm/ipc` | Implemented | Provide compile-time tri-channel publishers and subscribers sharing a unified static interface with `Latest` and `Sequential` policies, explicit reconnection, dead-subscriber slot reclamation, and error counters. |
 | `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | Provide heap-free bounded-disparity (`SEAMSynchronizer`) and rate-tracking latest-time (`LatestTimeSynchronizer`) multi-channel synchronization with pool headroom reservation, trigger failover, and sample-age limits. |
 | `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
-| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*` | Planned (Phase 1) | Provide `zenoh-pico` C++ wrappers, IPC log forwarding over borrowed local slices, and real-time pub/sub wrappers. |
+| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*` | Planned (Phase 1) | Provide `miniawarch-comm-web` (`zenoh-pico`) C++ wrappers, IPC log forwarding over borrowed local slices, and real-time pub/sub wrappers. |
 | `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
 | `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
 
@@ -102,28 +102,29 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | P1 | Interrupt an input after its first frame, change rates, and stop all inputs. | `setPivotTimeout<I>()` and period-domain bounds trigger failover; `setMaxAge<I>()` accepts samples at the boundary and expires older samples on arrival or `pruneExpired(now)`. |
 | P1 | Attach `Sequential` and `Latest` subscribers before sampling, read sequence 9, publish 10..14, then exceed retention. | While retained, `Sequential` reads 10..14 in order and `Latest` reads 14 with `missed = 4`. After overwrite, `getMissedCount()` matches actual skips; post-reconnect reads set `ReceiveInfo::reconnected`. |
 
-### Core Runtime (`miniawarch-core`)
+### Core runtime (`miniawarch-core`)
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
 | `R-CORE-01` | `core` | Planned (Phase 2) | Compose `osal`, `utils`, and `comm` into `Node`, `RtNode`, `Executor`, `Lifecycle`, and a lock-free double-buffered atomic parameter distribution channel seeded from `YamlConfig`. |
 
-## Build, Packaging, and Verification Requirements
+## Build, packaging, and verification requirements
 
 | ID | Area | Requirement |
 | --- | --- | --- |
 | `R-BUILD-01` | Build options | [xmake.lua](../xmake.lua) keeps options scoped to `--target_cpu`, `--sysroot`, and `--static_link`; debug mode compiles with `-g -O0`. |
 | `R-BUILD-02` | Downstream integration | Support `awakelion-xmake-repo` (`add_requires("miniawarch")`), `xrepo-cmake`, and `xmake install -o <prefix>` exporting headers, CMake packages, and `.pc` files. |
 | `R-CI-01` | Header self-containment | Every public and implementation header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`. |
-| `R-CI-02` | Automated tests & CI | GoogleTest suites under `test/*.cpp` build via `xmake build -g tests` and run via `xmake test -g tests -v` on Ubuntu 22.04 and 24.04 in `release`, `debug`, and ASan + UBSan modes in [ci.yml](../.github/workflows/ci.yml); run TSan separately for concurrent changes. |
-| `R-CI-03` | Examples & ReadTheDocs | Ship runnable multi-process `examples/` in Phase 1 and close Phase 2 with ReadTheDocs hosting API references and a practical cookbook centered on the `comm` pipeline. |
+| `R-CI-02` | Automated tests and CI | GoogleTest suites under `test/*.cpp` build via `xmake build -g tests` and run via `xmake test -g tests -v` on Ubuntu 22.04 and 24.04 in `release`, `debug`, and ASan + UBSan modes in [ci.yml](../.github/workflows/ci.yml); run TSan separately for concurrent changes. |
+| `R-CI-03` | Examples and ReadTheDocs | Ship runnable multi-process `examples/` in Phase 1 and close Phase 2 with ReadTheDocs hosting API references and a practical cookbook centered on the `comm` pipeline. |
 
-## Release Roadmap
+## Release roadmap
 
-1. **Phase 1 — Communication and infrastructure**: Complete `zenoh-pico` C++ wrappers, `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/`.
-2. **Phase 2 — Host framework, math, and ReadTheDocs**: Implement `utils/eigen`, `utils/tf`, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and ReadTheDocs API reference + cookbook.
-3. **Phase 3 — Generic Linux HAL and board bring-up**: Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
-4. **Phase 4 — Architecture expansion and inter-processor communication**: Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
+1. **Phase 1: Communication and infrastructure.** Complete `miniawarch-comm-web` (`zenoh-pico` C++ wrappers), `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/`.
+2. **Phase 2: Host framework, transforms, and ReadTheDocs.** Implement `utils/tf`, `utils/urdf_parser`, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
+3. **Phase 3: Generic Linux HAL and board bring-up.** Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
+4. **Phase 4: Architecture expansion and inter-processor communication.** Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
+5. **Companion repository (`miniAWARCH-plugins`).** Maintain vendor-specific SoC adapters outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` pipelines and Sophgo `CVI` media and buffer components.
 
 ## Next steps
 

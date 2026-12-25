@@ -54,36 +54,18 @@ namespace comm {
     };
 
     /***
-     * @brief fixed-budget allocation options for creating a `Blackboard`
-     */
-    struct BlackboardOption {
-        /***
-         * @brief maximum number of local entries (values and aliases combined, must be `>= 2`)
-         */
-        std::size_t max_entries { 256U };
-
-        /***
-         * @brief preallocated byte budget for key names and parent-name metadata
-         */
-        std::size_t key_pool_bytes { 16U * 1024U };
-
-        /***
-         * @brief preallocated byte budget for 64-byte-aligned value slots
-         */
-        std::size_t data_pool_bytes { 64U * 1024U };
-
-        /***
-         * @brief shared-memory creation or recovery mode
-         */
-        osal::SHMOpenMode open_mode { osal::SHMOpenMode::CreateOrRecover };
-    };
-
-    /***
      * @brief lock-free-read, hierarchical shared-memory key-value blackboard over `/dev/shm`
-     * @details maps a 64-byte-aligned `/dev/shm/aw_bb_<encoded_name>` segment holding an
-     *          append-only open-addressing hash index, per-entry `Seqlock` payloads, and
-     *          immutable parent links and aliases. Real-time `get()`, `has()`, and `isExpired()`
-     *          paths are lock-free, heap-free, and `noexcept`.
+     * @details maps a 64-byte-aligned `/dev/shm/aw_bb_<encoded_name>` segment holding a
+     *          creation-time frozen open-addressing hash index, double-buffered `slot_ctrl_t`
+     *          value slots, and immutable parent links. Each `Blackboard` instance is move-only
+     *          and owns an independent shared-memory file descriptor per segment in its chain.
+     *          The first `set()` for a given key lazily claims a non-blocking per-slot Linux OFD
+     *          byte lock held until `releaseWrite()`, object destruction, or process termination;
+     *          subsequent `set()` calls update the inactive buffer purely in user space with zero
+     *          mutexes and zero system calls. Real-time `get()`, `getVersion()`, `has()`, and
+     *          `isExpired()` paths are lock-free, heap-free, `noexcept`, and safe to invoke
+     *          concurrently on a shared `const Blackboard&`. Do not share active instances across
+     *          `fork()` without `exec()` because inherited descriptors share OFD locks.
      */
     class Blackboard {
     public:
@@ -113,108 +95,161 @@ namespace comm {
         Blackboard() = delete;
 
         /***
-         * @brief copy constructor sharing the underlying scope handle
+         * @brief disable copying so each instance retains independent OFD lock ownership
          */
-        Blackboard(const Blackboard&) noexcept = default;
+        Blackboard(const Blackboard&) = delete;
 
         /***
-         * @brief copy assignment sharing the underlying scope handle
+         * @brief disable copy assignment
          */
-        Blackboard& operator=(const Blackboard&) noexcept = default;
+        Blackboard& operator=(const Blackboard&) = delete;
 
         /***
-         * @brief move constructor transferring the underlying scope handle
+         * @brief move constructor transferring staging state or mapped scope ownership
          */
-        Blackboard(Blackboard&&) noexcept = default;
+        Blackboard(Blackboard&&) noexcept;
 
         /***
-         * @brief move assignment transferring the underlying scope handle
+         * @brief move assignment transferring staging state or mapped scope ownership
          */
-        Blackboard& operator=(Blackboard&&) noexcept = default;
+        Blackboard& operator=(Blackboard&&) noexcept;
 
         /***
-         * @brief destroy handle; owning segment closes when the last owner scope drops
+         * @brief destroy handle; owning segment transitions to `Closed` and unlinks on drop,
+         *        and closing each descriptor releases all held per-slot OFD locks
          */
-        ~Blackboard() = default;
+        ~Blackboard();
 
         /***
-         * @brief create or attach to a named shared-memory blackboard
+         * @brief prepare a standalone blackboard schema for creation via `add()` and `create()`
          * @param name hierarchical blackboard name such as `"robot/state"`
-         * @param option fixed allocation budgets and open mode
-         * @return handle bound permanently to the created or attached segment
-         * @throw std::invalid_argument invalid name, open mode, or option budget
-         * @throw std::runtime_error layout mismatch or uninitialized header on attach
-         * @throw std::system_error POSIX or Linux shared-memory system call failure
+         * @throw std::invalid_argument invalid `name`
          */
-        [[nodiscard]] static Blackboard
-        create(std::string_view name, BlackboardOption option = {});
+        explicit Blackboard(std::string_view name);
 
         /***
-         * @brief create or attach to a child shared-memory blackboard linked to `parent_name`
+         * @brief prepare a child blackboard schema linked to `parent_name` for creation via
+         *        `add()` and `create()`
          * @param name hierarchical child blackboard name
-         * @param parent_name existing parent blackboard name attached internally by name
-         * @param option fixed allocation budgets and open mode for the child segment
-         * @return handle bound permanently to the child segment and parent chain
-         * @throw std::invalid_argument invalid names, self-parenting, or invalid option budget
-         * @throw std::length_error `parent_name` exceeds child `key_pool_bytes`
-         * @throw std::runtime_error inactive parent, parent mismatch, cyclic hierarchy, or
-         *                           invalid shared-memory header
+         * @param parent_name existing parent blackboard name attached during `create()`
+         * @throw std::invalid_argument invalid `name`, empty or invalid `parent_name`, or
+         *                              self-parenting
+         */
+        Blackboard(std::string_view name, std::string_view parent_name);
+
+        /***
+         * @brief attach immediately to an existing named shared-memory blackboard
+         * @param name hierarchical blackboard name
+         * @param open_mode must be `osal::SHMOpenMode::OpenExisting`
+         * @throw std::invalid_argument invalid `name` or `open_mode != OpenExisting`
+         * @throw std::runtime_error inactive owner, uninitialized magic, cyclic chain, or layout
+         *                           mismatch
          * @throw std::system_error POSIX or Linux shared-memory system call failure
          */
-        [[nodiscard]] static Blackboard create(
+        Blackboard(std::string_view name, osal::SHMOpenMode open_mode);
+
+        /***
+         * @brief attach immediately to an existing child blackboard and verify its parent name
+         * @param name hierarchical child blackboard name
+         * @param parent_name expected parent blackboard name recorded in the child segment
+         * @param open_mode must be `osal::SHMOpenMode::OpenExisting`
+         * @throw std::invalid_argument invalid names, self-parenting, or
+         *                              `open_mode != OpenExisting`
+         * @throw std::runtime_error parent mismatch, inactive owner, uninitialized magic, cyclic
+         *                           chain, or layout mismatch
+         * @throw std::system_error POSIX or Linux shared-memory system call failure
+         */
+        Blackboard(
             std::string_view name,
             std::string_view parent_name,
-            BlackboardOption option = {}
+            osal::SHMOpenMode open_mode
         );
 
         /***
-         * @brief write a value into this blackboard (or forward through an existing parent alias)
+         * @brief register a static `LocalData` key and its initial value before `create()`
          * @tparam T trivially copyable standard-layout payload type (`alignof(T) <= 64`)
-         * @param key non-empty entry key
-         * @param value payload value to store atomically
-         * @param expiration time-to-live duration from write time (`Duration::max()` never expires)
-         * @throw std::invalid_argument empty `key`
-         * @throw std::logic_error write attempted on a moved-from `Blackboard`
-         * @throw std::length_error `max_entries`, `key_pool_bytes`, or `data_pool_bytes` exhausted
-         * @throw std::runtime_error `T` mismatches the type frozen when `key` was created
-         * @throw std::system_error OFD byte-lock system call failure
+         * @param key non-empty local entry key
+         * @param initial_value initial payload written to buffer 0 before publication
+         * @param expiration initial time-to-live from `create()` time (`Duration::max()` never
+         *                   expires)
+         * @return reference to this `Blackboard` for fluent chaining
+         * @throw std::invalid_argument empty or duplicate `key`
+         * @throw std::logic_error called after `create()`, on an attached handle, or on a
+         *                         moved-from `Blackboard`
          */
         template<typename T>
             requires(
                 layout::RawPodMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>
             )
-        void set(
+        Blackboard& add(
             std::string_view key,
-            const T& value,
+            const T& initial_value,
             osal::Duration expiration = osal::Duration::max()
         );
 
         /***
-         * @brief write `key` into the parent blackboard and freeze local alias `local_key -> key`
-         * @tparam T trivially copyable standard-layout payload type (`alignof(T) <= 64`)
-         * @param key non-empty parent key
-         * @param local_key alias name registered in this child blackboard (when empty, delegates
-         *                  directly to `set(key, value, expiration)`)
-         * @param value payload value to store atomically
+         * @brief register a static `ParentLink` alias redirecting `local_key` to `parent_key`
+         *        before `create()`
+         * @param local_key non-empty local alias name in this child blackboard
+         * @param parent_key non-empty target key resolved in the parent chain during `create()`
+         * @return reference to this `Blackboard` for fluent chaining
+         * @throw std::invalid_argument empty key, duplicate `local_key`, or no parent configured
+         * @throw std::logic_error called after `create()`, on an attached handle, or on a
+         *                         moved-from `Blackboard`
+         */
+        Blackboard& add(std::string_view local_key, std::string_view parent_key);
+
+        /***
+         * @brief compute exact shared-memory layout from staged entries, initialize all regions,
+         *        publish `"AWBB"` magic, and release staging memory
+         * @param open_mode creation policy (`CreateOrRecover` or `CreateExclusive`)
+         * @throw std::invalid_argument `open_mode` is not a creation mode, no entries were added,
+         *                              or layout size overflows
+         * @throw std::logic_error already created, attached, or moved-from
+         * @throw std::out_of_range a staged `ParentLink` target key does not exist in the parent
+         *                          chain
+         * @throw std::runtime_error inactive parent, cyclic hierarchy, or depth exceeds
+         *                           `kMaxHierarchyDepth`
+         * @throw std::system_error POSIX or Linux shared-memory failure (including `EWOULDBLOCK`
+         *                          or `EEXIST` when an active owner holds the segment)
+         */
+        void create(osal::SHMOpenMode open_mode = osal::SHMOpenMode::CreateOrRecover);
+
+        /***
+         * @brief atomically update an existing value slot via double-buffered `slot_ctrl_t`
+         * @tparam T trivially copyable standard-layout payload type matching the frozen schema
+         * @param key entry key or local alias
+         * @param value payload value to store into the inactive buffer and publish
          * @param expiration time-to-live duration from write time (`Duration::max()` never expires)
-         * @throw std::invalid_argument empty `key`, or non-empty `local_key` without a parent
-         * @throw std::logic_error moved-from `Blackboard`, or `local_key` conflicts with an
-         *                         existing local value or a different parent alias target
-         * @throw std::length_error local or parent table/pool budget exhausted
-         * @throw std::runtime_error `T` mismatches the existing parent entry type
-         * @throw std::system_error OFD byte-lock system call failure
+         * @details acquires a non-blocking per-slot Linux OFD byte lock on the first write to
+         *          `key` by this instance; subsequent writes execute purely in user space
+         * @throw std::invalid_argument empty `key`
+         * @throw std::logic_error called before `create()` or on a moved-from `Blackboard`
+         * @throw std::out_of_range `key` does not exist in this blackboard or its ancestor chain
+         * @throw std::runtime_error `T` mismatches the type frozen at creation
+         * @throw std::system_error per-slot OFD lock is already held by another `Blackboard`
+         *                          instance (`EWOULDBLOCK`)
          */
         template<typename T>
             requires layout::RawPodMessageCpt<T>
         void set(
             std::string_view key,
-            std::string_view local_key,
             const T& value,
             osal::Duration expiration = osal::Duration::max()
         );
 
         /***
-         * @brief read a non-expired value without locks or heap allocation
+         * @brief voluntarily release this instance's per-slot OFD write lock for `key`
+         * @param key entry key or local alias
+         * @details no-op when this instance does not currently hold the write lock for `key`
+         * @throw std::invalid_argument empty `key`
+         * @throw std::logic_error called before `create()` or on a moved-from `Blackboard`
+         * @throw std::out_of_range `key` does not exist in this blackboard or its ancestor chain
+         */
+        void releaseWrite(std::string_view key);
+
+        /***
+         * @brief read a non-expired value snapshot without locks or heap allocation
          * @tparam T expected trivially copyable standard-layout payload type
          * @param key entry key or local alias
          * @param now monotonic timestamp used for expiration checks
@@ -229,9 +264,16 @@ namespace comm {
         ) const noexcept;
 
         /***
+         * @brief read the monotonic active commit version of `key` without copying payload bytes
+         * @param key entry key or local alias
+         * @return active commit version (`>= 1` for live keys), or `0` when missing or unready
+         */
+        [[nodiscard]] std::uint64_t getVersion(std::string_view key) const noexcept;
+
+        /***
          * @brief check whether `key` exists in this blackboard or its ancestor chain
          * @param key entry key or local alias
-         * @return `true` if a value entry is reachable; `false` otherwise
+         * @return `true` if a `LocalData` entry is reachable; `false` otherwise
          */
         [[nodiscard]] bool has(std::string_view key) const noexcept;
 
@@ -247,14 +289,15 @@ namespace comm {
         ) const noexcept;
 
         /***
-         * @brief check whether this blackboard is linked to a parent blackboard
-         * @return `true` when a parent scope is attached
+         * @brief check whether this blackboard is attached to a parent blackboard
+         * @return `true` when an initialized parent scope is linked
          */
         [[nodiscard]] bool hasParent() const noexcept;
 
         /***
          * @brief check whether this handle owns the lifecycle of its shared-memory segment
-         * @return `true` for the owning creator scope; `false` for attached joiners or moved-from
+         * @return `true` for the owning creator instance; `false` for attached joiners, staged,
+         *         or moved-from instances
          */
         [[nodiscard]] bool isOwner() const noexcept;
 
@@ -271,16 +314,16 @@ namespace comm {
         [[nodiscard]] std::string_view getName() const noexcept;
 
         /***
-         * @brief get current count of local entries (values and aliases) in this segment
-         * @return committed local entry count, or `0` if moved-from
+         * @brief get frozen count of local entries (`LocalData` and `ParentLink`) in this segment
+         * @return local entry count, or `0` before `create()` or if moved-from
          */
         [[nodiscard]] std::size_t getEntryCount() const noexcept;
 
         /***
-         * @brief get configured maximum local entry capacity of this segment
-         * @return maximum entry count, or `0` if moved-from
+         * @brief get frozen count of `LocalData` value slots in this segment
+         * @return local data slot count, or `0` for pure-alias, staged, or moved-from instances
          */
-        [[nodiscard]] std::size_t getMaxEntries() const noexcept;
+        [[nodiscard]] std::size_t getSlotCount() const noexcept;
 
     private:
         /***
@@ -289,45 +332,49 @@ namespace comm {
         using bb_state_t = BBState;
 
         /***
-         * @brief discriminator stored in `entry_t::kind`
+         * @brief discriminator stored in `entry_t::type`
          */
-        enum class entry_kind_t : std::uint32_t {
+        enum class entry_type_t : std::uint32_t {
             /***
-             * @brief local `Seqlock`-protected value entry in `data_pool`
+             * @brief local double-buffered data entry stored in `slot_ctrls[]` and `data_pool`
              */
-            Value = 0U,
+            LocalData = 0U,
 
             /***
-             * @brief immutable alias redirecting a local key to a parent key
+             * @brief immutable link redirecting a local key to a parent blackboard key
              */
-            Alias = 1U,
+            ParentLink = 1U,
         };
 
         struct alignas(kCacheLineSize) header_t;
         struct alignas(kCacheLineSize) entry_t;
+        struct alignas(kCacheLineSize) slot_ctrl_t;
+        struct staging_t;
         struct storage_t;
         struct scope_t;
 
         /***
-         * @brief zero-allocation typed view binding an `entry_t` to its value bytes
+         * @brief zero-allocation typed view binding an `entry_t`, `slot_ctrl_t`, and A/B buffers
          * @tparam T trivially copyable standard-layout payload type
          */
         template<typename T>
             requires layout::RawPodMessageCpt<T>
-        class entry_view_t {
+        class slot_view_t {
         public:
             /***
-             * @brief construct view over an existing entry slot and its mapped value bytes
+             * @brief construct view over an existing local entry, control block, and A/B data pair
              */
-            entry_view_t(entry_t* entry, std::byte* value_data) noexcept;
+            slot_view_t(const entry_t* entry, slot_ctrl_t* ctrl, std::byte* base_buf) noexcept;
 
             /***
-             * @brief verify that the entry is a `Value` matching `T`'s type ID, size, and alignment
+             * @brief verify that the entry is `LocalData` matching `T`'s type ID, size, and
+             *        alignment
              */
             [[nodiscard]] bool check() const noexcept;
 
             /***
-             * @brief atomically store `value`, `now`, and `expiration` under the entry seqlock
+             * @brief atomically store `value`, `now`, and `expiration` into the inactive buffer
+             *        and advance `active_ver`
              */
             void write(
                 const T& value,
@@ -336,43 +383,33 @@ namespace comm {
             ) noexcept;
 
             /***
-             * @brief optimistically read a non-expired value snapshot via `Seqlock`
+             * @brief optimistically read a non-expired value snapshot from the active buffer
              */
             [[nodiscard]] std::optional<T> read(osal::MonotonicTimePoint now) const noexcept;
 
         private:
-            /***
-             * @brief pointer to the 64-byte-aligned metadata entry in shared memory
-             */
-            entry_t* entry_;
+            [[nodiscard]] std::byte* bufferPtr(std::size_t buf_idx) const noexcept;
 
-            /***
-             * @brief pointer to 64-byte-aligned payload bytes inside `data_pool`
-             */
-            std::byte* value_data_;
+            const entry_t* entry_;
+            slot_ctrl_t* ctrl_;
+            std::byte* base_buf_;
         };
-
-        /***
-         * @brief construct handle wrapping an initialized scope
-         */
-        explicit Blackboard(std::shared_ptr<scope_t> scope) noexcept;
 
         /***
          * @brief attach to an existing named blackboard, waiting briefly for header magic
          */
-        [[nodiscard]] static std::shared_ptr<scope_t>
+        [[nodiscard]] static std::unique_ptr<scope_t>
         attach(std::string_view name, std::size_t depth = 0U);
 
         /***
-         * @brief non-blocking attach probe to an existing named blackboard
+         * @brief temporary creation-time schema staging buffer, released once `create()` succeeds
          */
-        [[nodiscard]] static std::optional<std::shared_ptr<scope_t>>
-        tryAttach(std::string_view name, std::size_t depth = 0U);
+        std::unique_ptr<staging_t> staging_;
 
         /***
-         * @brief shared scope owning the mapped storage and parent chain reference
+         * @brief owned scope holding the mapped storage and parent chain
          */
-        std::shared_ptr<scope_t> scope_;
+        std::unique_ptr<scope_t> scope_;
     };
 
 } // namespace comm

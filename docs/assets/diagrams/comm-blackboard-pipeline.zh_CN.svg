@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1832" width="1520" height="1832" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH 共享内存黑板流水线</title>
-  <desc id="desc">基于 /dev/shm 的层级共享内存键值黑板：只追加开放寻址哈希索引、64 字节条目级顺序锁元数据、单调时钟过期判定、父子链别名转发，以及多写入端 Linux OFD 字节锁与奇数 seq 自愈机制。</desc>
+  <desc id="desc">基于 /dev/shm 的层级共享内存键值黑板：创建期冻结静态哈希索引、64 字节双缓冲 slot_ctrl_t 控制块、仅可移动独立文件描述符与首次写入惰性单槽 Linux OFD 写锁、单调时钟过期判定、父子链别名转发，以及写入中途强制终止保留旧快照与奇数 slot_seq 自愈机制。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -32,40 +32,36 @@
     <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#334155"/>
     </marker>
-    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
-    </pattern>
   </defs>
 
   <!-- Background -->
   <rect x="0" y="0" width="1520" height="1832" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1520" height="1832" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header Banner -->
   <g id="header">
     <text x="24" y="36" class="sans title">miniAWARCH 共享内存黑板流水线</text>
     <rect x="372" y="16" width="120" height="24" rx="5" fill="#0F766E"/>
     <text x="432" y="32" text-anchor="middle" class="sans badge-text">层级键值共享</text>
-    <text x="24" y="59" class="sans subtitle">只追加开放寻址索引与条目级顺序锁实现无锁实时读取；多写入端经 OFD 字节锁串行化，支持父子链与别名转发。</text>
+    <text x="24" y="59" class="sans subtitle">创建期冻结静态键表，双缓冲 slot_ctrl_t 与仅可移动独立 fd 惰性占锁，零 std::mutex 与零热路径系统调用。</text>
 
     <!-- Two-row Legend -->
     <g transform="translate(768, 8)">
       <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
       <!-- Row 1: Arrows -->
       <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-      <text x="36" y="25" class="sans legend-text">索引发布与分配</text>
+      <text x="36" y="25" class="sans legend-text">创建冻结与发布</text>
 
       <line x1="138" y1="21" x2="156" y2="21" stroke="#D97706" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
-      <text x="162" y="25" class="sans legend-text">顺序锁与别名跳转</text>
+      <text x="162" y="25" class="sans legend-text">双缓冲写入与别名</text>
 
       <line x1="274" y1="21" x2="292" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
       <text x="298" y="25" class="sans legend-text">无锁直读 RAM</text>
 
       <line x1="400" y1="21" x2="418" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-      <text x="424" y="25" class="sans legend-text">OFD 字节锁</text>
+      <text x="424" y="25" class="sans legend-text">惰性 OFD 锁</text>
 
       <line x1="518" y1="21" x2="536" y2="21" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
-      <text x="542" y="25" class="sans legend-text">虚线: 条目索引 / 偏移</text>
+      <text x="542" y="25" class="sans legend-text">虚线: 索引 / 偏移</text>
 
       <!-- Row 2: Container semantics -->
       <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
@@ -75,10 +71,10 @@
       <text x="216" y="54" class="sans legend-text">虚线卡: scope_t / storage_t</text>
 
       <rect x="386" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="2"/>
-      <text x="412" y="54" class="sans legend-text">实线彩卡: entry_view_t&lt;T&gt;</text>
+      <text x="412" y="54" class="sans legend-text">实线彩卡: slot_view_t&lt;T&gt;</text>
 
       <rect x="576" y="41" width="138" height="18" rx="4" fill="#1E293B"/>
-      <text x="645" y="54" text-anchor="middle" class="sans badge-text">[1]..[5] 分区对应</text>
+      <text x="645" y="54" text-anchor="middle" class="sans badge-text">[1]..[6] 分区对应</text>
     </g>
   </g>
 
@@ -89,24 +85,24 @@
 
     <!-- Primer Card A -->
     <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
-    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 只追加索引与 64 字节缓存行隔离</text>
-    <text x="52" y="162" class="sans body">• /dev/shm/aw_bb_&lt;encoded_name&gt; 与发布订阅话题对象隔离</text>
-    <text x="52" y="181" class="sans body">• buckets[] 采用只追加开放寻址（负载因子 ≤ 0.5），条目永不迁移</text>
-    <text x="52" y="200" class="sans muted">• header_t（128 B）、entry_t（64 B）与 data_pool 槽位按 64 字节对齐</text>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 创建期静态键表与 64 字节隔离</text>
+    <text x="52" y="162" class="sans body">• add() 登记全部键与别名，create() 自动计算 6 分区精确字节并冻结</text>
+    <text x="52" y="181" class="sans body">• buckets[]（普通 uint32_t）、entries[] 与 key_pool 开业后永久只读</text>
+    <text x="52" y="200" class="sans muted">• 热区 slot_ctrl_t 与 A/B 双缓冲 data_pool 与只读目录物理分离</text>
 
     <!-- Primer Card B -->
     <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
-    <text x="538" y="143" class="sans card-title" fill="#047857">2. 不可变父子链与别名转发</text>
-    <text x="538" y="162" class="sans body">• create(name, parent, opt) 按名称绑定父链（最深 16 层，无环校验）</text>
-    <text x="538" y="181" class="sans body">• get()、has()、isExpired() 共用 resolveValue()，全程无锁且 noexcept</text>
-    <text x="538" y="200" class="sans muted">• set(k, local_key, v, ttl) 先写父黑板再发布本地 Alias，保持强异常安全</text>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. 不可变父子链与重载别名绑定</text>
+    <text x="538" y="162" class="sans body">• Blackboard(name, parent).add("pid", "control/pid").create()（最深 16 层）</text>
+    <text x="538" y="181" class="sans body">• create() 校验无环父链并核对全部 ParentLink 目标键存在</text>
+    <text x="538" y="200" class="sans muted">• get()、getVersion()、has()、isExpired() 全程无锁、零堆分配且 noexcept</text>
 
     <!-- Primer Card C -->
     <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
-    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. 多写入端 OFD 字节锁与强制终止自愈</text>
-    <text x="1024" y="162" class="sans body">• 新建条目锁字节 127，覆写锁条目偏移（SHM::lockRange() 阻塞加锁）</text>
-    <text x="1024" y="181" class="sans body">• 所有者持有字节 126 与 BBState::Active，SIGKILL 时内核立刻释放锁</text>
-    <text x="1024" y="200" class="sans muted">• entry_view_t::write() 自愈写入中途被强制终止留下的奇数 seq</text>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. 零互斥锁惰性占槽与双缓冲防崩</text>
+    <text x="1024" y="162" class="sans body">• 仅可移动独立 fd；首次 set() 经 tryLockRange() 占用槽末字节 63</text>
+    <text x="1024" y="181" class="sans body">• 后续 set() 纯用户态写入零系统调用；releaseWrite() 主动归还写权</text>
+    <text x="1024" y="200" class="sans muted">• A/B 双缓冲在写中遭遇 SIGKILL 时保住旧快照，下次写入自动自愈</text>
   </g>
 
   <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS ==================== -->
@@ -114,62 +110,62 @@
     <!-- ========== PROCESS A: ROOT OWNER / WRITER ========== -->
     <rect x="24" y="240" width="478" height="496" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
     <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 根黑板所有者与写入端</text>
-    <rect x="286" y="248" width="200" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
-    <text x="386" y="263" text-anchor="middle" class="mono view-pill" fill="#1E3A8A">create("robot/state")</text>
+    <rect x="278" y="248" width="208" height="22" rx="5" fill="#DBEAFE" stroke="#3B82F6" stroke-width="1.1"/>
+    <text x="382" y="263" text-anchor="middle" class="mono view-pill" fill="#1E3A8A">add(...).create()</text>
 
     <!-- Handle Card A1: Blackboard -> scope_t -->
     <rect x="40" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
     <rect x="48" y="287" width="212" height="20" rx="4" fill="#4338CA"/>
-    <text x="154" y="301" text-anchor="middle" class="mono badge-text">Blackboard · scope_t</text>
+    <text x="154" y="301" text-anchor="middle" class="mono badge-text">Blackboard · 独占 scope_t</text>
     <rect x="330" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
-    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">isOwner() == true</text>
+    <text x="404" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">仅可移动 · 所有者</text>
     <text x="50" y="324" class="mono code">成员: name="robot/state", parent=nullptr, storage</text>
-    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">方法: set("control/pid", pid, 200ms) | isSessionOk()</text>
-    <text x="50" y="362" class="sans muted">持有字节 126 OFD 锁，初始化各分区后以 release 语义写入魔数 "AWBB"</text>
+    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">方法: set("control/pid", pid) | releaseWrite() | isSessionOk()</text>
+    <text x="50" y="362" class="sans muted">持有字节 127 存活锁，释放 staging_，以 release 写入魔数 "AWBB"</text>
 
     <!-- Arrows A1 -> A2 -->
     <line x1="142" y1="372" x2="142" y2="404" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
     <rect x="46" y="378" width="192" height="19" rx="4" fill="#F5F3FF" stroke="#C4B5FD" stroke-width="1"/>
-    <text x="142" y="391" text-anchor="middle" class="sans view-pill" fill="#5B21B6">① 锁字节 127（新建条目）</text>
+    <text x="142" y="391" text-anchor="middle" class="sans view-pill" fill="#5B21B6">首次 set(): tryLockRange(63)</text>
 
     <line x1="364" y1="372" x2="364" y2="404" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
     <rect x="258" y="378" width="212" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="364" y="391" text-anchor="middle" class="sans view-pill" fill="#92400E">② 锁条目偏移（更新载荷）</text>
+    <text x="364" y="391" text-anchor="middle" class="sans view-pill" fill="#92400E">后续 set(): 零系统调用直写</text>
 
     <!-- View Card A2: storage_t -->
     <rect x="40" y="406" width="446" height="156" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
     <rect x="48" y="413" width="216" height="20" rx="4" fill="#B45309"/>
     <text x="156" y="427" text-anchor="middle" class="mono badge-text">storage_t · 本地视图</text>
     <rect x="330" y="413" width="148" height="20" rx="4" fill="#FEF3C7" stroke="#F59E0B" stroke-width="1"/>
-    <text x="404" y="427" text-anchor="middle" class="sans view-pill" fill="#78350F">映射 [1]..[5] · VA_A</text>
-    <text x="50" y="450" class="mono code">指针: header_([1]), buckets_([2]), entries_([3])</text>
-    <text x="50" y="468" class="mono code">      key_pool_([4]), data_pool_([5]), bucket_mask</text>
-    <text x="50" y="489" class="sans body">• findEntry(key, fnv1a64) 先无锁探测哈希桶确认是否已有键</text>
-    <text x="50" y="508" class="sans body">• 新增键：先锁 local_table_mutex 再锁字节 127，递增 bump 游标</text>
-    <text x="50" y="526" class="sans body">  写入 entry_t 与载荷后，最后以 release 写入 buckets[] 索引</text>
-    <text x="50" y="546" class="sans muted">• 覆写键：锁 local_entry_mutexes[idx &amp; 15] 与条目 OFD 字节锁</text>
+    <text x="404" y="427" text-anchor="middle" class="sans view-pill" fill="#78350F">映射 [1]..[6] · VA_A</text>
+    <text x="50" y="450" class="mono code">指针: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="50" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[slot_count]</text>
+    <text x="50" y="489" class="sans body">• 零 std::mutex；每个实例独立 SHM fd 原生仲裁跨进程与多线程冲突</text>
+    <text x="50" y="508" class="sans body">• findEntry(key, fnv1a64) 查只读普通 uint32_t 哈希桶</text>
+    <text x="50" y="526" class="sans body">• owned_slots[idx]==0 时执行一次 F_OFD_SETLK，冲突抛出 EWOULDBLOCK</text>
+    <text x="50" y="546" class="sans muted">• releaseWrite(key) 解锁字节 63 并重置 owned_slots[idx] = 0</text>
 
     <!-- Arrow A2 -> A3 -->
     <line x1="263" y1="562" x2="263" y2="594" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
     <rect x="122" y="568" width="282" height="19" rx="4" fill="#FFFFFF" stroke="#93C5FD" stroke-width="1"/>
-    <text x="263" y="581" text-anchor="middle" class="sans view-pill" fill="#005A9E">按 VA_A 短暂构造 entry_view_t&lt;Pid&gt;</text>
+    <text x="263" y="581" text-anchor="middle" class="sans view-pill" fill="#005A9E">按 VA_A 短暂构造 slot_view_t&lt;Pid&gt;</text>
 
-    <!-- Transient Card A3: entry_view_t<T> -->
+    <!-- Transient Card A3: slot_view_t<T> -->
     <rect x="40" y="596" width="446" height="126" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
     <rect x="48" y="603" width="232" height="20" rx="4" fill="#0078D4"/>
-    <text x="164" y="617" text-anchor="middle" class="mono badge-text">entry_view_t&lt;T&gt; · 临时视图</text>
+    <text x="164" y="617" text-anchor="middle" class="mono badge-text">slot_view_t&lt;T&gt; · 临时视图</text>
     <rect x="334" y="603" width="144" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1"/>
-    <text x="406" y="617" text-anchor="middle" class="sans view-pill" fill="#005A9E">16 字节 · 零堆分配</text>
-    <text x="50" y="640" class="mono code">成员: { entry_ (→ entries_[0]), value_data_ (→ 槽位 #0) }</text>
-    <text x="50" y="660" class="sans body" font-weight="700" fill="#065F46">• check() 校验 kind=Value、type_id、sizeof(T) 与 alignof(T)</text>
-    <text x="50" y="680" class="sans body">• write()：写奇数 seq → 原子写字节 → 写时间戳与 TTL → 写偶数</text>
-    <text x="50" y="700" class="sans muted">• 遇到旧写入端强制终止留下的奇数 seq 时按 old + 2 自愈恢复</text>
+    <text x="406" y="617" text-anchor="middle" class="sans view-pill" fill="#005A9E">24 字节 · 零堆分配</text>
+    <text x="50" y="640" class="mono code">成员: { entry_ ([3]), ctrl_ ([4]), base_buf_ ([6]) }</text>
+    <text x="50" y="660" class="sans body" font-weight="700" fill="#065F46">• 占锁前由 check() 校验 LocalData、type_id、sizeof(T) 与 alignof(T)</text>
+    <text x="50" y="680" class="sans body">• write()：选空闲槽 ver&amp;1 → 置奇数 → 写载荷与 TTL → 置偶数 → ver+1</text>
+    <text x="50" y="700" class="sans muted">• 遇到旧写入端强制终止留下的奇数 slot_seq 时按 old + 2 自愈恢复</text>
 
     <!-- ========== PROCESS B: CHILD BLACKBOARD (ALIAS + PARENT) ========== -->
     <rect x="522" y="240" width="478" height="496" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
     <text x="538" y="264" class="sans zone-title" fill="#0F766E">进程 B · 子黑板进程（别名映射）</text>
     <rect x="758" y="248" width="226" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.1"/>
-    <text x="871" y="263" text-anchor="middle" class="mono view-pill" fill="#065F46">create("robot/arm", "robot/state")</text>
+    <text x="871" y="263" text-anchor="middle" class="mono view-pill" fill="#065F46">Blackboard("arm", "state")</text>
 
     <!-- Handle Card B1 -->
     <rect x="538" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -177,14 +173,14 @@
     <text x="655" y="301" text-anchor="middle" class="mono badge-text">Blackboard · 子 scope_t</text>
     <rect x="828" y="287" width="148" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="902" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">hasParent() == true</text>
-    <text x="548" y="324" class="mono code">层级链: scope_("robot/arm") --parent--&gt; scope_("robot/state")</text>
-    <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">方法: set("control/pid", "pid", v, ttl) | get&lt;Pid&gt;("pid")</text>
-    <text x="548" y="362" class="sans muted">私有 attach() 使用定长 visited_chain_t 校验无环父链（最深 16 层）</text>
+    <text x="548" y="324" class="mono code">层级链: scope_("robot/arm") --unique_ptr--&gt; scope_("robot/state")</text>
+    <text x="548" y="343" class="mono code" font-weight="700" fill="#0F766E">方法: add("pid", "control/pid").create() | get&lt;Pid&gt;("pid")</text>
+    <text x="548" y="362" class="sans muted">父子每层各自持有独立 SHM fd；纯别名子黑板 slot_count = 0</text>
 
     <!-- Arrow B1 -> B2 -->
     <line x1="761" y1="372" x2="761" y2="404" stroke="#D97706" stroke-width="2" marker-end="url(#arrow-amber)"/>
     <rect x="614" y="378" width="294" height="19" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="761" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">resolveValue("pid") / 别名写入转发</text>
+    <text x="761" y="391" text-anchor="middle" class="mono view-pill" fill="#92400E">resolveValue("pid") → 父段槽位 #0</text>
 
     <!-- View Card B2: Dual Segment Mapping -->
     <rect x="538" y="406" width="446" height="156" rx="8" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
@@ -193,27 +189,27 @@
     <rect x="828" y="413" width="148" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="902" y="427" text-anchor="middle" class="sans view-pill" fill="#065F46">VA_B1 + VA_B2</text>
     <text x="548" y="450" class="mono code">子段 (VA_B1): /dev/shm/aw_bb_robot_arm_&lt;hash&gt;</text>
-    <text x="548" y="468" class="mono code">  entry_t { kind=Alias, "pid" → "control/pid" }</text>
+    <text x="548" y="468" class="mono code">  entry_t { type=ParentLink, slot_index=UINT32_MAX }</text>
     <text x="548" y="490" class="mono code" fill="#065F46">父段 (VA_B2): /dev/shm/aw_bb_robot_state_&lt;hash&gt;</text>
-    <text x="548" y="508" class="sans body">• 带 local_key 写入时先更新父黑板值，再发布不可变本地 Alias</text>
-    <text x="548" y="527" class="sans body">• 查找命中 Alias 后自动将键名重定向为 "control/pid" 并跳至父段</text>
-    <text x="548" y="546" class="sans muted">• 本地未命中时也会自动沿 parent 链向上查找，全程零堆分配</text>
+    <text x="548" y="508" class="sans body">• create() 建段前核验全部 ParentLink 目标键存在于父链</text>
+    <text x="548" y="527" class="sans body">• 查找命中 ParentLink 后自动将键名重定向为 "control/pid" 并跳至父段</text>
+    <text x="548" y="546" class="sans muted">• 本地未命中时沿父链向上回查，get/set/releaseWrite 规则完全一致</text>
 
     <!-- Arrow B2 -> B3 -->
     <line x1="761" y1="562" x2="761" y2="594" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="614" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1"/>
-    <text x="761" y="581" text-anchor="middle" class="sans view-pill" fill="#065F46">按父段 VA_B2 构造 entry_view_t&lt;Pid&gt;</text>
+    <text x="761" y="581" text-anchor="middle" class="sans view-pill" fill="#065F46">按父段 VA_B2 构造 slot_view_t&lt;Pid&gt;</text>
 
     <!-- Transient Card B3 -->
     <rect x="538" y="596" width="446" height="126" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
     <rect x="546" y="603" width="232" height="20" rx="4" fill="#0F766E"/>
-    <text x="662" y="617" text-anchor="middle" class="mono badge-text">entry_view_t&lt;Pid&gt; · 读取</text>
+    <text x="662" y="617" text-anchor="middle" class="mono badge-text">slot_view_t&lt;Pid&gt; · 读取</text>
     <rect x="832" y="603" width="144" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
     <text x="904" y="617" text-anchor="middle" class="sans view-pill" fill="#065F46">无锁 · noexcept</text>
-    <text x="548" y="640" class="mono code">成员: { entry_ (父段 #0), value_data_ (VA_B2 + 偏移) }</text>
-    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now)：核对偶数 seq → 判定 TTL → 复制字节 → 复验 seq</text>
+    <text x="548" y="640" class="mono code">成员: { entry_ (#0), ctrl_ (#0), base_buf_ (VA_B2 + 0) }</text>
+    <text x="548" y="660" class="sans body" font-weight="700" fill="#065F46">• read(now)：选 (ver-1)&amp;1 → 核对偶数 seq → TTL → 复制 → 复验</text>
     <text x="548" y="680" class="sans body">• 通过 std::bit_cast&lt;Pid&gt;(raw) 还原对象，支持无默认构造函数 POD</text>
-    <text x="548" y="700" class="sans muted">• 最多重试 16 次顺序锁；超时过期或类型不匹配直接返回 std::nullopt</text>
+    <text x="548" y="700" class="sans muted">• 持续写竞争下活跃缓冲不受干扰，近零重试读取成功</text>
 
     <!-- ========== PROCESS C: REAL-TIME CONTROL READER ========== -->
     <rect x="1020" y="240" width="476" height="496" rx="12" fill="#F0FDFA" stroke="#0D9488" stroke-width="2.2"/>
@@ -224,12 +220,12 @@
     <!-- Handle Card C1 -->
     <rect x="1036" y="280" width="444" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
     <rect x="1044" y="287" width="232" height="20" rx="4" fill="#4338CA"/>
-    <text x="1160" y="301" text-anchor="middle" class="mono badge-text">Blackboard · 接入 scope_t</text>
+    <text x="1160" y="301" text-anchor="middle" class="mono badge-text">Blackboard · 附着 scope_t</text>
     <rect x="1328" y="287" width="144" height="20" rx="4" fill="#EEF2FF" stroke="#818CF8" stroke-width="1"/>
     <text x="1400" y="301" text-anchor="middle" class="sans view-pill" fill="#312E81">isOwner() == false</text>
-    <text x="1046" y="324" class="mono code">成员: name="robot/state", parent=nullptr, storage</text>
-    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">方法: get&lt;Pid&gt;("control/pid", now) | has() | isExpired()</text>
-    <text x="1046" y="362" class="sans muted">接入时最多等待 50 毫秒魔数 "AWBB" 就绪，校验头部布局与字节 126 锁</text>
+    <text x="1046" y="324" class="mono code">Blackboard("robot/state", SHMOpenMode::OpenExisting)</text>
+    <text x="1046" y="343" class="mono code" font-weight="700" fill="#115E59">方法: get&lt;Pid&gt;() | getVersion() | has() | isExpired()</text>
+    <text x="1046" y="362" class="sans muted">附着最多等待 50 毫秒魔数 "AWBB" 就绪，校验头部与字节 127 锁</text>
 
     <!-- Arrow C1 -> C2 -->
     <line x1="1258" y1="372" x2="1258" y2="404" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
@@ -241,18 +237,18 @@
     <rect x="1044" y="413" width="224" height="20" rx="4" fill="#6D28D9"/>
     <text x="1156" y="427" text-anchor="middle" class="mono badge-text">storage_t · 本地视图</text>
     <rect x="1328" y="413" width="144" height="20" rx="4" fill="#EDE9FE" stroke="#8B5CF6" stroke-width="1"/>
-    <text x="1400" y="427" text-anchor="middle" class="sans view-pill" fill="#4C1D95">映射 [1]..[5] · VA_C</text>
-    <text x="1046" y="450" class="mono code">指针: header_([1]), buckets_([2]), entries_([3])</text>
-    <text x="1046" y="468" class="mono code">      key_pool_([4]), data_pool_([5]), bucket_mask</text>
-    <text x="1046" y="489" class="sans body">• 实时读取热路径不获取任何本地互斥锁或内核 OFD 字节锁</text>
-    <text x="1046" y="508" class="sans body">• isExpired(key, now) 直接调用 storage_t::isEntryExpired()，</text>
-    <text x="1046" y="526" class="sans body">  无需在调用期提供载荷类型 T</text>
-    <text x="1046" y="546" class="sans muted">• 拷贝 Blackboard 共享同一个 std::shared_ptr&lt;scope_t&gt;，不重复映射</text>
+    <text x="1400" y="427" text-anchor="middle" class="sans view-pill" fill="#4C1D95">映射 [1]..[6] · VA_C</text>
+    <text x="1046" y="450" class="mono code">指针: header([1]), buckets([2]), entries([3]), slot_ctrls([4])</text>
+    <text x="1046" y="468" class="mono code">      key_pool([5]), data_pool([6]), owned_slots[]</text>
+    <text x="1046" y="489" class="sans body">• 实时读取热路径不获取任何互斥锁或内核 OFD 字节锁</text>
+    <text x="1046" y="508" class="sans body">• getVersion(key) 直接读 active_ver，无须拷贝载荷字节</text>
+    <text x="1046" y="526" class="sans body">• isExpired(key, now) 直接查 slot_ctrl_t，无须提供类型 T</text>
+    <text x="1046" y="546" class="sans muted">• 多条只读线程可并发共享同一个 const Blackboard&amp;</text>
 
     <!-- Arrow C2 -> C3 -->
     <line x1="1258" y1="562" x2="1258" y2="594" stroke="#0D9488" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <rect x="1124" y="568" width="268" height="19" rx="4" fill="#FFFFFF" stroke="#5EEAD4" stroke-width="1"/>
-    <text x="1258" y="581" text-anchor="middle" class="sans view-pill" fill="#115E59">经 VA_C 读取槽位 #0 并检查会话活性</text>
+    <text x="1258" y="581" text-anchor="middle" class="sans view-pill" fill="#115E59">经 VA_C 读取活跃缓冲并检查会话活性</text>
 
     <!-- Transient Card C3 -->
     <rect x="1036" y="596" width="444" height="126" rx="8" fill="#CCFBF1" stroke="#0D9488" stroke-width="2.2"/>
@@ -260,9 +256,9 @@
     <text x="1168" y="617" text-anchor="middle" class="mono badge-text">热路径读取与会话活性检查</text>
     <rect x="1334" y="603" width="138" height="20" rx="4" fill="#FFFFFF" stroke="#0D9488" stroke-width="1"/>
     <text x="1403" y="617" text-anchor="middle" class="sans view-pill" fill="#115E59">零堆分配 · 实时安全</text>
-    <text x="1046" y="640" class="mono code">data_ptr = VA_C + data_pool_offset + value_offset</text>
-    <text x="1046" y="660" class="sans body" font-weight="700" fill="#115E59">• 同一次顺序锁校验内同时读取时间戳、过期时长与载荷字节</text>
-    <text x="1046" y="680" class="sans body">• isSessionOk() 逐级核对 BBState::Active、字节 126 锁与对象身份</text>
+    <text x="1046" y="640" class="mono code">buf_ptr = VA_C + data_pool_off + val_off + buf_idx*stride</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#115E59">• 在活跃缓冲槽的 slot_seq 窗口内同时读取时间、TTL 与载荷</text>
+    <text x="1046" y="680" class="sans body">• isSessionOk() 逐级核对 BBState::Active、字节 127 锁与对象身份</text>
     <text x="1046" y="700" class="sans muted">• 所有者被 SIGKILL 强制终止或段被替换时立即感知</text>
   </g>
 
@@ -293,224 +289,227 @@
   <g id="zone-shm">
     <rect x="24" y="950" width="1472" height="550" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.4"/>
 
-    <!-- Zone 3 Header badges strictly in arrow-free spans -->
+    <!-- Zone 3 Header badges -->
     <rect x="142" y="958" width="310" height="24" rx="5" fill="#0F172A"/>
     <text x="297" y="974" text-anchor="middle" class="sans badge-text">共享内存段 · /dev/shm/aw_bb_*</text>
 
     <rect x="1004" y="958" width="440" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.2"/>
-    <text x="1224" y="974" text-anchor="middle" class="sans card-title" fill="#4C1D95">根黑板 "robot/state" · 64 字节对齐 · 5 个连续分区 [1]..[5]</text>
+    <text x="1224" y="974" text-anchor="middle" class="sans card-title" fill="#4C1D95">根黑板 "robot/state" · 64 字节边界对齐 · 6 个分区 [1]..[6]</text>
 
     <!-- Block 3A: [1] header_t (128 B) -->
     <g id="block-header">
-      <rect x="44" y="990" width="320" height="254" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="204" y="1011" text-anchor="middle" class="sans card-title" fill="#312E81">[1] header_t · 128 字节（2 条 64 B 缓存行）</text>
-      <text x="204" y="1027" text-anchor="middle" class="mono muted">comm/blackboard_impl.hpp · 偏移 0..127</text>
+      <rect x="44" y="990" width="300" height="254" rx="10" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="194" y="1011" text-anchor="middle" class="sans card-title" fill="#312E81">[1] header_t · 128 字节（2×64 B）</text>
+      <text x="194" y="1027" text-anchor="middle" class="mono muted">偏移 0..127</text>
 
       <!-- Cache Line 0 -->
-      <rect x="54" y="1036" width="300" height="90" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
-      <text x="64" y="1054" class="sans card-title" fill="#312E81">缓存行 0 · 只读布局信息（0..63 B）</text>
-      <text x="64" y="1073" class="mono code" font-weight="700">magic = "AWBB"（最后以 release 写入）</text>
-      <text x="64" y="1092" class="mono code">total_bytes | max_entries | bucket_count</text>
-      <text x="64" y="1111" class="mono code">key_pool_bytes | data_pool_bytes | 偏移表</text>
+      <rect x="54" y="1036" width="280" height="90" rx="7" fill="#FFFFFF" stroke="#818CF8" stroke-width="1.3"/>
+      <text x="64" y="1054" class="sans card-title" fill="#312E81">缓存行 0 · 冻结布局（0..63 B）</text>
+      <text x="64" y="1073" class="mono code" font-weight="700">magic="AWBB"（最后 release）</text>
+      <text x="64" y="1092" class="mono code">entry_count | slot_count | buckets</text>
+      <text x="64" y="1111" class="mono code">buckets/entries/slot_ctrls 偏移</text>
 
       <!-- Cache Line 1 -->
-      <rect x="54" y="1134" width="300" height="100" rx="7" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.5"/>
-      <text x="64" y="1152" class="sans card-title" fill="#312E81">缓存行 1 · 游标状态与锁坐标（64..127 B）</text>
-      <text x="64" y="1171" class="mono code">entry_count | key_bump | data_bump</text>
-      <text x="64" y="1190" class="mono code">bb_state (Active/Closed) | parent_name</text>
-      <rect x="62" y="1200" width="284" height="26" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
-      <text x="204" y="1217" text-anchor="middle" class="mono code" font-weight="700" fill="#991B1B">字节 126: 所有者 OFD | 字节 127: 建表 OFD</text>
+      <rect x="54" y="1134" width="280" height="100" rx="7" fill="#E0E7FF" stroke="#6366F1" stroke-width="1.5"/>
+      <text x="64" y="1152" class="sans card-title" fill="#312E81">缓存行 1 · 池偏移与状态（64..127 B）</text>
+      <text x="64" y="1171" class="mono code">key_pool_off | data_pool_off</text>
+      <text x="64" y="1190" class="mono code">bb_state (Active / Closed)</text>
+      <rect x="62" y="1200" width="264" height="26" rx="5" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.3"/>
+      <text x="194" y="1217" text-anchor="middle" class="mono code" font-weight="700" fill="#991B1B">字节 127: 所有者存活 OFD 锁</text>
     </g>
 
     <!-- Block 3B: [2] buckets[] -->
     <g id="block-buckets">
-      <rect x="384" y="990" width="332" height="254" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="550" y="1011" text-anchor="middle" class="sans card-title" fill="#92400E">[2] buckets[bucket_count] · 哈希桶</text>
-      <text x="550" y="1027" text-anchor="middle" class="mono muted">atomic&lt;uint32_t&gt;[] · roundUpPow2(max * 2)</text>
+      <rect x="358" y="990" width="280" height="254" rx="10" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="498" y="1011" text-anchor="middle" class="sans card-title" fill="#92400E">[2] buckets[] · 只读哈希桶</text>
+      <text x="498" y="1027" text-anchor="middle" class="mono muted">uint32_t[] · pow2(entries*2)</text>
 
-      <rect x="396" y="1036" width="308" height="32" rx="6" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
-      <text x="550" y="1056" text-anchor="middle" class="mono code" font-weight="700">slot = fnv1a64(key) &amp; (bucket_count - 1)</text>
+      <rect x="368" y="1036" width="260" height="32" rx="6" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.2"/>
+      <text x="498" y="1056" text-anchor="middle" class="mono code" font-weight="700">fnv1a64(key) &amp; bucket_mask</text>
 
-      <!-- Bucket entries -->
-      <rect x="396" y="1076" width="308" height="34" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
-      <text x="406" y="1097" class="mono code" font-weight="700" fill="#065F46">buckets[k] = 0</text>
-      <text x="536" y="1097" class="sans body" fill="#065F46">release → entries_[0]</text>
+      <rect x="368" y="1076" width="260" height="34" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.8"/>
+      <text x="378" y="1097" class="mono code" font-weight="700" fill="#065F46">buckets[k] = 0 → entries[0]</text>
 
-      <rect x="396" y="1116" width="308" height="30" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="406" y="1135" class="mono code" font-weight="700" fill="#854D0E">buckets[k+1] = 1</text>
-      <text x="546" y="1135" class="sans muted">线性探测 → entries_[1]</text>
+      <rect x="368" y="1116" width="260" height="30" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="378" y="1135" class="mono code" font-weight="700" fill="#854D0E">buckets[k+1] = 1 → entries[1]</text>
 
-      <rect x="396" y="1152" width="308" height="28" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
-      <text x="406" y="1170" class="mono code">buckets[...] = UINT32_MAX</text>
-      <text x="614" y="1170" class="sans muted">空桶终止</text>
+      <rect x="368" y="1152" width="260" height="28" rx="6" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.2"/>
+      <text x="378" y="1170" class="mono code">buckets[...] = UINT32_MAX</text>
 
-      <rect x="396" y="1188" width="308" height="46" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
-      <text x="406" y="1206" class="sans body">• 只追加：条目写妥后以 release 语义发布索引</text>
-      <text x="406" y="1224" class="sans muted">• 负载因子 ≤ 0.5，读取端以 acquire 无锁 O(1) 探测</text>
+      <rect x="368" y="1188" width="260" height="46" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.2"/>
+      <text x="378" y="1206" class="sans body">• 普通 uint32_t：创建后永久只读</text>
+      <text x="378" y="1224" class="sans muted">• 负载 ≤ 0.5，探测零原子屏障开销</text>
     </g>
 
-    <!-- Block 3C: [3] entries[max_entries] -->
+    <!-- Block 3C: [3] entries[] (read-only) -->
     <g id="block-entries">
-      <rect x="736" y="990" width="728" height="254" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="1100" y="1011" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] entries[max_entries] · 每条目 64 字节独立缓存行元数据</text>
-      <text x="1100" y="1027" text-anchor="middle" class="mono muted">条目级 OFD 写锁位于 entries_offset + idx * 64（长度 1 字节）</text>
+      <rect x="652" y="990" width="388" height="254" rx="10" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="846" y="1011" text-anchor="middle" class="sans card-title" fill="#4C1D95">[3] entries[entry_count] · 64 B 只读名牌</text>
+      <text x="846" y="1027" text-anchor="middle" class="mono muted">每条 LocalData / ParentLink 固定只读元数据</text>
 
-      <!-- Active Entry #0 -->
-      <rect x="748" y="1038" width="440" height="196" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="2"/>
-      <rect x="758" y="1046" width="234" height="20" rx="4" fill="#0F766E"/>
-      <text x="875" y="1060" text-anchor="middle" class="mono badge-text">entries_[0] · Value ("control/pid")</text>
-      <rect x="1018" y="1046" width="160" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
-      <text x="1098" y="1060" text-anchor="middle" class="mono view-pill" fill="#065F46">大小 = 64 字节</text>
+      <rect x="664" y="1038" width="364" height="114" rx="8" fill="#DCFCE7" stroke="#0F766E" stroke-width="2"/>
+      <rect x="674" y="1046" width="234" height="20" rx="4" fill="#0F766E"/>
+      <text x="791" y="1060" text-anchor="middle" class="mono badge-text">entries[0] · LocalData ("control/pid")</text>
+      <rect x="920" y="1046" width="98" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+      <text x="969" y="1060" text-anchor="middle" class="mono view-pill" fill="#065F46">64 B 只读</text>
+      <text x="674" y="1084" class="mono code">0..15:  key_hash | type_id = getTypeID&lt;Pid&gt;()</text>
+      <text x="674" y="1102" class="mono code">16..35: key_off=0,len=11 | val_off=0,sz=24,al=8</text>
+      <text x="674" y="1120" class="mono code">36..47: slot_stride=64 | slot_index=0 | LocalData</text>
+      <text x="674" y="1138" class="sans muted">开业后永不改写，常驻各 CPU 缓存不失效</text>
 
-      <rect x="758" y="1074" width="420" height="74" rx="6" fill="#FFFFFF" stroke="#10B981" stroke-width="1.2"/>
-      <text x="768" y="1092" class="mono code">0..15 B:  key_hash (FNV64) | type_id = getTypeID&lt;Pid&gt;()</text>
-      <text x="768" y="1111" class="mono code">16..31 B: key_offset=0, len=11 | val_offset=0, size=24</text>
-      <text x="768" y="1130" class="mono code">32..39 B: value_align = 8  |  kind = Value (0)</text>
-
-      <rect x="758" y="1156" width="420" height="44" rx="6" fill="#FEF3C7" stroke="#D97706" stroke-width="1.5"/>
-      <text x="768" y="1174" class="mono code" font-weight="700" fill="#92400E">40..63 B: atomic seq=4 (偶数) | timestamp_ns | expiration_ns</text>
-      <text x="768" y="1192" class="sans muted">顺序锁序号与单调时钟有效期在同一次原子快照内一并核对</text>
-
-      <text x="758" y="1220" class="mono code" fill="#5B21B6">条目 OFD 锁坐标: entries_offset + 0 * 64（SHM::lockRange）</text>
-
-      <!-- Entry #1 -->
-      <rect x="1200" y="1038" width="252" height="92" rx="7" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.4"/>
-      <text x="1212" y="1058" class="mono code" font-weight="700" fill="#854D0E">entries_[1] · Value ("tf/odom")</text>
-      <text x="1212" y="1078" class="mono code">kind=Value | val_offset=64</text>
-      <text x="1212" y="1097" class="mono code">seq=12 (偶数) | 有效期内</text>
-      <text x="1212" y="1117" class="sans muted">独立 64 字节缓存行，避免伪共享</text>
-
-      <!-- Entries #2..N-1 -->
-      <rect x="1200" y="1142" width="252" height="92" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
-      <text x="1212" y="1162" class="mono code" font-weight="700">entries_[2..max_entries-1]</text>
-      <text x="1212" y="1182" class="sans body">按 entry_count 单调顺序分配</text>
-      <text x="1212" y="1201" class="sans body">在子黑板中，kind=Alias 条目把</text>
-      <text x="1212" y="1219" class="sans muted">目标父键切片直接存放在 key_pool</text>
+      <rect x="664" y="1162" width="364" height="72" rx="7" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.3"/>
+      <text x="676" y="1182" class="mono code" font-weight="700">entries[1..entry_count-1]</text>
+      <text x="676" y="1201" class="sans body">ParentLink 条目将 slot_index 置为 UINT32_MAX，</text>
+      <text x="676" y="1220" class="sans muted">目标父键字符串存放在 key_pool 中</text>
     </g>
 
-    <!-- Internal arrows: buckets -> entries -> key_pool & data_pool -->
-    <g id="internal-shm-links" fill="none">
-      <!-- buckets[k] -> entries_[0] -->
-      <path d="M 704 1093 L 746 1093" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+    <!-- Block 3D: [4] slot_ctrls[] (64 B hot) -->
+    <g id="block-slot-ctrls">
+      <rect x="1054" y="990" width="410" height="254" rx="10" fill="#FFF7ED" stroke="#0F172A" stroke-width="2"/>
+      <text x="1259" y="1011" text-anchor="middle" class="sans card-title" fill="#9A3412">[4] slot_ctrls[slot_count] · 64 B 热区控制块</text>
+      <text x="1259" y="1027" text-anchor="middle" class="mono muted">单槽 A/B 双缓冲版本号 + 末字节 63 OFD 写锁</text>
 
-      <!-- entries_[0] key_offset -> key_pool -->
-      <path d="M 792 1244 L 792 1262 L 154 1262 L 154 1278" stroke="#334155" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
+      <rect x="1066" y="1038" width="386" height="196" rx="8" fill="#FFFFFF" stroke="#EA580C" stroke-width="1.8"/>
+      <rect x="1076" y="1046" width="236" height="20" rx="4" fill="#EA580C"/>
+      <text x="1194" y="1060" text-anchor="middle" class="mono badge-text">slot_ctrls[0] · 活跃槽 = (ver-1)&amp;1</text>
+      <rect x="1324" y="1046" width="118" height="20" rx="4" fill="#FFF7ED" stroke="#EA580C" stroke-width="1"/>
+      <text x="1383" y="1060" text-anchor="middle" class="mono view-pill" fill="#9A3412">alignas(64)</text>
+
+      <text x="1076" y="1086" class="mono code" font-weight="700" fill="#9A3412">0..7 B:   atomic active_ver = 2（读 buf[1]）</text>
+      <text x="1076" y="1106" class="mono code">8..23 B:  atomic slot_seq[2] = { 2, 2 }</text>
+      <text x="1076" y="1126" class="mono code">24..39 B: atomic timestamp_ns[2]</text>
+      <text x="1076" y="1146" class="mono code">40..55 B: atomic expiration_ns[2]</text>
+      <rect x="1076" y="1158" width="366" height="26" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+      <text x="1259" y="1175" text-anchor="middle" class="mono code" font-weight="700" fill="#5B21B6">字节 63: 单槽 OFD 写锁（F_OFD_SETLK）</text>
+      <text x="1076" y="1202" class="sans body">• 写入端只改写空闲槽 buf[ver &amp; 1]，完成后翻牌</text>
+      <text x="1076" y="1220" class="sans muted">• 读取端检查活跃槽 slot_seq，全程无锁不阻塞</text>
+    </g>
+
+    <!-- Internal arrows -->
+    <g id="internal-shm-links" fill="none">
+      <path d="M 628 1093 L 662 1093" stroke="#B45309" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+      <path d="M 1028 1118 L 1064 1118" stroke="#EA580C" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-amber)"/>
+
+      <path d="M 700 1244 L 700 1262 L 154 1262 L 154 1278" stroke="#334155" stroke-width="1.8" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
       <rect x="296" y="1252" width="218" height="19" rx="4" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>
       <text x="405" y="1265" text-anchor="middle" class="mono view-pill" fill="#334155">key_offset=0, key_len=11</text>
 
-      <!-- entries_[0] value_offset -> data_pool Slot #0 -->
-      <path d="M 904 1244 L 904 1278" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-      <rect x="916" y="1252" width="240" height="19" rx="4" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
-      <text x="1036" y="1265" text-anchor="middle" class="mono view-pill" fill="#065F46">value_offset=0 · 顺序锁载荷</text>
+      <path d="M 1160 1244 L 1160 1278" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <rect x="1172" y="1252" width="236" height="19" rx="4" fill="#ECFDF5" stroke="#6EE7B7" stroke-width="1"/>
+      <text x="1290" y="1265" text-anchor="middle" class="mono view-pill" fill="#065F46">buf[0] / buf[1] · 2 × slot_stride</text>
     </g>
 
-    <!-- Block 3D: [4] key_pool -->
+    <!-- Block 3E: [5] key_pool -->
     <g id="block-key-pool">
-      <rect x="44" y="1280" width="572" height="116" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
-      <text x="58" y="1301" class="sans card-title" fill="#0F172A">[4] key_pool · 64 字节对齐不可变键名池（游标：key_bump）</text>
+      <rect x="44" y="1280" width="540" height="116" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+      <text x="58" y="1301" class="sans card-title" fill="#0F172A">[5] key_pool · 只读键名池（按 64 字节边界对齐）</text>
 
-      <rect x="58" y="1312" width="192" height="46" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
-      <text x="154" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"control/pid"</text>
-      <text x="154" y="1349" text-anchor="middle" class="mono muted">[0..11) · entries_[0]</text>
+      <rect x="58" y="1312" width="182" height="46" rx="6" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.6"/>
+      <text x="149" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"control/pid"</text>
+      <text x="149" y="1349" text-anchor="middle" class="mono muted">[0..11) · entries[0]</text>
 
-      <rect x="256" y="1312" width="142" height="46" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
-      <text x="327" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#854D0E">"tf/odom"</text>
-      <text x="327" y="1349" text-anchor="middle" class="mono muted">[11..18) · entries_[1]</text>
+      <rect x="246" y="1312" width="142" height="46" rx="6" fill="#FEF9C3" stroke="#CA8A04" stroke-width="1.3"/>
+      <text x="317" y="1331" text-anchor="middle" class="mono code" font-weight="700" fill="#854D0E">"tf/odom"</text>
+      <text x="317" y="1349" text-anchor="middle" class="mono muted">[11..18) · entries[1]</text>
 
-      <rect x="404" y="1312" width="198" height="46" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
-      <text x="503" y="1331" text-anchor="middle" class="sans body" fill="#64748B">剩余键名空间</text>
-      <text x="503" y="1349" text-anchor="middle" class="mono muted">[key_bump .. key_pool_bytes)</text>
+      <rect x="394" y="1312" width="176" height="46" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
+      <text x="482" y="1331" text-anchor="middle" class="sans body" fill="#64748B">64 B 补齐</text>
+      <text x="482" y="1349" text-anchor="middle" class="mono muted">create() 精确计算</text>
 
-      <text x="58" y="1380" class="sans muted">子黑板还在 [0..parent_name_len) 存放父黑板名称，并连续存放 Alias 键对。</text>
+      <text x="58" y="1380" class="sans muted">子黑板在 [0..parent_name_len) 存放父黑板名称，并连续存放 ParentLink 键对</text>
     </g>
 
-    <!-- Block 3E: [5] data_pool -->
+    <!-- Block 3F: [6] data_pool -->
     <g id="block-data-pool">
-      <rect x="636" y="1280" width="828" height="116" rx="10" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
-      <text x="650" y="1301" class="sans card-title" fill="#065F46">[5] data_pool · 64 字节对齐载荷槽位（游标：data_bump，步长 alignUp(sizeof(T), 64)）</text>
+      <rect x="604" y="1280" width="860" height="116" rx="10" fill="#ECFDF5" stroke="#0F172A" stroke-width="2.2"/>
+      <text x="618" y="1301" class="sans card-title" fill="#065F46">[6] data_pool · A/B 双缓冲数据槽（每个 LocalData 占 2 × alignUp(sizeof(T), 64)）</text>
 
-      <rect x="648" y="1312" width="368" height="72" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2"/>
-      <text x="658" y="1331" class="mono code" font-weight="700" fill="#064E3B">槽位 #0 · PidParams（24 B + 40 B 填充）· 偏移 0</text>
-      <text x="658" y="1350" class="sans body" fill="#064E3B">进程 A 经 seqlockAtomicStoreBytes() 原子写入</text>
-      <text x="658" y="1369" class="sans body" fill="#064E3B">进程 B 与进程 C 经 seqlockAtomicLoadBytes() 并发无锁读取</text>
+      <rect x="616" y="1312" width="286" height="72" rx="6" fill="#DCFCE7" stroke="#047857" stroke-width="1.8"/>
+      <text x="626" y="1331" class="mono code" font-weight="700" fill="#064E3B">槽位 #0 · buf[0]（偏移 0）</text>
+      <text x="626" y="1350" class="sans body" fill="#064E3B">存放初值或上一份完整快照</text>
+      <text x="626" y="1369" class="sans muted">按 64 B 边界对齐 · 写中崩溃完好保留</text>
 
-      <rect x="1026" y="1312" width="224" height="72" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3"/>
-      <text x="1036" y="1331" class="mono code" font-weight="700">槽位 #1 · Transform</text>
-      <text x="1036" y="1350" class="mono muted">偏移 64 B · 64 字节对齐</text>
-      <text x="1036" y="1369" class="sans muted">由 entries_[1].seq 顺序锁保护</text>
+      <rect x="912" y="1312" width="286" height="72" rx="6" fill="#A7F3D0" stroke="#047857" stroke-width="2.2"/>
+      <text x="922" y="1331" class="mono code" font-weight="700" fill="#064E3B">槽位 #0 · buf[1]（偏移 64）· 活跃</text>
+      <text x="922" y="1350" class="sans body" fill="#064E3B">原子写入完毕后由 active_ver 翻牌发布</text>
+      <text x="922" y="1369" class="sans body" fill="#064E3B">进程 B 与进程 C 并发无锁读取</text>
 
-      <rect x="1260" y="1312" width="192" height="72" rx="6" fill="#F1F5F9" stroke="#94A3B8" stroke-width="1.3" stroke-dasharray="5 3"/>
-      <text x="1356" y="1339" text-anchor="middle" class="sans body" fill="#64748B">剩余数据预算</text>
-      <text x="1356" y="1360" text-anchor="middle" class="mono muted">[data_bump .. budget)</text>
+      <rect x="1208" y="1312" width="244" height="72" rx="6" fill="#FFFFFF" stroke="#64748B" stroke-width="1.3"/>
+      <text x="1218" y="1331" class="mono code" font-weight="700">槽位 #1 · buf[0] 与 buf[1]</text>
+      <text x="1218" y="1350" class="mono muted">偏移 128 B · 2 × 步长</text>
+      <text x="1218" y="1369" class="sans muted">由 slot_ctrls[1] 独立控制</text>
     </g>
 
     <!-- Contiguous Physical Byte-Offset Strip -->
-    <rect x="44" y="1434" width="212" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="150" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..127 B · header_t</text>
+    <rect x="44" y="1434" width="186" height="30" rx="4" fill="#EEF2FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="137" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#312E81">[1] 0..127 header_t</text>
 
-    <rect x="256" y="1434" width="216" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="364" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] 128.. · buckets[]</text>
+    <rect x="230" y="1434" width="194" height="30" rx="0" fill="#FFFBEB" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="327" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">[2] buckets[] (只读)</text>
 
-    <rect x="472" y="1434" width="300" height="30" rx="0" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="622" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] entries[] · max_entries × 64 B</text>
+    <rect x="424" y="1434" width="236" height="30" rx="0" fill="#F5F3FF" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="542" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#4C1D95">[3] entries[] · N×64 B</text>
 
-    <rect x="772" y="1434" width="276" height="30" rx="0" fill="#F1F5F9" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="910" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">[4] key_pool（64 字节对齐）</text>
+    <rect x="660" y="1434" width="256" height="30" rx="0" fill="#FFF7ED" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="788" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#9A3412">[4] slot_ctrls[] · S×64 B</text>
 
-    <rect x="1048" y="1434" width="416" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
-    <text x="1256" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[5] data_pool · 64 字节对齐载荷槽位</text>
+    <rect x="916" y="1434" width="212" height="30" rx="0" fill="#F1F5F9" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1022" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">[5] key_pool (只读)</text>
+
+    <rect x="1128" y="1434" width="336" height="30" rx="4" fill="#ECFDF5" stroke="#0F172A" stroke-width="1.6"/>
+    <text x="1296" y="1453" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">[6] data_pool · A/B 双缓冲载荷槽位</text>
 
     <!-- Bottom POSIX SHM path note -->
-    <text x="44" y="1484" class="mono muted">POSIX 共享内存路径: /dev/shm/aw_bb_&lt;encoded_name&gt; · 默认 BlackboardOption: max_entries=256（512 桶）、key_pool=16 KiB、data_pool=64 KiB</text>
+    <text x="44" y="1484" class="mono muted">POSIX 共享内存路径: /dev/shm/aw_bb_&lt;encoded_name&gt; · create() 精确计算全部 6 区大小；纯别名子黑板 slot_count = 0、data_pool_bytes = 0</text>
   </g>
 
   <!-- ==================== PIPELINE ARROWS (MMU <-> PHYSICAL RAM) ==================== -->
   <g id="pipeline-arrows" fill="none">
-    <!-- Arrow 1: Process A -> header_t OFD lock bytes 126/127 -->
+    <!-- Arrow 1: Process A -> header_t OFD lock byte 127 -->
     <path d="M 120 835 L 120 988" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
-    <rect x="26" y="886" width="230" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
-    <text x="141" y="901" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">① 所有者/建表 OFD 锁（126/127）</text>
+    <rect x="26" y="886" width="218" height="22" rx="4" fill="#F5F3FF" stroke="#DDD6FE" stroke-width="1"/>
+    <text x="135" y="901" text-anchor="middle" class="sans arrow-label" fill="#5B21B6">① 所有者存活 OFD 锁（字节 127）</text>
 
-    <!-- Arrow 2: Process A -> buckets[] -->
-    <path d="M 410 835 L 410 868 L 490 868 L 490 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
-    <rect x="310" y="857" width="224" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
-    <text x="422" y="872" text-anchor="middle" class="sans arrow-label" fill="#005A9E">② release 语义发布桶索引</text>
+    <!-- Arrow 2: Process A -> buckets[] schema publish -->
+    <path d="M 380 835 L 380 868 L 470 868 L 470 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="276" y="857" width="218" height="22" rx="4" fill="#FFFFFF" stroke="#BFDBFE" stroke-width="1"/>
+    <text x="385" y="872" text-anchor="middle" class="sans arrow-label" fill="#005A9E">② 冻结静态表并发布魔数</text>
 
-    <!-- Arrow 3: Process A -> entries_[0] Seqlock write -->
-    <path d="M 290 835 L 290 898 L 930 898 L 930 988" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
-    <rect x="670" y="887" width="248" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
-    <text x="794" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">③ 条目 OFD 锁 + 顺序锁写入</text>
+    <!-- Arrow 3: Process A -> slot_ctrls[0] lazy OFD + A/B write -->
+    <path d="M 290 835 L 290 898 L 1160 898 L 1160 988" stroke="#D97706" stroke-width="2.4" marker-end="url(#arrow-amber)"/>
+    <rect x="730" y="887" width="286" height="22" rx="4" fill="#FFFBEB" stroke="#FCD34D" stroke-width="1"/>
+    <text x="873" y="902" text-anchor="middle" class="sans arrow-label" fill="#92400E">③ 惰性占字节 63 + A/B 写入（ver+1）</text>
 
     <!-- Arrow 4: Process B -> parent buckets[] probe -->
-    <path d="M 648 835 L 648 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-    <rect x="556" y="857" width="186" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="649" y="872" text-anchor="middle" class="sans arrow-label" fill="#065F46">④ 无锁探测父哈希桶</text>
+    <path d="M 590 835 L 590 868 L 548 868 L 548 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="514" y="857" width="194" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="611" y="872" text-anchor="middle" class="sans arrow-label" fill="#065F46">④ 查只读父段 buckets[]</text>
 
-    <!-- Arrow 5: Process B -> entries_[0] lock-free Seqlock + TTL check -->
-    <path d="M 968 835 L 968 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-    <rect x="980" y="914" width="236" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
-    <text x="1098" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">⑤ 核对偶数 seq 与单调时钟 TTL</text>
+    <!-- Arrow 5: Process B -> slot_ctrls[0] lock-free read -->
+    <path d="M 1220 835 L 1220 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1038" y="914" width="268" height="22" rx="4" fill="#F0FDF4" stroke="#A7F3D0" stroke-width="1"/>
+    <text x="1172" y="929" text-anchor="middle" class="sans arrow-label" fill="#065F46">⑤ 读 active_ver、偶数 slot_seq 与 TTL</text>
 
-    <!-- Arrow 6: Process C concurrent lock-free read bus -> data_pool Slot #0 -->
-    <path d="M 1360 835 L 1360 928 L 1480 928 L 1480 1412 L 832 1412 L 832 1386" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
-    <rect x="900" y="1401" width="516" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
-    <text x="1158" y="1416" text-anchor="middle" class="sans arrow-label" fill="#115E59">⑥ 并发无锁读取：进程 B 与进程 C 通过顺序锁复制槽位 #0 载荷</text>
+    <!-- Arrow 6: Process C concurrent lock-free read bus -> data_pool Slot #0 buf[1] -->
+    <path d="M 1360 835 L 1360 928 L 1480 928 L 1480 1412 L 1055 1412 L 1055 1386" stroke="#0D9488" stroke-width="2.2" stroke-dasharray="7 3" marker-end="url(#arrow-emerald)"/>
+    <rect x="860" y="1401" width="560" height="22" rx="4" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+    <text x="1140" y="1416" text-anchor="middle" class="sans arrow-label" fill="#115E59">⑥ 并发无锁读取：进程 B 与进程 C 读取活跃槽 buf[1]，与空闲槽写入互不干扰</text>
   </g>
 
   <!-- ==================== ZONE 4: HIERARCHY, ALIAS & FAULT PROTOCOLS ==================== -->
   <g id="zone-protocols">
     <rect x="24" y="1516" width="1472" height="296" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
-    <text x="44" y="1542" class="sans zone-title" fill="#005A9E">层级别名转发、多写入端串行化与异常强制终止自愈协议</text>
+    <text x="44" y="1542" class="sans zone-title" fill="#005A9E">层级别名转发、惰性单槽 OFD 互斥与双缓冲崩溃保旧快照协议</text>
 
     <!-- Left Panel: Hierarchy & Alias Forwarding -->
     <rect x="44" y="1556" width="706" height="240" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
-    <text x="60" y="1578" class="sans card-title" fill="#0F766E">A. 层级查找与不可变别名转发（最深支持 16 层）</text>
+    <text x="60" y="1578" class="sans card-title" fill="#0F766E">A. 静态父子链与重载别名转发（最深支持 16 层）</text>
 
     <!-- Child segment mini card -->
     <rect x="60" y="1592" width="286" height="76" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
     <rect x="68" y="1599" width="196" height="19" rx="4" fill="#0F766E"/>
     <text x="166" y="1612" text-anchor="middle" class="mono badge-text">子段: aw_bb_robot_arm_*</text>
-    <text x="68" y="1635" class="mono code">entries_[0]: kind = Alias (1)</text>
+    <text x="68" y="1635" class="mono code">entries[0]: ParentLink (slot=MAX)</text>
     <text x="68" y="1654" class="mono code" fill="#92400E">"pid"  →  "control/pid"</text>
 
     <!-- Hop arrow -->
@@ -522,43 +521,43 @@
     <rect x="442" y="1592" width="292" height="76" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.6"/>
     <rect x="450" y="1599" width="212" height="19" rx="4" fill="#0078D4"/>
     <text x="556" y="1612" text-anchor="middle" class="mono badge-text">父段: aw_bb_robot_state_*</text>
-    <text x="450" y="1635" class="mono code">entries_[0]: kind = Value (0)</text>
-    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" → data_pool[0]</text>
+    <text x="450" y="1635" class="mono code">entries[0]: LocalData (slot=0)</text>
+    <text x="450" y="1654" class="mono code" fill="#065F46">"control/pid" → slot_ctrls[0]</text>
 
     <rect x="60" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
-    <text x="72" y="1702" class="sans body">• 读取路径（get / has / isExpired）：先查子段 buckets[]，命中 Alias 转发父键，未命中沿父链回查</text>
-    <text x="72" y="1723" class="sans body">• 别名写入 set("control/pid", "pid", val, ttl)：锁子段字节 127 → 先写父段值 → 发布本地不可变 Alias</text>
-    <text x="72" y="1744" class="sans body">• 常规写入 set(k, v, ttl)：更新已有 Value、沿已有 Alias 转发父段，或在本地新增 Value 且不改动祖先段</text>
-    <text x="72" y="1766" class="sans muted">• 冲突拦截：local_key 与已有本地 Value 或不同目标父键冲突时立即抛出 std::logic_error</text>
+    <text x="72" y="1702" class="sans body">• 创建期绑定：add("pid", "control/pid") 暂存 ParentLink，create() 核验目标键存在于父链</text>
+    <text x="72" y="1723" class="sans body">• 统一寻址：get / getVersion / has / isExpired / set / releaseWrite 共用 resolveValue()</text>
+    <text x="72" y="1744" class="sans body">• 本地遮蔽：子黑板通过 add() 登记同名本地键即可在子作用域隔离读写，不影响父黑板</text>
+    <text x="72" y="1766" class="sans muted">• 独立文件描述符：子黑板每层父链各自打开独立 SHM fd，原生支持跨层级单槽 OFD 写权互斥</text>
 
-    <!-- Right Panel: Multi-Writer OFD Locks, SIGKILL Odd-Seq Self-Healing & TTL -->
+    <!-- Right Panel: Double-Buffer SIGKILL Preservation & Self-Healing -->
     <rect x="770" y="1556" width="706" height="240" rx="9" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8"/>
-    <text x="786" y="1578" class="sans card-title" fill="#5B21B6">B. 多写入端串行化、SIGKILL 奇数 seq 自愈与单调时钟过期</text>
+    <text x="786" y="1578" class="sans card-title" fill="#5B21B6">B. 双缓冲写中 SIGKILL 保留旧快照与奇数 slot_seq 自愈</text>
 
     <!-- 3-step self-healing strip -->
-    <rect x="786" y="1592" width="194" height="76" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
-    <text x="883" y="1612" text-anchor="middle" class="sans card-title" fill="#991B1B">1. 写入中途 SIGKILL</text>
-    <text x="883" y="1633" text-anchor="middle" class="mono code">seq = 3（奇数）</text>
-    <text x="883" y="1653" text-anchor="middle" class="sans muted">内核立刻释放 OFD 字节锁</text>
+    <rect x="786" y="1592" width="204" height="76" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="888" y="1612" text-anchor="middle" class="sans card-title" fill="#991B1B">1. 写入中途 SIGKILL</text>
+    <text x="888" y="1633" text-anchor="middle" class="mono code">slot_seq[1]=1（奇），ver=1</text>
+    <text x="888" y="1653" text-anchor="middle" class="sans muted">读取端仍读完好的 buf[0]</text>
 
-    <line x1="980" y1="1630" x2="1014" y2="1630" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+    <line x1="990" y1="1630" x2="1018" y2="1630" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
 
-    <rect x="1018" y="1592" width="222" height="76" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
-    <text x="1129" y="1612" text-anchor="middle" class="sans card-title" fill="#005A9E">2. 后续写入端自动自愈</text>
-    <text x="1129" y="1633" text-anchor="middle" class="mono code">start = (3&amp;1) ? 3+2 : 3+1 = 5</text>
-    <text x="1129" y="1653" text-anchor="middle" class="sans muted">覆盖载荷后写入偶数 seq = 6</text>
+    <rect x="1022" y="1592" width="218" height="76" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="1131" y="1612" text-anchor="middle" class="sans card-title" fill="#005A9E">2. 接手写入端自动自愈</text>
+    <text x="1131" y="1633" text-anchor="middle" class="mono code">tryLock(63) 成功；1→3→4</text>
+    <text x="1131" y="1653" text-anchor="middle" class="sans muted">写完 buf[1] 后发布 ver=2</text>
 
-    <line x1="1240" y1="1630" x2="1274" y2="1630" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <line x1="1240" y1="1630" x2="1270" y2="1630" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
 
-    <rect x="1278" y="1592" width="182" height="76" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.5"/>
-    <text x="1369" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. 读取端恢复正常</text>
-    <text x="1369" y="1633" text-anchor="middle" class="mono code">seq = 6（偶数）</text>
-    <text x="1369" y="1653" text-anchor="middle" class="sans muted">单次快照校验顺利通过</text>
+    <rect x="1274" y="1592" width="186" height="76" rx="7" fill="#DCFCE7" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="1367" y="1612" text-anchor="middle" class="sans card-title" fill="#065F46">3. 平滑切换新值</text>
+    <text x="1367" y="1633" text-anchor="middle" class="mono code">ver=2 → buf[1] (seq=4)</text>
+    <text x="1367" y="1653" text-anchor="middle" class="sans muted">全过程不断流无空值</text>
 
     <rect x="786" y="1682" width="674" height="100" rx="7" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2"/>
-    <text x="798" y="1702" class="sans body">• 加锁顺序：先锁进程内互斥锁（建表锁或 16 分片条目锁），再调用 SHM::lockRange()（F_OFD_SETLKW）</text>
-    <text x="798" y="1723" class="sans body">• 会话活性：isSessionOk() 遍历子段至根段，检查 BBState::Active、字节 126 锁与底层对象身份未替换</text>
-    <text x="798" y="1744" class="sans body">• 单调时钟 TTL：在同一次顺序锁校验窗口内比对 CLOCK_MONOTONIC 时间差与 expiration_ns</text>
-    <text x="798" y="1766" class="sans muted">• 类型冻结：首次创建即固定 type_id、sizeof(T) 与 alignof(T)，类型不符的写入立即抛出 std::runtime_error</text>
+    <text x="798" y="1702" class="sans body">• 并发边界：不同键跨进程/多线程完全并行写入；两实例抢写同键时立即抛出 EWOULDBLOCK</text>
+    <text x="798" y="1723" class="sans body">• 会话活性：isSessionOk() 遍历子段至根段，核对 BBState::Active、字节 127 锁与对象身份未替换</text>
+    <text x="798" y="1744" class="sans body">• 单调时钟 TTL：在活跃槽位的 slot_seq 校验窗口内比对 CLOCK_MONOTONIC 与 expiration_ns</text>
+    <text x="798" y="1766" class="sans muted">• 类型冻结：占锁前校验 type_id、sizeof(T) 与 alignof(T)，类型不符立即抛出 std::runtime_error</text>
   </g>
 </svg>

@@ -1,4 +1,4 @@
-# Multi-Channel Message Synchronizer Design (`comm/base_synchronizer`)
+# Multi-channel message synchronizer design (`comm/base_synchronizer`)
 
 English | [简体中文](comm-synchronizer.zh_CN.md) | [Design Index](README.md)
 
@@ -12,30 +12,30 @@ English | [简体中文](comm-synchronizer.zh_CN.md) | [Design Index](README.md)
 
 ## Overview
 
-Robotics pipelines regularly combine asynchronous sensor topics: stereo camera pairs, LiDAR-camera calibration, or an 800 Hz IMU fused with a 30 Hz visual pose. `miniawarch-comm` provides one CRTP foundation ([base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)) backing two heap-free C++20 synchronizers:
+Robotics pipelines regularly combine asynchronous sensor topics: stereo camera pairs, LiDAR-camera calibration, or an 800 Hz IMU fused with a 30 Hz visual pose. `miniawarch-comm-ipc` provides one CRTP foundation ([base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)) backing two heap-free C++20 synchronizers:
 
 - **`SEAMSynchronizer`** ([seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)): Enforces a strict nanosecond `max_disparity` across `N >= 2` channels, uses every frame at most once, and reserves pool headroom (with per-round release on 2-slot pools) so a silent input never starves healthy publishers.
 - **`LatestTimeSynchronizer`** ([latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)): Estimates per-channel arrival rates online, fails over via bounded period-domain timeouts when the fastest channel goes silent, and pairs slower inputs via zero-order hold bounded by `setMaxAge<I>()`.
 
 Both synchronizers store all buffers inline with zero heap allocation, accept move-only zero-copy `ReadHandle` objects directly, and auto-detect plain timestamp fields or `flatc`-generated `const` accessors (`timestamp_ns()`, `timestamp_us()`, `timestamp()`) through `TimestampTraits<MsgT>`.
 
-## Design Thinking
+## Design thinking
 
 ### Problem 1: Why one silent camera could starve a healthy camera's shared-memory pool
 
 Picture a stereo camera pair feeding `SEAMSynchronizer`. Both cameras publish over default 8-slot `RawPool` topics and pass zero-copy `ReadHandle` objects straight into an 8-entry `SEAMSynchronizer`.
 
-Now unplug the right camera while the left camera keeps running. Waiting for a match, the synchronizer queues left handles one by one until it holds all 8 slots of the left pool. At that moment, the healthy left camera's next **1,000 `tryLoan()` calls fail** — while the synchronizer's own `getDroppedCount()` still reads `0`, shifting every loss onto the healthy publisher.
+Now unplug the right camera while the left camera keeps running. Waiting for a match, the synchronizer queues left handles one by one until it holds all 8 slots of the left pool. At that moment, the healthy left camera's next **1,000 `tryLoan()` calls fail**, while the synchronizer's own `getDroppedCount()` still reads `0`, shifting every loss onto the healthy publisher.
 
 Why did that happen? The synchronizer consumed the final two slots a `MemPool` publisher needs to keep rotating: 1 slot for its latest commit and 1 slot for the next `tryLoan()`.
 
-**Settled mechanism**: `HasPoolSlotCountCpt` lets `SEAMSynchronizer` inspect the pool depth (`getPoolSlotCount()`) on pushed handles and automatically clamp per-channel buffering to `min(max_buffered, max(1, pool_slots - 2))` — at most 6 handles in an 8-slot pool. Applications can tighten the cap further with `setMaxBuffered<I>()`, limit waiting span with `setMaxPendingSpan()`, and clear silent stalls with `pruneStale(now)`. For extreme 2-slot pools with zero cross-round headroom, `SEAMSynchronizer::trySync()` releases unmatched handles before returning and `LatestTimeSynchronizer::syncAll()` releases them inside `finishBatch()`, keeping healthy publishers running even when another channel goes silent.
+**Settled mechanism**: `HasPoolSlotCountCpt` lets `SEAMSynchronizer` inspect the pool depth (`getPoolSlotCount()`) on pushed handles and automatically clamp per-channel buffering to `min(max_buffered, max(1, pool_slots - 2))`, retaining at most 6 handles in an 8-slot pool. Applications can tighten the cap further with `setMaxBuffered<I>()`, limit waiting span with `setMaxPendingSpan()`, and clear silent stalls with `pruneStale(now)`. For extreme 2-slot pools with zero cross-round headroom, `SEAMSynchronizer::trySync()` releases unmatched handles before returning and `LatestTimeSynchronizer::syncAll()` releases them inside `finishBatch()`, keeping healthy publishers running even when another channel goes silent.
 
 ### Problem 2: Why frequency-domain pivot timeouts diverged under 0.2 ms jitter
 
 Now picture fusing a high-rate IMU (the trigger channel) with a low-rate visual pose through `LatestTimeSynchronizer`.
 
-In the initial port, pivot timeout lived in frequency space: $f_{\mathrm{estimated}} - 1 / \Delta t > k \cdot e$ (with default $k = 10$). Feeding three timestamps at `0 ms`, `1 ms`, and `2.2 ms` — just 0.2 ms of normal jitter — before stopping produced an estimated rate of `850 Hz` and an error of `166.7 Hz`. That pushed $k \cdot e = 1666.7\text{ Hz}$ above `850 Hz`. No matter how long the fast channel stayed silent afterward, the inequality could never become true: pivot failover never triggered, and 100 subsequent slow-channel frames produced **0 synced outputs**.
+In the initial port, pivot timeout lived in frequency space: $f_{\mathrm{estimated}} - 1 / \Delta t > k \cdot e$ (with default $k = 10$). Feeding three timestamps at `0 ms`, `1 ms`, and `2.2 ms` (just 0.2 ms of normal jitter) before stopping produced an estimated rate of `850 Hz` and an error of `166.7 Hz`. That pushed $k \cdot e = 1666.7\text{ Hz}$ above `850 Hz`. No matter how long the fast channel stayed silent afterward, the inequality could never become true: pivot failover never triggered, and 100 subsequent slow-channel frames produced **0 synced outputs**.
 
 Walking the same state machine exposed three related edge cases:
 1. A fastest channel stopping after a single frame never initialized a rate estimate and kept pivot ownership indefinitely.
@@ -48,7 +48,7 @@ Walking the same state machine exposed three related edge cases:
 
 Synchronizers need to work identically for 40-byte `Imu` values and move-only `MemPool::ReadHandle` frames without virtual dispatch. `BaseSynchronizer<Derived, MsgTs...>` uses C++20 CRTP plus `requires` clauses: copyable message packs expose both `trySync()` (returning `std::optional<Tuple>`) and `syncAll(callback)`, while packs containing move-only handles in `LatestTimeSynchronizer` prune `trySync()` at compile time and expose `syncAll(const MsgTs&...)` so callbacks inspect borrowed handles by `const` reference with zero copies.
 
-## Requirements and Real-Time Boundaries
+## Requirements and real-time boundaries
 
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer acceptance criteria.
 
@@ -56,14 +56,14 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer ac
 - **Cold path (fail-fast)**: Constructors and `setMaxDisparity()`, `setMaxPendingSpan()`, `setMaxBuffered<I>()`, `setRateOption<I>()`, `setPivotTimeout<I>()`, and `setMaxAge<I>()` validate bounds immediately and throw `std::invalid_argument` on invalid parameters.
 - **Single time base**: Push timestamps from one consistent monotonic clock across all channels in an instance and pass that same clock into `pruneStale(now)` or `pruneExpired(now)`.
 
-## Use Cases
+## Use cases
 
 | Scenario | Setup | Trigger | Expected behavior |
 | --- | --- | --- | --- |
 | Stereo camera geometric matching (`SEAMSynchronizer`) | Two 8-slot `RawPool` subscribers polled into `SEAMSynchronizer<8, ReadHandle, ReadHandle>(Duration::fromMilliseconds(2))`. | Right camera stops publishing while left camera continues. | Synchronizer retains at most 6 left handles, pauses output, and lets the left camera keep publishing cleanly. |
 | High-rate IMU + low-rate pose fusion (`LatestTimeSynchronizer`) | `LatestTimeSynchronizer<Imu, Pose>` configured with `setPivotTimeout<0>(5 ms)` and `setMaxAge<1>(100 ms)`. | Visual pose stays silent past 100 ms. | `getExpiredCount<1>()` increments and output pauses until a fresh pose arrives. |
 
-## Usage and Public API
+## Usage and public API
 
 Headers:
 - [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)

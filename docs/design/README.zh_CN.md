@@ -2,40 +2,43 @@
 
 [English](README.md) | 简体中文
 
-欢迎来到 `miniAWARCH` 的设计文档目录。这里记录了框架的分层方式、跨层共享的工程不变式，以及每个模块从遇到问题到确定实现方案的完整推演过程。平台范围、编号需求与发布阶段规划见[产品需求文档](../PRD.zh_CN.md)。
+本目录记录 `miniAWARCH` 的分层架构、跨层共享的工程不变式，以及各模块从工程约束出发的设计推演。平台范围、编号需求与发布阶段规划见[产品需求文档](../PRD.zh_CN.md)。
 
 ## 推荐阅读顺序
 
-如果你第一次翻看这个仓库，建议顺着依赖方向从底层往上看：
+首次阅读本仓库代码时，顺着依赖方向从底层往上看：
 
-1. [OSAL 设计文档](osal.zh_CN.md) — 共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）以及实时线程（`thread`）。
-2. [基础工具层设计文档](utils.zh_CN.md) — 对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、异步 `Logger`、`YamlConfig` 与硬件加速 `Crc`。
-3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md) — 三篇完整设计思考、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复与层级共享内存黑板。
-4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md) — `BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
-5. [设计文档模板](template.zh_CN.md) — 新增核心模块或修改共享内存协议时，按这份模板整理设计文档。
+1. [OSAL 设计文档](osal.zh_CN.md)：共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）以及实时线程（`thread`）。
+2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、异步 `Logger`、`YamlConfig` 与硬件加速 `Crc`。
+3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：四节完整设计思考、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复与层级共享内存黑板。
+4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md)：`BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
+5. [设计文档模板](template.zh_CN.md)：新增核心模块或修改共享内存协议时的设计文档模板。
 
 ## 分层边界与依赖关系
 
-实线表示当前依赖关系，虚线表示规划中的目标。独立 Linux 进程可以直接链接 `miniawarch-comm` 使用通信能力，无需等待 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
+实线表示当前依赖关系，虚线表示规划中的目标。独立 Linux 进程可以直接链接 `miniawarch-comm-ipc` 使用通信能力，无需等待 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
 
 ```mermaid
 flowchart TB
     App["下游应用与板级适配"]
     Core["miniawarch-core"]
     Msgs["miniawarch-comm-msgs"]
-    Comm["miniawarch-comm"]
+    CommWeb["miniawarch-comm-web"]
+    CommIpc["miniawarch-comm-ipc"]
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
     App -.-> Core
-    Core -.-> Comm
+    Core -.-> CommIpc
     Core -.-> Utils
     Core -.-> AL
     App --> Msgs
-    App --> Comm
-    Msgs --> Comm
-    Comm --> Utils
-    Comm --> AL
+    App -.-> CommWeb
+    App --> CommIpc
+    Msgs --> CommIpc
+    CommWeb -.-> CommIpc
+    CommIpc --> Utils
+    CommIpc --> AL
 ```
 
 ## 构建目标与源码地图
@@ -48,10 +51,11 @@ flowchart TB
 | `miniawarch-al`（HAL） | `hal/gpio.hpp`、`hal/pwm.hpp`、`hal/spi.hpp`、`hal/uart.hpp` | `impl/hal/*_impl.hpp` | 规划中（阶段三） | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（AMP） | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp` | `impl/utils/*_impl.hpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
-| `miniawarch-utils`（数学） | `utils/eigen.hpp`、`utils/tf.hpp` | — | 规划中（阶段二） | [utils.zh_CN.md](utils.zh_CN.md) |
-| `miniawarch-comm` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
-| `miniawarch-comm`（远程与实时） | `comm/ipc/bridge.hpp`、`comm/ipc/rt_publisher.hpp`、`comm/ipc/rt_subscriber.hpp`、`comm/web/zenoh_*.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
-| `miniawarch-comm`（AMP） | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
+| `miniawarch-utils`（坐标变换与 URDF） | `utils/tf.hpp`、`utils/urdf_parser.hpp` | — | 规划中（阶段二） | [utils.zh_CN.md](utils.zh_CN.md) |
+| `miniawarch-comm-ipc` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
+| `miniawarch-comm-ipc`（实时与桥接） | `comm/ipc/bridge.hpp`、`comm/ipc/rt_publisher.hpp`、`comm/ipc/rt_subscriber.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
+| `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
+| `miniawarch-comm-amp` | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs` | 生成 `*_generated.h`、`*_traits.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-core` | `core/node.hpp`、`core/rt_node.hpp`、`core/executor.hpp`、`core/lifecycle.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | — |
 
@@ -61,7 +65,7 @@ flowchart TB
 
 - **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
 - **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`utils::kCacheLineSize`）上，避免多核伪共享。
-- **由 Linux 内核兜底崩溃边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及条目专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK` / `F_OFD_SETLKW`），进程被 `SIGKILL` 强制终止时由内核自动释放。请在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
+- **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `slot_ctrl_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
 - **接入期严格布局校验**：`TopicHeader`、`Blackboard::header_t`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、布局偏移、类型标识、内存对齐与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一段的所有进程。
 - **统一的接口命名与头文件自包含**：公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
 
@@ -81,7 +85,7 @@ flowchart TB
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`、`Persistent` 与 `memfd_create()` 尺寸封存 `Anonymous` 映射、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁与 `SIGKILL` 崩溃残留恢复且保持旧映射有效。 |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64 字节对齐、24 字节 `WriteHandle` 与 32 字节 `ReadHandle` 生命周期、`(offset, size)` 溢出拦截、`as<T>()` 校验、未提交槽位自动归还、48 位代次防 ABA 以及多线程压力测试。 |
 | [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
-| [test_blackboard.cpp](../../test/test_blackboard.cpp) | `BlackboardOption` 参数校验与打开模式、`RawPodMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、`local_key` 别名转发、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复与奇数 `seq` 自愈。 |
+| [test_blackboard.cpp](../../test/test_blackboard.cpp) | 创建期静态键表注册（`add()` / `create()`）与 `OpenExisting` 附着、仅可移动语义、`RawPodMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、`getVersion()`、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、纯别名子黑板、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈。 |
 | [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念、三通道编译期分派、零堆内存 `FixedSlotAllocator`、`tryView()`、错误计数、`TopicHeader` 校验、`fork()` 跨进程零拷贝、发布者反复重启重连、终止与挂起订阅者清理以及顺序读取遗漏统计。 |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`）：跨文件引用、`channel_mode_v`、`TypeTag`、`FlatBuffersTableMeta`、`force_align: 16`、解包清空旧字段、`TimestampTraits` 自动探测以及多进程往返验证。 |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |
@@ -95,4 +99,4 @@ flowchart TB
 - [产品需求文档](../PRD.zh_CN.md)
 - [开发环境配置指南](../DEV_SETUP.zh_CN.md)
 - [贡献指南](../../CONTRIBUTING.md)
-- [更新日志](../../CHANGELOG.md)
+- [更新日志](../CHANGELOG.zh_CN.md)

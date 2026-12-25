@@ -12,7 +12,7 @@
 
 ## 概览与问题背景
 
-机器人应用经常需要把多路异步传感器拼成一组输入：双目相机、激光雷达与相机标定，或者 800 Hz IMU 搭配 30 Hz 视觉位姿。`miniawarch-comm` 以 [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp) 为统一 CRTP 基类，提供两套零堆内存分配的 C++20 同步器：
+机器人应用经常需要把多路异步传感器拼成一组输入：双目相机、激光雷达与相机标定，或者 800 Hz IMU 搭配 30 Hz 视觉位姿。`miniawarch-comm-ipc` 以 [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp) 为统一 CRTP 基类，提供两套零堆内存分配的 C++20 同步器：
 
 - **`SEAMSynchronizer`**（[seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)）：在任意 `N >= 2` 路通道上严守纳秒级 `max_disparity` 上界，每帧最多配对一次，并自动感知底层池深度预留写入余量（双槽池每轮主动释放），避免单路静默阻塞健康发布者。
 - **`LatestTimeSynchronizer`**（[latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)）：在线估计各路到达频率，在枢轴通道静默时经周期域超时自动切换，并以受 `setMaxAge<I>()` 限制的零阶保持组合低频通道。
@@ -27,9 +27,9 @@
 
 运行中如果右相机突然停发、左相机持续拍照，同步器为了等待右相机配对，会把左相机送来的句柄逐帧存入队列，攒满 8 帧后就把左相机共享内存池的 8 个槽位全部占满。结果健康的左相机随后的 **1,000 次 `tryLoan()` 全部失败**，而且同步器自己的 `getDroppedCount()` 仍显示 `0`，丢帧全部落在了正常运行的左相机发布者。
 
-根因很明确：同步器占掉了发布者周转所需的最后两个槽位——1 个用于保留最新提交，1 个用于下一次 `tryLoan()` 写入。
+根因很明确：同步器占掉了发布者周转所需的最后两个槽位，其中 1 个用于保留最新提交，1 个用于下一次 `tryLoan()` 写入。
 
-**最终方案**：通过公共概念 `HasPoolSlotCountCpt` 让 `SEAMSynchronizer` 自动读取句柄的底层池深度（`getPoolSlotCount()`），将零拷贝单路缓存上限自动收紧到 `min(max_buffered, max(1, pool_slots - 2))`——8 槽池最多缓存 6 帧，始终为最新帧和下一次写入各留 1 个槽位。调用方还可以通过 `setMaxBuffered<I>()` 进一步压低上限、通过 `setMaxPendingSpan()` 限制等待跨度，以及在全停发时调用 `pruneStale(now)` 清理滞留样本。针对只有 2 个槽位的极限小池（跨轮余量为 0），`SEAMSynchronizer::trySync()` 在未配对返回前主动释放双槽池句柄，`LatestTimeSynchronizer::syncAll()` 在每轮批次结束时通过 `finishBatch()` 释放双槽池句柄，确保一路停发不会阻塞健康通道继续发布。
+**最终方案**：通过公共概念 `HasPoolSlotCountCpt` 让 `SEAMSynchronizer` 自动读取句柄的底层池深度（`getPoolSlotCount()`），将零拷贝单路缓存上限自动收紧到 `min(max_buffered, max(1, pool_slots - 2))`，即 8 槽池最多缓存 6 帧，始终为最新帧和下一次写入各留 1 个槽位。调用方还可以通过 `setMaxBuffered<I>()` 进一步压低上限、通过 `setMaxPendingSpan()` 限制等待跨度，以及在全停发时调用 `pruneStale(now)` 清理滞留样本。针对只有 2 个槽位的极限小池（跨轮余量为 0），`SEAMSynchronizer::trySync()` 在未配对返回前主动释放双槽池句柄，`LatestTimeSynchronizer::syncAll()` 在每轮批次结束时通过 `finishBatch()` 释放双槽池句柄，确保一路停发不会阻塞健康通道继续发布。
 
 ### 问题二：为什么频率域枢轴超时会在 0.2 毫秒抖动下彻底失效？
 
@@ -44,9 +44,9 @@
 
 **最终方案**：把枢轴通道超时判定放回更直观的周期域，默认按估计周期的 2 至 4 倍设定有界超时窗口（`min_late_period_factor`、`max_late_period_factor`），并配齐显式硬超时 `setPivotTimeout<I>()`（即使启动后只收到 1 帧也能按时切换）；为频率突变检测补充相对误差下限 `min_rate_error_ratio = 0.01`，消除零抖动流的误重置；同时增加样本年龄上限 `setMaxAge<I>()`、`getExpiredCount<I>()` 与全停发时的单调时间水印清理 `pruneExpired(now)`，阻止陈旧位姿继续流入控制环。
 
-### 问题三：一套静态接口如何同时服务可复制样本与只移动零拷贝句柄？
+### 问题三：一套静态接口如何同时服务可复制样本与仅支持移动的零拷贝句柄？
 
-同步器既要处理 40 字节可复制的 `Imu` 值，又要零拷贝处理只允许移动的 `MemPool::ReadHandle`，同时避免虚函数表开销。`BaseSynchronizer<Derived, MsgTs...>` 借助 C++20 CRTP 与 `requires` 约束：可复制消息组合同时开放 `trySync()`（返回 `std::optional<Tuple>`）和 `syncAll(callback)`；`LatestTimeSynchronizer` 遇到含只移动句柄的组合时，在编译期裁剪 `trySync()`，只暴露按常量引用回调访问的 `syncAll(const MsgTs&...)`，保证零拷贝安全读取。
+同步器既要处理 40 字节可复制的 `Imu` 值，又要零拷贝处理仅支持移动的 `MemPool::ReadHandle`，同时避免虚函数表开销。`BaseSynchronizer<Derived, MsgTs...>` 借助 C++20 CRTP 与 `requires` 约束：可复制消息组合同时开放 `trySync()`（返回 `std::optional<Tuple>`）和 `syncAll(callback)`；`LatestTimeSynchronizer` 遇到含仅支持移动句柄的组合时，在编译期裁剪 `trySync()`，只暴露按常量引用回调访问的 `syncAll(const MsgTs&...)`，保证零拷贝安全读取。
 
 ## 需求与实时边界
 
@@ -136,6 +136,6 @@ latest.pollAndSync(imu_sub, pose_sub, [](const ImuSample& imu, const PoseSample&
 
 由 [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) 与 [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) 覆盖：
 
-- CRTP 概念、`noexcept` 传播、窄整型与自定义 `TimestampTraits`，以及只移动句柄的 `trySync()`/`syncAll()` 条件裁剪。
+- CRTP 概念、`noexcept` 传播、窄整型与自定义 `TimestampTraits`，以及仅支持移动句柄的 `trySync()`/`syncAll()` 条件裁剪。
 - 精确与有界 SEAM 同步、到达乱序裁剪、三路异频最优匹配、64 位极值时间戳、2/4/8 槽池单路停发保护以及 `pollAndSync()` 集成。
 - LatestTime 多速率上采样、首帧后停发切换、抖动下的周期域切换、频率突变重置、`setMaxAge<I>()` 精确边界与 `pruneExpired()` 清理。

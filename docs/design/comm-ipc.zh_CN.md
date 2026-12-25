@@ -1,4 +1,4 @@
-# 共享内存 IPC 设计文档（`miniawarch-comm`）
+# 共享内存 IPC 设计文档（`miniawarch-comm-ipc`）
 
 [English](comm-ipc.md) | 简体中文 | [设计文档总览](README.zh_CN.md)
 
@@ -13,9 +13,11 @@
 
 ## 概览与问题背景
 
-`miniawarch-comm` 在 [osal/shm](osal.zh_CN.md#共享内存osalshm)、[utils/seqlock](utils.zh_CN.md#内存对齐无锁队列与顺序锁utilsseqlock) 与 [utils/mempool + utils/packet_buffer](utils.zh_CN.md#共享内存池utilsmempool与报文缓冲utilspacket_buffer) 之上，构建单写入端、多读取端的本地共享内存话题通信与 FlatBuffers 非 POD 序列化路径。
+`miniawarch-comm-ipc` 在 [osal/shm](osal.zh_CN.md#共享内存osalshm)、[utils/seqlock](utils.zh_CN.md#内存对齐无锁队列与顺序锁utilsseqlock) 与 [utils/mempool + utils/packet_buffer](utils.zh_CN.md#共享内存池utilsmempool与报文缓冲utilspacket_buffer) 之上，构建单写入端、多读取端的本地共享内存话题通信与 FlatBuffers 非 POD 序列化路径。
 
-同一套 `Publisher<MsgT>` 与 `Subscriber<MsgT>` 接口在编译期自动分派三类通道：不超过 64 字节的小定长 POD 走内联顺序锁环；大定长与变长 POD 通过 `WriteHandle` / `ReadHandle` 零拷贝共享物理内存页（`RawPool`）；非 POD FlatBuffers 对象通过 `FixedSlotAllocator` 在池槽位末尾原地编码（`SerializedPool`），本机读取端可直接调用 `tryView()` 原地校验访问，规划中的 `zenoh-pico` 桥接也可直接借用精确 `(getData(), getSize())` 切片转发而无需板端二次转码。构建期反射流程（`rule("miniawarch.flatbuffers")` 与 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp)）自动生成通道模式、`file_identifier` 与递归 `force_align` 特征，并在编译期拦截误传只读视图类 `Foo`。面向需要按名称随机读取最新值的跨进程共享状态、运行期参数与坐标变换，`Blackboard` 补充了支持无锁读取与多写入端崩溃自愈的层级共享内存键值层。
+同一套 `Publisher<MsgT>` 与 `Subscriber<MsgT>` 接口在编译期自动分派三类通道：不超过 64 字节的小定长 POD 走内联顺序锁环；大定长与变长 POD 通过 `WriteHandle` / `ReadHandle` 零拷贝共享物理内存页（`RawPool`）；非 POD FlatBuffers 对象通过 `FixedSlotAllocator` 在池槽位末尾原地编码（`SerializedPool`），使本机读取端可直接调用 `tryView()` 原地校验访问，规划中的 `miniawarch-comm-web`（`zenoh-pico`）桥接也可直接借用精确 `(getData(), getSize())` 切片转发而无需板端二次转码。
+
+构建期反射流程（`rule("miniawarch.flatbuffers")` 与 [fbs_traits_gen.cpp](../../tools/fbs_traits_gen.cpp)）自动生成通道模式、`file_identifier` 与递归 `force_align` 特征，并在编译期拦截误传只读视图类 `Foo`。面向需要按名称随机读取最新值的跨进程共享状态、运行期参数与坐标变换，`Blackboard` 补充了支持无锁读取与多写入端崩溃自愈的层级共享内存键值层。
 
 框架负责管理映射、槽位、OFD 字节锁崩溃回收、重连会话、独立 `Latest`/`Sequential` 游标和遗漏计数。下游应用按峰值频率与内存预算决定槽位深度、制定缺失样本应对策略，并在强实时循环之外调度 `tryReconnect()` 与 `cleanupDeadSubscribers()`。
 
@@ -63,7 +65,7 @@
 
 ![miniAWARCH 序列化器往返耗时实测对比](../assets/diagrams/comm-serializer-benchmark.zh_CN.svg)
 
-实测结果表明，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时仅 `380.3 ns`（读取仅 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原地写入加零拷贝读取总耗时 `2.65 μs`（单次读取 `18.9 ns`），同时原生对接 Foxglove 与 MCAP，板卡桥接进程不再产生二次转码。因此 [serializer.hpp](../../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，并借助 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 在不增加句柄体积的前提下保存尾对齐 `(offset, size)` 切片。
+实测结果表明，在 4 KB 嵌套非 POD 载荷上，`FlatBuffers` 编码加零拷贝校验读取总耗时仅 `380.3 ns`（读取仅 `29.2 ns`），快于 `Fast-CDR`（`2337.6 ns`）与 `Protobuf`（原生生成对象 `2548.9 ns`，经 C++ 结构体转换 `3166.1 ns`）；在 160 KB 变长点云上，尾对齐原地写入加零拷贝读取总耗时 `2.65 µs`（单次读取 `18.9 ns`），同时原生对接 Foxglove 与 MCAP，板卡桥接进程不再产生二次转码。因此 [serializer.hpp](../../include/miniawarch/comm/serializer.hpp) 直接基于 `FlatBuffers`（`v25.12.19`）实现 `FixedSlotAllocator`、`SerializerTraits<MsgT>` 与 `Serializer<MsgT>`，并借助 24 字节 `PacketBuffer::Descriptor` 与 32 字节 `MemPool::ReadHandle` 在不增加句柄体积的前提下保存尾对齐 `(offset, size)` 切片。
 
 通道与线格式确定后，实际使用 `.fbs` 消息时又遇到另一层工程问题：如何把通道分派与元信息维护前移到构建期和编译期，减少手写样板并规避调用方配置失误。如果每次发布或订阅变长 POD 都需要手工套用 `RawVariable<HeaderT>` 或补写 `is_raw_variable_v<HeaderT>`，每次新增非 POD 表都要手工特化 `SerializerTraits<FooT>`、重复填写 `file_identifier` 与 `force_align` 内存对齐要求，或者不小心把 `flatc` 生成的线格式只读视图类 `Foo` 误传进 `Publisher<Foo>`，业务代码与 `.fbs` Schema 定义之间就很容易出现脱节。
 
@@ -102,35 +104,33 @@
 
 ### 设计思考（四）：面向共享状态、参数与坐标变换的层级共享内存黑板
 
-发布订阅话题适合持续流动的传感器数据与执行器指令。除此之外，机器人系统还存在另一类高频读取的共享状态：坐标变换（TF）、运行期控制参数（PID 增益、限幅阈值、模式标志）以及全局任务状态。这类数据具备四个共同特征：键数量较多且单条载荷较小、各进程按需随机读取最新值、无需维护历史帧队列、读取端数量往往远多于写入端。
+发布订阅话题适合持续流动的传感器数据与执行器指令，但运行中的机器人还要在多个进程之间共享另一类状态：坐标变换（TF）、PID 增益、限幅阈值与任务模式标志。这类数据有四个共同特征：几十个小型强类型键、按需随机读取最新值、不需要历史帧队列、读取端远多于写入端。
 
-把几十上百个参数或坐标键逐一拆成独立 `Publisher` / `Subscriber` 话题，会让共享内存对象、环形缓冲区与文件描述符成倍增加。同时，将冷路径的配置文件解析（[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)）与热路径的参数消费分开也有明确边界：非实时配置进程加载并校验 YAML 文件后，把强类型 POD 参数写入共享内存黑板，高频控制线程只执行无锁内存读取，彻底隔离磁盘 I/O 与文本解析。借鉴 `BehaviorTree.CPP` 的层级作用域模型与 `eclipse-iceoryx/iceoryx2` 的共享内存黑板通信模式，[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 将每个黑板存放在独立的 `/dev/shm/aw_bb_<encoded_name>` 段中（在 `layout::encodeTopicShmName()` 前固定拼接 `"bb_"` 前缀，与发布订阅话题命名空间隔离）。围绕实时确定性与异常恢复，黑板架构确立了四项核心设计：
+把每个参数拆成独立的 `Publisher` / `Subscriber` 话题，会让 `/dev/shm` 映射、环形缓冲和文件描述符成倍膨胀；而把运行期热更新塞进 [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp) 会把磁盘 I/O 与文本解析带入 1 kHz 控制循环。将冷路径 YAML 解析与独立的共享内存键值段（`/dev/shm/aw_bb_<encoded_name>`，在 `layout::encodeTopicShmName()` 前拼接 `"bb_"` 前缀与话题隔离）拆开后，结合 `BehaviorTree.CPP` 的层级作用域与 `eclipse-iceoryx/iceoryx2` 的共享内存黑板模型，[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 围绕四个具体问题确立了当前机制：
 
-1. **固定预算与只追加开放寻址索引**
-   - 实时控制循环调用 `get<T>()`、`has()` 与 `isExpired()` 必须满足无锁、零堆内存分配与 `noexcept`。如果共享内存哈希表允许运行期动态扩容重哈希或原地删除并复用槽位，读取端在探测过程中会遭遇表地址迁移与槽位回收竞争，被迫引入全局读写锁或复杂的跨进程代次回收协议，破坏有界延迟。
-   - `BlackboardOption` 在创建期一次确定 `max_entries`、`key_pool_bytes` 与 `data_pool_bytes`，哈希桶数量取 `roundUpPow2(max_entries * 2)`，将负载因子控制在 `0.5` 及以下，保证线性探测 O(1) 完成。写入新键时先复制键名、填充 64 字节 `entry_t` 并完成首次载荷写入，最后以 `memory_order_release` 将条目下标写入 `buckets[]`，使无锁读取端以 `memory_order_acquire` 探测时绝不会读到半初始化条目。每个键在创建时永久冻结 `type_id`（`layout::getTypeID<T>()`）、`sizeof(T)` 与 `alignof(T)`，由私有零堆分配视图 `entry_view_t<T>::check()` 在读写路径执行类型核验；载荷在 `data_pool` 中按 `alignUp(sizeof(T), 64)` 步长存放，读取端经 `std::bit_cast<T>` 还原对象，原生兼容无默认构造函数的 `RawPodMessageCpt<T>` 类型。
+1. **为什么在创建期冻结键表并禁止运行期增删键或扩容？**
+   - 第一直觉是像 `std::unordered_map` 一样允许随时增删键和动态扩容。顺着往下推会立刻撞上共享内存并发墙：运行期修改或迁移共享哈希表必须引入进程内表锁以及跨进程加锁或代次回收机制，直接破坏实时读取与写入路径的确定性。
+   - **最终方案**：创建端构造 `Blackboard(name)`（或 `Blackboard(name, parent_name)`），通过 `add()` 重载依次登记全部 `LocalData` 键与 `ParentLink` 别名后调用 `create()`。`create()` 自动计算 6 个按 64 字节边界对齐的分区大小，取 `bucket_count = roundUpPow2(entry_count * 2)` 将负载因子压在 `0.5` 及以下，将全部初始值写入缓冲区 `0`，最后以 `memory_order_release` 发布 `AWBB` 魔数并立即释放临时暂存内存。开业后 `buckets[]`（普通 `std::uint32_t` 数组）、`entries[]` 与 `key_pool` 永久只读，彻底去除表锁。读取端无原子开销查表，经 `slot_view_t<T>::check()` 核对冻结的 `type_id`（`layout::getTypeID<T>()`）、`sizeof(T)` 与 `alignof(T)`，再以 `std::bit_cast<T>` 还原对象（兼容无默认构造函数的 `RawPodMessageCpt<T>`）。
 
-2. **将单调时钟有效期（TTL）纳入同一次顺序锁快照**
-   - 控制增益或外部估计位姿在写入端停止刷新后，继续沿用过期值可能引发执行器异常动作。每条 64 字节 `entry_t` 在偏移 `40..63` 字节集中存放原子 `seq`、`timestamp_ns` 与 `expiration_ns`。
-   - `entry_view_t<T>::read(now)` 在同一次 `Seqlock` 序列号前后校验（`s1 == s2`）内同时完成 `CLOCK_MONOTONIC` 过期判定与载荷字节复制，保证时间戳、有效期与载荷内容属于同一次写入快照。非模板接口 `isExpired(key, now)` 则直接经 `storage_t::isEntryExpired()` 核对这组原子元数据，无需在调用期提供载荷类型 `T`。
+2. **写入端停止刷新或写中崩溃后，如何防止控制环读到过期、撕裂或断流数据？**
+   - 位姿估计停摆或调参工具断开后，继续沿用过期增益会直接引发执行器异常动作；如果原地覆写单块缓冲区，写进程在复制中途被 `SIGKILL` 强制终止会让读取端失去可读快照。
+   - **最终方案**：每个 `LocalData` 条目将只读元数据 `entry_t` 与独立 64 字节控制块 `slot_ctrl_t` 拆离，控制块内集中存放 `active_ver`、`slot_seq[2]`、`timestamp_ns[2]`、`expiration_ns[2]` 与末字节 `63` 的单槽 OFD 写锁，`data_pool` 则为其分配两块按 64 字节边界对齐的缓冲区（`2 * slot_stride`）。每次 `set()` 总是写入空闲缓冲区 `(active_ver & 1)`，更新时间戳与有效期并闭合偶数 `slot_seq`，最后一步发布 `active_ver + 1`。即使写入端在 `active_ver` 推进前被 `SIGKILL` 强制终止，`active_ver` 仍指向完好的旧缓冲区，读取端持续获取完整旧快照。`slot_view_t<T>::read(now)` 在单次 `slot_seq` 前后校验（`s1 == s2`）内完成 `CLOCK_MONOTONIC` 过期判定与载荷复制；非模板接口 `isExpired(key, now)` 通过 `storage_t::isSlotExpired()` 检查同一组原子字段，`getVersion(key)` 直接返回 `active_ver` 而无需复制载荷字节。
 
-3. **两级多写入端 OFD 字节锁与 `SIGKILL` 奇数 `seq` 自愈**
-   - 多个子系统常并发更新不同键，配置工具也可能与状态机并发改写同一个键。全段粗粒度锁会让无关键互相等待，普通跨进程互斥锁或自旋锁在持锁进程被 `SIGKILL` 强制终止后会造成永久死锁。
-   - 写入串行化按操作范围拆为两级，全程不阻塞任何无锁读取端：新增键与别名先获取进程内 `local_table_mutex`，再经 `SHM::lockRange()` 获取 `header_t` 字节 `127` 的阻塞 OFD 写锁（`F_OFD_SETLKW`，自动重试 `EINTR`）；覆写已有键先获取进程内 16 分片互斥锁 `local_entry_mutexes[entry_idx & 15]`，再获取条目偏移 `entries_offset + entry_idx * 64` 处的 1 字节 OFD 写锁。
-   - 如果写入端把 `entry_t::seq` 推进到奇数后、提交偶数前遭遇 `SIGKILL` 强制终止，内核会立刻释放该条目的 OFD 字节锁，但 `seq` 仍停留在奇数。下一次写入取得锁后，`entry_view_t<T>::write()` 按 `start_seq = (old_seq & 1) ? old_seq + 2 : old_seq + 1` 跳过中断周期、写入完整新载荷并写入闭合的偶数序号，使读取端无需中心代理进程干预即可自动恢复。创建者存活由字节 `126` 的 OFD 锁与 `BBState::Active` / `BBState::Closed` 共同表征，由 `isSessionOk()` 沿完整父子链逐级核验。
+3. **多进程、多线程并发写入时，如何实现零 `std::mutex` 与零热路径系统调用？**
+   - 多个线程共用同一 `fd` 会使 Linux OFD 字节锁在同一进程内失效，而每次 `set()` 进出内核调用 `fcntl(F_OFD_SETLKW)` 会在单次覆写中消耗约 2 微秒。
+   - **最终方案**：`Blackboard` 采用仅可移动设计，每个实例（以及父链中每一层 `scope_t`）独立持有自己的 `SHM` 文件描述符 `fd`。`create()` 仅持有 `header_t` 字节 `127` 的创建者存活锁，不提前占用任何槽位写锁，允许其他附着进程并行写入各自负责的键。每个 `storage_t` 本地保存长度为 `slot_count` 的 `owned_slots` 字节数组：实例**第一次**对某键调用 `set()` 时，先校验类型，再向 `slot_ctrls_offset + slot_index * 64 + 63` 调用一次非阻塞 `tryLockRange()`；若已被其他实例占用则立刻抛出 `std::system_error(EWOULDBLOCK)`，成功后置 `owned_slots[slot_index] = 1`。后续每次 `set()` 直接跳过 `fcntl`，在纯用户态完成双缓冲写入。需要主动移交写权时调用 `releaseWrite(key)`，对象析构或进程遭遇 `SIGKILL` 时由内核关闭 `fd` 自动释放全部写锁；接手的新写入端通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自动跳过空闲缓冲区上的异常奇数周期。创建者存活由字节 `127` 与 `BBState::Active` / `BBState::Closed` 共同记录，由 `isSessionOk()` 沿父链核验。
 
-4. **创建期按名称固定父子链与强异常安全别名转发**
-   - 机械臂、底盘等子模块既要隔离局部私有键，又要透明读写父黑板中的全局键（例如把本地键 `"pid"` 映射到父黑板键 `"control/pid"`）。
-   - `Blackboard::create(name, parent_name, option)` 在创建期按父黑板名称建立关联，并将 `parent_name` 写入子段 `key_pool` 起始位置；私有辅助函数 `attach()` 与 `tryAttach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）递归校验父链无环且深度不超过 16 层。父子绑定在创建后保持不可变，避免了运行期改挂父链给无锁 `scope_t::resolveValue()` 查找带来的指针竞争与作用域串扰。
-   - 调用 `set(key, local_key, value, expiration)` 且 `local_key` 非空时，先完成父黑板键值写入，再在子段发布不可变的 `entry_kind_t::Alias(local_key -> key)`，确保父段写入因容量耗尽或类型不符抛出异常时子段不残留悬空别名；若 `local_key` 与已有本地 `Value` 或其他目标别名冲突，则立即抛出 `std::logic_error`。
+4. **子模块如何隔离私有键并安全复用父黑板中的全局键？**
+   - 机械臂、底盘等子模块需要本地私有键，同时希望把本地键 `"pid"` 透明映射到父黑板键 `"control/pid"`。如果在运行期动态改挂父链或别名，会与无锁查找路径产生竞争。
+   - **最终方案**：`Blackboard(name, parent_name)` 在创建期把 `parent_name` 写入子段 `key_pool` 开头。通过 `add(local_key, parent_key)` 暂存不可变 `entry_type_t::ParentLink` 别名，调用 `create()` 时先挂载父链（通过定长 `visited_chain_t` 校验无环且深度不超过 16 层）并核对每条别名目标均指向父链中已存在的 `LocalData` 槽位，全部校验通过后再建段发布。纯别名子黑板（`slot_count == 0`、`data_pool_bytes == 0`）不占用 `slot_ctrl_t` 与 `data_pool` 空间。
 
 ## 需求与实时边界
 
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01` 至 `R-RT-06`、`R-COMM-01` 至 `R-COMM-03`、`R-COMM-05` 至 `R-COMM-08`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`publish()`、`tryLoan()`、`tryBorrow()`、`Inline` 与 `RawPool` 的 `subscribe()`、`Serializer<MsgT>::tryView()`、`Blackboard::get()`、`Blackboard::has()`、`Blackboard::isExpired()` 以及所有 `get*` 计数接口均无堆分配且无锁。`SerializedPool` 调用 `subscribe(out)` 解包动态字符串或数组时可能分配堆内存，实时循环中直接通过 `tryView(*handle)` 原地读取。
-- **冷路径（出错即抛出异常）**：`Publisher` 与 `Subscriber` 构造函数、`Blackboard::create()`、`Blackboard::set()`、`tryReconnect()` 和 `cleanupDeadSubscribers()` 安排在实时循环之外。构造函数与工厂函数严格校验名称、深度（大于等于 2 的二次幂）、容量、预算选项、头部元数据、类型标识、内存对齐和序列化器标识，不匹配时立即抛出类型化异常。
-- **进程边界**：在 `fork()` 或 `exec()` 之后由各进程独立创建发布者和订阅者，避免子进程继承文件描述符延长 OFD 锁持有时间；销毁发布者前须释放所有 `WriteHandle`。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`publish()`、`tryLoan()`、`tryBorrow()`、`Inline` 与 `RawPool` 的 `subscribe()`、`Serializer<MsgT>::tryView()`、`Blackboard::get()`、`Blackboard::getVersion()`、`Blackboard::has()`、`Blackboard::isExpired()` 以及所有 `get*` 计数接口均无堆分配且无锁。`Blackboard::set()` 在首次写键占锁之后的持续覆写也在纯用户态执行，零互斥锁、零堆内存分配、零系统调用。`SerializedPool` 调用 `subscribe(out)` 解包动态字符串或数组时可能分配堆内存，实时循环中直接通过 `tryView(*handle)` 原地读取。
+- **冷路径（出错即抛出异常）**：`Publisher` 与 `Subscriber` 构造函数、`Blackboard` 构造函数、`Blackboard::add()`、`Blackboard::create()`、首次调用 `Blackboard::set()`（申请单槽 OFD 锁）、`Blackboard::releaseWrite()`、`tryReconnect()` 和 `cleanupDeadSubscribers()` 安排在实时循环之外。构造函数与创建接口严格校验名称、深度（大于等于 2 的二次幂）、容量、键表条目、头部元数据、类型标识、内存对齐和序列化器标识，不匹配时立即抛出类型化异常。
+- **进程边界**：在 `fork()` 或 `exec()` 之后由各进程独立创建发布者、订阅者和黑板实例，避免子进程继承文件描述符延长 OFD 锁持有时间；销毁发布者前须释放所有 `WriteHandle`。
 
 ## 使用场景
 
@@ -138,7 +138,7 @@
 | --- | --- | --- | --- |
 | 同一 IMU 话题服务异频读者 | `Publisher<ImuSample>("sensors/imu")` 以 800 Hz 发布；状态估计以 `ReceivePolicy::Sequential` 订阅，监控进程以 `ReceivePolicy::Latest` 订阅。 | 两个进程分别以 1 kHz 与 50 Hz 并发读取。 | 状态估计按序消费保留样本（`ReceiveInfo::missed == 0`），监控进程读取最新提交并在 `ReceiveInfo::missed` 中获取确切跳过条数。 |
 | 相机图像零拷贝共享并抵御重启与强制终止 | 深度为 8 的 `RawPool` 话题 `camera/left` 由感知与录包进程并发订阅。 | 某个订阅者在持有句柄期间收到 `SIGKILL`，或相机发布者以同名话题重启。 | `pub.cleanupDeadSubscribers()` 定向清理终止进程占位且不干扰存活读取端，`sub.tryReconnect()` 将存活订阅者切至新段并保持旧 `ReadHandle` 完整可读。 |
-| 带有效期的层级共享黑板 | 根黑板 `robot/state` 与按名称关联的子黑板 `robot/arm`；子黑板通过 `local_key = "pid"` 向父黑板写入带 200 毫秒有效期的 `control/pid`。 | 控制循环以 1 kHz 调用 `child.get<PidParams>("pid", now)`，随后所有者进程被 `SIGKILL` 强制终止。 | 读取保持无锁与零堆内存分配，超过 200 毫秒后自动过期，`isSessionOk()` 立刻检测到所有者退出并支持重启恢复。 |
+| 带有效期的层级共享黑板 | 根黑板 `robot/state` 注册 `control/pid`，子黑板 `robot/arm` 通过 `add("pid", "control/pid")` 绑定别名并调用 `create()`。 | 控制循环以 1 kHz 调用 `child.get<PidParams>("pid", now)`，写入端以 200 毫秒有效期持续更新；所有者进程随后被 `SIGKILL` 强制终止。 | 读取保持无锁与零堆内存分配，双缓冲在写入中途终止时保留完整旧快照，超过 200 毫秒自动过期，`isSessionOk()` 立刻检测到所有者退出并支持重启恢复。 |
 
 ## 接口与用法
 
@@ -284,24 +284,25 @@ sequenceDiagram
 
 头文件：[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 与 [blackboard_impl.hpp](../../include/miniawarch/impl/comm/blackboard_impl.hpp)。
 
-`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard::create(name, option)` 创建或接入独立黑板段，`Blackboard::create(name, parent_name, option)` 将子黑板按名称挂接到已有父黑板链（最深支持 `kMaxHierarchyDepth = 16` 层）。私有辅助函数 `attach()` 与 `tryAttach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）校验无环父链并封装在 `create()` 内部，保证父子绑定关系在创建后不可更改。
+`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard` 仅可移动并将建表、附着与读写统一封装于单一公开类：创建端构造 `Blackboard(name)` 或 `Blackboard(name, parent_name)`，通过重载 `add(key, initial_value, expiration)` 注册 `LocalData` 键、`add(local_key, parent_key)` 注册 `ParentLink` 别名，再调用 `create(open_mode)` 完成建段；附着端直接构造 `Blackboard(name, SHMOpenMode::OpenExisting)` 或 `Blackboard(name, parent_name, SHMOpenMode::OpenExisting)`。私有 `attach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）校验无环父链（最深 `kMaxHierarchyDepth = 16` 层），为父链中每层 `scope_t` 打开独立的 `SHM` 文件描述符。
 
 ![miniAWARCH 共享内存黑板流水线](../assets/diagrams/comm-blackboard-pipeline.zh_CN.svg)
 
 | 区域 | 内存布局与协议 |
 | --- | --- |
-| `header_t` | 大小 128 字节，按 64 字节对齐。缓存行 0 保存 `AWBB` 魔数（最后以 `memory_order_release` 发布）、`total_bytes`、`max_entries`、`bucket_count`（`roundUpPow2(max_entries * 2)`）、`key_pool_bytes`、`data_pool_bytes` 与各分区偏移量。缓存行 1 保存 `entry_count`、`key_bump`、`data_bump`、`bb_state`（`BBState::Active` / `BBState::Closed`）、`parent_name_offset`、`parent_name_len`，以及所有者存活 OFD 锁字节 `126` 与新增条目表锁字节 `127`。 |
-| `buckets[]` | 只追加开放寻址 `std::atomic<std::uint32_t>` 哈希桶，初始化为 `UINT32_MAX`（负载因子不超过 `0.5`）。写入端以 `memory_order_release` 发布新条目索引，读取端以 `memory_order_acquire` 无锁探测。 |
-| `entry_t` | 单条 64 字节（`key_hash`、`type_id`、`key_offset`、`key_len`、`value_offset`、`value_size`、`value_align`、`entry_kind_t::Value` 或 `Alias`、`seq`、`timestamp_ns`、`expiration_ns`）。值载荷按 64 字节对齐步长存于 `data_pool`；`Alias` 条目将目标父键字节存于 `key_pool`。 |
-| `entry_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图（绑定 `entry_` 与 `value_data_`）。`check()` 核对 `Value` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。`scope_t::setInScope()` 先获取 16 分片本地互斥锁与条目级 `SHM::lockRange()`（`F_OFD_SETLKW`）字节锁再调用 `write()`，后者通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `seq`，并经 `seqlockAtomicStoreBytes()` 写入载荷。`read()` 先按 `CLOCK_MONOTONIC` 判定过期，再经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原（支持无默认构造函数的 `RawPodMessageCpt<T>` 类型）。 |
+| `header_t` | 大小 128 字节，按 64 字节边界对齐。缓存行 0 保存 `AWBB` 魔数（最后以 `memory_order_release` 发布）、`total_bytes`、`entry_count`、`slot_count`、`bucket_count`（`roundUpPow2(entry_count * 2)`）、`key_pool_bytes`、`data_pool_bytes`、`parent_name_len`、`buckets_offset`、`entries_offset` 与 `slot_ctrls_offset`。缓存行 1 保存 `key_pool_offset`、`data_pool_offset`、`parent_name_offset`、`bb_state`（`BBState::Active` / `BBState::Closed`）以及所有者存活 OFD 锁字节 `127`。 |
+| `buckets[]` | 只读开放寻址普通 `std::uint32_t` 哈希桶数组，初始化为 `UINT32_MAX`（负载因子不超过 `0.5`），随 `header_t::magic` 一次性原子发布。 |
+| `entry_t` | 单条 64 字节，创建后永久只读（`key_hash`、`type_id`、`key_offset`、`key_len`、`value_offset`、`value_size`、`value_align`、`slot_stride`、`slot_index`、`entry_type_t::LocalData` 或 `ParentLink`）。`ParentLink` 条目设 `slot_index = UINT32_MAX`，并将目标父键字节存于 `key_pool`。 |
+| `slot_ctrl_t` | 每个 `LocalData` 槽位占 64 字节（`active_ver`、`slot_seq[2]`、`timestamp_ns[2]`、`expiration_ns[2]` 与末字节 `63` 单槽 OFD 写锁）。活跃缓冲区索引为 `(active_ver - 1) & 1`，`data_pool` 为每槽分配 `2 * alignUp(sizeof(T), 64)` 字节双缓冲空间。 |
+| `slot_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图（绑定 `entry_`、`ctrl_` 与 `base_buf_`）。`check()` 核对 `LocalData` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。实例首次对 `slot_index` 调用 `set()` 时，由 `storage_t::ensureSlotWriteLock()` 执行一次非阻塞 `tryLockRange()` 并记录 `owned_slots[slot_index] = 1`，后续写入在纯用户态完成。`write()` 写入空闲缓冲区，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `slot_seq`，最后推进 `active_ver`。`read()` 在活跃缓冲区的 `slot_seq` 前后校验内按 `CLOCK_MONOTONIC` 判定过期，经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原。 |
 
-- **作用域查找与别名转发**：`get()`、`has()` 与 `isExpired()` 共用 `scope_t::resolveValue()`，先查本地哈希表，命中 `Alias` 时沿 `parent` 跳转，未命中则沿父链向上回查，全程无锁、零堆内存分配且 `noexcept`。`set(key, value, expiration = Duration::max())` 更新已有 `Value`、经已有 `Alias` 透传父黑板，或在当前作用域新增本地 `Value` 而不修改祖先段。`set(key, local_key, value, expiration = Duration::max())` 在 `local_key.empty()` 时直接委托给 `set(key, value, expiration)`；`local_key` 非空时先写入父黑板，再在本地发布不可变 `Alias(local_key -> key)`，保持强异常安全。
-- **会话活性检测**：`isSessionOk()` 遍历当前段及全部祖先段，逐级检查 `BBState::Active`、所有者 OFD 字节锁 `126` 与 `!shm.isBackingReplaced()`。
+- **作用域查找与父链转发**：`get()`、`getVersion()`、`has()`、`isExpired()`、`set()` 与 `releaseWrite()` 共用 `scope_t::resolveValue()`，先查本地只读哈希表，命中 `ParentLink` 时沿 `parent` 跳转，未命中则沿父链向上回查。只读查询全程无锁、零堆内存分配、`noexcept`，支持多线程并发共享同一 `const Blackboard&`。
+- **会话活性检测**：`isSessionOk()` 遍历当前段及全部祖先段，逐级检查 `BBState::Active`、所有者 OFD 字节锁 `127` 与 `!shm.isBackingReplaced()`。
 
 ### 内置标准消息、安装导出与规划扩展
 
 - **内置标准消息（`miniawarch-comm-msgs`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`）。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
-- **规划扩展**：阶段一集成 `zenoh-pico` C++ 封装与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
+- **规划扩展**：阶段一新增 `miniawarch-comm-web`（`zenoh-pico` C++ 封装）与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `comm/ipc/bridge.hpp`、`rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
 
 ## 验证方案
 
@@ -310,4 +311,4 @@ sequenceDiagram
 - 编译期概念检查（`PublisherLikeCpt`、`SubscriberLikeCpt`）、三通道自动分派与误传只读视图类拦截。
 - `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端反射测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`），验证 `force_align: 16`、根表 `file_identifier` 及 `subscribe(out)` 字段清空。
 - 基于 `fork()` 的跨进程零拷贝传输、发布者反复 `SIGKILL` 重启且旧 `ReadHandle` 保持可读、`SIGKILL` 与 `SIGSTOP` 订阅者清理（含 8 槽池中 7 个终止订阅者各自占用不同槽位），以及顺序读取遗漏计数验证。
-- `Blackboard` 的 `RawPodMessageCpt` 约束、无默认构造函数 POD 读写、容量边界、单调时钟过期、16 层父子链、`local_key` 别名转发与冲突拦截、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 检测恢复与奇数 `seq` 自愈验证。
+- `Blackboard` 的 `RawPodMessageCpt` 与仅可移动编译期约束、无默认构造函数 POD 读写、创建期静态建表与 `OpenExisting` 附着、纯别名子黑板、单调时钟过期、`getVersion()` 单调性、16 层父子链、`add()` 重载别名转发、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 所有者恢复与非所有者写锁回收，以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈验证。

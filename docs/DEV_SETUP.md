@@ -9,7 +9,7 @@ Build and run the tests on `x86_64` or `aarch64` Linux. To build for an ARM boar
 - Linux (`x86_64` or `aarch64`). On Windows hosts, run inside WSL2 or a Linux container.
 - GCC or Clang supporting `C17` (`gnu17`) and `C++20` (`gnuxx20`).
 - `xmake >= 2.9.8`.
-- Git and network access to `awakelion-xmake-repo` and `xmake-repo`. [xmake.lua](../xmake.lua) pins `eigen 5.0.0`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19` and `gtest 1.17.0`.
+- Git and network access to `awakelion-xmake-repo` and `xmake-repo`. [xmake.lua](../xmake.lua) pins `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, and `gtest 1.17.0`.
 - `clang-format` and `pre-commit` for formatting and pre-commit verification.
 
 ## Install build tools on amd64 (x86_64) Linux
@@ -67,13 +67,15 @@ Run the same package and `xmake` installation commands listed in the `amd64` sec
 
    ```bash
    # Release build
-   xmake f -m release
+   xmake f -m release -y
    xmake
 
    # Debug build (-g, -O0)
-   xmake f -m debug
+   xmake f -m debug -y
    xmake
    ```
+
+   Pass `--target_cpu=<arch>` to tune code generation (`-march` on `x86_64`, `-mcpu` on `aarch64`).
 
 3. Build and run the native tests:
 

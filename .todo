@@ -33,3 +33,9 @@ Phase 4 Architecture Expansion & Inter-Processor Communication (AMP):
   ☐ extend toolchain and runtime CI verification to 32-bit ARM and RISC-V Linux targets. @build @medium
   ☐ implement `osal/rpmsg` wrapping Linux `<linux/rpmsg.h>` endpoints with non-blocking packet I/O and `WaitSet` fd integration. @al @medium
   ☐ implement `comm/amp` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` with freestanding cross-architecture wire headers (`TypeTag`, little-endian fixed-width fields, optional `utils/crc`, `session_epoch` reset detection), `AmpTransportCpt` (`RpmsgTransport` and cache-line-aligned `SharedRingTransport`), cross-core timestamp hooks, host loopback tests, and heterogeneous SoC verification (such as SG2002 big/little cores). @comm @medium
+
+Multi-Vendor SoC Adapters (miniAWARCH-plugins):
+  ☐ create the companion `miniAWARCH-plugins` repository for vendor-specific SoC SDK integrations, consuming `miniAWARCH` via `xmake`/`CMake` packages and keeping vendor symbols outside core headers. @plugins @build @medium
+  ☐ add Rockchip `RK` and `RV` series adapters in `miniAWARCH-plugins` covering `DMA-BUF` zero-copy buffer sharing and `RGA` hardware 2D processing pipelines. @plugins @al @comm @medium
+  ☐ add Sophgo `CVI` component adapters in `miniAWARCH-plugins` bridging `CVI` media and buffer components onto `miniAWARCH` IPC topics. @plugins @al @comm @medium
+  ☐ provide a reusable vendor adapter layout and build template in `miniAWARCH-plugins` for onboarding additional SoC families without modifying core `miniAWARCH` headers. @plugins @al @medium

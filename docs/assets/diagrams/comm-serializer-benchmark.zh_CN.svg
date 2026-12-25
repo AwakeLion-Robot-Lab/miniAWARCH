@@ -1,248 +1,192 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 904" width="1280" height="904" role="img" aria-labelledby="title desc">
-  <title id="title">miniAWARCH 序列化器往返耗时实测对比</title>
-  <desc id="desc">横向堆叠柱状图展示 zpp_bits v4.7.7、flatbuffers v25.12.19、fast-cdr v2.4.0 与 protobuf-cpp 36.2 在 40 字节 IMU、4 KB 嵌套规划轨迹与 160 KB 变长点云三类载荷下的编码与解码耗时对比（AMD Ryzen 9 7945HX，MSVC 14.50 /O2 Release，7 轮中位数）。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 748" width="1280" height="748" role="img" aria-labelledby="title desc">
+  <title id="title">序列化器往返耗时</title>
+  <desc id="desc">三面板横向堆叠柱状图对比 zpp_bits v4.7.7、flatbuffers v25.12.19、fast-cdr v2.4.0 与 protobuf-cpp 36.2 在 40 B Imu、4 KB PathPlan 与 160 KB PointCloud 下的编码与解码耗时。</desc>
   <defs>
     <style>
-      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
-      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
-      .title { font-size: 20px; font-weight: 700; fill: #0F172A; }
-      .subtitle { font-size: 12px; font-weight: 400; fill: #475569; }
-      .card-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
-      .card-sub { font-size: 11px; fill: #475569; }
-      .row-label { font-size: 11.2px; fill: #1E293B; }
-      .row-label-hl { font-size: 11.2px; font-weight: 700; fill: #047857; }
-      .val-total { font-size: 11.2px; font-weight: 700; fill: #0F172A; }
-      .val-total-hl { font-size: 11.2px; font-weight: 700; fill: #047857; }
-      .val-break { font-size: 10.4px; fill: #475569; }
-      .axis-tick { font-size: 10.5px; fill: #64748B; }
-      .legend-text { font-size: 11px; font-weight: 600; fill: #1E293B; }
-      .footnote { font-size: 11px; fill: #475569; }
+      .sans { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", "DejaVu Sans Mono", monospace; }
+      .fig-title { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .panel-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .row-lbl { font-size: 10.8px; font-weight: 500; fill: #1E293B; }
+      .row-lbl-hl { font-size: 10.8px; font-weight: 700; fill: #005A9E; }
+      .val-tot { font-size: 10.8px; font-weight: 700; fill: #0F172A; }
+      .val-tot-hl { font-size: 10.8px; font-weight: 700; fill: #005A9E; }
+      .val-brk { font-size: 10px; font-weight: 400; fill: #475569; }
+      .tick { font-size: 10px; font-weight: 400; fill: #334155; }
+      .legend { font-size: 10.8px; font-weight: 600; fill: #1E293B; }
     </style>
-    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
-    </pattern>
   </defs>
-
-  <!-- Background -->
-  <rect x="0" y="0" width="1280" height="904" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1280" height="904" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
-
-  <!-- Header -->
+  <rect x="0" y="0" width="1280" height="748" fill="#FFFFFF"/>
   <g id="header">
-    <text x="28" y="36" class="sans title">miniAWARCH 序列化器往返耗时实测对比（越短越快）</text>
-    <text x="28" y="59" class="sans subtitle">AMD Ryzen 9 7945HX · MSVC 14.50 /O2 Release · 预分配 512 KB 固定槽位 · 7 轮中位数</text>
-
-    <g transform="translate(808, 12)">
-      <rect x="0" y="0" width="444" height="64" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <rect x="14" y="14" width="14" height="12" rx="2.5" fill="#0078D4"/>
-      <text x="34" y="24" class="sans legend-text">编码（Encode）</text>
-      <rect x="148" y="14" width="14" height="12" rx="2.5" fill="#0F766E"/>
-      <text x="168" y="24" class="sans legend-text">解码 / 零拷贝校验读取（Decode）</text>
-
-      <rect x="14" y="38" width="14" height="12" rx="2.5" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
-      <text x="34" y="48" class="sans legend-text" fill="#047857">绿色高亮行：默认跨端方案（FlatBuffers 零拷贝路径）</text>
-    </g>
+    <text x="28" y="30" class="sans fig-title">序列化器往返耗时</text>
+    <line x1="28" y1="42" x2="1252" y2="42" stroke="#CBD5E1" stroke-width="1"/>
+    <rect x="28" y="52" width="14" height="10" fill="#005A9E" stroke="#004578" stroke-width="0.8"/>
+    <text x="48" y="61" class="sans legend">编码</text>
+    <rect x="116" y="52" width="14" height="10" fill="#D97706" stroke="#92400E" stroke-width="0.8"/>
+    <text x="136" y="61" class="sans legend">解码</text>
+    <rect x="204" y="52" width="14" height="10" fill="#EFF6FF" stroke="#005A9E" stroke-width="1"/>
+    <text x="224" y="61" class="sans legend" fill="#005A9E">默认方案（FlatBuffers）</text>
+    <line x1="28" y1="72" x2="1252" y2="72" stroke="#E2E8F0" stroke-width="1"/>
   </g>
-
-  <!-- ==================== CARD 1: IMU 40B ==================== -->
-  <g id="card-imu">
-    <rect x="28" y="92" width="1224" height="220" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="44" y="116" class="sans card-title">1. 小载荷定长传感帧 · Imu（40 B，50 万次/轮，单位 ns）</text>
-    <text x="44" y="134" class="sans card-sub">miniAWARCH 中不超过 64 B 的定长 POD 使用内联顺序锁环零序列化传输，本组仅作单帧编解码固定开销参考</text>
-
-    <!-- Gridlines: 0..140 ns, 5 px/ns -->
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="348" y1="146" x2="348" y2="290" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="448" y1="146" x2="448" y2="290" stroke-dasharray="3 3"/>
-      <line x1="548" y1="146" x2="548" y2="290" stroke-dasharray="3 3"/>
-      <line x1="648" y1="146" x2="648" y2="290" stroke-dasharray="3 3"/>
-      <line x1="748" y1="146" x2="748" y2="290" stroke-dasharray="3 3"/>
-      <line x1="848" y1="146" x2="848" y2="290" stroke-dasharray="3 3"/>
-      <line x1="948" y1="146" x2="948" y2="290" stroke-dasharray="3 3"/>
-      <line x1="1048" y1="146" x2="1048" y2="290" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="348" y="304">0</text>
-      <text x="448" y="304">20 ns</text>
-      <text x="548" y="304">40 ns</text>
-      <text x="648" y="304">60 ns</text>
-      <text x="748" y="304">80 ns</text>
-      <text x="848" y="304">100 ns</text>
-      <text x="948" y="304">120 ns</text>
-      <text x="1048" y="304">140 ns</text>
-    </g>
-
-    <!-- Row 1: zpp_bits -->
-    <text x="336" y="165" text-anchor="end" class="mono row-label">zpp_bits v4.7.7 (36 B)</text>
-    <rect x="348" y="152" width="23.5" height="18" rx="2" fill="#0078D4"/>
-    <rect x="371.5" y="152" width="40.5" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="165" class="mono val-total">12.8 ns <tspan class="val-break">(4.7 + 8.1)</tspan></text>
-
-    <!-- Row 2: protobuf-cpp -->
-    <text x="336" y="193" text-anchor="end" class="mono row-label">protobuf-cpp 36.2 (reused, 44 B)</text>
-    <rect x="348" y="180" width="65.5" height="18" rx="2" fill="#0078D4"/>
-    <rect x="413.5" y="180" width="177.5" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="193" class="mono val-total">48.6 ns <tspan class="val-break">(13.1 + 35.5)</tspan></text>
-
-    <!-- Row 3: flatbuffers zero-copy (HIGHLIGHT) -->
-    <rect x="42" y="204" width="1196" height="26" rx="5" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
-    <rect x="42" y="204" width="4" height="26" rx="2" fill="#10B981"/>
-    <text x="336" y="221" text-anchor="end" class="mono row-label-hl">flatbuffers v25.12.19 (zero-copy, 64 B)</text>
-    <rect x="348" y="208" width="319.0" height="18" rx="2" fill="#0078D4"/>
-    <rect x="667.0" y="208" width="74.0" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="221" class="mono val-total-hl">78.5 ns <tspan class="val-break">(63.8 + 14.8)</tspan></text>
-
-    <!-- Row 4: flatbuffers to C++ -->
-    <text x="336" y="249" text-anchor="end" class="mono row-label">flatbuffers v25.12.19 (to C++, 64 B)</text>
-    <rect x="348" y="236" width="319.0" height="18" rx="2" fill="#0078D4"/>
-    <rect x="667.0" y="236" width="98.5" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="249" class="mono val-total">83.4 ns <tspan class="val-break">(63.8 + 19.7)</tspan></text>
-
-    <!-- Row 5: fast-cdr -->
-    <text x="336" y="277" text-anchor="end" class="mono row-label">fast-cdr v2.4.0 (XCDRv1, 40 B)</text>
-    <rect x="348" y="264" width="323.5" height="18" rx="2" fill="#0078D4"/>
-    <rect x="671.5" y="264" width="269.5" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="277" class="mono val-total">118.6 ns <tspan class="val-break">(64.7 + 53.9)</tspan></text>
+  <g id="panel-a-imu">
+    <text x="28" y="96.0" class="sans panel-title">(a) Imu（40 B）</text>
+    <line x1="336.0" y1="238.0" x2="336.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="336.0" y="254.0" text-anchor="middle" class="mono tick">0</text>
+    <line x1="436.0" y1="112.0" x2="436.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="436.0" y1="238.0" x2="436.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="436.0" y="254.0" text-anchor="middle" class="mono tick">20 ns</text>
+    <line x1="536.0" y1="112.0" x2="536.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="536.0" y1="238.0" x2="536.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="536.0" y="254.0" text-anchor="middle" class="mono tick">40 ns</text>
+    <line x1="636.0" y1="112.0" x2="636.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="636.0" y1="238.0" x2="636.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="636.0" y="254.0" text-anchor="middle" class="mono tick">60 ns</text>
+    <line x1="736.0" y1="112.0" x2="736.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="736.0" y1="238.0" x2="736.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="736.0" y="254.0" text-anchor="middle" class="mono tick">80 ns</text>
+    <line x1="836.0" y1="112.0" x2="836.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="836.0" y1="238.0" x2="836.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="836.0" y="254.0" text-anchor="middle" class="mono tick">100 ns</text>
+    <line x1="936.0" y1="112.0" x2="936.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="936.0" y1="238.0" x2="936.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="936.0" y="254.0" text-anchor="middle" class="mono tick">120 ns</text>
+    <line x1="1036.0" y1="112.0" x2="1036.0" y2="238.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1036.0" y1="238.0" x2="1036.0" y2="242.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1036.0" y="254.0" text-anchor="middle" class="mono tick">140 ns</text>
+    <line x1="336.0" y1="112.0" x2="336.0" y2="238.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="336.0" y1="238.0" x2="1036.0" y2="238.0" stroke="#1E293B" stroke-width="1.2"/>
+    <text x="326.0" y="127.3" text-anchor="end" class="mono row-lbl">zpp_bits v4.7.7 (36 B)</text>
+    <rect x="336.0" y="117.0" width="23.5" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="359.5" y="117.0" width="40.5" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="127.3" class="mono val-tot">12.8 ns <tspan class="val-brk">(4.7 + 8.1)</tspan></text>
+    <text x="326.0" y="151.3" text-anchor="end" class="mono row-lbl">protobuf-cpp 36.2 (reused, 44 B)</text>
+    <rect x="336.0" y="141.0" width="65.5" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="401.5" y="141.0" width="177.5" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="151.3" class="mono val-tot">48.6 ns <tspan class="val-brk">(13.1 + 35.5)</tspan></text>
+    <rect x="28" y="161.5" width="1224" height="20" fill="#EFF6FF"/>
+    <rect x="28" y="161.5" width="3" height="20" fill="#005A9E"/>
+    <text x="326.0" y="175.3" text-anchor="end" class="mono row-lbl-hl">flatbuffers v25.12.19 (zero-copy, 64 B)</text>
+    <rect x="336.0" y="165.0" width="319.0" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="655.0" y="165.0" width="74.0" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="175.3" class="mono val-tot-hl">78.5 ns <tspan class="val-brk">(63.8 + 14.8)</tspan></text>
+    <text x="326.0" y="199.3" text-anchor="end" class="mono row-lbl">flatbuffers v25.12.19 (to C++, 64 B)</text>
+    <rect x="336.0" y="189.0" width="319.0" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="655.0" y="189.0" width="98.5" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="199.3" class="mono val-tot">83.4 ns <tspan class="val-brk">(63.8 + 19.7)</tspan></text>
+    <text x="326.0" y="223.3" text-anchor="end" class="mono row-lbl">fast-cdr v2.4.0 (XCDRv1, 40 B)</text>
+    <rect x="336.0" y="213.0" width="323.5" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="659.5" y="213.0" width="269.5" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="223.3" class="mono val-tot">118.6 ns <tspan class="val-brk">(64.7 + 53.9)</tspan></text>
   </g>
-
-  <!-- ==================== CARD 2: PATHPLAN 4KB ==================== -->
-  <g id="card-pathplan">
-    <rect x="28" y="324" width="1224" height="248" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="44" y="348" class="sans card-title">2. 中型嵌套非 POD · PathPlan（约 4 KB：64 个 3D 航点 + 8 字符串，10 万次/轮，单位 ns）</text>
-    <text x="44" y="366" class="sans card-sub">FlatBuffers 零拷贝读取仅需 29.2 ns，总耗时较 Fast-CDR 快 6.1 倍、较 Protobuf（C++ 结构体）快 8.3 倍</text>
-
-    <!-- Gridlines: 0..3500 ns, 0.2 px/ns -->
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="348" y1="376" x2="348" y2="548" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="448" y1="376" x2="448" y2="548" stroke-dasharray="3 3"/>
-      <line x1="548" y1="376" x2="548" y2="548" stroke-dasharray="3 3"/>
-      <line x1="648" y1="376" x2="648" y2="548" stroke-dasharray="3 3"/>
-      <line x1="748" y1="376" x2="748" y2="548" stroke-dasharray="3 3"/>
-      <line x1="848" y1="376" x2="848" y2="548" stroke-dasharray="3 3"/>
-      <line x1="948" y1="376" x2="948" y2="548" stroke-dasharray="3 3"/>
-      <line x1="1048" y1="376" x2="1048" y2="548" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="348" y="562">0</text>
-      <text x="448" y="562">500 ns</text>
-      <text x="548" y="562">1000 ns</text>
-      <text x="648" y="562">1500 ns</text>
-      <text x="748" y="562">2000 ns</text>
-      <text x="848" y="562">2500 ns</text>
-      <text x="948" y="562">3000 ns</text>
-      <text x="1048" y="562">3500 ns</text>
-    </g>
-
-    <!-- Row 1: zpp_bits -->
-    <text x="336" y="395" text-anchor="end" class="mono row-label">zpp_bits v4.7.7 (4011 B)</text>
-    <rect x="348" y="382" width="31.8" height="18" rx="2" fill="#0078D4"/>
-    <rect x="379.8" y="382" width="30.3" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="395" class="mono val-total">310.2 ns <tspan class="val-break">(159 + 151)</tspan></text>
-
-    <!-- Row 2: flatbuffers zero-copy (HIGHLIGHT) -->
-    <rect x="42" y="406" width="1196" height="26" rx="5" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
-    <rect x="42" y="406" width="4" height="26" rx="2" fill="#10B981"/>
-    <text x="336" y="423" text-anchor="end" class="mono row-label-hl">flatbuffers v25.12.19 (zero-copy, 4360 B)</text>
-    <rect x="348" y="410" width="70.2" height="18" rx="2" fill="#0078D4"/>
-    <rect x="418.2" y="410" width="5.8" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="423" class="mono val-total-hl">380.3 ns <tspan class="val-break">(351 + 29)</tspan></text>
-
-    <!-- Row 3: flatbuffers to C++ -->
-    <text x="336" y="451" text-anchor="end" class="mono row-label">flatbuffers v25.12.19 (to C++, 4360 B)</text>
-    <rect x="348" y="438" width="70.2" height="18" rx="2" fill="#0078D4"/>
-    <rect x="418.2" y="438" width="48.2" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="451" class="mono val-total">591.9 ns <tspan class="val-break">(351 + 241)</tspan></text>
-
-    <!-- Row 4: fast-cdr -->
-    <text x="336" y="479" text-anchor="end" class="mono row-label">fast-cdr v2.4.0 (XCDRv1, 4291 B)</text>
-    <rect x="348" y="466" width="240.9" height="18" rx="2" fill="#0078D4"/>
-    <rect x="588.9" y="466" width="226.6" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="479" class="mono val-total">2337.6 ns <tspan class="val-break">(1204 + 1133)</tspan></text>
-
-    <!-- Row 5: protobuf pb native -->
-    <text x="336" y="507" text-anchor="end" class="mono row-label">protobuf-cpp 36.2 (pb native, 4627 B)</text>
-    <rect x="348" y="494" width="186.0" height="18" rx="2" fill="#0078D4"/>
-    <rect x="534.0" y="494" width="323.8" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="507" class="mono val-total">2548.9 ns <tspan class="val-break">(930 + 1619)</tspan></text>
-
-    <!-- Row 6: protobuf C++ struct -->
-    <text x="336" y="535" text-anchor="end" class="mono row-label">protobuf-cpp 36.2 (C++ struct, 4627 B)</text>
-    <rect x="348" y="522" width="268.7" height="18" rx="2" fill="#0078D4"/>
-    <rect x="616.7" y="522" width="364.6" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="535" class="mono val-total">3166.1 ns <tspan class="val-break">(1343 + 1823)</tspan></text>
+  <g id="panel-b-pathplan">
+    <line x1="28" y1="272.0" x2="1252" y2="272.0" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="28" y="294.0" class="sans panel-title">(b) PathPlan（4 KB）</text>
+    <line x1="336.0" y1="460.0" x2="336.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="336.0" y="476.0" text-anchor="middle" class="mono tick">0</text>
+    <line x1="436.0" y1="310.0" x2="436.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="436.0" y1="460.0" x2="436.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="436.0" y="476.0" text-anchor="middle" class="mono tick">500 ns</text>
+    <line x1="536.0" y1="310.0" x2="536.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="536.0" y1="460.0" x2="536.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="536.0" y="476.0" text-anchor="middle" class="mono tick">1000 ns</text>
+    <line x1="636.0" y1="310.0" x2="636.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="636.0" y1="460.0" x2="636.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="636.0" y="476.0" text-anchor="middle" class="mono tick">1500 ns</text>
+    <line x1="736.0" y1="310.0" x2="736.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="736.0" y1="460.0" x2="736.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="736.0" y="476.0" text-anchor="middle" class="mono tick">2000 ns</text>
+    <line x1="836.0" y1="310.0" x2="836.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="836.0" y1="460.0" x2="836.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="836.0" y="476.0" text-anchor="middle" class="mono tick">2500 ns</text>
+    <line x1="936.0" y1="310.0" x2="936.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="936.0" y1="460.0" x2="936.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="936.0" y="476.0" text-anchor="middle" class="mono tick">3000 ns</text>
+    <line x1="1036.0" y1="310.0" x2="1036.0" y2="460.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1036.0" y1="460.0" x2="1036.0" y2="464.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1036.0" y="476.0" text-anchor="middle" class="mono tick">3500 ns</text>
+    <line x1="336.0" y1="310.0" x2="336.0" y2="460.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="336.0" y1="460.0" x2="1036.0" y2="460.0" stroke="#1E293B" stroke-width="1.2"/>
+    <text x="326.0" y="325.3" text-anchor="end" class="mono row-lbl">zpp_bits v4.7.7 (4011 B)</text>
+    <rect x="336.0" y="315.0" width="31.8" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="367.8" y="315.0" width="30.2" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="325.3" class="mono val-tot">310.2 ns <tspan class="val-brk">(159 + 151)</tspan></text>
+    <rect x="28" y="335.5" width="1224" height="20" fill="#EFF6FF"/>
+    <rect x="28" y="335.5" width="3" height="20" fill="#005A9E"/>
+    <text x="326.0" y="349.3" text-anchor="end" class="mono row-lbl-hl">flatbuffers v25.12.19 (zero-copy, 4360 B)</text>
+    <rect x="336.0" y="339.0" width="70.2" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="406.2" y="339.0" width="5.8" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="349.3" class="mono val-tot-hl">380.3 ns <tspan class="val-brk">(351 + 29)</tspan></text>
+    <text x="326.0" y="373.3" text-anchor="end" class="mono row-lbl">flatbuffers v25.12.19 (to C++, 4360 B)</text>
+    <rect x="336.0" y="363.0" width="70.2" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="406.2" y="363.0" width="48.2" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="373.3" class="mono val-tot">591.9 ns <tspan class="val-brk">(351 + 241)</tspan></text>
+    <text x="326.0" y="397.3" text-anchor="end" class="mono row-lbl">fast-cdr v2.4.0 (XCDRv1, 4291 B)</text>
+    <rect x="336.0" y="387.0" width="240.9" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="576.9" y="387.0" width="226.6" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="397.3" class="mono val-tot">2337.6 ns <tspan class="val-brk">(1204 + 1133)</tspan></text>
+    <text x="326.0" y="421.3" text-anchor="end" class="mono row-lbl">protobuf-cpp 36.2 (pb native, 4627 B)</text>
+    <rect x="336.0" y="411.0" width="186.0" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="522.0" y="411.0" width="323.8" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="421.3" class="mono val-tot">2548.9 ns <tspan class="val-brk">(930 + 1619)</tspan></text>
+    <text x="326.0" y="445.3" text-anchor="end" class="mono row-lbl">protobuf-cpp 36.2 (C++ struct, 4627 B)</text>
+    <rect x="336.0" y="435.0" width="268.7" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="604.7" y="435.0" width="364.6" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="445.3" class="mono val-tot">3166.1 ns <tspan class="val-brk">(1343 + 1823)</tspan></text>
   </g>
-
-  <!-- ==================== CARD 3: POINTCLOUD 160KB ==================== -->
-  <g id="card-cloud">
-    <rect x="28" y="584" width="1224" height="276" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="44" y="608" class="sans card-title">3. 大载荷变长点云 · PointCloud（约 160 KB：10,000 × PointXYZI，1 万次/轮，单位 μs）</text>
-    <text x="44" y="626" class="sans card-sub">FlatBuffers 尾对齐原位直写槽位 + 零拷贝校验读取总耗时 2.65 μs，多订阅进程各自读取仅需 18.9 ns</text>
-
-    <!-- Gridlines: 0..12 us, 58.333 px/us -->
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="348" y1="636" x2="348" y2="836" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="464.7" y1="636" x2="464.7" y2="836" stroke-dasharray="3 3"/>
-      <line x1="581.3" y1="636" x2="581.3" y2="836" stroke-dasharray="3 3"/>
-      <line x1="698.0" y1="636" x2="698.0" y2="836" stroke-dasharray="3 3"/>
-      <line x1="814.7" y1="636" x2="814.7" y2="836" stroke-dasharray="3 3"/>
-      <line x1="931.3" y1="636" x2="931.3" y2="836" stroke-dasharray="3 3"/>
-      <line x1="1048.0" y1="636" x2="1048.0" y2="836" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="348.0" y="850">0</text>
-      <text x="464.7" y="850">2 μs</text>
-      <text x="581.3" y="850">4 μs</text>
-      <text x="698.0" y="850">6 μs</text>
-      <text x="814.7" y="850">8 μs</text>
-      <text x="931.3" y="850">10 μs</text>
-      <text x="1048.0" y="850">12 μs</text>
-    </g>
-
-    <!-- Row 1: flatbuffers direct + zc (HIGHLIGHT) -->
-    <rect x="42" y="638" width="1196" height="26" rx="5" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="1"/>
-    <rect x="42" y="638" width="4" height="26" rx="2" fill="#10B981"/>
-    <text x="336" y="655" text-anchor="end" class="mono row-label-hl">flatbuffers (direct + zero-copy, 160 KB)</text>
-    <rect x="348" y="642" width="153.3" height="18" rx="2" fill="#0078D4"/>
-    <rect x="501.3" y="642" width="2.2" height="18" rx="1" fill="#0F766E"/>
-    <text x="1060" y="655" class="mono val-total-hl">2.65 μs <tspan class="val-break">(2.63 + 0.02)</tspan></text>
-
-    <!-- Row 2: zpp_bits -->
-    <text x="336" y="683" text-anchor="end" class="mono row-label">zpp_bits v4.7.7 (160 KB)</text>
-    <rect x="348" y="670" width="147.7" height="18" rx="2" fill="#0078D4"/>
-    <rect x="495.7" y="670" width="148.0" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="683" class="mono val-total">5.07 μs <tspan class="val-break">(2.53 + 2.54)</tspan></text>
-
-    <!-- Row 3: flatbuffers slot + zc -->
-    <text x="336" y="711" text-anchor="end" class="mono row-label">flatbuffers (slot copy + zero-copy)</text>
-    <rect x="348" y="698" width="300.9" height="18" rx="2" fill="#0078D4"/>
-    <rect x="648.9" y="698" width="2.2" height="18" rx="1" fill="#0F766E"/>
-    <text x="1060" y="711" class="mono val-total">5.18 μs <tspan class="val-break">(5.16 + 0.02)</tspan></text>
-
-    <!-- Row 4: fast-cdr -->
-    <text x="336" y="739" text-anchor="end" class="mono row-label">fast-cdr v2.4.0 (XCDRv1, 160 KB)</text>
-    <rect x="348" y="726" width="152.0" height="18" rx="2" fill="#0078D4"/>
-    <rect x="500.0" y="726" width="151.3" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="739" class="mono val-total">5.20 μs <tspan class="val-break">(2.60 + 2.59)</tspan></text>
-
-    <!-- Row 5: protobuf pb native -->
-    <text x="336" y="767" text-anchor="end" class="mono row-label">protobuf-cpp 36.2 (pb native, 160 KB)</text>
-    <rect x="348" y="754" width="148.8" height="18" rx="2" fill="#0078D4"/>
-    <rect x="496.8" y="754" width="217.9" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="767" class="mono val-total">6.29 μs <tspan class="val-break">(2.55 + 3.73)</tspan></text>
-
-    <!-- Row 6: flatbuffers slot + to C++ -->
-    <text x="336" y="795" text-anchor="end" class="mono row-label">flatbuffers (slot copy + to C++)</text>
-    <rect x="348" y="782" width="300.9" height="18" rx="2" fill="#0078D4"/>
-    <rect x="648.9" y="782" width="149.3" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="795" class="mono val-total">7.72 μs <tspan class="val-break">(5.16 + 2.56)</tspan></text>
-
-    <!-- Row 7: protobuf C++ struct -->
-    <text x="336" y="823" text-anchor="end" class="mono row-label">protobuf-cpp 36.2 (C++ struct, 160 KB)</text>
-    <rect x="348" y="810" width="285.7" height="18" rx="2" fill="#0078D4"/>
-    <rect x="633.7" y="810" width="354.5" height="18" rx="2" fill="#0F766E"/>
-    <text x="1060" y="823" class="mono val-total">10.98 μs <tspan class="val-break">(4.90 + 6.08)</tspan></text>
+  <g id="panel-c-cloud">
+    <line x1="28" y1="494.0" x2="1252" y2="494.0" stroke="#E2E8F0" stroke-width="1"/>
+    <text x="28" y="516.0" class="sans panel-title">(c) PointCloud（160 KB）</text>
+    <line x1="336.0" y1="706.0" x2="336.0" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="336.0" y="722.0" text-anchor="middle" class="mono tick">0</text>
+    <line x1="452.7" y1="532.0" x2="452.7" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="452.7" y1="706.0" x2="452.7" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="452.7" y="722.0" text-anchor="middle" class="mono tick">2 µs</text>
+    <line x1="569.3" y1="532.0" x2="569.3" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="569.3" y1="706.0" x2="569.3" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="569.3" y="722.0" text-anchor="middle" class="mono tick">4 µs</text>
+    <line x1="686.0" y1="532.0" x2="686.0" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="686.0" y1="706.0" x2="686.0" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="686.0" y="722.0" text-anchor="middle" class="mono tick">6 µs</text>
+    <line x1="802.7" y1="532.0" x2="802.7" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="802.7" y1="706.0" x2="802.7" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="802.7" y="722.0" text-anchor="middle" class="mono tick">8 µs</text>
+    <line x1="919.3" y1="532.0" x2="919.3" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="919.3" y1="706.0" x2="919.3" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="919.3" y="722.0" text-anchor="middle" class="mono tick">10 µs</text>
+    <line x1="1036.0" y1="532.0" x2="1036.0" y2="706.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1036.0" y1="706.0" x2="1036.0" y2="710.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1036.0" y="722.0" text-anchor="middle" class="mono tick">12 µs</text>
+    <line x1="336.0" y1="532.0" x2="336.0" y2="706.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="336.0" y1="706.0" x2="1036.0" y2="706.0" stroke="#1E293B" stroke-width="1.2"/>
+    <rect x="28" y="533.5" width="1224" height="20" fill="#EFF6FF"/>
+    <rect x="28" y="533.5" width="3" height="20" fill="#005A9E"/>
+    <text x="326.0" y="547.3" text-anchor="end" class="mono row-lbl-hl">flatbuffers (direct + zero-copy, 160 KB)</text>
+    <rect x="336.0" y="537.0" width="153.4" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="489.4" y="537.0" width="2.0" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="547.3" class="mono val-tot-hl">2.65 µs <tspan class="val-brk">(2.63 + 0.02)</tspan></text>
+    <text x="326.0" y="571.3" text-anchor="end" class="mono row-lbl">zpp_bits v4.7.7 (160 KB)</text>
+    <rect x="336.0" y="561.0" width="147.6" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="483.6" y="561.0" width="148.2" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="571.3" class="mono val-tot">5.07 µs <tspan class="val-brk">(2.53 + 2.54)</tspan></text>
+    <text x="326.0" y="595.3" text-anchor="end" class="mono row-lbl">flatbuffers (slot copy + zero-copy)</text>
+    <rect x="336.0" y="585.0" width="301.0" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="637.0" y="585.0" width="2.0" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="595.3" class="mono val-tot">5.18 µs <tspan class="val-brk">(5.16 + 0.02)</tspan></text>
+    <text x="326.0" y="619.3" text-anchor="end" class="mono row-lbl">fast-cdr v2.4.0 (XCDRv1, 160 KB)</text>
+    <rect x="336.0" y="609.0" width="151.7" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="487.7" y="609.0" width="151.1" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="619.3" class="mono val-tot">5.20 µs <tspan class="val-brk">(2.60 + 2.59)</tspan></text>
+    <text x="326.0" y="643.3" text-anchor="end" class="mono row-lbl">protobuf-cpp 36.2 (pb native, 160 KB)</text>
+    <rect x="336.0" y="633.0" width="148.8" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="484.8" y="633.0" width="217.6" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="643.3" class="mono val-tot">6.29 µs <tspan class="val-brk">(2.55 + 3.73)</tspan></text>
+    <text x="326.0" y="667.3" text-anchor="end" class="mono row-lbl">flatbuffers (slot copy + to C++)</text>
+    <rect x="336.0" y="657.0" width="301.0" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="637.0" y="657.0" width="149.3" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="667.3" class="mono val-tot">7.72 µs <tspan class="val-brk">(5.16 + 2.56)</tspan></text>
+    <text x="326.0" y="691.3" text-anchor="end" class="mono row-lbl">protobuf-cpp 36.2 (C++ struct, 160 KB)</text>
+    <rect x="336.0" y="681.0" width="285.8" height="13" fill="#005A9E" stroke="#004578" stroke-width="0.7"/>
+    <rect x="621.8" y="681.0" width="354.7" height="13" fill="#D97706" stroke="#92400E" stroke-width="0.7"/>
+    <text x="1048.0" y="691.3" class="mono val-tot">10.98 µs <tspan class="val-brk">(4.90 + 6.08)</tspan></text>
   </g>
-
-  <!-- Footnote -->
-  <text x="28" y="886" class="sans footnote">注：zpp_bits 仅限同构 C++ 进程解码，作原生二进制速度参考；FlatBuffers、Fast-CDR 与 Protobuf 为跨语言标准线格式。</text>
 </svg>

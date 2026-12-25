@@ -12,22 +12,22 @@
 
 ## 概览与问题背景
 
-`miniawarch-utils` 为 `miniawarch-comm` 及下游机器人应用提供核心无锁并发基础件、跨进程共享内存存储、异步日志、YAML 1.2 配置管理与硬件加速校验和：
+`miniawarch-utils` 为 `miniawarch-comm-ipc` 及下游机器人应用提供核心无锁并发基础件、跨进程共享内存存储、异步日志、YAML 1.2 配置管理与硬件加速校验和：
 
 - **对齐与无锁并发基础件**：[align.hpp](../../include/miniawarch/utils/align.hpp)、[spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp)、[mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp)、[seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp)。
 - **共享内存存储**：[mempool.hpp](../../include/miniawarch/utils/mempool.hpp)、[packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)。
 - **日志、YAML 1.2 配置与 CRC**：[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
-- **阶段二规划数学工具**：`utils/eigen.hpp`（基于 `eigen 5.0.0` 的固定维度 SIMD 辅助）与 `utils/tf.hpp`（刚体位姿变换）。
+- **阶段二规划工具**：`utils/tf.hpp`（基于 `eigen 5.0.0` 与 `manif 0.0.5` 的刚体位姿变换，构建时启用 `EIGEN_DONT_PARALLELIZE`，调试模式启用 `EIGEN_RUNTIME_NO_MALLOC`）与 `utils/urdf_parser.hpp`（URDF 模型解析）。
 
 ## 设计思考
 
 ### 无锁环形队列与 `Seqlock`：消除伪共享与 C++ 数据竞争
 
-在 ARM64 和 x86_64 上写高频环形队列与顺序锁，很容易踩中三个坑：读写索引紧挨着放会引发多核缓存行反复失效；把容量向上取 2 的幂在接近 `std::size_t` 上界时会发生无符号溢出；顺序锁里直接调用普通 `std::memcpy` 会在并发覆写时构成 C++20 数据竞争并被 ThreadSanitizer 报错。
+在 ARM64 和 x86_64 上实现高频环形队列与顺序锁，常见三类问题：读写索引紧挨着放会引发多核缓存行反复失效；把容量向上取 2 的幂在接近 `std::size_t` 上界时会发生无符号溢出；顺序锁里直接调用普通 `std::memcpy` 会在并发覆写时构成 C++20 数据竞争并被 ThreadSanitizer 报错。
 
 `utils/align.hpp` 统一提供 `kCacheLineSize = 64` 及带溢出检查的 `isPow2()`、`isPow2Capacity()`、`alignUp()`、`roundUpPow2()` 与 `isAligned()`。`SpscQueue` 和 `MpmcQueue` 把读写索引分别隔离在独立的 `alignas(64)` 缓存行上，并用 `static_assert` 强制核对 `is_always_lock_free` 与 `is_nothrow_assignable_v`。`Seqlock` 采用 C++20 `std::atomic_ref` 原子复制内联字节，并将单次读取重试上限设为 16 次。
 
-### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）：保持底层纯粹并支持崩溃回收
+### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）：保持底层协议无关并支持崩溃回收
 
 `MemPool` 与 `PacketBuffer` 统一承载定长大 POD、变长 POD 和 FlatBuffers 载荷，只管理原始字节切片 `(offset, size)`、48 位槽位代次和 64 位所有权位图，不耦合任何消息协议细节。用按持有者分位的 `owners` 位图与本地无锁 `local_handles_` 替代汇总引用计数与空闲队列，使 `SIGKILL` 清理保持幂等；把描述符环放到 `MemPool` 之后，则在任意深度下都保持 448 字节的固定池起始偏移（完整推演见[共享内存 IPC 设计文档](comm-ipc.zh_CN.md#设计思考三从实验室跑通到真机长期运行)）。
 
@@ -40,13 +40,18 @@
 3. **`mlockall` 下的内存膨胀**：内联双配置表会拉大 `sizeof(Logger)`，同步日志器分配未使用的 MPMC 队列会白占内存，而 glibc 默认 8 MB 线程内存会在 `mlockall` 下把每条日志线程都锁定 8 MB 物理内存。
 4. **运行期过滤规则加锁竞争**：如果每条日志提交都要加互斥锁读取标签过滤表，实时线程之间会互相阻塞。
 
-`utils/logger` 逐项给出了直接解法：定长内联 `LogEvent` 直接构造在队列槽位中，零堆内存分配；`VERBOSE..WARN` 进入 `normal_queue`，`ERROR`/`FATAL` 进入 `critical_queue`（后台每批优先清空关键队列）；异步队列、缓存行隔离计数器和 POSIX 工作线程状态集中在 `async_state_` 中，仅在 `Option::async == true` 时分配；外置双缓冲 `config_slots_[2]` 把内联 `sizeof(Logger)` 压在 512 字节以内并让生产者无锁读取过滤规则；后台线程通过 `pthread_create` 搭配按页对齐的 `Option::worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`，对照 `getMinWorkerStackSize()` 校验）启动；`FileAppender` 用定长缓冲聚合写入、按体积轮转并在 `flush()` 或关键级别调用 `fsync()`。
+`utils/logger` 逐项给出对应机制：
+
+- 定长内联 `LogEvent` 直接构造在队列槽位中，零堆内存分配。
+- `VERBOSE..WARN` 进入 `normal_queue`，`ERROR` 与 `FATAL` 进入 `critical_queue`，后台每批优先清空关键队列。
+- 异步队列、缓存行隔离计数器和 POSIX 工作线程状态集中在 `async_state_` 中，仅在 `Option::async == true` 时分配；外置双缓冲 `config_slots_[2]` 把内联 `sizeof(Logger)` 压在 512 字节以内并让生产者无锁读取过滤规则。
+- 后台线程通过 `pthread_create` 搭配按页对齐的 `Option::worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`，对照 `getMinWorkerStackSize()` 校验）启动；`FileAppender` 用定长缓冲聚合写入、按体积轮转并在 `flush()` 或关键级别调用 `fsync()`。
 
 ### YAML 配置管理（`utils/yaml_parser`）：启动配置清晰性与防断电原子保存
 
-文本解析和磁盘写入属于启动、工具和维护路径。`YamlConfig` 基于 `rapidyaml 0.16.0` 提供清晰的值语义文档对象（支持深拷贝、`noexcept` 移动与 `const YamlConfig` 多线程无锁并发只读），通过 `std::string_view` 切片零堆分配遍历点分路径（如 `sensors.imu.0.rate_hz`），仅在报错时沿父链接惰性拼装完整路径，支持严格 YAML 1.2 强类型 `get<T>()`/`set<T>()`、原生只读 `getRoot()`（`ryml::ConstNodeRef`），并在 `set()`/`erase()` 超过死区阈值时于内部自动整理内存区。
+文本解析和磁盘写入属于启动、工具和维护路径。`YamlConfig` 基于 `rapidyaml 0.16.0` 提供值语义文档对象，支持深拷贝、`noexcept` 移动与 `const YamlConfig` 多线程无锁并发只读。点分路径（如 `sensors.imu.0.rate_hz`）通过 `std::string_view` 切片零堆分配遍历，仅在报错时沿父链接惰性拼装完整路径。接口提供严格 YAML 1.2 强类型 `get<T>()`/`set<T>()`、原生只读 `getRoot()`（`ryml::ConstNodeRef`），并在 `set()`/`erase()` 超过死区阈值时于内部自动整理内存区。
 
-嵌入式板卡经常在写配置中途意外断电，原地截断覆写容易留下空文件。`save()` 采用同目录临时文件写入、`fsync()`（自动重试 `EINTR`）、POSIX `rename()` 原子替换以及父目录 `fsync()`，确保断电后要么保留完整旧配置，要么生效完整新配置。（面向实时控制循环的运行期参数热更新规划在阶段二由独立的双原子缓冲无锁通道承担，启动时从 `YamlConfig` 灌入初始快照。）
+嵌入式板卡经常在写配置中途意外断电，原地截断覆写容易留下空文件。`save()` 采用同目录临时文件写入、`fsync()`（自动重试 `EINTR`）、POSIX `rename()` 原子替换以及父目录 `fsync()`，确保断电后要么保留完整旧配置，要么生效完整新配置。面向实时控制循环的运行期参数热更新规划在阶段二由独立的双原子缓冲无锁通道承担，启动时从 `YamlConfig` 灌入初始快照。
 
 ### 硬件加速 CRC（`utils/crc`）：免全局指令集参数的便携加速
 

@@ -1,51 +1,37 @@
 ---
 name: miniawarch-explore
-description: Explore miniAWARCH architecture, trace cross-process data and crash-recovery paths, inspect wire layouts, or onboard to an OSAL, utils, comm, or build-generator subsystem. Use when reading the codebase, explaining how a module works, locating ownership boundaries, or checking implemented versus planned capabilities.
+description: Trace miniAWARCH architecture, cross-process data and crash paths, wire layouts, or commit-backed design rationale across OSAL, utils, comm, benchmarks, and build generators. Use when explaining how a subsystem works, checking why a mechanism was chosen, or locating ownership boundaries.
 license: Apache-2.0
 ---
 
 # Explore miniAWARCH
 
-Trace `miniAWARCH` from verified source files and design documents so every architectural explanation reflects the live implementation.
+Ground every explanation in live source files, tests, and commit history.
 
-## Step 1: Classify the reading branch
+## 1. Classify the question
 
-Pick the branch that matches the user's question and load [references/reading-map.md](references/reading-map.md) to locate the exact files:
+Load [references/reading-map.md](references/reading-map.md) and pick the active branch:
 
-- **Layer orientation**: module boundaries, dependencies, and implemented versus planned targets.
-- **Data-path trace**: producer to `/dev/shm` to consumer across `Inline`, fixed/variable `RawPool`, `SerializedPool`, `Blackboard`, or multi-channel synchronizers.
-- **Crash and lifecycle trace**: `SHMOpenMode`, Linux OFD byte locks, `SIGKILL` detection, `tryReconnect()`, `cleanupDeadSubscribers()`, `isSessionOk()`, and odd-`seq` recovery.
-- **Build and schema pipeline**: `xmake.lua`, `rule("miniawarch.flatbuffers")`, `tools/fbs_traits_gen.cpp`, `miniawarch-comm-msgs`, and `xmake install` export.
+- **How it works (runtime and ownership)**: trace layer boundaries, `/dev/shm` data paths, crash recovery, or build generation from live files.
+- **Why it works this way (rationale and thresholds)**: read `git log` for the commits that introduced and changed the target, plus the matching `docs/design/*.md`. Quote commit messages or design records, label your own inferences explicitly, and state what the record leaves unanswered.
 
-Done when the branch is named and its target files are selected from [references/reading-map.md](references/reading-map.md).
+## 2. Check live status before claiming support
 
-## Step 2: Anchor in design docs before source
+Verify non-zero file size on disk before calling a module implemented. Sixteen planned headers under `include/miniawarch/` are 0-byte placeholders listed in [references/reading-map.md](references/reading-map.md). Confirm target wiring against `xmake.lua` and `docs/PRD.md`.
 
-Read `docs/design/README.md` (or `docs/design/README.zh_CN.md` when answering in Chinese) and the matching subsystem design doc (`osal.md`, `utils.md`, `comm-ipc.md`, or `comm-synchronizer.md`) to capture the wire contract, design rationale, and cross-layer invariants first.
+## 3. Trace declaration, implementation, and tests together
 
-Check implementation status directly against files on disk and `docs/PRD.md`: sixteen planned Phase 1–3 headers under `include/miniawarch/` (`comm/ipc/bridge.hpp`, `rt_publisher.hpp`, `rt_subscriber.hpp`, `comm/web/zenoh_*.hpp`, `core/*.hpp`, `hal/*.hpp`, `utils/eigen.hpp`, `utils/tf.hpp`) exist as 0-byte placeholders. Verify non-zero file content before claiming a module is implemented.
+For every module on the path, read all three files in parallel:
 
-Done when the relevant design doc and live implementation status are verified.
+1. Public header: `include/miniawarch/<layer>/<name>.hpp` (types, concepts, `noexcept` and exception contracts, `static_assert` invariants).
+2. Paired implementation: `include/miniawarch/impl/<layer>/<name>_impl.hpp` (atomic ordering, syscalls, lock scopes, allocation paths). Include `include/miniawarch/impl/comm/ipc/subscriber_registry_impl.hpp` for pool subscriber registration and cleanup.
+3. Executable spec: `test/test_<name>.cpp` (edge inputs, concurrency stress, `fork()` and `SIGKILL` recovery).
 
-## Step 3: Trace declaration, implementation, and test together
+## 4. Present a concrete walkthrough
 
-For every module in the traced path, read all three files together:
+State facts with exact file paths, symbol names, and line ranges:
 
-1. **Public declaration**: `include/miniawarch/<layer>/<name>.hpp` — types, concepts, `noexcept` and exception contracts, and `static_assert` guarantees.
-2. **Paired implementation**: `include/miniawarch/impl/<layer>/<name>_impl.hpp` (plus `include/miniawarch/impl/comm/ipc/subscriber_registry_impl.hpp` when tracing pool subscriber registration or cleanup) — actual atomic memory ordering, syscalls, allocation behavior, and lock scopes.
-3. **Executable specification**: the matching `test/test_<name>.cpp` — concrete usage, edge cases, and multi-process `fork()`/`SIGKILL` scenarios.
-
-Verify every claim against inspected code; quote concrete file paths, symbol names, and line ranges.
-
-Done when every hop in the requested execution path is verified in both declaration and `impl/` code.
-
-## Step 4: Present the walkthrough
-
-Structure the explanation so the reader can immediately open and reason about the source:
-
-- **Ownership split**: separate bytes shared in `/dev/shm` from process-local views and move-only RAII handles (`WriteHandle`, `ReadHandle`, `session_t`, `scope_t`).
-- **Execution trace**: ordered call chain with exact file links, atomic synchronization pairs (`release` store paired with `acquire` load), and failure branches.
-- **Real-time boundary**: distinguish lock-free, heap-free `noexcept` hot paths from fail-fast cold paths and explicit maintenance calls.
-- **Next files to read**: concrete starting points if the user plans to modify the traced area (point to `miniawarch-design-module` for interface changes or `miniawarch-rt-review` for diff audits).
-
-Done when every stated invariant cites a verified file and symbol in the repository.
+- **Ownership split**: separate `/dev/shm` bytes from process-local views and RAII handles (`WriteHandle`, `ReadHandle`, `session_t`, `scope_t`).
+- **Execution chain**: list each hop in order, pairing every `memory_order_release` store with its `memory_order_acquire` load and naming lock scopes and failure exits.
+- **Real-time boundary**: list lock-free, heap-free `noexcept` hot paths separately from blocking or throwing cold paths and explicit maintenance calls.
+- **Next step**: point to `miniawarch-design-module` for interface changes or `miniawarch-rt-review` for diff audits.

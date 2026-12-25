@@ -15,7 +15,6 @@
 #include "miniawarch/osal/time.hpp"
 
 using miniawarch::comm::Blackboard;
-using miniawarch::comm::BlackboardOption;
 using miniawarch::osal::MonotonicTimePoint;
 using miniawarch::osal::PeriodicTimer;
 
@@ -107,9 +106,7 @@ bool rwKvGet(RwLockKvShm* shm, std::string_view key, Pod64& out)
 void runBbWriterWorker(const std::string& bb_name, const std::string& ctrl_name, double freq_hz)
 {
     bench::pinToCore(1);
-    BlackboardOption opt {};
-    opt.open_mode = miniawarch::osal::SHMOpenMode::OpenExisting;
-    Blackboard bb = Blackboard::create(bb_name, opt);
+    Blackboard bb(bb_name, miniawarch::osal::SHMOpenMode::OpenExisting);
 
     int fd = ::shm_open(ctrl_name.c_str(), O_RDWR, 0600);
     if (fd < 0)
@@ -209,10 +206,10 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
 
     bench::pinToCore(0);
     const std::string root_name = "bench/s5_root_" + pid_str;
-    Blackboard root = Blackboard::create(root_name);
     Pod64 val {};
     val.seq = 42ULL;
-    root.set<Pod64>("state/pose", val);
+    Blackboard root(root_name);
+    root.add<Pod64>("state/pose", val).create();
 
     // 1. Uncontended get<T>() (default clock_gettime inside get)
     {
@@ -293,7 +290,7 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
         bench::printCsvRow(row);
     }
 
-    // 3. set<T>() overwrite latency (includes crash-safe F_OFD_SETLKW)
+    // 3. set<T>() overwrite latency (lazy first-write OFD lock, zero-syscall hot path)
     {
         std::vector<std::uint64_t> samples;
         bench::preTouchSamples(samples, kIters);
@@ -314,6 +311,7 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
         }
         const std::uint64_t elapsed = bench::nowNs() - t_start;
         const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        root.releaseWrite("state/pose");
 
         bench::CsvRow row {};
         row.scenario = "S5_Blackboard";
@@ -322,20 +320,20 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
         row.payload_bytes = sizeof(Pod64);
         row.stats = bench::computeStats(samples, elapsed);
         row.pub_ru = ru;
-        row.backend_note = "seqlock_ofd_lock";
+        row.backend_note = "double_buf_lazy_ofd";
         bench::printCsvRow(row);
     }
 
     // 4 & 5. 4-level parent alias chain get<T>() (default now and cached_now)
     {
-        Blackboard l1 = Blackboard::create("bench/s5_l1_" + pid_str, root_name);
-        l1.set<Pod64>("state/pose", "alias_l1", val);
-        Blackboard l2 = Blackboard::create("bench/s5_l2_" + pid_str, "bench/s5_l1_" + pid_str);
-        l2.set<Pod64>("alias_l1", "alias_l2", val);
-        Blackboard l3 = Blackboard::create("bench/s5_l3_" + pid_str, "bench/s5_l2_" + pid_str);
-        l3.set<Pod64>("alias_l2", "alias_l3", val);
-        Blackboard l4 = Blackboard::create("bench/s5_l4_" + pid_str, "bench/s5_l3_" + pid_str);
-        l4.set<Pod64>("alias_l3", "alias_l4", val);
+        Blackboard l1("bench/s5_l1_" + pid_str, root_name);
+        l1.add("alias_l1", "state/pose").create();
+        Blackboard l2("bench/s5_l2_" + pid_str, "bench/s5_l1_" + pid_str);
+        l2.add("alias_l2", "alias_l1").create();
+        Blackboard l3("bench/s5_l3_" + pid_str, "bench/s5_l2_" + pid_str);
+        l3.add("alias_l3", "alias_l2").create();
+        Blackboard l4("bench/s5_l4_" + pid_str, "bench/s5_l3_" + pid_str);
+        l4.add("alias_l4", "alias_l3").create();
 
         for (bool use_cached_now: { false, true })
         {

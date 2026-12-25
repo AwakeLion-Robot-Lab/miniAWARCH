@@ -2,40 +2,43 @@
 
 English | [简体中文](README.zh_CN.md)
 
-Welcome to the `miniAWARCH` design directory. Here you will find how the framework is layered, which invariants hold across modules, and the step-by-step engineering reasoning behind each subsystem. For platform targets, numbered requirements, and release milestones, see [PRD.md](../PRD.md).
+This directory documents the layered architecture, cross-layer invariants, and module design rationale of `miniAWARCH`. For platform targets, numbered requirements, and release milestones, see [PRD.md](../PRD.md).
 
 ## Recommended reading order
 
 If you are exploring the codebase for the first time, follow the dependency layers from bottom to top:
 
-1. [OSAL design](osal.md) — shared memory (`shm`), isolated clocks and periodic timers (`time`), `eventfd` and `WaitSet` (`event`), and real-time threads (`thread`).
-2. [Utilities design](utils.md) — alignment helpers, lock-free rings, `Seqlock`, `MemPool`, `PacketBuffer`, async `Logger`, `YamlConfig`, and hardware-accelerated `Crc`.
-3. [Shared-memory IPC design](comm-ipc.md) — the three-part design walkthrough, serializer benchmarks, wire layouts, sequential delivery, process crash recovery, and hierarchical blackboards.
-4. [Multi-channel synchronizer design](comm-synchronizer.md) — `BaseSynchronizer`, `SEAMSynchronizer`, `LatestTimeSynchronizer`, pool headroom reservation, and period-domain failover.
-5. [Design document template](template.md) — use this template when proposing a new core module or wire-protocol revision.
+1. [OSAL design](osal.md): shared memory (`shm`), isolated clocks and periodic timers (`time`), `eventfd` and `WaitSet` (`event`), and real-time threads (`thread`).
+2. [Utilities design](utils.md): alignment helpers, lock-free rings, `Seqlock`, `MemPool`, `PacketBuffer`, async `Logger`, `YamlConfig`, and hardware-accelerated `Crc`.
+3. [Shared-memory IPC design](comm-ipc.md): the four-part design walkthrough, serializer benchmarks, wire layouts, sequential delivery, process crash recovery, and hierarchical blackboards.
+4. [Multi-channel synchronizer design](comm-synchronizer.md): `BaseSynchronizer`, `SEAMSynchronizer`, `LatestTimeSynchronizer`, pool headroom reservation, and period-domain failover.
+5. [Design document template](template.md): template for proposing a new core module or wire-protocol revision.
 
 ## Layer boundaries and dependencies
 
-Solid arrows show active dependencies; dashed arrows mark planned targets. Independent Linux processes can link `miniawarch-comm` directly without waiting for `miniawarch-core`. Headers under `include/miniawarch/` contain generic Linux mechanisms; board adapters hold vendor SDK calls and pin maps, and downstream applications choose sampling rates, control laws, and recovery intervals.
+Solid arrows show active dependencies; dashed arrows mark planned targets. Independent Linux processes can link `miniawarch-comm-ipc` directly without waiting for `miniawarch-core`. Headers under `include/miniawarch/` contain generic Linux mechanisms; board adapters hold vendor SDK calls and pin maps, and downstream applications choose sampling rates, control laws, and recovery intervals.
 
 ```mermaid
 flowchart TB
     App["Application / Board Adapter"]
     Core["miniawarch-core"]
     Msgs["miniawarch-comm-msgs"]
-    Comm["miniawarch-comm"]
+    CommWeb["miniawarch-comm-web"]
+    CommIpc["miniawarch-comm-ipc"]
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
     App -.-> Core
-    Core -.-> Comm
+    Core -.-> CommIpc
     Core -.-> Utils
     Core -.-> AL
     App --> Msgs
-    App --> Comm
-    Msgs --> Comm
-    Comm --> Utils
-    Comm --> AL
+    App -.-> CommWeb
+    App --> CommIpc
+    Msgs --> CommIpc
+    CommWeb -.-> CommIpc
+    CommIpc --> Utils
+    CommIpc --> AL
 ```
 
 ## Source map by target
@@ -48,10 +51,11 @@ Public declarations live under `include/miniawarch/<layer>/`, paired inline and 
 | `miniawarch-al` (HAL) | `hal/gpio.hpp`, `hal/pwm.hpp`, `hal/spi.hpp`, `hal/uart.hpp` | `impl/hal/*_impl.hpp` | Planned (Phase 3) | [osal.md](osal.md) |
 | `miniawarch-al` (AMP) | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | Planned (Phase 4) | — |
 | `miniawarch-utils` | `utils/align.hpp`, `utils/crc.hpp`, `utils/spsc_queue.hpp`, `utils/mpmc_queue.hpp`, `utils/seqlock.hpp`, `utils/mempool.hpp`, `utils/packet_buffer.hpp`, `utils/logger.hpp`, `utils/yaml_parser.hpp` | `impl/utils/*_impl.hpp` | Implemented | [utils.md](utils.md) |
-| `miniawarch-utils` (Math) | `utils/eigen.hpp`, `utils/tf.hpp` | — | Planned (Phase 2) | [utils.md](utils.md) |
-| `miniawarch-comm` | `comm/layout.hpp`, `comm/serializer.hpp`, `comm/blackboard.hpp`, `comm/base_publisher.hpp`, `comm/base_subscriber.hpp`, `comm/base_synchronizer.hpp`, `comm/ipc/publisher.hpp`, `comm/ipc/subscriber.hpp`, `comm/ipc/seam_synchronizer.hpp`, `comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`, `impl/comm/ipc/*_impl.hpp`, `tools/fbs_traits_gen.cpp` | Implemented | [comm-ipc.md](comm-ipc.md), [comm-synchronizer.md](comm-synchronizer.md) |
-| `miniawarch-comm` (Remote & RT) | `comm/ipc/bridge.hpp`, `comm/ipc/rt_publisher.hpp`, `comm/ipc/rt_subscriber.hpp`, `comm/web/zenoh_*.hpp` | — | Planned (Phase 1) | [comm-ipc.md](comm-ipc.md) |
-| `miniawarch-comm` (AMP) | `comm/amp/wire.hpp`, `comm/amp/transport.hpp`, `comm/amp/publisher.hpp`, `comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | Planned (Phase 4) | — |
+| `miniawarch-utils` (Transforms & URDF) | `utils/tf.hpp`, `utils/urdf_parser.hpp` | — | Planned (Phase 2) | [utils.md](utils.md) |
+| `miniawarch-comm-ipc` | `comm/layout.hpp`, `comm/serializer.hpp`, `comm/blackboard.hpp`, `comm/base_publisher.hpp`, `comm/base_subscriber.hpp`, `comm/base_synchronizer.hpp`, `comm/ipc/publisher.hpp`, `comm/ipc/subscriber.hpp`, `comm/ipc/seam_synchronizer.hpp`, `comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`, `impl/comm/ipc/*_impl.hpp`, `tools/fbs_traits_gen.cpp` | Implemented | [comm-ipc.md](comm-ipc.md), [comm-synchronizer.md](comm-synchronizer.md) |
+| `miniawarch-comm-ipc` (RT & Bridge) | `comm/ipc/bridge.hpp`, `comm/ipc/rt_publisher.hpp`, `comm/ipc/rt_subscriber.hpp` | — | Planned (Phase 1) | [comm-ipc.md](comm-ipc.md) |
+| `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`, `comm/web/zenoh_publisher.hpp`, `comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | Planned (Phase 1) | [comm-ipc.md](comm-ipc.md) |
+| `miniawarch-comm-amp` | `comm/amp/wire.hpp`, `comm/amp/transport.hpp`, `comm/amp/publisher.hpp`, `comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | Planned (Phase 4) | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs` | Generated `*_generated.h`, `*_traits.hpp` | Implemented | [comm-ipc.md](comm-ipc.md) |
 | `miniawarch-core` | `core/node.hpp`, `core/rt_node.hpp`, `core/executor.hpp`, `core/lifecycle.hpp` | `impl/core/*_impl.hpp` | Planned (Phase 2) | — |
 
@@ -61,7 +65,7 @@ Every implemented module upholds five shared engineering contracts:
 
 - **Real-time hot paths stay lock-free, heap-free, and `noexcept`**: publishing, borrowing, log submission, `WaitSet` polling, CRC calculation, and timer waits perform zero heap allocations and zero mutex locks. Cold-path initialization, config parsing, and contract validation fail immediately with typed exceptions.
 - **64-byte cache-line isolation**: independently updated atomic counters (`head`, `tail`, `dropped`, `SlotMetaTable` entries, `Logger` counters) reside on dedicated `alignas(64)` cache lines (`utils::kCacheLineSize`) to prevent cross-core false sharing.
-- **Kernel-backed crash boundaries**: `SHMType::Normal` topics and `Blackboard` segments use Linux Open File Description locks (`F_OFD_SETLK` / `F_OFD_SETLKW`) on dedicated header and entry bytes so the kernel releases ownership automatically on `SIGKILL`. Always construct `Publisher`, `Subscriber`, and `Blackboard` handles after `fork()` or `exec()` so child processes do not inherit descriptors holding active OFD locks.
+- **Kernel-backed crash boundaries**: `SHMType::Normal` topics and `Blackboard` segments use Linux Open File Description locks (`F_OFD_SETLK`) on dedicated header and `slot_ctrl_t` bytes so the kernel releases ownership automatically on `SIGKILL`. Always construct `Publisher`, `Subscriber`, and `Blackboard` handles after `fork()` or `exec()` so child processes do not inherit descriptors holding active OFD locks.
 - **Strict attach-time layout validation**: `TopicHeader`, `Blackboard::header_t`, `PacketBuffer`, and `MemPool` validate magic words, layout offsets, type identity, alignment, and region byte size when attaching. Rebuild and restart all processes sharing a segment together after layout changes.
 - **Consistent API and header contracts**: public accessors and mutators use explicit `get*` / `set*` prefixes (`osal/time.hpp` keeps `std::chrono`-style time APIs), C++20 `concept` constraints live next to the abstractions they govern, and every header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 
@@ -81,7 +85,7 @@ All implemented modules ship automated GoogleTest suites under `test/` sharing [
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`, `Persistent`, and size-sealed `Anonymous` (`memfd_create`) mappings, `SHMOpenMode`, active-owner `EWOULDBLOCK`, `fork()` sharing, OFD byte locks, and `SIGKILL` replacement keeping old mappings alive. |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64-byte alignment, 24-byte `WriteHandle` and 32-byte `ReadHandle` lifetimes, `(offset, size)` overflow checks, `as<T>()` validation, uncommitted auto-reclaim, 48-bit generation ABA rejection, and multi-threaded stress. |
 | [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | Three-cache-line `ControlBlock`, metadata mismatch checks, `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, slice bounds, drop counts, concurrent overwrites, and sequential transient borrow retries. |
-| [test_blackboard.cpp](../../test/test_blackboard.cpp) | `BlackboardOption` validation and open modes, `RawPodMessageCpt` compile-time checks, non-default-constructible POD round-trips, type safety, monotonic expiration, named parent-child hierarchies up to `kMaxHierarchyDepth`, `local_key` alias forwarding, multi-threaded concurrent reads/writes, cross-process `fork()` sharing, `SIGKILL` detection and recovery, and odd-`seq` self-healing. |
+| [test_blackboard.cpp](../../test/test_blackboard.cpp) | Creation-time schema registration (`add()` / `create()`) and `OpenExisting` attachment, move-only semantics, `RawPodMessageCpt` compile-time checks, non-default-constructible POD round-trips, type safety, `getVersion()`, monotonic expiration, named parent-child hierarchies up to `kMaxHierarchyDepth`, pure-alias children, per-slot OFD write exclusivity and `releaseWrite()`, multi-threaded concurrent reads/writes, cross-process `fork()` sharing, `SIGKILL` detection and recovery, and double-buffered mid-write crash snapshot preservation and odd-`slot_seq` self-healing. |
 | [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` concepts, tri-channel compile-time dispatch, zero-heap `FixedSlotAllocator`, `tryView()`, error counters, `TopicHeader` validation, `fork()` zero-copy IPC, repeated publisher restart reconnection, dead and suspended subscriber cleanup, and sequential gap counts. |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | End-to-end `miniawarch.flatbuffers` rule and `fbs_traits_gen` reflection over `test/fbs/*.fbs` and `miniawarch-comm-msgs`: cross-file includes, `channel_mode_v`, `TypeTag`, `FlatBuffersTableMeta`, `force_align: 16`, empty-field reset on unpack, `TimestampTraits` detection, and multi-process round-trips. |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` concepts, custom `TimestampTraits`, exact and bounded sync, skew pruning, multi-rate matching, move-only handles, stalled inputs, pool headroom caps, two-slot release, and `pollAndSync()`. |

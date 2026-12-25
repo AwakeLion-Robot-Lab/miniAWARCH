@@ -1,549 +1,503 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 1120" width="1280" height="1120" role="img" aria-labelledby="title desc">
-  <title id="title">miniAWARCH、Eclipse iceoryx2、HORUS 与 ROS 2 裸机 ARM64 通信实测对比</title>
-  <desc id="desc">四宫格图表展示裸机 NVIDIA Jetson Orin Nano Super（6 核 Cortex-A78AE，Linux 5.15.148-tegra，GCC 13.3，rustc 1.100.1，SCHED_OTHER）上 miniAWARCH（76829b2）、Eclipse iceoryx2 v0.11.0、HORUS v0.4.1、ROS 2 Jazzy（FastDDS、FastDDS LoanedMessage、CycloneDDS）及系统基线在 S1 往返延迟、S2 定频单向、S3 一对多扇出与物理内存 PSS、S4 Nested4K 结构化序列化以及 S5 跨进程黑板上的全量实测数据。</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 880" width="1280" height="880" role="img" aria-labelledby="title desc">
+  <title id="title">裸机 ARM64 通信性能实测</title>
+  <desc id="desc">五子图实测矢量图表，展示裸机 NVIDIA Jetson Orin Nano Super 上 miniAWARCH、Eclipse iceoryx2 v0.11.0、HORUS v0.4.1、ROS 2 Jazzy 与系统基线在 S1 至 S5 的性能指标。</desc>
   <defs>
     <style>
-      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
-      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
-      .title { font-size: 19.5px; font-weight: 700; fill: #0F172A; }
-      .subtitle { font-size: 11.4px; font-weight: 400; fill: #475569; }
-      .subtitle-sm { font-size: 10.6px; font-weight: 500; fill: #64748B; }
-      .card-title { font-size: 13.4px; font-weight: 700; fill: #0F172A; }
-      .card-sub { font-size: 10.2px; fill: #475569; }
-      .sub-title { font-size: 11.2px; font-weight: 700; fill: #1E293B; }
-      .row-label { font-size: 10.2px; fill: #1E293B; }
-      .row-label-hl { font-size: 10.2px; font-weight: 700; fill: #047857; }
-      .val { font-size: 10.0px; font-weight: 700; fill: #0F172A; }
-      .val-hl { font-size: 10.0px; font-weight: 700; fill: #047857; }
-      .val-sm { font-size: 9.4px; font-weight: 700; fill: #0F172A; }
-      .val-muted { font-size: 9.5px; fill: #475569; }
-      .axis-tick { font-size: 9.6px; fill: #64748B; }
-      .legend-text { font-size: 10.0px; font-weight: 600; fill: #1E293B; }
-      .badge-text { font-size: 9.8px; font-weight: 700; fill: #047857; }
-      .footnote { font-size: 10.2px; fill: #475569; }
+      .sans { font-family: "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", "Helvetica Neue", Arial, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", Consolas, "SF Mono", "DejaVu Sans Mono", monospace; }
+      .fig-title { font-size: 18px; font-weight: 700; fill: #0F172A; }
+      .panel-title { font-size: 13px; font-weight: 700; fill: #0F172A; }
+      .axis-title { font-size: 10.5px; font-weight: 600; fill: #334155; }
+      .tick { font-size: 10px; font-weight: 400; fill: #334155; }
+      .legend { font-size: 10.5px; font-weight: 600; fill: #1E293B; }
+      .row-lbl { font-size: 10.5px; font-weight: 500; fill: #1E293B; }
+      .row-lbl-hl { font-size: 10.5px; font-weight: 700; fill: #005A9E; }
+      .val { font-size: 10px; font-weight: 600; fill: #0F172A; }
+      .val-hl { font-size: 10px; font-weight: 700; fill: #005A9E; }
+      .end-lbl { font-size: 9.8px; font-weight: 600; }
+      .note { font-size: 10px; font-weight: 500; fill: #475569; }
     </style>
-    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
-    </pattern>
   </defs>
-
-  <!-- Background -->
-  <rect x="0" y="0" width="1280" height="1120" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1280" height="1120" rx="12" fill="url(#dot-grid)" opacity="0.5"/>
-
-  <!-- Header -->
+  <rect x="0" y="0" width="1280" height="880" fill="#FFFFFF"/>
   <g id="header">
-    <text x="28" y="33" class="sans title">miniAWARCH、iceoryx2、HORUS 与 ROS 2 裸机 ARM64 通信实测对比</text>
-    <text x="28" y="54" class="sans subtitle">NVIDIA Jetson Orin Nano Super（6 核 Cortex-A78AE）· Linux 5.15.148-tegra · GCC 13.3 / rustc 1.100.1 · SCHED_OTHER（1.73 GHz）</text>
-    <text x="28" y="72" class="sans subtitle-sm">miniAWARCH（76829b2）· Eclipse iceoryx2 v0.11.0 · HORUS v0.4.1 · ROS 2 Jazzy（FastDDS / FastDDS LoanedMessage / CycloneDDS）</text>
-
-    <g transform="translate(768, 10)">
-      <rect x="0" y="0" width="484" height="72" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
-      <!-- Row 1 -->
-      <rect x="12" y="11" width="12" height="10" rx="2" fill="#10B981"/>
-      <text x="29" y="20" class="sans legend-text" fill="#047857">miniAWARCH</text>
-      <rect x="150" y="11" width="12" height="10" rx="2" fill="#0284C7"/>
-      <text x="167" y="20" class="sans legend-text">iceoryx2 v0.11.0</text>
-      <rect x="320" y="11" width="12" height="10" rx="2" fill="#7C3AED"/>
-      <text x="337" y="20" class="sans legend-text">HORUS v0.4.1</text>
-      <!-- Row 2 -->
-      <rect x="12" y="31" width="12" height="10" rx="2" fill="#EA580C"/>
-      <text x="29" y="40" class="sans legend-text">ROS 2 FastDDS Loan</text>
-      <rect x="150" y="31" width="12" height="10" rx="2" fill="#DC2626"/>
-      <text x="167" y="40" class="sans legend-text">ROS 2 Fast / CycloneDDS</text>
-      <rect x="320" y="31" width="12" height="10" rx="2" fill="#D97706"/>
-      <text x="337" y="40" class="sans legend-text">AF_UNIX / rwlock</text>
-      <!-- Row 3 -->
-      <line x1="12" y1="56" x2="26" y2="56" stroke="#64748B" stroke-width="2" stroke-dasharray="4 2"/>
-      <text x="31" y="60" class="sans legend-text">裸 SHM 顺序锁（硬件下限）</text>
-      <rect x="236" y="51" width="10" height="9" rx="1.5" fill="#10B981"/>
-      <text x="250" y="60" class="mono val-muted">p50</text>
-      <rect x="282" y="51" width="10" height="9" rx="1.5" fill="#A7F3D0"/>
-      <text x="296" y="60" class="mono val-muted">p99</text>
-      <polygon points="334,51.5 338.5,55.5 334,59.5 329.5,55.5" fill="#047857"/>
-      <text x="344" y="60" class="mono val-muted">p99.9</text>
-      <circle cx="394" cy="55.5" r="3.6" fill="#0F172A" stroke="#FFFFFF" stroke-width="1"/>
-      <text x="403" y="60" class="sans val-muted">纯订阅读取</text>
-    </g>
+    <text x="28" y="30" class="sans fig-title">裸机 ARM64 通信性能实测</text>
+    <line x1="28" y1="42" x2="1252" y2="42" stroke="#CBD5E1" stroke-width="1"/>
+    <line x1="28" y1="58" x2="52" y2="58" stroke="#005A9E" stroke-width="2.6"/>
+    <circle cx="40.0" cy="58.0" r="3.3" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <text x="58" y="62" class="sans legend" fill="#005A9E">miniAWARCH</text>
+    <line x1="148" y1="58" x2="172" y2="58" stroke="#008B74" stroke-width="2.0" stroke-dasharray="7 3"/>
+    <rect x="157.4" y="55.4" width="5.3" height="5.3" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <text x="178" y="62" class="sans legend">iceoryx2 v0.11.0</text>
+    <line x1="296" y1="58" x2="320" y2="58" stroke="#7B3F8F" stroke-width="2.0" stroke-dasharray="7 2.5 1.8 2.5"/>
+    <polygon points="308.0,54.4 311.3,60.6 304.7,60.6" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="326" y="62" class="sans legend">HORUS v0.4.1</text>
+    <line x1="428" y1="58" x2="452" y2="58" stroke="#C84B31" stroke-width="2.0" stroke-dasharray="4 2.5"/>
+    <polygon points="440.0,54.4 443.6,58.0 440.0,61.6 436.4,58.0" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="458" y="62" class="sans legend">ROS 2 FastDDS Loan</text>
+    <line x1="596" y1="58" x2="620" y2="58" stroke="#B45309" stroke-width="1.9" stroke-dasharray="2 2.5"/>
+    <rect x="605.5" y="55.5" width="4.9" height="4.9" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <text x="626" y="62" class="sans legend">ROS 2 FastDDS</text>
+    <line x1="734" y1="58" x2="758" y2="58" stroke="#9D174D" stroke-width="1.7" stroke-dasharray="6 2 1.5 2 1.5 2"/>
+    <polygon points="746.0,61.4 749.1,55.6 742.9,55.6" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <text x="764" y="62" class="sans legend">ROS 2 CycloneDDS</text>
+    <line x1="892" y1="58" x2="916" y2="58" stroke="#57534E" stroke-width="1.6" stroke-dasharray="5 3"/>
+    <circle cx="904.0" cy="58.0" r="2.7" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <text x="922" y="62" class="sans legend">AF_UNIX / rwlock</text>
+    <line x1="1044" y1="58" x2="1068" y2="58" stroke="#64748B" stroke-width="1.3" stroke-dasharray="3.5 3"/>
+    <text x="1074" y="62" class="sans legend">裸 SHM 顺序锁</text>
+    <rect x="28" y="73.5" width="14" height="9" fill="#005A9E"/>
+    <text x="48" y="81.5" class="sans note">p50</text>
+    <rect x="96" y="73.5" width="14" height="9" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.9"/>
+    <text x="116" y="81.5" class="sans note">p99</text>
+    <line x1="164" y1="78.0" x2="182" y2="78.0" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="182,74.0 186,78.0 182,82.0 178,78.0" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.8"/>
+    <text x="192" y="81.5" class="sans note">p99.9</text>
+    <circle cx="256" cy="78.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="266" y="81.5" class="sans note">读取 p50（S4）</text>
+    <line x1="28" y1="92" x2="1252" y2="92" stroke="#E2E8F0" stroke-width="1"/>
   </g>
-
-  <!-- ==================== CARD 1: S1 FULL RTT ==================== -->
-  <g id="card-s1">
-    <rect x="28" y="94" width="600" height="474" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="44" y="118" class="sans card-title">1. 跨进程往返延迟随载荷变化（S1 · 完整 RTT p50，对数纵轴）</text>
-    <text x="44" y="136" class="sans card-sub">独立双进程绑定 0–1 核 · 完整 A→B→A 往返计时 · 共享内存通道稳态缺页 0/0</text>
-
-    <!-- Plot area: x=92..512 (step 70), y=172..460 (6 decades: 100ms..100ns, 48px/dec) -->
-    <rect x="92" y="172" width="420" height="288" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="92" y1="172" x2="512" y2="172" stroke-dasharray="3 3"/>
-      <line x1="92" y1="220" x2="512" y2="220" stroke-dasharray="3 3"/>
-      <line x1="92" y1="268" x2="512" y2="268" stroke-dasharray="3 3"/>
-      <line x1="92" y1="316" x2="512" y2="316" stroke-dasharray="3 3"/>
-      <line x1="92" y1="364" x2="512" y2="364" stroke-dasharray="3 3"/>
-      <line x1="92" y1="412" x2="512" y2="412" stroke-dasharray="3 3"/>
-      <line x1="92" y1="460" x2="512" y2="460" stroke="#94A3B8" stroke-width="1.2"/>
-    </g>
-
-    <line x1="197" y1="172" x2="197" y2="460" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="4 3"/>
-    <text x="144" y="164" text-anchor="middle" class="sans val-muted">内联 / 小型 POD（≤64 B）</text>
-    <text x="355" y="164" text-anchor="middle" class="sans val-muted">零拷贝共享池 / 切片（≥256 B）</text>
-
-    <g class="mono axis-tick" text-anchor="end">
-      <text x="86" y="175">100 ms</text>
-      <text x="86" y="223">10 ms</text>
-      <text x="86" y="271">1 ms</text>
-      <text x="86" y="319">100 µs</text>
-      <text x="86" y="367">10 µs</text>
-      <text x="86" y="415">1 µs</text>
-      <text x="86" y="463">100 ns</text>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="92" y="476">16 B</text>
-      <text x="162" y="476">64 B</text>
-      <text x="232" y="476">256 B</text>
-      <text x="302" y="476">4 KiB</text>
-      <text x="372" y="476">64 KiB</text>
-      <text x="442" y="476">1 MiB</text>
-      <text x="512" y="476">4 MiB</text>
-    </g>
-
-    <!-- Curves -->
-    <polyline fill="none" stroke="#64748B" stroke-width="1.6" stroke-dasharray="5 3"
-              points="92,423.5 162,421.3 232,428.7 302,428.7 372,428.7 442,428.7 512,428.7"/>
-    <polyline fill="none" stroke="#991B1B" stroke-width="1.7" stroke-dasharray="3 2.5"
-              points="92,304.3 162,303.9 232,303.6 302,301.2 372,288.0 442,233.7 512,211.2"/>
-    <polyline fill="none" stroke="#DC2626" stroke-width="2.0"
-              points="92,296.1 162,296.7 232,295.4 302,296.5 372,290.8 442,257.9 512,220.1"/>
-    <polyline fill="none" stroke="#D97706" stroke-width="1.8" stroke-dasharray="5 2.5"
-              points="92,348.8 162,347.7 232,357.3 302,345.7 372,317.0 442,281.2 512,249.7"/>
-    <polyline fill="none" stroke="#EA580C" stroke-width="2.1"
-              points="92,313.2 162,313.0 232,313.6 302,311.6 372,311.5 442,306.2 512,305.6"/>
-    <polyline fill="none" stroke="#7C3AED" stroke-width="2.1"
-              points="92,430.3 162,427.3 232,424.7 302,403.9 372,403.5 442,403.1 512,392.9"/>
-    <polyline fill="none" stroke="#0284C7" stroke-width="2.2"
-              points="92,404.4 162,404.4 232,404.4 302,404.4 372,404.4 442,404.4 512,404.9"/>
-    <polyline fill="none" stroke="#10B981" stroke-width="2.8"
-              points="92,427.3 162,422.4 232,410.8 302,411.5 372,411.5 442,407.4 512,412.1"/>
-
-    <!-- Markers -->
-    <g fill="#991B1B">
-      <circle cx="92" cy="304.3" r="2.6"/><circle cx="162" cy="303.9" r="2.6"/><circle cx="232" cy="303.6" r="2.6"/>
-      <circle cx="302" cy="301.2" r="2.6"/><circle cx="372" cy="288.0" r="2.6"/><circle cx="442" cy="233.7" r="2.6"/><circle cx="512" cy="211.2" r="2.8"/>
-    </g>
-    <g fill="#DC2626">
-      <rect x="89" y="293.1" width="6" height="6" rx="1"/><rect x="159" y="293.7" width="6" height="6" rx="1"/><rect x="229" y="292.4" width="6" height="6" rx="1"/>
-      <rect x="299" y="293.5" width="6" height="6" rx="1"/><rect x="369" y="287.8" width="6" height="6" rx="1"/><rect x="439" y="254.9" width="6" height="6" rx="1"/><rect x="509" y="217.1" width="6" height="6" rx="1"/>
-    </g>
-    <g fill="#D97706">
-      <rect x="89.5" y="346.3" width="5" height="5" rx="1"/><rect x="159.5" y="345.2" width="5" height="5" rx="1"/><rect x="229.5" y="354.8" width="5" height="5" rx="1"/>
-      <rect x="299.5" y="343.2" width="5" height="5" rx="1"/><rect x="369.5" y="314.5" width="5" height="5" rx="1"/><rect x="439.5" y="278.7" width="5" height="5" rx="1"/><rect x="509.5" y="247.2" width="5" height="5" rx="1"/>
-    </g>
-    <g fill="#EA580C" stroke="#FFFFFF" stroke-width="0.9">
-      <circle cx="92" cy="313.2" r="3.4"/><circle cx="162" cy="313.0" r="3.4"/><circle cx="232" cy="313.6" r="3.4"/>
-      <circle cx="302" cy="311.6" r="3.4"/><circle cx="372" cy="311.5" r="3.4"/><circle cx="442" cy="306.2" r="3.4"/><circle cx="512" cy="305.6" r="3.5"/>
-    </g>
-    <g fill="#7C3AED" stroke="#FFFFFF" stroke-width="0.9">
-      <circle cx="92" cy="430.3" r="3.3"/><circle cx="162" cy="427.3" r="3.3"/><circle cx="232" cy="424.7" r="3.3"/>
-      <circle cx="302" cy="403.9" r="3.3"/><circle cx="372" cy="403.5" r="3.3"/><circle cx="442" cy="403.1" r="3.3"/><circle cx="512" cy="392.9" r="3.5"/>
-    </g>
-    <g fill="#0284C7" stroke="#FFFFFF" stroke-width="0.9">
-      <circle cx="92" cy="404.4" r="3.4"/><circle cx="162" cy="404.4" r="3.4"/><circle cx="232" cy="404.4" r="3.4"/>
-      <circle cx="302" cy="404.4" r="3.4"/><circle cx="372" cy="404.4" r="3.4"/><circle cx="442" cy="404.4" r="3.4"/><circle cx="512" cy="404.9" r="3.5"/>
-    </g>
-    <g fill="#10B981" stroke="#FFFFFF" stroke-width="1.1">
-      <circle cx="92" cy="427.3" r="4.0"/><circle cx="162" cy="422.4" r="4.0"/><circle cx="232" cy="410.8" r="4.0"/>
-      <circle cx="302" cy="411.5" r="4.0"/><circle cx="372" cy="411.5" r="4.0"/><circle cx="442" cy="407.4" r="4.0"/><circle cx="512" cy="412.1" r="4.2"/>
-    </g>
-
-    <!-- Non-overlapping right-edge 4 MiB callouts -->
-    <g stroke-width="0.9" fill="none">
-      <path d="M515,211.2 L523,205" stroke="#991B1B"/>
-      <path d="M515,220.1 L523,221" stroke="#DC2626"/>
-      <path d="M515,249.7 L523,250" stroke="#D97706"/>
-      <path d="M515,305.6 L523,306" stroke="#EA580C"/>
-      <path d="M515,392.9 L523,386" stroke="#7C3AED"/>
-      <path d="M515,404.9 L523,402" stroke="#0284C7"/>
-      <path d="M515,412.1 L523,418" stroke="#10B981"/>
-      <path d="M515,428.7 L523,434" stroke="#64748B"/>
-    </g>
-    <g class="mono val-sm">
-      <text x="526" y="208" fill="#991B1B">Cyclone 15.3ms</text>
-      <text x="526" y="224" fill="#DC2626">FastDDS 9.94ms</text>
-      <text x="526" y="253" fill="#B45309">AF_UNIX 2.41ms</text>
-      <text x="526" y="309" fill="#C2410C">ROS2Loan 164µs</text>
-      <text x="526" y="389" fill="#6D28D9">HORUS   2.50µs</text>
-      <text x="526" y="405" fill="#0369A1">iox2    1.41µs</text>
-      <text x="526" y="421" fill="#047857">miniAW  993ns</text>
-      <text x="526" y="437" fill="#475569">rawSHM  449ns</text>
-    </g>
-
-    <rect x="218" y="346" width="280" height="23" rx="5" fill="#ECFDF5" stroke="#10B981" stroke-width="1.1"/>
-    <text x="358" y="361" text-anchor="middle" class="sans badge-text">4 MiB 往返：快于 iox2 1.42× · HORUS 2.51× · ROS 2 Loan 166×</text>
-
-    <text x="44" y="508" class="sans card-sub">16–64 B 小包往返：HORUS 416–480 ns · miniAWARCH 内联 480–608 ns · iceoryx2 1.44 µs · ROS 2 Loan 114–116 µs。</text>
-    <text x="44" y="526" class="sans card-sub">4 MiB 值拷贝退化至 2.21 ms（miniAWARCH）、2.23 ms（iceoryx2）、2.41 ms（AF_UNIX）、5.71 ms（ZeroMQ）。</text>
-    <text x="44" y="544" class="sans card-sub">HORUS 1 MiB 每次新建 Image::new（含清零）耗时 107 µs，槽位复用池模式为 1.54 µs。</text>
+  <g id="panel-a-s1">
+    <text x="28" y="116" class="sans panel-title">(a) 跨进程往返延迟（S1 · p50）</text>
+    <line x1="84.0" y1="440.0" x2="88.0" y2="440.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="390.0" x2="484.0" y2="390.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="390.0" x2="88.0" y2="390.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="340.0" x2="484.0" y2="340.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="340.0" x2="88.0" y2="340.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="290.0" x2="484.0" y2="290.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="290.0" x2="88.0" y2="290.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="240.0" x2="484.0" y2="240.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="240.0" x2="88.0" y2="240.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="190.0" x2="484.0" y2="190.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="190.0" x2="88.0" y2="190.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="140.0" x2="484.0" y2="140.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="84.0" y1="140.0" x2="88.0" y2="140.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="440.0" x2="88.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="154.0" y1="440.0" x2="154.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="220.0" y1="440.0" x2="220.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="286.0" y1="440.0" x2="286.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="352.0" y1="440.0" x2="352.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="418.0" y1="440.0" x2="418.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="484.0" y1="440.0" x2="484.0" y2="444.0" stroke="#1E293B" stroke-width="1.1"/>
+    <line x1="88.0" y1="140.0" x2="88.0" y2="440.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="88.0" y1="440.0" x2="484.0" y2="440.0" stroke="#1E293B" stroke-width="1.2"/>
+    <text x="80.0" y="443.5" text-anchor="end" class="mono tick">100 ns</text>
+    <text x="80.0" y="393.5" text-anchor="end" class="mono tick">1 µs</text>
+    <text x="80.0" y="343.5" text-anchor="end" class="mono tick">10 µs</text>
+    <text x="80.0" y="293.5" text-anchor="end" class="mono tick">100 µs</text>
+    <text x="80.0" y="243.5" text-anchor="end" class="mono tick">1 ms</text>
+    <text x="80.0" y="193.5" text-anchor="end" class="mono tick">10 ms</text>
+    <text x="80.0" y="143.5" text-anchor="end" class="mono tick">100 ms</text>
+    <text x="88.0" y="457.0" text-anchor="middle" class="mono tick">16 B</text>
+    <text x="154.0" y="457.0" text-anchor="middle" class="mono tick">64 B</text>
+    <text x="220.0" y="457.0" text-anchor="middle" class="mono tick">256 B</text>
+    <text x="286.0" y="457.0" text-anchor="middle" class="mono tick">4 KiB</text>
+    <text x="352.0" y="457.0" text-anchor="middle" class="mono tick">64 KiB</text>
+    <text x="418.0" y="457.0" text-anchor="middle" class="mono tick">1 MiB</text>
+    <text x="484.0" y="457.0" text-anchor="middle" class="mono tick">4 MiB</text>
+    <text x="286.0" y="473.0" text-anchor="middle" class="sans axis-title">消息载荷大小</text>
+    <polyline fill="none" stroke="#64748B" stroke-width="1.3" stroke-dasharray="3.5 3" points="88.0,402.0 154.0,399.7 220.0,407.4 286.0,407.4 352.0,407.4 418.0,407.4 484.0,407.4"/>
+    <polyline fill="none" stroke="#9D174D" stroke-width="1.7" stroke-dasharray="6 2 1.5 2 1.5 2" points="88.0,277.8 154.0,277.4 220.0,277.1 286.0,274.6 352.0,260.8 418.0,204.3 484.0,180.8"/>
+    <polygon points="88.0,281.8 91.7,274.9 84.3,274.9" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="154.0,281.4 157.7,274.5 150.3,274.5" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="220.0,281.1 223.7,274.2 216.3,274.2" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="286.0,278.6 289.7,271.7 282.3,271.7" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="352.0,264.8 355.7,258.0 348.3,258.0" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="418.0,208.3 421.7,201.4 414.3,201.4" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="484.0,184.8 487.7,177.9 480.3,177.9" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polyline fill="none" stroke="#B45309" stroke-width="1.9" stroke-dasharray="2 2.5" points="88.0,269.3 154.0,269.9 220.0,268.5 286.0,269.7 352.0,263.8 418.0,229.5 484.0,190.1"/>
+    <rect x="85.1" y="266.4" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="151.1" y="267.0" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="217.1" y="265.6" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="283.1" y="266.8" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="349.1" y="260.9" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="415.1" y="226.6" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="481.1" y="187.2" width="5.8" height="5.8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <polyline fill="none" stroke="#57534E" stroke-width="1.6" stroke-dasharray="5 3" points="88.0,324.2 154.0,323.0 220.0,333.0 286.0,320.9 352.0,291.0 418.0,253.8 484.0,220.9"/>
+    <circle cx="88.0" cy="324.2" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="154.0" cy="323.0" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="220.0" cy="333.0" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="286.0" cy="320.9" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="352.0" cy="291.0" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="418.0" cy="253.8" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <circle cx="484.0" cy="220.9" r="3.2" fill="#FFFFFF" stroke="#57534E" stroke-width="1.5"/>
+    <polyline fill="none" stroke="#C84B31" stroke-width="2.0" stroke-dasharray="4 2.5" points="88.0,287.1 154.0,286.9 220.0,287.5 286.0,285.4 352.0,285.3 418.0,279.8 484.0,279.3"/>
+    <polygon points="88.0,282.9 92.2,287.1 88.0,291.3 83.8,287.1" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="154.0,282.7 158.2,286.9 154.0,291.1 149.8,286.9" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="220.0,283.3 224.2,287.5 220.0,291.7 215.8,287.5" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="286.0,281.2 290.2,285.4 286.0,289.6 281.8,285.4" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="352.0,281.1 356.2,285.3 352.0,289.5 347.8,285.3" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="418.0,275.6 422.2,279.8 418.0,284.0 413.8,279.8" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="484.0,275.1 488.2,279.3 484.0,283.5 479.8,279.3" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="2.0" stroke-dasharray="7 2.5 1.8 2.5" points="88.0,409.0 154.0,405.9 220.0,403.2 286.0,381.6 352.0,381.2 418.0,380.7 484.0,370.1"/>
+    <polygon points="88.0,404.8 91.9,412.1 84.1,412.1" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="154.0,401.7 157.9,409.0 150.1,409.0" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="220.0,399.0 223.9,406.2 216.1,406.2" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="286.0,377.4 289.9,384.6 282.1,384.6" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="352.0,377.0 355.9,384.2 348.1,384.2" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="418.0,376.5 421.9,383.7 414.1,383.7" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="484.0,365.9 487.9,373.1 480.1,373.1" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#008B74" stroke-width="2.0" stroke-dasharray="7 3" points="88.0,382.1 154.0,382.1 220.0,382.1 286.0,382.1 352.0,382.1 418.0,382.1 484.0,382.5"/>
+    <rect x="84.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="150.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="216.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="282.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="348.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="414.9" y="379.0" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="480.9" y="379.4" width="6.2" height="6.2" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <polyline fill="none" stroke="#005A9E" stroke-width="2.6" points="88.0,405.9 154.0,400.8 220.0,388.8 286.0,389.5 352.0,389.5 418.0,385.2 484.0,390.2"/>
+    <circle cx="88.0" cy="405.9" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="154.0" cy="400.8" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="220.0" cy="388.8" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="286.0" cy="389.5" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="352.0" cy="389.5" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="418.0" cy="385.2" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="484.0" cy="390.2" r="3.9" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <polyline fill="none" stroke="#9D174D" stroke-width="0.85" points="487.0,180.8 495.0,180.8 500.0,180.8"/>
+    <text x="503.0" y="184.2" class="mono end-lbl" fill="#9D174D">Cyclone 15.3 ms</text>
+    <polyline fill="none" stroke="#B45309" stroke-width="0.85" points="487.0,190.1 495.0,196.3 500.0,196.3"/>
+    <text x="503.0" y="199.7" class="mono end-lbl" fill="#B45309">FastDDS 9.94 ms</text>
+    <polyline fill="none" stroke="#57534E" stroke-width="0.85" points="487.0,220.9 495.0,220.9 500.0,220.9"/>
+    <text x="503.0" y="224.3" class="mono end-lbl" fill="#57534E">AF_UNIX 2.41 ms</text>
+    <polyline fill="none" stroke="#C84B31" stroke-width="0.85" points="487.0,279.3 495.0,279.3 500.0,279.3"/>
+    <text x="503.0" y="282.7" class="mono end-lbl" fill="#C84B31">ROS2 Loan 164 µs</text>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="0.85" points="487.0,370.1 495.0,370.1 500.0,370.1"/>
+    <text x="503.0" y="373.5" class="mono end-lbl" fill="#7B3F8F">HORUS 2.50 µs</text>
+    <polyline fill="none" stroke="#008B74" stroke-width="0.85" points="487.0,382.5 495.0,385.6 500.0,385.6"/>
+    <text x="503.0" y="389.0" class="mono end-lbl" fill="#008B74">iceoryx2 1.41 µs</text>
+    <polyline fill="none" stroke="#005A9E" stroke-width="0.85" points="487.0,390.2 495.0,401.1 500.0,401.1"/>
+    <text x="503.0" y="404.5" class="mono end-lbl" fill="#005A9E">miniAW 993 ns</text>
+    <polyline fill="none" stroke="#64748B" stroke-width="0.85" points="487.0,407.4 495.0,416.6 500.0,416.6"/>
+    <text x="503.0" y="420.0" class="mono end-lbl" fill="#64748B">rawSHM 449 ns</text>
   </g>
-
-  <!-- ==================== CARD 2: S2 PACED + S4 NESTED4K ==================== -->
-  <g id="card-s2-s4">
-    <rect x="652" y="94" width="600" height="474" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="668" y="118" class="sans card-title">2. 定频单向传输（S2 · 30 Hz 4 MiB）与结构化消息 Nested4K（S4）</text>
-    <text x="668" y="136" class="sans card-sub">同源单调时钟 · 全部零丢帧 · 柱条 = p50/p99，◆ = p99.9（S2），● = 订阅端纯读取 p50（S4）</text>
-
-    <!-- Top half: S2 30 Hz x 4 MiB (x=812..1088, 0.1 us .. 100 ms, 46px/dec) -->
-    <text x="668" y="156" class="sans sub-title">A. 定频 30 Hz × 4 MiB 单向延迟（对数 µs · 300 帧 · 零超时周期）</text>
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="812" y1="163" x2="812" y2="316" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="858" y1="163" x2="858" y2="316" stroke-dasharray="3 3"/>
-      <line x1="904" y1="163" x2="904" y2="316" stroke-dasharray="3 3"/>
-      <line x1="950" y1="163" x2="950" y2="316" stroke-dasharray="3 3"/>
-      <line x1="996" y1="163" x2="996" y2="316" stroke-dasharray="3 3"/>
-      <line x1="1042" y1="163" x2="1042" y2="316" stroke-dasharray="3 3"/>
-      <line x1="1088" y1="163" x2="1088" y2="316" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="812" y="328">0.1</text>
-      <text x="858" y="328">1µs</text>
-      <text x="904" y="328">10µs</text>
-      <text x="950" y="328">100µs</text>
-      <text x="996" y="328">1ms</text>
-      <text x="1042" y="328">10ms</text>
-      <text x="1088" y="328">100ms</text>
-    </g>
-
-    <!-- S2 Row 1: miniAWARCH -->
-    <rect x="666" y="164" width="574" height="20" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
-    <rect x="666" y="164" width="3.5" height="20" rx="1.5" fill="#10B981"/>
-    <text x="804" y="178" text-anchor="end" class="mono row-label-hl">miniAWARCH RawPool</text>
-    <rect x="812" y="168" width="48.8" height="12" rx="2" fill="#A7F3D0"/>
-    <rect x="812" y="168" width="33.8" height="12" rx="2" fill="#10B981"/>
-    <polygon points="867.0,170 871.0,174 867.0,178 863.0,174" fill="#047857"/>
-    <text x="1096" y="178" class="mono val-hl">0.54 / 1.15 / 1.57 µs</text>
-
-    <!-- S2 Row 2: iceoryx2 -->
-    <text x="804" y="200" text-anchor="end" class="mono row-label">iceoryx2 v0.11.0</text>
-    <rect x="812" y="190" width="75.1" height="12" rx="2" fill="#BAE6FD"/>
-    <rect x="812" y="190" width="42.3" height="12" rx="2" fill="#0284C7"/>
-    <polygon points="912.7,192 916.7,196 912.7,200 908.7,196" fill="#0369A1"/>
-    <text x="1096" y="200" class="mono val">0.83 / 4.30 / 15.5 µs</text>
-
-    <!-- S2 Row 3: HORUS -->
-    <text x="804" y="222" text-anchor="end" class="mono row-label">HORUS Image_Pool</text>
-    <rect x="812" y="212" width="68.0" height="12" rx="2" fill="#DDD6FE"/>
-    <rect x="812" y="212" width="43.8" height="12" rx="2" fill="#7C3AED"/>
-    <polygon points="883.0,214 887.0,218 883.0,222 879.0,218" fill="#5B21B6"/>
-    <text x="1096" y="222" class="mono val">0.90 / 3.01 / 3.49 µs</text>
-
-    <!-- S2 Row 4: ROS 2 FastDDS Loan -->
-    <text x="804" y="244" text-anchor="end" class="mono row-label">ROS 2 FastDDS Loan</text>
-    <rect x="812" y="234" width="180.8" height="12" rx="2" fill="#FED7AA"/>
-    <rect x="812" y="234" width="151.3" height="12" rx="2" fill="#EA580C"/>
-    <polygon points="1014.0,236 1018.0,240 1014.0,244 1010.0,240" fill="#9A3412"/>
-    <text x="1096" y="244" class="mono val">195 / 853 / 2466 µs</text>
-
-    <!-- S2 Row 5: AF_UNIX -->
-    <text x="804" y="266" text-anchor="end" class="mono row-label">AF_UNIX SOCK_STREAM</text>
-    <rect x="812" y="256" width="201.3" height="12" rx="2" fill="#FDE68A"/>
-    <rect x="812" y="256" width="195.5" height="12" rx="2" fill="#D97706"/>
-    <polygon points="1015.8,258 1019.8,262 1015.8,266 1011.8,262" fill="#92400E"/>
-    <text x="1096" y="266" class="mono val">1.78 / 2.38 / 2.69 ms</text>
-
-    <!-- S2 Row 6: ROS 2 FastDDS -->
-    <text x="804" y="288" text-anchor="end" class="mono row-label">ROS 2 FastDDS</text>
-    <rect x="812" y="278" width="236.0" height="12" rx="2" fill="#FECACA"/>
-    <rect x="812" y="278" width="213.8" height="12" rx="2" fill="#DC2626"/>
-    <polygon points="1063.9,280 1067.9,284 1063.9,288 1059.9,284" fill="#991B1B"/>
-    <text x="1096" y="288" class="mono val">4.45 / 13.5 / 30.0 ms</text>
-
-    <!-- S2 Row 7: ROS 2 CycloneDDS -->
-    <text x="804" y="310" text-anchor="end" class="mono row-label">ROS 2 CycloneDDS</text>
-    <rect x="812" y="300" width="249.8" height="12" rx="2" fill="#FECACA"/>
-    <rect x="812" y="300" width="228.0" height="12" rx="2" fill="#991B1B"/>
-    <polygon points="1079.2,302 1083.2,306 1079.2,310 1075.2,306" fill="#7F1D1D"/>
-    <text x="1096" y="310" class="mono val">9.05 / 26.9 / 64.4 ms</text>
-
-    <!-- Divider -->
-    <line x1="668" y1="338" x2="1238" y2="338" stroke="#CBD5E1" stroke-width="1"/>
-
-    <!-- Bottom half: S4 Nested4K -->
-    <text x="668" y="356" class="sans sub-title">B. 结构化消息 Nested4K（约 3.8 KiB）端到端柱条与 ● 订阅端纯读取</text>
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="812" y1="364" x2="812" y2="492" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="881" y1="364" x2="881" y2="492" stroke-dasharray="3 3"/>
-      <line x1="950" y1="364" x2="950" y2="492" stroke-dasharray="3 3"/>
-      <line x1="1019" y1="364" x2="1019" y2="492" stroke-dasharray="3 3"/>
-      <line x1="1088" y1="364" x2="1088" y2="492" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="812" y="504">0.1 µs</text>
-      <text x="881" y="504">1 µs</text>
-      <text x="950" y="504">10 µs</text>
-      <text x="1019" y="504">100 µs</text>
-      <text x="1088" y="504">1 ms</text>
-    </g>
-
-    <!-- S4 Row 1: miniAWARCH tryView -->
-    <rect x="666" y="366" width="574" height="22" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
-    <rect x="666" y="366" width="3.5" height="22" rx="1.5" fill="#10B981"/>
-    <text x="804" y="381" text-anchor="end" class="mono row-label-hl">miniAWARCH tryView</text>
-    <rect x="812" y="371" width="83.1" height="12" rx="2" fill="#A7F3D0"/>
-    <rect x="812" y="371" width="81.2" height="12" rx="2" fill="#10B981"/>
-    <circle cx="831.5" cy="377" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
-    <text x="1096" y="381" class="mono val-hl">1.50 µs · 读 0.19 µs</text>
-
-    <!-- S4 Row 2: iceoryx2 FlatBuffers -->
-    <text x="804" y="407" text-anchor="end" class="mono row-label">iceoryx2 FlatBuffers</text>
-    <rect x="812" y="397" width="116.2" height="12" rx="2" fill="#BAE6FD"/>
-    <rect x="812" y="397" width="104.2" height="12" rx="2" fill="#0284C7"/>
-    <circle cx="873.1" cy="403" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
-    <text x="1096" y="407" class="mono val">3.23 µs · 读 0.77 µs</text>
-
-    <!-- S4 Row 3: HORUS Bincode -->
-    <text x="804" y="433" text-anchor="end" class="mono row-label">HORUS Serde/Bincode</text>
-    <rect x="812" y="423" width="150.7" height="12" rx="2" fill="#DDD6FE"/>
-    <rect x="812" y="423" width="144.9" height="12" rx="2" fill="#7C3AED"/>
-    <circle cx="946.5" cy="429" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
-    <text x="1096" y="433" class="mono val">12.6 µs · 读 8.90 µs</text>
-
-    <!-- S4 Row 4: ROS 2 CycloneDDS CDR -->
-    <text x="804" y="459" text-anchor="end" class="mono row-label">ROS 2 Cyclone CDR</text>
-    <rect x="812" y="449" width="189.7" height="12" rx="2" fill="#FECACA"/>
-    <rect x="812" y="449" width="178.9" height="12" rx="2" fill="#991B1B"/>
-    <circle cx="951.7" cy="455" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
-    <text x="1096" y="459" class="mono val">39.2 µs · 读 10.6 µs</text>
-
-    <!-- S4 Row 5: ROS 2 FastDDS CDR -->
-    <text x="804" y="485" text-anchor="end" class="mono row-label">ROS 2 FastDDS CDR</text>
-    <rect x="812" y="475" width="209.1" height="12" rx="2" fill="#FECACA"/>
-    <rect x="812" y="475" width="192.6" height="12" rx="2" fill="#DC2626"/>
-    <circle cx="948.7" cy="481" r="4.0" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
-    <text x="1096" y="485" class="mono val">61.8 µs · 读 9.57 µs</text>
-
-    <text x="668" y="528" class="sans card-sub">S2 1 kHz 64 B（p50/p99.9）：miniAWARCH 0.32/0.64 µs · HORUS 0.26/1.06 µs · iox2 0.38/2.82 µs · ROS 2 Loan 85/750 µs。</text>
-    <text x="668" y="546" class="sans card-sub">S2 100 Hz 1 MiB（p50/p99.9）：miniAWARCH 0.51/2.50 µs · HORUS 0.67/2.98 µs · iox2 0.67/11.9 µs · ROS 2 Loan 147/2049 µs。</text>
+  <g id="panel-b-s2">
+    <text x="652" y="116" class="sans panel-title">(b) 30 Hz × 4 MiB 单向延迟（S2）</text>
+    <line x1="804.0" y1="292.0" x2="804.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="804.0" y="308.0" text-anchor="middle" class="mono tick">0.1 µs</text>
+    <line x1="850.0" y1="132.0" x2="850.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="850.0" y1="292.0" x2="850.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="850.0" y="308.0" text-anchor="middle" class="mono tick">1 µs</text>
+    <line x1="896.0" y1="132.0" x2="896.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="896.0" y1="292.0" x2="896.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="896.0" y="308.0" text-anchor="middle" class="mono tick">10 µs</text>
+    <line x1="942.0" y1="132.0" x2="942.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="942.0" y1="292.0" x2="942.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="942.0" y="308.0" text-anchor="middle" class="mono tick">100 µs</text>
+    <line x1="988.0" y1="132.0" x2="988.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="988.0" y1="292.0" x2="988.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="988.0" y="308.0" text-anchor="middle" class="mono tick">1 ms</text>
+    <line x1="1034.0" y1="132.0" x2="1034.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1034.0" y1="292.0" x2="1034.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1034.0" y="308.0" text-anchor="middle" class="mono tick">10 ms</text>
+    <line x1="1080.0" y1="132.0" x2="1080.0" y2="292.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1080.0" y1="292.0" x2="1080.0" y2="296.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1080.0" y="308.0" text-anchor="middle" class="mono tick">100 ms</text>
+    <line x1="804.0" y1="132.0" x2="804.0" y2="292.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="804.0" y1="292.0" x2="1080.0" y2="292.0" stroke="#1E293B" stroke-width="1.2"/>
+    <rect x="652" y="135.0" width="600" height="18" fill="#EFF6FF"/>
+    <rect x="652" y="135.0" width="2.5" height="18" fill="#005A9E"/>
+    <text x="796.0" y="147.5" text-anchor="end" class="mono row-lbl-hl">miniAWARCH RawPool</text>
+    <rect x="804.0" y="139.0" width="48.8" height="10" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="804.0" y="139.0" width="33.7" height="10" fill="#005A9E"/>
+    <line x1="852.8" y1="144.0" x2="859.0" y2="144.0" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="859.0,140.4 862.6,144.0 859.0,147.6 855.4,144.0" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="147.5" class="mono val-hl">0.54 / 1.15 / 1.57 µs</text>
+    <text x="796.0" y="169.5" text-anchor="end" class="mono row-lbl">iceoryx2 v0.11.0</text>
+    <rect x="804.0" y="161.0" width="75.1" height="10" fill="#CCFBF1" stroke="#008B74" stroke-width="0.8"/>
+    <rect x="804.0" y="161.0" width="42.3" height="10" fill="#008B74"/>
+    <line x1="879.1" y1="166.0" x2="904.8" y2="166.0" stroke="#008B74" stroke-width="1.2"/>
+    <polygon points="904.8,162.4 908.3,166.0 904.8,169.6 901.2,166.0" fill="#008B74" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="169.5" class="mono val">0.83 / 4.30 / 15.5 µs</text>
+    <text x="796.0" y="191.5" text-anchor="end" class="mono row-lbl">HORUS Image_Pool</text>
+    <rect x="804.0" y="183.0" width="68.0" height="10" fill="#F3E8FF" stroke="#7B3F8F" stroke-width="0.8"/>
+    <rect x="804.0" y="183.0" width="43.9" height="10" fill="#7B3F8F"/>
+    <line x1="872.0" y1="188.0" x2="875.0" y2="188.0" stroke="#7B3F8F" stroke-width="1.2"/>
+    <polygon points="875.0,184.4 878.5,188.0 875.0,191.6 871.4,188.0" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="191.5" class="mono val">0.90 / 3.01 / 3.49 µs</text>
+    <text x="796.0" y="213.5" text-anchor="end" class="mono row-lbl">ROS 2 FastDDS Loan</text>
+    <rect x="804.0" y="205.0" width="180.8" height="10" fill="#FFEDD5" stroke="#C84B31" stroke-width="0.8"/>
+    <rect x="804.0" y="205.0" width="151.3" height="10" fill="#C84B31"/>
+    <line x1="984.8" y1="210.0" x2="1006.0" y2="210.0" stroke="#C84B31" stroke-width="1.2"/>
+    <polygon points="1006.0,206.4 1009.6,210.0 1006.0,213.6 1002.5,210.0" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="213.5" class="mono val">195 / 853 / 2466 µs</text>
+    <text x="796.0" y="235.5" text-anchor="end" class="mono row-lbl">AF_UNIX STREAM</text>
+    <rect x="804.0" y="227.0" width="201.3" height="10" fill="#E7E5E4" stroke="#57534E" stroke-width="0.8"/>
+    <rect x="804.0" y="227.0" width="195.5" height="10" fill="#57534E"/>
+    <line x1="1005.3" y1="232.0" x2="1007.8" y2="232.0" stroke="#57534E" stroke-width="1.2"/>
+    <polygon points="1007.8,228.4 1011.3,232.0 1007.8,235.6 1004.2,232.0" fill="#57534E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="235.5" class="mono val">1.78 / 2.38 / 2.69 ms</text>
+    <text x="796.0" y="257.5" text-anchor="end" class="mono row-lbl">ROS 2 FastDDS</text>
+    <rect x="804.0" y="249.0" width="236.0" height="10" fill="#FEF3C7" stroke="#B45309" stroke-width="0.8"/>
+    <rect x="804.0" y="249.0" width="213.8" height="10" fill="#B45309"/>
+    <line x1="1040.0" y1="254.0" x2="1055.9" y2="254.0" stroke="#B45309" stroke-width="1.2"/>
+    <polygon points="1055.9,250.4 1059.5,254.0 1055.9,257.6 1052.4,254.0" fill="#B45309" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="257.5" class="mono val">4.45 / 13.5 / 30.0 ms</text>
+    <text x="796.0" y="279.5" text-anchor="end" class="mono row-lbl">ROS 2 CycloneDDS</text>
+    <rect x="804.0" y="271.0" width="249.8" height="10" fill="#FCE7F3" stroke="#9D174D" stroke-width="0.8"/>
+    <rect x="804.0" y="271.0" width="228.0" height="10" fill="#9D174D"/>
+    <line x1="1053.8" y1="276.0" x2="1071.2" y2="276.0" stroke="#9D174D" stroke-width="1.2"/>
+    <polygon points="1071.2,272.4 1074.8,276.0 1071.2,279.6 1067.6,276.0" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1090.0" y="279.5" class="mono val">9.05 / 26.9 / 64.4 ms</text>
   </g>
-
-  <!-- ==================== CARD 3: S3 1-TO-N FAN-OUT & PSS ==================== -->
-  <g id="card-s3">
-    <rect x="28" y="584" width="600" height="474" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="44" y="608" class="sans card-title">3. 一对多扇出扩展与聚合共享物理内存（S3 · 1 MiB）</text>
-    <text x="44" y="626" class="sans card-sub">6 核独占绑核跨越 2×3 Cortex-A78AE 核心簇（N = 1, 2, 4, 5）· 全部零丢帧</text>
-
-    <!-- Left sub-panel -->
-    <text x="167" y="652" text-anchor="middle" class="sans sub-title">全部订阅者到达耗时（p50，对数 µs）</text>
-    <rect x="84" y="666" width="166" height="260" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="84" y1="666" x2="250" y2="666" stroke-dasharray="3 3"/>
-      <line x1="84" y1="718" x2="250" y2="718" stroke-dasharray="3 3"/>
-      <line x1="84" y1="770" x2="250" y2="770" stroke-dasharray="3 3"/>
-      <line x1="84" y1="822" x2="250" y2="822" stroke-dasharray="3 3"/>
-      <line x1="84" y1="874" x2="250" y2="874" stroke-dasharray="3 3"/>
-      <line x1="84" y1="926" x2="250" y2="926" stroke="#94A3B8" stroke-width="1.2"/>
-    </g>
-    <line x1="169" y1="666" x2="169" y2="926" stroke="#CBD5E1" stroke-width="1.2" stroke-dasharray="4 3"/>
-    <text x="169" y="920" text-anchor="middle" class="sans val-muted">跨双核簇 L3 边界</text>
-
-    <g class="mono axis-tick" text-anchor="end">
-      <text x="79" y="670">10ms</text>
-      <text x="79" y="722">1ms</text>
-      <text x="79" y="774">100µs</text>
-      <text x="79" y="826">10µs</text>
-      <text x="79" y="878">1µs</text>
-      <text x="79" y="930">0.1µs</text>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="84" y="942">N=1</text>
-      <text x="134" y="942">N=2</text>
-      <text x="204" y="942">N=4</text>
-      <text x="250" y="942">N=5</text>
-    </g>
-
-    <polyline fill="none" stroke="#991B1B" stroke-width="1.8" stroke-dasharray="3 2.5" points="84,709.8 134,698.7 204,685.0 250,681.8"/>
-    <polyline fill="none" stroke="#DC2626" stroke-width="2.0" points="84,726.0 134,719.4 204,712.2 250,710.6"/>
-    <polyline fill="none" stroke="#EA580C" stroke-width="2.1" points="84,784.8 134,782.0 204,774.9 250,776.0"/>
-    <polyline fill="none" stroke="#7C3AED" stroke-width="2.1" points="84,890.6 134,878.2 204,852.8 250,847.5"/>
-    <polyline fill="none" stroke="#10B981" stroke-width="2.7" points="84,893.8 134,889.1 204,862.9 250,857.1"/>
-    <polyline fill="none" stroke="#0284C7" stroke-width="2.2" points="84,895.6 134,883.0 204,868.4 250,865.3"/>
-
-    <g fill="#991B1B"><circle cx="84" cy="709.8" r="2.6"/><circle cx="134" cy="698.7" r="2.6"/><circle cx="204" cy="685.0" r="2.6"/><circle cx="250" cy="681.8" r="2.8"/></g>
-    <g fill="#DC2626"><rect x="81.5" y="723.5" width="5" height="5" rx="1"/><rect x="131.5" y="716.9" width="5" height="5" rx="1"/><rect x="201.5" y="709.7" width="5" height="5" rx="1"/><rect x="247.5" y="708.1" width="5" height="5" rx="1"/></g>
-    <g fill="#EA580C" stroke="#FFFFFF" stroke-width="0.9"><circle cx="84" cy="784.8" r="3.2"/><circle cx="134" cy="782.0" r="3.2"/><circle cx="204" cy="774.9" r="3.2"/><circle cx="250" cy="776.0" r="3.3"/></g>
-    <g fill="#7C3AED" stroke="#FFFFFF" stroke-width="0.9"><circle cx="84" cy="890.6" r="3.2"/><circle cx="134" cy="878.2" r="3.2"/><circle cx="204" cy="852.8" r="3.2"/><circle cx="250" cy="847.5" r="3.3"/></g>
-    <g fill="#10B981" stroke="#FFFFFF" stroke-width="1.0"><circle cx="84" cy="893.8" r="3.8"/><circle cx="134" cy="889.1" r="3.8"/><circle cx="204" cy="862.9" r="3.8"/><circle cx="250" cy="857.1" r="4.0"/></g>
-    <g fill="#0284C7" stroke="#FFFFFF" stroke-width="0.9"><circle cx="84" cy="895.6" r="3.2"/><circle cx="134" cy="883.0" r="3.2"/><circle cx="204" cy="868.4" r="3.2"/><circle cx="250" cy="865.3" r="3.3"/></g>
-
-    <g stroke-width="0.8" fill="none">
-      <path d="M253,681.8 L259,681" stroke="#991B1B"/>
-      <path d="M253,710.6 L259,711" stroke="#DC2626"/>
-      <path d="M253,776.0 L259,776" stroke="#EA580C"/>
-      <path d="M253,847.5 L259,842" stroke="#7C3AED"/>
-      <path d="M253,857.1 L259,858" stroke="#10B981"/>
-      <path d="M253,865.3 L259,874" stroke="#0284C7"/>
-    </g>
-    <g class="mono val-sm">
-      <text x="261" y="684" fill="#991B1B">4.98ms</text>
-      <text x="261" y="714" fill="#DC2626">1.39ms</text>
-      <text x="261" y="779" fill="#C2410C">76.8µs</text>
-      <text x="261" y="845" fill="#6D28D9">3.23µs</text>
-      <text x="261" y="861" fill="#047857">2.11µs</text>
-      <text x="261" y="877" fill="#0369A1">1.47µs</text>
-    </g>
-
-    <!-- Right sub-panel -->
-    <text x="457" y="652" text-anchor="middle" class="sans sub-title">总物理内存 PSS（MiB，越低越省）</text>
-    <rect x="374" y="666" width="166" height="260" fill="#FFFFFF" stroke="#E2E8F0" stroke-width="1"/>
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="374" y1="666" x2="540" y2="666" stroke-dasharray="3 3"/>
-      <line x1="374" y1="731" x2="540" y2="731" stroke-dasharray="3 3"/>
-      <line x1="374" y1="796" x2="540" y2="796" stroke-dasharray="3 3"/>
-      <line x1="374" y1="861" x2="540" y2="861" stroke-dasharray="3 3"/>
-      <line x1="374" y1="926" x2="540" y2="926" stroke="#94A3B8" stroke-width="1.2"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="end">
-      <text x="369" y="670">120</text>
-      <text x="369" y="735">90</text>
-      <text x="369" y="800">60</text>
-      <text x="369" y="865">30</text>
-      <text x="369" y="930">0</text>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="374" y="942">N=1</text>
-      <text x="424" y="942">N=2</text>
-      <text x="494" y="942">N=4</text>
-      <text x="540" y="942">N=5</text>
-    </g>
-
-    <polygon fill="#ECFDF5" opacity="0.85" points="374,926 374,902.8 424,902.2 494,900.9 540,900.4 540,926"/>
-    <polyline fill="none" stroke="#EA580C" stroke-width="2.1" points="374,804.2 424,775.3 494,731.5 540,696.4"/>
-    <polyline fill="none" stroke="#DC2626" stroke-width="2.0" points="374,809.0 424,785.9 494,732.4 540,707.8"/>
-    <polyline fill="none" stroke="#991B1B" stroke-width="1.8" stroke-dasharray="3 2.5" points="374,816.0 424,796.0 494,751.3 540,736.4"/>
-    <polyline fill="none" stroke="#7C3AED" stroke-width="2.1" points="374,766.8 424,766.2 494,765.2 540,764.7"/>
-    <polyline fill="none" stroke="#10B981" stroke-width="2.7" points="374,902.8 424,902.2 494,900.9 540,900.4"/>
-    <polyline fill="none" stroke="#0284C7" stroke-width="2.2" points="374,914.1 424,911.9 494,907.7 540,905.8"/>
-
-    <g fill="#EA580C" stroke="#FFFFFF" stroke-width="0.9"><circle cx="374" cy="804.2" r="3.2"/><circle cx="424" cy="775.3" r="3.2"/><circle cx="494" cy="731.5" r="3.2"/><circle cx="540" cy="696.4" r="3.3"/></g>
-    <g fill="#DC2626"><rect x="371.5" y="806.5" width="5" height="5" rx="1"/><rect x="421.5" y="783.4" width="5" height="5" rx="1"/><rect x="491.5" y="729.9" width="5" height="5" rx="1"/><rect x="537.5" y="705.3" width="5" height="5" rx="1"/></g>
-    <g fill="#991B1B"><circle cx="374" cy="816.0" r="2.6"/><circle cx="424" cy="796.0" r="2.6"/><circle cx="494" cy="751.3" r="2.6"/><circle cx="540" cy="736.4" r="2.8"/></g>
-    <g fill="#7C3AED" stroke="#FFFFFF" stroke-width="0.9"><circle cx="374" cy="766.8" r="3.2"/><circle cx="424" cy="766.2" r="3.2"/><circle cx="494" cy="765.2" r="3.2"/><circle cx="540" cy="764.7" r="3.3"/></g>
-    <g fill="#10B981" stroke="#FFFFFF" stroke-width="1.0"><circle cx="374" cy="902.8" r="3.8"/><circle cx="424" cy="902.2" r="3.8"/><circle cx="494" cy="900.9" r="3.8"/><circle cx="540" cy="900.4" r="4.0"/></g>
-    <g fill="#0284C7" stroke="#FFFFFF" stroke-width="0.9"><circle cx="374" cy="914.1" r="3.2"/><circle cx="424" cy="911.9" r="3.2"/><circle cx="494" cy="907.7" r="3.2"/><circle cx="540" cy="905.8" r="3.3"/></g>
-
-    <g stroke-width="0.8" fill="none">
-      <path d="M543,696.4 L549,693" stroke="#EA580C"/>
-      <path d="M543,707.8 L549,710" stroke="#DC2626"/>
-      <path d="M543,736.4 L549,737" stroke="#991B1B"/>
-      <path d="M543,764.7 L549,765" stroke="#7C3AED"/>
-      <path d="M543,900.4 L549,895" stroke="#10B981"/>
-      <path d="M543,905.8 L549,912" stroke="#0284C7"/>
-    </g>
-    <g class="mono val-sm">
-      <text x="551" y="696" fill="#C2410C">106 MiB</text>
-      <text x="551" y="713" fill="#DC2626">101 MiB</text>
-      <text x="551" y="740" fill="#991B1B">87.5 MiB</text>
-      <text x="551" y="768" fill="#6D28D9">74.5 MiB</text>
-      <text x="551" y="898" fill="#047857">11.8 MiB</text>
-      <text x="551" y="915" fill="#0369A1">9.3 MiB</text>
-    </g>
-
-    <rect x="380" y="838" width="154" height="22" rx="5" fill="#ECFDF5" stroke="#10B981" stroke-width="1.1"/>
-    <text x="457" y="852" text-anchor="middle" class="mono badge-text">miniAW PSS：+1.13 MiB</text>
-
-    <text x="44" y="982" class="sans card-sub">64 B 扇出（N=1→5）：miniAWARCH 0.29→0.90 µs（5.6 MiB PSS）· iox2 0.38→1.12 µs（10.2 MiB）· HORUS 0.29→1.28 µs（75.2 MiB）。</text>
-    <text x="44" y="1000" class="sans card-sub">1 MiB N=5 虚拟 RSS 对物理 PSS：miniAWARCH 66.0/11.8 · iox2 30.9/9.3 · HORUS 412/74.5 · ROS 2 Loan 292/106 MiB。</text>
-    <text x="44" y="1018" class="sans card-sub">HORUS 启动即预留约 73 MiB 共享池；ROS 2 在 6 进程间物理内存 PSS 线性增加 37 至 50 MiB。</text>
+  <g id="panel-c-s4">
+    <text x="652" y="336" class="sans panel-title">(c) Nested4K 序列化与读取（S4 · 3.8 KiB）</text>
+    <line x1="804.0" y1="466.0" x2="804.0" y2="470.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="804.0" y="482.0" text-anchor="middle" class="mono tick">0.1 µs</text>
+    <line x1="873.0" y1="352.0" x2="873.0" y2="466.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="873.0" y1="466.0" x2="873.0" y2="470.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="873.0" y="482.0" text-anchor="middle" class="mono tick">1 µs</text>
+    <line x1="942.0" y1="352.0" x2="942.0" y2="466.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="942.0" y1="466.0" x2="942.0" y2="470.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="942.0" y="482.0" text-anchor="middle" class="mono tick">10 µs</text>
+    <line x1="1011.0" y1="352.0" x2="1011.0" y2="466.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1011.0" y1="466.0" x2="1011.0" y2="470.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1011.0" y="482.0" text-anchor="middle" class="mono tick">100 µs</text>
+    <line x1="1080.0" y1="352.0" x2="1080.0" y2="466.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1080.0" y1="466.0" x2="1080.0" y2="470.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1080.0" y="482.0" text-anchor="middle" class="mono tick">1 ms</text>
+    <line x1="804.0" y1="352.0" x2="804.0" y2="466.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="804.0" y1="466.0" x2="1080.0" y2="466.0" stroke="#1E293B" stroke-width="1.2"/>
+    <rect x="652" y="355.0" width="600" height="18" fill="#EFF6FF"/>
+    <rect x="652" y="355.0" width="2.5" height="18" fill="#005A9E"/>
+    <text x="796.0" y="367.5" text-anchor="end" class="mono row-lbl-hl">miniAWARCH tryView</text>
+    <rect x="804.0" y="359.0" width="83.1" height="10" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="804.0" y="359.0" width="81.2" height="10" fill="#005A9E"/>
+    <circle cx="823.5" cy="364.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="1090.0" y="367.5" class="mono val-hl">1.50 µs · 读 0.19 µs</text>
+    <text x="796.0" y="388.5" text-anchor="end" class="mono row-lbl">iceoryx2 FlatBuffers</text>
+    <rect x="804.0" y="380.0" width="116.2" height="10" fill="#CCFBF1" stroke="#008B74" stroke-width="0.8"/>
+    <rect x="804.0" y="380.0" width="104.1" height="10" fill="#008B74"/>
+    <circle cx="865.1" cy="385.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="1090.0" y="388.5" class="mono val">3.23 µs · 读 0.77 µs</text>
+    <text x="796.0" y="409.5" text-anchor="end" class="mono row-lbl">HORUS Serde/Bincode</text>
+    <rect x="804.0" y="401.0" width="150.7" height="10" fill="#F3E8FF" stroke="#7B3F8F" stroke-width="0.8"/>
+    <rect x="804.0" y="401.0" width="144.9" height="10" fill="#7B3F8F"/>
+    <circle cx="938.5" cy="406.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="1090.0" y="409.5" class="mono val">12.6 µs · 读 8.90 µs</text>
+    <text x="796.0" y="430.5" text-anchor="end" class="mono row-lbl">ROS 2 Cyclone CDR</text>
+    <rect x="804.0" y="422.0" width="189.7" height="10" fill="#FCE7F3" stroke="#9D174D" stroke-width="0.8"/>
+    <rect x="804.0" y="422.0" width="178.9" height="10" fill="#9D174D"/>
+    <circle cx="943.7" cy="427.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="1090.0" y="430.5" class="mono val">39.2 µs · 读 10.6 µs</text>
+    <text x="796.0" y="451.5" text-anchor="end" class="mono row-lbl">ROS 2 FastDDS CDR</text>
+    <rect x="804.0" y="443.0" width="209.1" height="10" fill="#FEF3C7" stroke="#B45309" stroke-width="0.8"/>
+    <rect x="804.0" y="443.0" width="192.6" height="10" fill="#B45309"/>
+    <circle cx="940.7" cy="448.0" r="3.8" fill="#0F172A" stroke="#FFFFFF" stroke-width="1.1"/>
+    <text x="1090.0" y="451.5" class="mono val">61.8 µs · 读 9.57 µs</text>
   </g>
-
-  <!-- ==================== CARD 4: S5 BLACKBOARD ==================== -->
-  <g id="card-s5">
-    <rect x="652" y="584" width="600" height="474" rx="10" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.4"/>
-    <text x="668" y="608" class="sans card-title">4. 跨进程共享黑板并发读写对比（S5 · 64 B POD）</text>
-    <text x="668" y="626" class="sans card-sub">miniAWARCH、iceoryx2 v0.11.0 与 pthread_rwlock · 对数横轴（40 ns–200 µs）· ■ p50  ▢ p99  ◆ p99.9</text>
-
-    <g stroke="#E2E8F0" stroke-width="1">
-      <line x1="832" y1="646" x2="832" y2="924" stroke="#94A3B8" stroke-width="1.2"/>
-      <line x1="882.3" y1="646" x2="882.3" y2="924" stroke-dasharray="3 3"/>
-      <line x1="932.5" y1="646" x2="932.5" y2="924" stroke-dasharray="3 3"/>
-      <line x1="1004.4" y1="646" x2="1004.4" y2="924" stroke-dasharray="3 3"/>
-      <line x1="1076.4" y1="646" x2="1076.4" y2="924" stroke-dasharray="3 3"/>
-    </g>
-    <g class="mono axis-tick" text-anchor="middle">
-      <text x="839.0" y="939">50 ns</text>
-      <text x="882.3" y="939">200 ns</text>
-      <text x="932.5" y="939">1 µs</text>
-      <text x="1004.4" y="939">10 µs</text>
-      <text x="1076.4" y="939">100 µs</text>
-    </g>
-
-    <!-- Row 1 -->
-    <text x="824" y="667" text-anchor="end" class="sans row-label">iceoryx2 读取（无竞争）</text>
-    <rect x="832" y="656" width="27.3" height="14" rx="2" fill="#BAE6FD"/>
-    <rect x="832" y="656" width="14.7" height="14" rx="2" fill="#0284C7"/>
-    <polygon points="893.7,658.5 898.2,663 893.7,667.5 889.2,663" fill="#0369A1"/>
-    <text x="1106" y="667" class="mono val">64 / 96 ns (9.1M/s)</text>
-
-    <!-- Row 2 -->
-    <rect x="666" y="684" width="574" height="26" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
-    <rect x="666" y="684" width="3.5" height="26" rx="1.5" fill="#10B981"/>
-    <text x="824" y="701" text-anchor="end" class="sans row-label-hl">miniAWARCH 读取（缓存时刻）</text>
-    <rect x="832" y="690" width="36.3" height="14" rx="2" fill="#A7F3D0"/>
-    <rect x="832" y="690" width="27.3" height="14" rx="2" fill="#10B981"/>
-    <polygon points="868.3,692.5 872.8,697 868.3,701.5 863.8,697" fill="#047857"/>
-    <text x="1106" y="701" class="mono val-hl">96 / 128 ns (7.2M/s)</text>
-
-    <!-- Row 3 -->
-    <text x="824" y="735" text-anchor="end" class="sans row-label">miniAWARCH 4 级别名读取</text>
-    <rect x="832" y="724" width="53.9" height="14" rx="2" fill="#A7F3D0"/>
-    <rect x="832" y="724" width="49.0" height="14" rx="2" fill="#0F766E"/>
-    <polygon points="890.0,726.5 894.5,731 890.0,735.5 885.5,731" fill="#047857"/>
-    <text x="1106" y="735" class="mono val">192 / 225 ns (3.9M/s)</text>
-
-    <!-- Row 4 -->
-    <rect x="666" y="752" width="574" height="26" rx="4" fill="#ECFDF5" stroke="#A7F3D0" stroke-width="0.9"/>
-    <rect x="666" y="752" width="3.5" height="26" rx="1.5" fill="#10B981"/>
-    <text x="824" y="769" text-anchor="end" class="sans row-label-hl">miniAWARCH 读取（持续写竞争）*</text>
-    <rect x="832" y="758" width="61.7" height="14" rx="2" fill="#A7F3D0"/>
-    <rect x="832" y="758" width="36.3" height="14" rx="2" fill="#10B981"/>
-    <polygon points="899.9,760.5 904.4,765 899.9,769.5 895.4,765" fill="#047857"/>
-    <text x="1106" y="769" class="mono val-hl">128 / 288 ns* (4.9M)</text>
-
-    <rect x="916" y="754" width="176" height="22" rx="5" fill="#FFFFFF" stroke="#10B981" stroke-width="1.1"/>
-    <text x="1004" y="768" text-anchor="middle" class="sans badge-text">较 rwlock：p99 降 60.9× · 吞吐 28.4×</text>
-
-    <!-- Row 5 -->
-    <text x="824" y="803" text-anchor="end" class="sans row-label">iceoryx2 读取（持续写竞争）**</text>
-    <rect x="832" y="792" width="64.9" height="14" rx="2" fill="#BAE6FD"/>
-    <rect x="832" y="792" width="61.7" height="14" rx="2" fill="#0284C7"/>
-    <polygon points="902.6,794.5 907.1,799 902.6,803.5 898.1,799" fill="#0369A1"/>
-    <text x="1106" y="803" class="mono val">288 / 320 ns (3.4M/s)</text>
-
-    <!-- Row 6 -->
-    <text x="824" y="837" text-anchor="end" class="sans row-label">rwlock 读取（持续写竞争）</text>
-    <rect x="832" y="826" width="190.0" height="14" rx="2" fill="#FDE68A"/>
-    <rect x="832" y="826" width="125.7" height="14" rx="2" fill="#D97706"/>
-    <polygon points="1077.1,828.5 1081.6,833 1077.1,837.5 1072.6,833" fill="#92400E"/>
-    <text x="1106" y="837" class="mono val">2.24 / 17.5 µs (0.17M)</text>
-
-    <!-- Row 7 -->
-    <text x="824" y="871" text-anchor="end" class="sans row-label">iceoryx2 写入（单写者原子）</text>
-    <rect x="832" y="860" width="27.3" height="14" rx="2" fill="#BAE6FD"/>
-    <rect x="832" y="860" width="14.7" height="14" rx="2" fill="#0369A1"/>
-    <polygon points="893.7,862.5 898.2,867 893.7,871.5 889.2,867" fill="#0C4A6E"/>
-    <text x="1106" y="871" class="mono val">64 / 96 ns (9.1M/s)</text>
-
-    <!-- Row 8 -->
-    <text x="824" y="905" text-anchor="end" class="sans row-label">miniAWARCH 写入（多写 OFD 锁）</text>
-    <rect x="832" y="894" width="130.3" height="14" rx="2" fill="#A7F3D0"/>
-    <rect x="832" y="894" width="124.8" height="14" rx="2" fill="#0F766E"/>
-    <polygon points="963.4,896.5 967.9,901 963.4,905.5 958.9,901" fill="#047857"/>
-    <text x="1106" y="905" class="mono val">2.18 / 2.59 µs (0.45M)</text>
-
-    <text x="668" y="982" class="sans card-sub">*miniAWARCH 持续写竞争：2,270/200k（1.14%）有界重试空值（含崩溃自愈锁 1.88 万次写入）；默认 get() 为 128 ns。</text>
-    <text x="668" y="1000" class="sans card-sub">**iceoryx2 v0.11.0 持续写竞争：单写者原子写入 39.07 万次且零空值；is_up_to_date() 代际校验为 64 ns（10.3M 次/秒）。</text>
-    <text x="668" y="1018" class="sans card-sub">HORUS 与 ROS 2 无原生跨进程共享内存黑板原语，不参与 S5 对照。</text>
+  <line x1="28" y1="500" x2="1252" y2="500" stroke="#E2E8F0" stroke-width="1"/>
+  <g id="panel-d-s3">
+    <text x="28" y="524" class="sans panel-title">(d) 1 MiB 一对多扇出与物理内存（S3）</text>
+    <text x="166.0" y="546.0" text-anchor="middle" class="sans axis-title">最慢订阅延迟（p50）</text>
+    <line x1="72.0" y1="836.0" x2="76.0" y2="836.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="839.5" text-anchor="end" class="mono tick">0.1 µs</text>
+    <line x1="76.0" y1="780.0" x2="256.0" y2="780.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="72.0" y1="780.0" x2="76.0" y2="780.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="783.5" text-anchor="end" class="mono tick">1 µs</text>
+    <line x1="76.0" y1="724.0" x2="256.0" y2="724.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="72.0" y1="724.0" x2="76.0" y2="724.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="727.5" text-anchor="end" class="mono tick">10 µs</text>
+    <line x1="76.0" y1="668.0" x2="256.0" y2="668.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="72.0" y1="668.0" x2="76.0" y2="668.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="671.5" text-anchor="end" class="mono tick">100 µs</text>
+    <line x1="76.0" y1="612.0" x2="256.0" y2="612.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="72.0" y1="612.0" x2="76.0" y2="612.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="615.5" text-anchor="end" class="mono tick">1 ms</text>
+    <line x1="76.0" y1="556.0" x2="256.0" y2="556.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="72.0" y1="556.0" x2="76.0" y2="556.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="69.0" y="559.5" text-anchor="end" class="mono tick">10 ms</text>
+    <line x1="76.0" y1="836.0" x2="76.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="76.0" y="852.0" text-anchor="middle" class="mono tick">N=1</text>
+    <line x1="121.0" y1="836.0" x2="121.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="121.0" y="852.0" text-anchor="middle" class="mono tick">N=2</text>
+    <line x1="211.0" y1="836.0" x2="211.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="211.0" y="852.0" text-anchor="middle" class="mono tick">N=4</text>
+    <line x1="256.0" y1="836.0" x2="256.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="256.0" y="852.0" text-anchor="middle" class="mono tick">N=5</text>
+    <line x1="76.0" y1="556.0" x2="76.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="76.0" y1="836.0" x2="256.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <polyline fill="none" stroke="#9D174D" stroke-width="1.7" stroke-dasharray="6 2 1.5 2 1.5 2" points="76.0,603.2 121.0,591.2 211.0,576.5 256.0,573.0"/>
+    <polygon points="76.0,606.8 79.4,600.5 72.6,600.5" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="121.0,594.9 124.4,588.6 117.6,588.6" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="211.0,580.1 214.4,573.8 207.6,573.8" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="256.0,576.6 259.4,570.3 252.6,570.3" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polyline fill="none" stroke="#B45309" stroke-width="1.9" stroke-dasharray="2 2.5" points="76.0,620.6 121.0,613.5 211.0,605.8 256.0,604.0"/>
+    <rect x="73.3" y="617.9" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="118.3" y="610.8" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="208.3" y="603.1" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="253.3" y="601.3" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <polyline fill="none" stroke="#C84B31" stroke-width="2.0" stroke-dasharray="4 2.5" points="76.0,683.9 121.0,680.9 211.0,673.3 256.0,674.4"/>
+    <polygon points="76.0,680.0 79.9,683.9 76.0,687.8 72.1,683.9" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="121.0,677.1 124.9,680.9 121.0,684.8 117.1,680.9" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="211.0,669.4 214.9,673.3 211.0,677.1 207.1,673.3" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="256.0,670.6 259.9,674.4 256.0,678.3 252.1,674.4" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="2.0" stroke-dasharray="7 2.5 1.8 2.5" points="76.0,797.9 121.0,784.5 211.0,757.1 256.0,751.5"/>
+    <polygon points="76.0,794.0 79.6,800.6 72.4,800.6" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="121.0,780.7 124.6,787.3 117.4,787.3" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="211.0,753.3 214.6,759.9 207.4,759.9" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="256.0,747.6 259.6,754.3 252.4,754.3" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#008B74" stroke-width="2.0" stroke-dasharray="7 3" points="76.0,803.5 121.0,789.7 211.0,774.0 256.0,770.6"/>
+    <rect x="73.1" y="800.7" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="118.1" y="786.9" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="208.1" y="771.1" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="253.1" y="767.8" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <polyline fill="none" stroke="#005A9E" stroke-width="2.6" points="76.0,801.1 121.0,796.4 211.0,768.0 256.0,761.8"/>
+    <circle cx="76.0" cy="801.1" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="121.0" cy="796.4" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="211.0" cy="768.0" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="256.0" cy="761.8" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <polyline fill="none" stroke="#9D174D" stroke-width="0.85" points="259.0,573.0 266.0,573.0"/>
+    <text x="269.0" y="576.4" class="mono end-lbl" fill="#9D174D">4.98 ms</text>
+    <polyline fill="none" stroke="#B45309" stroke-width="0.85" points="259.0,604.0 266.0,604.0"/>
+    <text x="269.0" y="607.4" class="mono end-lbl" fill="#B45309">1.39 ms</text>
+    <polyline fill="none" stroke="#C84B31" stroke-width="0.85" points="259.0,674.4 266.0,674.4"/>
+    <text x="269.0" y="677.8" class="mono end-lbl" fill="#C84B31">76.8 µs</text>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="0.85" points="259.0,751.5 266.0,751.5"/>
+    <text x="269.0" y="754.9" class="mono end-lbl" fill="#7B3F8F">3.23 µs</text>
+    <polyline fill="none" stroke="#005A9E" stroke-width="0.85" points="259.0,761.8 266.0,766.5"/>
+    <text x="269.0" y="769.9" class="mono end-lbl" fill="#005A9E">2.11 µs</text>
+    <polyline fill="none" stroke="#008B74" stroke-width="0.85" points="259.0,770.6 266.0,781.5"/>
+    <text x="269.0" y="784.9" class="mono end-lbl" fill="#008B74">1.47 µs</text>
+    <text x="466.0" y="546.0" text-anchor="middle" class="sans axis-title">总物理内存 PSS（MiB）</text>
+    <line x1="372.0" y1="836.0" x2="376.0" y2="836.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="369.0" y="839.5" text-anchor="end" class="mono tick">0</text>
+    <line x1="376.0" y1="766.0" x2="556.0" y2="766.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="372.0" y1="766.0" x2="376.0" y2="766.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="369.0" y="769.5" text-anchor="end" class="mono tick">30</text>
+    <line x1="376.0" y1="696.0" x2="556.0" y2="696.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="372.0" y1="696.0" x2="376.0" y2="696.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="369.0" y="699.5" text-anchor="end" class="mono tick">60</text>
+    <line x1="376.0" y1="626.0" x2="556.0" y2="626.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="372.0" y1="626.0" x2="376.0" y2="626.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="369.0" y="629.5" text-anchor="end" class="mono tick">90</text>
+    <line x1="376.0" y1="556.0" x2="556.0" y2="556.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="372.0" y1="556.0" x2="376.0" y2="556.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="369.0" y="559.5" text-anchor="end" class="mono tick">120</text>
+    <line x1="376.0" y1="836.0" x2="376.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="376.0" y="852.0" text-anchor="middle" class="mono tick">N=1</text>
+    <line x1="421.0" y1="836.0" x2="421.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="421.0" y="852.0" text-anchor="middle" class="mono tick">N=2</text>
+    <line x1="511.0" y1="836.0" x2="511.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="511.0" y="852.0" text-anchor="middle" class="mono tick">N=4</text>
+    <line x1="556.0" y1="836.0" x2="556.0" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="556.0" y="852.0" text-anchor="middle" class="mono tick">N=5</text>
+    <line x1="376.0" y1="556.0" x2="376.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="376.0" y1="836.0" x2="556.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <polyline fill="none" stroke="#C84B31" stroke-width="2.0" stroke-dasharray="4 2.5" points="376.0,704.9 421.0,673.6 511.0,626.5 556.0,588.7"/>
+    <polygon points="376.0,701.0 379.9,704.9 376.0,708.7 372.1,704.9" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="421.0,669.7 424.9,673.6 421.0,677.5 417.1,673.6" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="511.0,622.6 514.9,626.5 511.0,630.3 507.1,626.5" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="556.0,584.8 559.9,588.7 556.0,592.5 552.1,588.7" fill="#C84B31" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#B45309" stroke-width="1.9" stroke-dasharray="2 2.5" points="376.0,710.0 421.0,685.0 511.0,627.4 556.0,600.3"/>
+    <rect x="373.3" y="707.3" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="418.3" y="682.4" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="508.3" y="624.7" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <rect x="553.3" y="597.7" width="5.3" height="5.3" fill="#FFFFFF" stroke="#B45309" stroke-width="1.6"/>
+    <polyline fill="none" stroke="#9D174D" stroke-width="1.7" stroke-dasharray="6 2 1.5 2 1.5 2" points="376.0,717.5 421.0,696.0 511.0,647.9 556.0,631.8"/>
+    <polygon points="376.0,721.1 379.4,714.8 372.6,714.8" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="421.0,699.7 424.4,693.4 417.6,693.4" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="511.0,651.6 514.4,645.3 507.6,645.3" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polygon points="556.0,635.5 559.4,629.2 552.6,629.2" fill="#9D174D" stroke="#FFFFFF" stroke-width="0.8"/>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="2.0" stroke-dasharray="7 2.5 1.8 2.5" points="376.0,664.5 421.0,663.8 511.0,662.9 556.0,662.2"/>
+    <polygon points="376.0,660.6 379.6,667.3 372.4,667.3" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="421.0,659.9 424.6,666.6 417.4,666.6" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="511.0,659.0 514.6,665.6 507.4,665.6" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polygon points="556.0,658.3 559.6,664.9 552.4,664.9" fill="#7B3F8F" stroke="#FFFFFF" stroke-width="0.9"/>
+    <polyline fill="none" stroke="#008B74" stroke-width="2.0" stroke-dasharray="7 3" points="376.0,823.2 421.0,820.8 511.0,816.2 556.0,814.3"/>
+    <rect x="373.1" y="820.3" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="418.1" y="818.0" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="508.1" y="813.3" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <rect x="553.1" y="811.4" width="5.7" height="5.7" fill="#008B74" stroke="#FFFFFF" stroke-width="1.0"/>
+    <polyline fill="none" stroke="#005A9E" stroke-width="2.6" points="376.0,811.0 421.0,810.3 511.0,808.9 556.0,808.5"/>
+    <circle cx="376.0" cy="811.0" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="421.0" cy="810.3" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="511.0" cy="808.9" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <circle cx="556.0" cy="808.5" r="3.6" fill="#005A9E" stroke="#FFFFFF" stroke-width="1.2"/>
+    <polyline fill="none" stroke="#C84B31" stroke-width="0.85" points="559.0,588.7 566.0,588.7"/>
+    <text x="569.0" y="592.1" class="mono end-lbl" fill="#C84B31">106 MiB</text>
+    <polyline fill="none" stroke="#B45309" stroke-width="0.85" points="559.0,600.3 566.0,603.7"/>
+    <text x="569.0" y="607.1" class="mono end-lbl" fill="#B45309">101 MiB</text>
+    <polyline fill="none" stroke="#9D174D" stroke-width="0.85" points="559.0,631.8 566.0,631.8"/>
+    <text x="569.0" y="635.2" class="mono end-lbl" fill="#9D174D">87.5 MiB</text>
+    <polyline fill="none" stroke="#7B3F8F" stroke-width="0.85" points="559.0,662.2 566.0,662.2"/>
+    <text x="569.0" y="665.6" class="mono end-lbl" fill="#7B3F8F">74.5 MiB</text>
+    <polyline fill="none" stroke="#005A9E" stroke-width="0.85" points="559.0,808.5 566.0,808.5"/>
+    <text x="569.0" y="811.9" class="mono end-lbl" fill="#005A9E">11.8 MiB</text>
+    <polyline fill="none" stroke="#008B74" stroke-width="0.85" points="559.0,814.3 566.0,823.5"/>
+    <text x="569.0" y="826.9" class="mono end-lbl" fill="#008B74">9.3 MiB</text>
   </g>
-
-  <!-- Footer -->
-  <text x="28" y="1090" class="sans footnote">实测环境：裸机 NVIDIA Jetson Orin Nano Super（MAXN_SUPER，schedutil 1.73 GHz，SCHED_OTHER，Linux 5.15.148-tegra，Docker --ipc=host --net=host --pid=host）；全量无截断分位统计，p99.9 与 max 包含宿主调度抢占；通过 benchmark/run_benchmarks.sh 一键复现。</text>
+  <g id="panel-e-s5">
+    <text x="652" y="524" class="sans panel-title">(e) 共享黑板读写延迟（S5 · 64 B）</text>
+    <line x1="830.8" y1="544.0" x2="830.8" y2="836.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="830.8" y1="836.0" x2="830.8" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="830.8" y="852.0" text-anchor="middle" class="mono tick">50 ns</text>
+    <line x1="873.1" y1="544.0" x2="873.1" y2="836.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="873.1" y1="836.0" x2="873.1" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="873.1" y="852.0" text-anchor="middle" class="mono tick">200 ns</text>
+    <line x1="922.3" y1="544.0" x2="922.3" y2="836.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="922.3" y1="836.0" x2="922.3" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="922.3" y="852.0" text-anchor="middle" class="mono tick">1 µs</text>
+    <line x1="992.6" y1="544.0" x2="992.6" y2="836.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="992.6" y1="836.0" x2="992.6" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="992.6" y="852.0" text-anchor="middle" class="mono tick">10 µs</text>
+    <line x1="1062.8" y1="544.0" x2="1062.8" y2="836.0" stroke="#E5E7EB" stroke-width="0.75"/>
+    <line x1="1062.8" y1="836.0" x2="1062.8" y2="840.0" stroke="#1E293B" stroke-width="1.1"/>
+    <text x="1062.8" y="852.0" text-anchor="middle" class="mono tick">100 µs</text>
+    <line x1="824.0" y1="544.0" x2="824.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="824.0" y1="836.0" x2="1084.0" y2="836.0" stroke="#1E293B" stroke-width="1.2"/>
+    <line x1="652" y1="754.0" x2="1248" y2="754.0" stroke="#CBD5E1" stroke-width="0.9" stroke-dasharray="3 3"/>
+    <text x="1080.0" y="749.0" text-anchor="end" class="sans note">读取</text>
+    <text x="1080.0" y="767.0" text-anchor="end" class="sans note">写入</text>
+    <text x="816.0" y="566.0" text-anchor="end" class="sans row-lbl">iceoryx2 读取（无竞争）</text>
+    <rect x="824.0" y="557.0" width="26.7" height="11" fill="#CCFBF1" stroke="#008B74" stroke-width="0.8"/>
+    <rect x="824.0" y="557.0" width="14.3" height="11" fill="#008B74"/>
+    <line x1="850.7" y1="562.5" x2="884.3" y2="562.5" stroke="#008B74" stroke-width="1.2"/>
+    <polygon points="884.3,558.9 887.8,562.5 884.3,566.1 880.7,562.5" fill="#008B74" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="566.0" class="mono val">64 / 96 ns (9.1M/s)</text>
+    <rect x="652" y="584.0" width="600" height="22" fill="#EFF6FF"/>
+    <rect x="652" y="584.0" width="2.5" height="22" fill="#005A9E"/>
+    <text x="816.0" y="598.0" text-anchor="end" class="sans row-lbl-hl">miniAWARCH 读取（缓存时刻）</text>
+    <rect x="824.0" y="589.0" width="35.5" height="11" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="824.0" y="589.0" width="26.7" height="11" fill="#005A9E"/>
+    <line x1="859.5" y1="594.5" x2="859.5" y2="594.5" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="859.5,590.9 863.1,594.5 859.5,598.1 855.9,594.5" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="598.0" class="mono val-hl">96 / 128 ns (7.2M/s)</text>
+    <text x="816.0" y="630.0" text-anchor="end" class="sans row-lbl">miniAWARCH 4 级别名读取</text>
+    <rect x="824.0" y="621.0" width="52.7" height="11" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="824.0" y="621.0" width="47.9" height="11" fill="#005A9E"/>
+    <line x1="876.7" y1="626.5" x2="880.7" y2="626.5" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="880.7,622.9 884.2,626.5 880.7,630.1 877.1,626.5" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="630.0" class="mono val">192 / 225 ns (3.9M/s)</text>
+    <rect x="652" y="648.0" width="600" height="22" fill="#EFF6FF"/>
+    <rect x="652" y="648.0" width="2.5" height="22" fill="#005A9E"/>
+    <text x="816.0" y="662.0" text-anchor="end" class="sans row-lbl-hl">miniAWARCH 读取（写竞争）</text>
+    <rect x="824.0" y="653.0" width="60.3" height="11" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="824.0" y="653.0" width="35.5" height="11" fill="#005A9E"/>
+    <line x1="884.3" y1="658.5" x2="890.4" y2="658.5" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="890.4,654.9 894.0,658.5 890.4,662.1 886.8,658.5" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="662.0" class="mono val-hl">128 / 288 ns (4.9M/s)</text>
+    <text x="816.0" y="694.0" text-anchor="end" class="sans row-lbl">iceoryx2 读取（写竞争）</text>
+    <rect x="824.0" y="685.0" width="63.5" height="11" fill="#CCFBF1" stroke="#008B74" stroke-width="0.8"/>
+    <rect x="824.0" y="685.0" width="60.3" height="11" fill="#008B74"/>
+    <line x1="887.5" y1="690.5" x2="893.0" y2="690.5" stroke="#008B74" stroke-width="1.2"/>
+    <polygon points="893.0,686.9 896.6,690.5 893.0,694.1 889.5,690.5" fill="#008B74" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="694.0" class="mono val">288 / 320 ns (3.4M/s)</text>
+    <text x="816.0" y="726.0" text-anchor="end" class="sans row-lbl">rwlock 读取（写竞争）</text>
+    <rect x="824.0" y="717.0" width="185.6" height="11" fill="#E7E5E4" stroke="#57534E" stroke-width="0.8"/>
+    <rect x="824.0" y="717.0" width="122.9" height="11" fill="#57534E"/>
+    <line x1="1009.6" y1="722.5" x2="1063.4" y2="722.5" stroke="#57534E" stroke-width="1.2"/>
+    <polygon points="1063.4,718.9 1067.0,722.5 1063.4,726.1 1059.9,722.5" fill="#57534E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="726.0" class="mono val">2.24 / 17.5 µs (0.17M)</text>
+    <text x="816.0" y="782.0" text-anchor="end" class="sans row-lbl">iceoryx2 写入（单写者）</text>
+    <rect x="824.0" y="773.0" width="26.7" height="11" fill="#CCFBF1" stroke="#008B74" stroke-width="0.8"/>
+    <rect x="824.0" y="773.0" width="14.3" height="11" fill="#008B74"/>
+    <line x1="850.7" y1="778.5" x2="884.3" y2="778.5" stroke="#008B74" stroke-width="1.2"/>
+    <polygon points="884.3,774.9 887.8,778.5 884.3,782.1 880.7,778.5" fill="#008B74" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="782.0" class="mono val">64 / 96 ns (9.1M/s)</text>
+    <text x="816.0" y="814.0" text-anchor="end" class="sans row-lbl">miniAWARCH 写入（OFD）</text>
+    <rect x="824.0" y="805.0" width="127.3" height="11" fill="#DBEAFE" stroke="#005A9E" stroke-width="0.8"/>
+    <rect x="824.0" y="805.0" width="122.1" height="11" fill="#005A9E"/>
+    <line x1="951.3" y1="810.5" x2="952.4" y2="810.5" stroke="#005A9E" stroke-width="1.2"/>
+    <polygon points="952.4,806.9 955.9,810.5 952.4,814.1 948.8,810.5" fill="#005A9E" stroke="#FFFFFF" stroke-width="0.9"/>
+    <text x="1092.0" y="814.0" class="mono val">2.18 / 2.59 µs (0.45M)</text>
+  </g>
 </svg>

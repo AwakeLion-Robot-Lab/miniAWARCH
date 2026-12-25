@@ -12,7 +12,7 @@
 
 ## 概览与问题背景
 
-`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块——共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），并规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
+`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)）。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
 
 ## 设计思考
 
@@ -33,7 +33,7 @@
 
 高频控制循环直接写 POSIX 定时或混用 `std::chrono` 时常见三类隐蔽故障：NTP 校时导致 `CLOCK_REALTIME` 跳变破坏周期计算；64 位有符号纳秒差值在极值下溢出回绕；相对睡眠（`sleep_for`）逐周期累积漂移且会被信号中断（`EINTR`）提前唤醒。
 
-`osal/time` 从类型与算法两头堵住这三类问题：
+`osal/time` 通过类型隔离和饱和算法避免这三类问题：
 
 - `BaseTimePoint<Derived>` 把 `MonotonicTimePoint`（`CLOCK_MONOTONIC`）和 `RealtimeTimePoint`（`CLOCK_REALTIME`）拆为独立的 8 字节类型，跨时钟域相减或比较在编译期直接报错。
 - 8 字节 `Duration` 的加减、缩放与取反均在 64 位整数边界饱和截断；`nsToTimespec()` 与 `timespecToNs()` 对负时间戳归一化处理，保证 64 位极值双向无损互转，并在 32 位 `time_t` 平台上安全钳制 `tv_sec`。
@@ -55,7 +55,13 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 2. **启动竞态与缺页中断**：构造函数在子线程完成命名、调度策略、CPU 亲和性绑定和预触页之前就返回，外部可能读到尚未就绪的 `tid`，或让线程在进入实时循环后才触发缺页。
 3. **跨 `fork()` 的实时优先级泄漏**：`SCHED_FIFO` 或 `SCHED_RR` 线程调用 `fork()` 时，若未启用 `SCHED_RESET_ON_FORK`，子进程会继承实时调度优先级。
 
-`osal::Thread` 在构造函数返回前把这三件事全部收口：`ThreadOption::validate()` 提前校验所有参数；创建前通过 `pthread_attr_setstacksize` 按页限定 `stack_size`（默认 `512 KiB`，对照 `Thread::getMinStackSize()` 校验）；实时策略（`SchedPolicy::Fifo`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`；零堆内存分配的启动握手会等待子线程完成内核 `tid` 采集、`pthread_setname_np` 命名、调度策略/优先级/nice 配置、`CPUSet` CPU 亲和性绑定及可选 `prefault_bytes` 预触页后再返回（任何一步失败均通过异常传回构造端）。析构可汇合 `Thread` 时自动 `join()`（自析构调用 `std::terminate()`）。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 让 `main()` 主线程和外部线程具备同样完备的配置与 `getPageFaultsNum()` 缺页诊断能力。
+`osal::Thread` 在构造函数返回前统一处理这三类问题：
+
+- `ThreadOption::validate()` 提前校验全部参数，创建前通过 `pthread_attr_setstacksize` 按页限定 `stack_size`（默认 `512 KiB`，对照 `Thread::getMinStackSize()` 校验）。
+- 实时策略（`SchedPolicy::Fifo`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`。
+- 零堆内存分配的启动握手等待子线程完成内核 `tid` 采集、`pthread_setname_np` 命名、调度策略与 nice 配置、`CPUSet` CPU 亲和性绑定以及可选 `prefault_bytes` 预触页后再返回，任何一步失败均通过异常传回构造端。
+
+析构可汇合 `Thread` 时自动调用 `join()`，自析构调用 `std::terminate()`。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 为 `main()` 主线程和外部线程提供一致的配置与 `getPageFaultsNum()` 缺页诊断能力。
 
 ## 需求与实时边界
 
