@@ -1,0 +1,524 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1750" width="1520" height="1750" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH 共享内存坐标变换流水线</title>
+  <desc id="desc">两层坐标变换流水线：utils/tf_traits 提供遵循 REP-0103/0105 规范的编译期固定拓扑与连续 POD TransformTree，comm/tf 在其上复用 /dev/shm Blackboard 按边分槽传输、预解析 SlotPack 句柄、零原子本地读取的 StaticTransform、计数短路同步的 DynamicTransform、按路径单调时钟过期判定以及跨树联合查询 tryLookupSE3/tryCast。</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.2px; font-weight: 400; fill: #475569; }
+      .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11px; fill: #1E293B; }
+      .muted { font-size: 10.5px; fill: #475569; }
+      .code { font-size: 10.5px; fill: #0F172A; }
+      .pill-blue { font-size: 10.4px; font-weight: 700; fill: #1E3A8A; }
+      .pill-teal { font-size: 10.4px; font-weight: 700; fill: #065F46; }
+      .pill-amber { font-size: 10.4px; font-weight: 700; fill: #92400E; }
+      .pill-purple { font-size: 10.4px; font-weight: 700; fill: #4C1D95; }
+      .pill-slate { font-size: 10.4px; font-weight: 700; fill: #0F172A; }
+      .pill-red { font-size: 10.4px; font-weight: 700; fill: #991B1B; }
+      .legend-text { font-size: 10.4px; font-weight: 600; fill: #1E293B; }
+      .arrow-label { font-size: 10.5px; font-weight: 600; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <!-- Pure White Background -->
+  <rect x="0" y="0" width="1520" height="1750" rx="12" fill="#FFFFFF"/>
+
+  <!-- ==================== HEADER BANNER ==================== -->
+  <g id="header">
+    <text x="24" y="36" class="sans title">miniAWARCH 共享内存坐标变换流水线</text>
+    <rect x="414" y="16" width="136" height="24" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="482" y="32" text-anchor="middle" class="sans pill-teal">静态 + 动态 TF</text>
+    <text x="24" y="59" class="sans subtitle">编译期 REP-0103/0105 拓扑与连续 POD 树，叠加按边分槽 /dev/shm 黑板、预解析 SlotPack 与计数短路同步。</text>
+
+    <!-- Two-row Legend -->
+    <g transform="translate(768, 8)">
+      <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+      <!-- Row 1: Arrows -->
+      <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+      <text x="36" y="25" class="sans legend-text">静态外参发布</text>
+
+      <line x1="138" y1="21" x2="156" y2="21" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <text x="162" y="25" class="sans legend-text">动态边原子写入</text>
+
+      <line x1="278" y1="21" x2="296" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <text x="302" y="25" class="sans legend-text">计数短路同步</text>
+
+      <line x1="414" y1="21" x2="432" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+      <text x="438" y="25" class="sans legend-text">按边 OFD 写锁</text>
+
+      <line x1="554" y1="21" x2="572" y2="21" stroke="#334155" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
+      <text x="578" y="25" class="sans legend-text">虚线: 预解析绑定</text>
+
+      <!-- Row 2: Container Semantics -->
+      <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+      <text x="38" y="54" class="sans legend-text">粗黑框: /dev/shm 共享段</text>
+
+      <rect x="196" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="4 2"/>
+      <text x="222" y="54" class="sans legend-text">虚线框: 本地镜像 / 句柄包</text>
+
+      <rect x="404" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.8"/>
+      <text x="430" y="54" class="sans legend-text">浅彩卡: 热路径执行阶段</text>
+
+      <rect x="590" y="41" width="126" height="18" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1.1"/>
+      <text x="653" y="54" text-anchor="middle" class="sans pill-slate">零堆分配 · 零互斥锁</text>
+    </g>
+  </g>
+
+  <!-- ==================== ZONE 0: CORE DESIGN PRINCIPLES ==================== -->
+  <g id="zone-primer">
+    <rect x="24" y="92" width="1472" height="134" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+    <text x="40" y="114" class="sans zone-title">核心设计原则（双层解耦：utils/tf_traits 纯计算层 + comm/tf 共享内存传输层）</text>
+
+    <!-- Card 1 -->
+    <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 编译期拓扑与连续 POD 存储（utils/tf_traits）</text>
+    <text x="52" y="162" class="sans body">• Link&lt;T&gt; 与 Joint&lt;Child&gt; 在编译期固化单父树及最小公共祖先 LcaT。</text>
+    <text x="52" y="181" class="sans body">• contiguous_pack_t 连续存放 Transform（56 B / 28 B），全程零堆分配。</text>
+    <text x="52" y="200" class="sans muted">• Hamilton 四元数 (w,x,y,z)；POD 层完成多跳合成，末尾按需转 manif::SE3。</text>
+
+    <!-- Card 2 -->
+    <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. 按边分槽黑板与独立 OFD 写锁（comm/tf）</text>
+    <text x="538" y="162" class="sans body">• 每条有向边注册独立键 "&lt;Parent&gt;-&gt;&lt;Child&gt;"，载荷为无填充 StampedTransform。</text>
+    <text x="538" y="181" class="sans body">• 各边独占独立 Linux OFD 字节锁，多进程并发更新不同关节互不阻塞。</text>
+    <text x="538" y="200" class="sans muted">• 消费进程可按需附着全树或任意边子集，各边支持独立单调时钟 TTL。</text>
+
+    <!-- Card 3 -->
+    <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. 零哈希 SlotPack 与计数短路同步</text>
+    <text x="1024" y="162" class="sans body">• 冷路径 Blackboard::resolve&lt;T&gt;() 一次性绑定 ctrl_slot_t 与 data_pool 指针。</text>
+    <text x="1024" y="181" class="sans body">• StaticTransform 本地读取零原子操作；DynamicTransform 先查提交计数再拷贝。</text>
+    <text x="1024" y="200" class="sans muted">• 跨树 tryLookupSE3 / tryCast 仅同步 From -&gt; LCA -&gt; To 路径上的动态边。</text>
+  </g>
+
+  <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS ==================== -->
+  <g id="zone-processes">
+    <!-- ========== PROCESS A: STATIC EXTRINSICS OWNER ========== -->
+    <rect x="24" y="240" width="478" height="496" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">进程 A · 静态外参所有者</text>
+    <rect x="278" y="248" width="208" height="22" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.2"/>
+    <text x="382" y="263" text-anchor="middle" class="mono pill-blue">StaticTransform&lt;...&gt;</text>
+
+    <!-- Card A1 -->
+    <rect x="40" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="287" width="234" height="20" rx="4" fill="#E0E7FF" stroke="#4338CA" stroke-width="1.2"/>
+    <text x="165" y="301" text-anchor="middle" class="mono pill-purple">StaticTransform&lt;Cam, Opt, Imu&gt;</text>
+    <rect x="316" y="287" width="162" height="20" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1"/>
+    <text x="397" y="301" text-anchor="middle" class="sans pill-blue">FixedChildLinksCpt</text>
+    <text x="50" y="324" class="mono code">BaseTransform -&gt; StaticTransform (final, 仅可移动)</text>
+    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">初始化: 以 Duration::max() 一次性发布全部固定外参</text>
+    <text x="50" y="362" class="sans muted">运行期写接口在编译期裁剪；附着端在构造时一次性拉取全部边。</text>
+
+    <!-- Arrow A1 -> A2 -->
+    <line x1="263" y1="372" x2="263" y2="404" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="122" y="378" width="282" height="19" rx="4" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1"/>
+    <text x="263" y="391" text-anchor="middle" class="mono pill-blue">createBlackboard() + resolveAllSlots()</text>
+
+    <!-- Card A2 -->
+    <rect x="40" y="406" width="446" height="156" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="413" width="218" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="157" y="427" text-anchor="middle" class="mono pill-amber">BaseTransform 成员声明序</text>
+    <rect x="318" y="413" width="160" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
+    <text x="398" y="427" text-anchor="middle" class="sans pill-slate">移动后指针稳定</text>
+    <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (最先构造, 最后析构)</text>
+    <text x="50" y="468" class="mono code">2. SlotPack slots_              (连续 SlotHandle&lt;T&gt;)</text>
+    <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (本地连续 POD 镜像)</text>
+    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (每边 32 B 缓存元数据)</text>
+    <text x="50" y="526" class="sans body">• 移动构造与析构限定 protected；clearMovedFrom() 清理旧句柄。</text>
+    <text x="50" y="546" class="sans muted">• scope_t 托管于堆内存，移动对象不改变底层映射地址。</text>
+
+    <!-- Arrow A2 -> A3 -->
+    <line x1="263" y1="562" x2="263" y2="594" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="116" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1"/>
+    <text x="263" y="581" text-anchor="middle" class="sans pill-blue">热路径坐标读取完全不访问 /dev/shm</text>
+
+    <!-- Card A3 -->
+    <rect x="40" y="596" width="446" height="126" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
+    <rect x="48" y="603" width="234" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.2"/>
+    <text x="165" y="617" text-anchor="middle" class="mono pill-blue">本地镜像 · tree_ (168 B)</text>
+    <rect x="316" y="603" width="162" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.1"/>
+    <text x="397" y="617" text-anchor="middle" class="sans pill-blue">零原子操作 · 零拷贝</text>
+    <text x="50" y="640" class="mono code">tree_ = contiguous_pack_t&lt;Joint&lt;Cam&gt;, Joint&lt;Opt&gt;, Joint&lt;Imu&gt;&gt;</text>
+    <text x="50" y="660" class="sans body" font-weight="700" fill="#1E3A8A">• getTransform()、getSE3()、lookupSE3()、cast() 直读本地缓存。</text>
+    <text x="50" y="680" class="sans body">• 全程无 std::atomic 加载，无跨进程共享内存拷贝开销。</text>
+    <text x="50" y="700" class="sans muted">• 仅 getCount() 与 isSessionOk() 查询共享黑板状态。</text>
+
+    <!-- ========== PROCESS B: CONCURRENT DYNAMIC WRITERS ========== -->
+    <rect x="522" y="240" width="478" height="496" rx="12" fill="#FFFBEB" stroke="#B45309" stroke-width="2.2"/>
+    <text x="538" y="264" class="sans zone-title" fill="#92400E">进程 B · 多进程并发动态写入端</text>
+    <rect x="780" y="248" width="204" height="22" rx="5" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="882" y="263" text-anchor="middle" class="mono pill-amber">DynamicTransform&lt;...&gt;</text>
+
+    <!-- Card B1 -->
+    <rect x="538" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="287" width="236" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="664" y="301" text-anchor="middle" class="mono pill-amber">独立边并行发布者</text>
+    <rect x="812" y="287" width="164" height="20" rx="4" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1"/>
+    <text x="894" y="301" text-anchor="middle" class="sans pill-purple">按边 OFD 字节锁</text>
+    <text x="548" y="324" class="mono code">写者 1 (里程计) : DynamicTransform&lt;Base&gt;      -&gt; "world-&gt;base"</text>
+    <text x="548" y="343" class="mono code">写者 2 (云台)   : DynamicTransform&lt;Yaw,Pitch&gt; -&gt; "base-&gt;yaw"</text>
+    <text x="548" y="362" class="sans muted">不同边并发写入互不阻塞；双实例争写同一边立即报错 EWOULDBLOCK。</text>
+
+    <!-- Arrows B1 -> B2 -->
+    <line x1="646" y1="372" x2="646" y2="404" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="548" y="378" width="196" height="19" rx="4" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1"/>
+    <text x="646" y="391" text-anchor="middle" class="mono pill-purple">首次写入: 占槽字节 63</text>
+
+    <line x1="870" y1="372" x2="870" y2="404" stroke="#B45309" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="766" y="378" width="208" height="19" rx="4" fill="#FFFBEB" stroke="#B45309" stroke-width="1"/>
+    <text x="870" y="391" text-anchor="middle" class="mono pill-amber">后续写入: 零系统调用</text>
+
+    <!-- Card B2 -->
+    <rect x="538" y="406" width="446" height="156" rx="8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="413" width="234" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="663" y="427" text-anchor="middle" class="mono pill-amber">DynamicTransform::setTransform</text>
+    <rect x="812" y="413" width="164" height="20" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1"/>
+    <text x="894" y="427" text-anchor="middle" class="sans pill-blue">DynamicChildLinksCpt</text>
+    <text x="548" y="450" class="mono code">setTransform&lt;P,C&gt;(tf | (t,q) | SE3, stamp, ttl, write_now)</text>
+    <text x="548" y="470" class="sans body">• 打包无隐式填充的 StampedTransform&lt;Scalar&gt;（64 B / 40 B）。</text>
+    <text x="548" y="489" class="sans body">• 通过 slots_.get&lt;idx&gt;().write(payload, ttl, write_now) 直写槽位。</text>
+    <text x="548" y="508" class="sans body">• 同步更新本地镜像 tree_ 与缓存元数据 edge_meta_[idx]。</text>
+    <text x="548" y="527" class="sans body">• releaseWrite&lt;P,C&gt;() 主动释放单边字节 63 写锁以支持在线交接。</text>
+    <text x="548" y="546" class="sans muted">• 对已移走对象调用写入立即抛出 std::logic_error。</text>
+
+    <!-- Arrow B2 -> B3 -->
+    <line x1="761" y1="562" x2="761" y2="594" stroke="#B45309" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="614" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1"/>
+    <text x="761" y="581" text-anchor="middle" class="sans pill-amber">编译期索引 kJointIndex&lt;ChildT&gt; 定位 SlotHandle</text>
+
+    <!-- Card B3 -->
+    <rect x="538" y="596" width="446" height="126" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="2.2"/>
+    <rect x="546" y="603" width="244" height="20" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.2"/>
+    <text x="668" y="617" text-anchor="middle" class="mono pill-amber">SlotPack · 预解析句柄包</text>
+    <rect x="820" y="603" width="156" height="20" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.1"/>
+    <text x="898" y="617" text-anchor="middle" class="sans pill-amber">零哈希 · 指针直达</text>
+    <text x="548" y="640" class="mono code">SlotHandle&lt;T&gt; { storage_, entry_, ctrl_, base_buf_ }</text>
+    <text x="548" y="660" class="sans body" font-weight="700" fill="#92400E">• 构造附着期经 Blackboard::resolve&lt;T&gt;(key) 一次性校验并绑定。</text>
+    <text x="548" y="680" class="sans body">• 双缓冲原子提交：写奇数 seq -&gt; 存非活跃区 -&gt; 写偶数 -&gt; count+1。</text>
+    <text x="548" y="700" class="sans muted">• 遇到前任写者强制终止遗留的奇数 slot_seq 时自动自愈再切换。</text>
+
+    <!-- ========== PROCESS C: CONTROL / PERCEPTION READER ========== -->
+    <rect x="1020" y="240" width="476" height="496" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="1036" y="264" class="sans zone-title" fill="#065F46">进程 C · 控制与感知读取端</text>
+    <rect x="1282" y="248" width="198" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1381" y="263" text-anchor="middle" class="mono pill-teal">OpenExisting · 子集附着</text>
+
+    <!-- Card C1 -->
+    <rect x="1036" y="280" width="444" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="287" width="234" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1161" y="301" text-anchor="middle" class="mono pill-teal">静态 + 动态子集联合附着</text>
+    <rect x="1312" y="287" width="160" height="20" rx="4" fill="#E0E7FF" stroke="#4338CA" stroke-width="1"/>
+    <text x="1392" y="301" text-anchor="middle" class="sans pill-purple">isOwner() == false</text>
+    <text x="1046" y="324" class="mono code">StaticTransform&lt;Cam, Opt, Imu&gt;("tf/static", OpenExisting)</text>
+    <text x="1046" y="343" class="mono code">DynamicTransform&lt;Yaw, Pitch&gt;("tf/dyn", OpenExisting)</text>
+    <text x="1046" y="362" class="sans muted">消费进程无需声明 "world-&gt;base"，仅解析路径所需动态边。</text>
+
+    <!-- Arrow C1 -> C2 -->
+    <line x1="1258" y1="372" x2="1258" y2="404" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1104" y="378" width="308" height="19" rx="4" fill="#F0FDF4" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="391" text-anchor="middle" class="mono pill-teal">comm::tryLookupSE3&lt;Imu, Opt&gt;(now, s, d)</text>
+
+    <!-- Card C2 -->
+    <rect x="1036" y="406" width="444" height="156" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="413" width="248" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1168" y="427" text-anchor="middle" class="mono pill-teal">按路径惰性同步与 LCA 路由</text>
+    <rect x="1320" y="413" width="152" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
+    <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LcaT = Base</text>
+    <text x="1046" y="450" class="mono code">路径: Imu -&gt; Base(静) -&gt; Yaw,Pitch(动) -&gt; Cam,Opt(静)</text>
+    <text x="1046" y="470" class="sans body">• 静态边直接读取 static_tf.tree_，全程零原子操作。</text>
+    <text x="1046" y="489" class="sans body">• 动态边调用 syncEdge(now)，以 acquire 序加载 slot.getCount()。</text>
+    <text x="1046" y="508" class="sans body">• 计数未变时仅在本地核对 edge_meta_ TTL，零载荷拷贝。</text>
+    <text x="1046" y="527" class="sans body">• 计数递增时调用 SlotHandle::readWithMeta(now) 刷新镜像。</text>
+    <text x="1046" y="546" class="sans muted">• 路径之外的无关动态边（如 world-&gt;base）完全不触发同步。</text>
+
+    <!-- Arrow C2 -> C3 -->
+    <line x1="1258" y1="562" x2="1258" y2="594" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1106" y="568" width="304" height="19" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="581" text-anchor="middle" class="sans pill-teal">路径全部边新鲜有效 -&gt; 按需合成 SE(3) / Pose</text>
+
+    <!-- Card C3 -->
+    <rect x="1036" y="596" width="444" height="126" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
+    <rect x="1044" y="603" width="248" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1168" y="617" text-anchor="middle" class="mono pill-teal">POD 多跳合成与按需 SE3 转换</text>
+    <rect x="1318" y="603" width="154" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.1"/>
+    <text x="1395" y="617" text-anchor="middle" class="sans pill-teal">noexcept · 零堆分配</text>
+    <text x="1046" y="640" class="mono code">T_imu_opt = T_base_imu^-1 * T_base_yaw * ... * T_cam_opt</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• 全程 POD 群乘法合成，末尾单次归一化并按需直接填充 manif::SE3。</text>
+    <text x="1046" y="680" class="sans body">• 混合 float/double 自动拓宽归一化，平方范数无异常校验合法性。</text>
+    <text x="1046" y="700" class="sans muted">• 任一边过期、争用失败或旋转非单位时立即返回 std::nullopt。</text>
+  </g>
+
+  <!-- Zone 1 -> Zone 2 connectors -->
+  <line x1="263" y1="736" x2="263" y2="760" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="761" y1="736" x2="761" y2="760" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+  <line x1="1258" y1="736" x2="1258" y2="760" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- ==================== ZONE 2: MMU & DIRECT SLOT BINDING ==================== -->
+  <g id="zone-mmu">
+    <rect x="24" y="762" width="1472" height="82" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="40" y="781" class="sans muted" font-weight="600">预解析 SlotHandle&lt;StampedTransform&gt; 缓存进程本地虚地址指针，热路径直接读写黑板 ctrl_slots[] 与 data_pool，零哈希查表。</text>
+
+    <rect x="44" y="791" width="438" height="44" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="263" y="809" text-anchor="middle" class="sans card-title" fill="#005A9E">进程 A · 静态黑板映射 (VA_A)</text>
+    <text x="263" y="827" text-anchor="middle" class="mono code">初始化发布一次 -&gt; /dev/shm/aw_bb_tf_static_*</text>
+
+    <rect x="542" y="791" width="438" height="44" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="761" y="809" text-anchor="middle" class="sans card-title" fill="#92400E">进程 B · 动态写者预解析句柄 (VA_B)</text>
+    <text x="761" y="827" text-anchor="middle" class="mono code">直连 ctrl_ + base_buf_ -&gt; /dev/shm/aw_bb_tf_dyn_*</text>
+
+    <rect x="1040" y="791" width="436" height="44" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="1258" y="809" text-anchor="middle" class="sans card-title" fill="#065F46">进程 C · 双段联合映射 (VA_C1 + VA_C2)</text>
+    <text x="1258" y="827" text-anchor="middle" class="mono code">静态一次拉取 + 动态无锁 SlotPack 计数短路同步</text>
+  </g>
+
+  <!-- ==================== PIPELINE ARROWS (ZONE 2 <-> ZONE 3) ==================== -->
+  <g id="pipeline-arrows" fill="none">
+    <!-- Arrow 1: Process A -> Static Blackboard -->
+    <path d="M 263 835 L 263 872 L 750 872 L 750 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="292" y="861" width="272" height="21" rx="4" fill="#EFF6FF" stroke="#0078D4" stroke-width="1"/>
+    <text x="428" y="875" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1) 一次性发布固定外参 (Duration::max())</text>
+
+    <!-- Arrow 2: Process B -> Dynamic Blackboard -->
+    <path d="M 761 835 L 761 904 L 990 904 L 990 1124" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <rect x="654" y="893" width="318" height="21" rx="4" fill="#FFFBEB" stroke="#B45309" stroke-width="1"/>
+    <text x="813" y="907" text-anchor="middle" class="sans arrow-label" fill="#92400E">2) 按边字节 63 OFD 写锁 + 64 B 双缓冲原子提交</text>
+
+    <!-- Arrow 3: Process C -> Static + Dynamic Blackboards -->
+    <path d="M 1258 835 L 1258 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1084" y="861" width="348" height="21" rx="4" fill="#ECFDF5" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="875" text-anchor="middle" class="sans arrow-label" fill="#065F46">3) 静态一次性拉取 + 动态 acquire 计数与 readWithMeta</text>
+  </g>
+
+  <!-- ==================== ZONE 3: /dev/shm LAYOUT & POD WIRE FORMAT ==================== -->
+  <g id="zone-shm">
+    <rect x="24" y="948" width="1472" height="492" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.2"/>
+
+    <!-- Zone 3 Header Badges -->
+    <rect x="44" y="956" width="380" height="24" rx="5" fill="#E2E8F0" stroke="#0F172A" stroke-width="1.3"/>
+    <text x="234" y="972" text-anchor="middle" class="sans pill-slate">连续 POD 传输线格式与本地存储包</text>
+
+    <rect x="622" y="956" width="446" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="845" y="972" text-anchor="middle" class="sans pill-purple">/dev/shm 按边分槽黑板共享段 (aw_bb_*)</text>
+
+    <!-- ===== LEFT COLUMN: POD FORMATS ===== -->
+    <!-- Card 3A: StampedTransform<double> & <float> -->
+    <rect x="44" y="990" width="560" height="196" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+    <text x="60" y="1012" class="sans card-title" fill="#0F172A">StampedTransform&lt;Scalar&gt; · 无隐式填充 RawPodMessageCpt</text>
+
+    <!-- double 64B strip -->
+    <text x="60" y="1034" class="mono code" font-weight="700" fill="#1E3A8A">StampedTransform&lt;double&gt; · 64 B（单条缓存行，alignof = 8）</text>
+    <rect x="60" y="1042" width="186" height="40" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="153" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#1E3A8A">Translation (24 B)</text>
+    <text x="153" y="1075" text-anchor="middle" class="mono muted">0..23: x, y, z</text>
+
+    <rect x="246" y="1042" width="234" height="40" rx="0" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="363" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Rotation (32 B, Hamilton)</text>
+    <text x="363" y="1075" text-anchor="middle" class="mono muted">24..55: w, x, y, z</text>
+
+    <rect x="480" y="1042" width="108" height="40" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="534" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">stamp (8 B)</text>
+    <text x="534" y="1075" text-anchor="middle" class="mono muted">56..63: ns</text>
+
+    <!-- float 40B strip -->
+    <text x="60" y="1108" class="mono code" font-weight="700" fill="#4C1D95">StampedTransform&lt;float&gt; · 40 B（显式零初始化 4 B 保留字段）</text>
+    <rect x="60" y="1116" width="144" height="40" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="132" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#1E3A8A">Trans (12 B)</text>
+    <text x="132" y="1149" text-anchor="middle" class="mono muted">0..11: x, y, z</text>
+
+    <rect x="204" y="1116" width="176" height="40" rx="0" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="292" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Rot (16 B)</text>
+    <text x="292" y="1149" text-anchor="middle" class="mono muted">12..27: w, x, y, z</text>
+
+    <rect x="380" y="1116" width="96" height="40" rx="0" fill="#F1F5F9" stroke="#64748B" stroke-width="1.4"/>
+    <text x="428" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">res (4 B)</text>
+    <text x="428" y="1149" text-anchor="middle" class="mono muted">28..31: 0U</text>
+
+    <rect x="476" y="1116" width="112" height="40" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="532" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">stamp (8 B)</text>
+    <text x="532" y="1149" text-anchor="middle" class="mono muted">32..39: ns</text>
+
+    <text x="60" y="1176" class="sans muted">REP-0103 右手国际单位制（米）；REP-0105 规范方向 Parent -&gt; Child (p_parent = R * p_child + t)。</text>
+
+    <!-- Card 3B: Local contiguous_pack_t + edge_meta_t -->
+    <rect x="44" y="1200" width="560" height="176" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <text x="60" y="1222" class="sans card-title" fill="#312E81">本地连续镜像：TransformTree 与 edge_meta_t[]</text>
+
+    <rect x="60" y="1234" width="528" height="58" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.3"/>
+    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">utils::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
+    <text x="72" y="1272" class="sans body">按声明顺序组合展开；同时满足标准布局与可平凡复制（无 std::tuple）。</text>
+
+    <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>
+    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 每边 32 B 缓存局部版本与过期状态</text>
+    <text x="72" y="1340" class="mono code">{ count (8 B), timestamp_ns (8 B), expiration_ns (8 B), stamp_ns (8 B) }</text>
+
+    <!-- ===== RIGHT COLUMN: /dev/shm BLACKBOARD SEGMENTS ===== -->
+    <!-- Card 3C: Static Blackboard -->
+    <rect x="622" y="990" width="854" height="118" rx="10" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="638" y="1012" class="sans card-title" fill="#005A9E">静态共享段 · /dev/shm/aw_bb_tf_static_*（固定外参 · 永久有效 Duration::max()）</text>
+
+    <rect x="638" y="1024" width="264" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="650" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"gimbal_pitch-&gt;camera"</text>
+    <text x="650" y="1062" class="mono muted">ctrl_slots[0] (64 B) + 双缓冲 (128 B)</text>
+    <text x="650" y="1080" class="sans muted">附着时一次性拉入 static_tf.tree_</text>
+
+    <rect x="916" y="1024" width="264" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="928" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"camera-&gt;optical"</text>
+    <text x="928" y="1062" class="mono muted">ctrl_slots[1] (64 B) + 双缓冲 (128 B)</text>
+    <text x="928" y="1080" class="sans muted">附着时一次性拉入 static_tf.tree_</text>
+
+    <rect x="1194" y="1024" width="266" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="1206" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"base-&gt;imu"</text>
+    <text x="1206" y="1062" class="mono muted">ctrl_slots[2] (64 B) + 双缓冲 (128 B)</text>
+    <text x="1206" y="1080" class="sans muted">附着时一次性拉入 static_tf.tree_</text>
+
+    <!-- Card 3D: Dynamic Blackboard -->
+    <rect x="622" y="1126" width="854" height="250" rx="10" fill="#FFF7ED" stroke="#B45309" stroke-width="2"/>
+    <text x="638" y="1148" class="sans card-title" fill="#9A3412">动态共享段 · /dev/shm/aw_bb_tf_dyn_*（按边 OFD 写锁 + 64 B 控制块 + 128 B 双缓冲）</text>
+
+    <!-- Edge Row 0 -->
+    <rect x="638" y="1162" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#B45309" stroke-width="1.4"/>
+    <rect x="646" y="1171" width="160" height="42" rx="5" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="726" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">"world-&gt;base"</text>
+    <text x="726" y="1205" text-anchor="middle" class="sans muted">槽 #0 · 写者 1</text>
+
+    <rect x="816" y="1171" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1189" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[0]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1205" class="mono muted">字节 63: 写者 1 独占 OFD 写锁（独立隔离）</text>
+
+    <rect x="1144" y="1171" width="146" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1217" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[0] · 64 B</text>
+    <text x="1217" y="1205" text-anchor="middle" class="sans muted">上一帧快照</text>
+
+    <rect x="1300" y="1171" width="150" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1375" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[1] · 活跃区</text>
+    <text x="1375" y="1205" text-anchor="middle" class="sans muted">(count-1)&amp;1</text>
+
+    <!-- Edge Row 1 -->
+    <rect x="638" y="1232" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
+    <rect x="646" y="1241" width="160" height="42" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="726" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"base-&gt;yaw"</text>
+    <text x="726" y="1275" text-anchor="middle" class="sans muted">槽 #1 · 写者 2</text>
+
+    <rect x="816" y="1241" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1259" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[1]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1275" class="mono muted">字节 63: 写者 2 独占 OFD 写锁（并发无冲突）</text>
+
+    <rect x="1144" y="1241" width="146" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1217" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[0] · 活跃区</text>
+    <text x="1217" y="1275" text-anchor="middle" class="sans muted">供进程 C 直读</text>
+
+    <rect x="1300" y="1241" width="150" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1375" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[1] · 写入区</text>
+    <text x="1375" y="1275" text-anchor="middle" class="sans muted">写者 2 更新目标</text>
+
+    <!-- Edge Row 2 -->
+    <rect x="638" y="1302" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
+    <rect x="646" y="1311" width="160" height="42" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="726" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"yaw-&gt;pitch"</text>
+    <text x="726" y="1345" text-anchor="middle" class="sans muted">槽 #2 · 写者 2</text>
+
+    <rect x="816" y="1311" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1329" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[2]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1345" class="mono muted">字节 63: OFD 写锁 · 支持独立 TTL 过期时长</text>
+
+    <rect x="1144" y="1311" width="146" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1217" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[0] · 64 B</text>
+    <text x="1217" y="1345" text-anchor="middle" class="sans muted">上一帧快照</text>
+
+    <rect x="1300" y="1311" width="150" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1375" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[1] · 活跃区</text>
+    <text x="1375" y="1345" text-anchor="middle" class="sans muted">供进程 C 直读</text>
+
+    <!-- Bottom Footprint Summary Strip -->
+    <rect x="44" y="1392" width="1432" height="32" rx="5" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+    <text x="60" y="1412" class="mono code">共享段精确体积：64 B 边界 Blackboard 6 分区（128 B 头部 + 只读哈希索引 + N×64 B 控制块 + N×128 B 双缓冲，3 边树精确 1024 B）。</text>
+  </g>
+
+  <!-- ==================== ZONE 4: SYNC, TTL & FAULT PROTOCOLS ==================== -->
+  <g id="zone-protocols">
+    <rect x="24" y="1456" width="1472" height="278" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
+    <text x="44" y="1482" class="sans zone-title" fill="#005A9E">计数短路同步、按路径过期隔离与多进程容错边界</text>
+
+    <!-- Left Panel: syncEdge(now) & Path-Selective TTL -->
+    <rect x="44" y="1496" width="706" height="222" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
+    <text x="60" y="1518" class="sans card-title" fill="#065F46">A. DynamicTransform::syncEdge(now) 计数短路快速路径</text>
+
+    <!-- Step 1 -->
+    <rect x="60" y="1532" width="186" height="68" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="153" y="1551" text-anchor="middle" class="sans card-title" fill="#065F46">1. 读取提交计数</text>
+    <text x="153" y="1570" text-anchor="middle" class="mono code">cur = slot.getCount()</text>
+    <text x="153" y="1588" text-anchor="middle" class="sans muted">单次 acquire 加载（零拷贝）</text>
+
+    <line x1="246" y1="1566" x2="274" y2="1566" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+    <!-- Step 2: Hit -->
+    <rect x="278" y="1532" width="214" height="68" rx="7" fill="#D1FAE5" stroke="#047857" stroke-width="1.6"/>
+    <text x="385" y="1551" text-anchor="middle" class="sans card-title" fill="#064E3B">2a. 命中（cur == meta.count）</text>
+    <text x="385" y="1570" text-anchor="middle" class="mono code">now - ts &lt;= exp (本地校验)</text>
+    <text x="385" y="1588" text-anchor="middle" class="sans muted">直接复用 tree_ · 零共享拷贝</text>
+
+    <line x1="492" y1="1566" x2="520" y2="1566" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+
+    <!-- Step 3: Miss -->
+    <rect x="524" y="1532" width="210" height="68" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+    <text x="629" y="1551" text-anchor="middle" class="sans card-title" fill="#92400E">2b. 更新（cur != meta.count）</text>
+    <text x="629" y="1570" text-anchor="middle" class="mono code">slot.readWithMeta(now)</text>
+    <text x="629" y="1588" text-anchor="middle" class="sans muted">刷新 tree_ 与 edge_meta_</text>
+
+    <rect x="60" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
+    <text x="72" y="1632" class="sans body">• 按路径选择同步：tryLookupSE3&lt;Imu, Opt&gt; 仅同步 base-&gt;yaw 与 yaw-&gt;pitch 两条动态边。</text>
+    <text x="72" y="1652" class="sans body">• 旁支故障隔离：world-&gt;base 边过期不影响 Imu -&gt; Optical 的正常查询。</text>
+    <text x="72" y="1672" class="sans body">• 单调时钟过期判定：在活跃区 slot_seq 保护区间内比较 CLOCK_MONOTONIC。</text>
+    <text x="72" y="1692" class="sans muted">• 写中崩溃保旧快照：写者被 SIGKILL 强制终止时，活跃区在过期前保持可读。</text>
+
+    <!-- Right Panel: Compile-Time LCA & Fault Boundaries -->
+    <rect x="770" y="1496" width="706" height="222" rx="9" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8"/>
+    <text x="786" y="1518" class="sans card-title" fill="#4C1D95">B. 编译期 LCA 组合与多进程崩溃恢复</text>
+
+    <!-- Step 1 -->
+    <rect x="786" y="1532" width="204" height="68" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="888" y="1551" text-anchor="middle" class="sans card-title" fill="#1E3A8A">1. 编译期 LcaT</text>
+    <text x="888" y="1570" text-anchor="middle" class="mono code">LcaT&lt;FromT, ToT&gt;</text>
+    <text x="888" y="1588" text-anchor="middle" class="sans muted">零运行期搜树 · 深度 &lt;= 64</text>
+
+    <line x1="990" y1="1566" x2="1018" y2="1566" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+
+    <!-- Step 2 -->
+    <rect x="1022" y="1532" width="216" height="68" rx="7" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.5"/>
+    <text x="1130" y="1551" text-anchor="middle" class="sans card-title" fill="#4C1D95">2. 混合源联合分派</text>
+    <text x="1130" y="1570" text-anchor="middle" class="mono code">静态 + 动态 + 本地树</text>
+    <text x="1130" y="1588" text-anchor="middle" class="sans muted">编译期校验边归属唯一</text>
+
+    <line x1="1238" y1="1566" x2="1266" y2="1566" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrow-slate)"/>
+
+    <!-- Step 3 -->
+    <rect x="1270" y="1532" width="190" height="68" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="1365" y="1551" text-anchor="middle" class="sans card-title" fill="#991B1B">3. 强制终止自愈</text>
+    <text x="1365" y="1570" text-anchor="middle" class="mono code">释放 OFD + 奇数 seq 自愈</text>
+    <text x="1365" y="1588" text-anchor="middle" class="sans muted">新写者无缝接管发布</text>
+
+    <rect x="786" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="798" y="1632" class="sans body">• 编译期契约：SyncableTransformSourcesCpt 拦截缺失、重复或常量动态树参数。</text>
+    <text x="798" y="1652" class="sans body">• 写权在线交接：releaseWrite&lt;P,C&gt;() 主动释放单边字节 63 写锁，无需重启段。</text>
+    <text x="798" y="1672" class="sans body">• 会话活性检测：isSessionOk() 沿父链逐级校验字节 127 锁与底层 inode 一致性。</text>
+    <text x="798" y="1692" class="sans muted">• 设计边界：面向固定拓扑最新态查询，不包含动态字符串注册与历史时间插值。</text>
+  </g>
+</svg>

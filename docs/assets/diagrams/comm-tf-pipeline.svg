@@ -1,0 +1,524 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1520 1750" width="1520" height="1750" role="img" aria-labelledby="title desc">
+  <title id="title">miniAWARCH Shared-Memory Coordinate Transform Pipeline</title>
+  <desc id="desc">Two-layer coordinate transform pipeline: compile-time REP-0103/0105 topology and contiguous POD TransformTree in utils/tf_traits, layered with per-edge /dev/shm Blackboard transport, pre-resolved SlotPack handles, immutable StaticTransform local reads, count-short-circuit DynamicTransform synchronization, path-selective monotonic TTL checks, and cross-tree tryLookupSE3/tryCast composition in comm/tf.</desc>
+  <defs>
+    <style>
+      .sans { font-family: "Segoe UI", "Inter", system-ui, -apple-system, sans-serif; }
+      .mono { font-family: "Cascadia Code", "JetBrains Mono", "Consolas", "SFMono-Regular", monospace; }
+      .title { font-size: 21px; font-weight: 700; fill: #0F172A; }
+      .subtitle { font-size: 12.2px; font-weight: 400; fill: #475569; }
+      .zone-title { font-size: 13.5px; font-weight: 700; fill: #0F172A; }
+      .card-title { font-size: 12px; font-weight: 700; fill: #0F172A; }
+      .body { font-size: 11px; fill: #1E293B; }
+      .muted { font-size: 10.5px; fill: #475569; }
+      .code { font-size: 10.5px; fill: #0F172A; }
+      .pill-blue { font-size: 10.4px; font-weight: 700; fill: #1E3A8A; }
+      .pill-teal { font-size: 10.4px; font-weight: 700; fill: #065F46; }
+      .pill-amber { font-size: 10.4px; font-weight: 700; fill: #92400E; }
+      .pill-purple { font-size: 10.4px; font-weight: 700; fill: #4C1D95; }
+      .pill-slate { font-size: 10.4px; font-weight: 700; fill: #0F172A; }
+      .pill-red { font-size: 10.4px; font-weight: 700; fill: #991B1B; }
+      .legend-text { font-size: 10.4px; font-weight: 600; fill: #1E293B; }
+      .arrow-label { font-size: 10.5px; font-weight: 600; }
+    </style>
+    <marker id="arrow-blue" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0078D4"/>
+    </marker>
+    <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
+    </marker>
+    <marker id="arrow-amber" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#B45309"/>
+    </marker>
+    <marker id="arrow-purple" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#6D28D9"/>
+    </marker>
+    <marker id="arrow-slate" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+      <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#334155"/>
+    </marker>
+  </defs>
+
+  <!-- Pure White Background -->
+  <rect x="0" y="0" width="1520" height="1750" rx="12" fill="#FFFFFF"/>
+
+  <!-- ==================== HEADER BANNER ==================== -->
+  <g id="header">
+    <text x="24" y="36" class="sans title">miniAWARCH Shared-Memory Coordinate Transform Pipeline</text>
+    <rect x="616" y="16" width="136" height="24" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.4"/>
+    <text x="684" y="32" text-anchor="middle" class="sans pill-teal">Static + Dynamic TF</text>
+    <text x="24" y="59" class="sans subtitle">Compile-time REP-0103/0105 topology, contiguous POD tree, per-edge /dev/shm slots &amp; path-selective sync.</text>
+
+    <!-- Two-row Legend -->
+    <g transform="translate(768, 8)">
+      <rect x="0" y="0" width="728" height="74" rx="8" fill="#F8FAFC" stroke="#CBD5E1" stroke-width="1.2"/>
+      <!-- Row 1: Arrows -->
+      <line x1="12" y1="21" x2="30" y2="21" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+      <text x="36" y="25" class="sans legend-text">Static Publish</text>
+
+      <line x1="138" y1="21" x2="156" y2="21" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+      <text x="162" y="25" class="sans legend-text">Dynamic SHM Write</text>
+
+      <line x1="292" y1="21" x2="310" y2="21" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+      <text x="316" y="25" class="sans legend-text">Count-Short-Circuit Sync</text>
+
+      <line x1="478" y1="21" x2="496" y2="21" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+      <text x="502" y="25" class="sans legend-text">Per-Edge OFD Lock</text>
+
+      <line x1="618" y1="21" x2="636" y2="21" stroke="#334155" stroke-width="2" stroke-dasharray="4 2.5" marker-end="url(#arrow-slate)"/>
+      <text x="642" y="25" class="sans legend-text">Slot Bind</text>
+
+      <!-- Row 2: Container Semantics -->
+      <rect x="12" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.8"/>
+      <text x="38" y="54" class="sans legend-text">Black: /dev/shm Segment</text>
+
+      <rect x="196" y="43" width="20" height="14" rx="3" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="4 2"/>
+      <text x="222" y="54" class="sans legend-text">Dashed: Local Mirror / Pack</text>
+
+      <rect x="404" y="43" width="20" height="14" rx="3" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.8"/>
+      <text x="430" y="54" class="sans legend-text">Tint: Active Hot-Path Stage</text>
+
+      <rect x="596" y="41" width="120" height="18" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1.1"/>
+      <text x="656" y="54" text-anchor="middle" class="sans pill-slate">0 Heap · 0 Mutex</text>
+    </g>
+  </g>
+
+  <!-- ==================== ZONE 0: CORE DESIGN PRINCIPLES ==================== -->
+  <g id="zone-primer">
+    <rect x="24" y="92" width="1472" height="134" rx="12" fill="#F8FAFC" stroke="#94A3B8" stroke-width="1.6"/>
+    <text x="40" y="114" class="sans zone-title">Core Design Principles (Two-Layer Separation: utils/tf_traits + comm/tf)</text>
+
+    <!-- Card 1 -->
+    <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
+    <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. Compile-Time Topology &amp; Contiguous POD (utils/tf_traits)</text>
+    <text x="52" y="162" class="sans body">• Link&lt;T&gt; + Joint&lt;Child&gt; encode REP-0105 single-parent tree &amp; LcaT at compile time.</text>
+    <text x="52" y="181" class="sans body">• contiguous_pack_t stores Transform (56 B double / 28 B float) with zero heap.</text>
+    <text x="52" y="200" class="sans muted">• Hamilton Rotation (w,x,y,z); POD multi-hop compose, single on-demand manif::SE3.</text>
+
+    <!-- Card 2 -->
+    <rect x="526" y="124" width="468" height="90" rx="8" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+    <text x="538" y="143" class="sans card-title" fill="#047857">2. Per-Edge Blackboard Slots &amp; OFD Isolation (comm/tf)</text>
+    <text x="538" y="162" class="sans body">• Each edge registers key "&lt;Parent&gt;-&gt;&lt;Child&gt;" carrying padding-free StampedTransform.</text>
+    <text x="538" y="181" class="sans body">• Independent per-slot Linux OFD write locks let multi-process writers run in parallel.</text>
+    <text x="538" y="200" class="sans muted">• Joining processes attach to full trees or any edge subset with per-edge monotonic TTL.</text>
+
+    <!-- Card 3 -->
+    <rect x="1012" y="124" width="468" height="90" rx="8" fill="#F5F3FF" stroke="#8B5CF6" stroke-width="1.4"/>
+    <text x="1024" y="143" class="sans card-title" fill="#5B21B6">3. Zero-Hash SlotPack &amp; Count-Short-Circuit Sync</text>
+    <text x="1024" y="162" class="sans body">• Cold-path Blackboard::resolve&lt;T&gt;() binds direct ctrl_slot_t + data_pool pointers.</text>
+    <text x="1024" y="181" class="sans body">• StaticTransform reads local tree_ with 0 atomics; DynamicTransform checks count first.</text>
+    <text x="1024" y="200" class="sans muted">• Mixed tryLookupSE3/tryCast syncs only dynamic edges along From -&gt; LCA -&gt; To.</text>
+  </g>
+
+  <!-- ==================== ZONE 1: USER-SPACE PROCESS VIEWS ==================== -->
+  <g id="zone-processes">
+    <!-- ========== PROCESS A: STATIC EXTRINSICS OWNER ========== -->
+    <rect x="24" y="240" width="478" height="496" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2.2"/>
+    <text x="40" y="264" class="sans zone-title" fill="#005A9E">Process A · Static Extrinsics Owner</text>
+    <rect x="278" y="248" width="208" height="22" rx="5" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.2"/>
+    <text x="382" y="263" text-anchor="middle" class="mono pill-blue">StaticTransform&lt;...&gt;</text>
+
+    <!-- Card A1 -->
+    <rect x="40" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="287" width="234" height="20" rx="4" fill="#E0E7FF" stroke="#4338CA" stroke-width="1.2"/>
+    <text x="165" y="301" text-anchor="middle" class="mono pill-purple">StaticTransform&lt;Cam, Opt, Imu&gt;</text>
+    <rect x="316" y="287" width="162" height="20" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1"/>
+    <text x="397" y="301" text-anchor="middle" class="sans pill-blue">FixedChildLinksCpt</text>
+    <text x="50" y="324" class="mono code">BaseTransform -&gt; StaticTransform (final, move-only)</text>
+    <text x="50" y="343" class="mono code" font-weight="700" fill="#005A9E">Init: publish initial_tree once with Duration::max()</text>
+    <text x="50" y="362" class="sans muted">Runtime mutators pruned at compile time; joiners pull all edges once.</text>
+
+    <!-- Arrow A1 -> A2 -->
+    <line x1="263" y1="372" x2="263" y2="404" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="122" y="378" width="282" height="19" rx="4" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1"/>
+    <text x="263" y="391" text-anchor="middle" class="mono pill-blue">createBlackboard() + resolveAllSlots()</text>
+
+    <!-- Card A2 -->
+    <rect x="40" y="406" width="446" height="156" rx="8" fill="#FFFDF5" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="48" y="413" width="218" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="157" y="427" text-anchor="middle" class="mono pill-amber">BaseTransform Member Order</text>
+    <rect x="318" y="413" width="160" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
+    <text x="398" y="427" text-anchor="middle" class="sans pill-slate">Move-Safe Lifetime</text>
+    <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (constructed 1st, dtor last)</text>
+    <text x="50" y="468" class="mono code">2. SlotPack slots_              (contiguous SlotHandle&lt;T&gt;)</text>
+    <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (contiguous POD mirror)</text>
+    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (32 B/edge cache metadata)</text>
+    <text x="50" y="526" class="sans body">• Protected move ctor/assign; clearMovedFrom() zeros old handles.</text>
+    <text x="50" y="546" class="sans muted">• scope_t lives on heap so SlotHandle pointers stay stable across moves.</text>
+
+    <!-- Arrow A2 -> A3 -->
+    <line x1="263" y1="562" x2="263" y2="594" stroke="#0078D4" stroke-width="2" marker-end="url(#arrow-blue)"/>
+    <rect x="116" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#3B82F6" stroke-width="1"/>
+    <text x="263" y="581" text-anchor="middle" class="sans pill-blue">Hot-path reads bypass /dev/shm completely</text>
+
+    <!-- Card A3 -->
+    <rect x="40" y="596" width="446" height="126" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="2.2"/>
+    <rect x="48" y="603" width="234" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.2"/>
+    <text x="165" y="617" text-anchor="middle" class="mono pill-blue">Local Mirror · tree_ (168 B)</text>
+    <rect x="316" y="603" width="162" height="20" rx="4" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.1"/>
+    <text x="397" y="617" text-anchor="middle" class="sans pill-blue">0 Atomics · 0 Copies</text>
+    <text x="50" y="640" class="mono code">tree_ = contiguous_pack_t&lt;Joint&lt;Cam&gt;, Joint&lt;Opt&gt;, Joint&lt;Imu&gt;&gt;</text>
+    <text x="50" y="660" class="sans body" font-weight="700" fill="#1E3A8A">• getTransform(), getSE3(), lookupSE3(), cast() read local L1 cache.</text>
+    <text x="50" y="680" class="sans body">• Zero std::atomic loads and zero shared-memory reads on hot path.</text>
+    <text x="50" y="700" class="sans muted">• Only getCount() and isSessionOk() touch shared Blackboard metadata.</text>
+
+    <!-- ========== PROCESS B: CONCURRENT DYNAMIC WRITERS ========== -->
+    <rect x="522" y="240" width="478" height="496" rx="12" fill="#FFFBEB" stroke="#B45309" stroke-width="2.2"/>
+    <text x="538" y="264" class="sans zone-title" fill="#92400E">Process B · Concurrent Dynamic Writers</text>
+    <rect x="780" y="248" width="204" height="22" rx="5" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="882" y="263" text-anchor="middle" class="mono pill-amber">DynamicTransform&lt;...&gt;</text>
+
+    <!-- Card B1 -->
+    <rect x="538" y="280" width="446" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="287" width="236" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="664" y="301" text-anchor="middle" class="mono pill-amber">Parallel Multi-Process Writers</text>
+    <rect x="812" y="287" width="164" height="20" rx="4" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1"/>
+    <text x="894" y="301" text-anchor="middle" class="sans pill-purple">Per-Edge OFD Lock</text>
+    <text x="548" y="324" class="mono code">Writer 1 (Odometry) : DynamicTransform&lt;Base&gt;    -&gt; "world-&gt;base"</text>
+    <text x="548" y="343" class="mono code">Writer 2 (Gimbal)   : DynamicTransform&lt;Yaw,Pitch&gt; -&gt; "base-&gt;yaw"</text>
+    <text x="548" y="362" class="sans muted">Distinct edges write in parallel; same-edge clash fails EWOULDBLOCK.</text>
+
+    <!-- Arrows B1 -> B2 -->
+    <line x1="646" y1="372" x2="646" y2="404" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
+    <rect x="548" y="378" width="196" height="19" rx="4" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1"/>
+    <text x="646" y="391" text-anchor="middle" class="mono pill-purple">1st write: OFD byte 63</text>
+
+    <line x1="870" y1="372" x2="870" y2="404" stroke="#B45309" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="766" y="378" width="208" height="19" rx="4" fill="#FFFBEB" stroke="#B45309" stroke-width="1"/>
+    <text x="870" y="391" text-anchor="middle" class="mono pill-amber">2nd+ write: 0 syscalls</text>
+
+    <!-- Card B2 -->
+    <rect x="538" y="406" width="446" height="156" rx="8" fill="#FFFFFF" stroke="#B45309" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="546" y="413" width="234" height="20" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="663" y="427" text-anchor="middle" class="mono pill-amber">DynamicTransform::setTransform</text>
+    <rect x="812" y="413" width="164" height="20" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1"/>
+    <text x="894" y="427" text-anchor="middle" class="sans pill-blue">DynamicChildLinksCpt</text>
+    <text x="548" y="450" class="mono code">setTransform&lt;P,C&gt;(tf | (t,q) | SE3, stamp, ttl, write_now)</text>
+    <text x="548" y="470" class="sans body">• Packs StampedTransform&lt;Scalar&gt; { tf, stamp_ns } (64 B / 40 B).</text>
+    <text x="548" y="489" class="sans body">• Calls slots_.get&lt;idx&gt;().write(payload, ttl, write_now) directly.</text>
+    <text x="548" y="508" class="sans body">• Mirrors committed value into local tree_ and edge_meta_[idx].</text>
+    <text x="548" y="527" class="sans body">• releaseWrite&lt;P,C&gt;() unlocks byte 63 for live writer handoff.</text>
+    <text x="548" y="546" class="sans muted">• Throws std::logic_error if called on a moved-from instance.</text>
+
+    <!-- Arrow B2 -> B3 -->
+    <line x1="761" y1="562" x2="761" y2="594" stroke="#B45309" stroke-width="2" marker-end="url(#arrow-amber)"/>
+    <rect x="614" y="568" width="294" height="19" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1"/>
+    <text x="761" y="581" text-anchor="middle" class="sans pill-amber">Compile-time index kJointIndex&lt;ChildT&gt; -&gt; SlotHandle</text>
+
+    <!-- Card B3 -->
+    <rect x="538" y="596" width="446" height="126" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="2.2"/>
+    <rect x="546" y="603" width="244" height="20" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.2"/>
+    <text x="668" y="617" text-anchor="middle" class="mono pill-amber">SlotPack · Pre-Resolved Handles</text>
+    <rect x="820" y="603" width="156" height="20" rx="4" fill="#FFFFFF" stroke="#B45309" stroke-width="1.1"/>
+    <text x="898" y="617" text-anchor="middle" class="sans pill-amber">0 Hash · Direct Ptr</text>
+    <text x="548" y="640" class="mono code">SlotHandle&lt;T&gt; { storage_, entry_, ctrl_, base_buf_ }</text>
+    <text x="548" y="660" class="sans body" font-weight="700" fill="#92400E">• Resolved once at attach via Blackboard::resolve&lt;T&gt;(key).</text>
+    <text x="548" y="680" class="sans body">• Atomic A/B double-buffer write: odd seq -&gt; store -&gt; even -&gt; count+1.</text>
+    <text x="548" y="700" class="sans muted">• Heals odd slot_seq left by mid-write SIGKILL before switching active buf.</text>
+
+    <!-- ========== PROCESS C: CONTROL / PERCEPTION READER ========== -->
+    <rect x="1020" y="240" width="476" height="496" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2.2"/>
+    <text x="1036" y="264" class="sans zone-title" fill="#065F46">Process C · Control / Perception Reader</text>
+    <rect x="1282" y="248" width="198" height="22" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1381" y="263" text-anchor="middle" class="mono pill-teal">OpenExisting · Subset</text>
+
+    <!-- Card C1 -->
+    <rect x="1036" y="280" width="444" height="92" rx="8" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="287" width="234" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1161" y="301" text-anchor="middle" class="mono pill-teal">Static + Dynamic Subset Attach</text>
+    <rect x="1312" y="287" width="160" height="20" rx="4" fill="#E0E7FF" stroke="#4338CA" stroke-width="1"/>
+    <text x="1392" y="301" text-anchor="middle" class="sans pill-purple">isOwner() == false</text>
+    <text x="1046" y="324" class="mono code">StaticTransform&lt;Cam, Opt, Imu&gt;("tf/static", OpenExisting)</text>
+    <text x="1046" y="343" class="mono code">DynamicTransform&lt;Yaw, Pitch&gt;("tf/dyn", OpenExisting)</text>
+    <text x="1046" y="362" class="sans muted">Consumer omits "world-&gt;base"; resolves only edges it traverses.</text>
+
+    <!-- Arrow C1 -> C2 -->
+    <line x1="1258" y1="372" x2="1258" y2="404" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1104" y="378" width="308" height="19" rx="4" fill="#F0FDF4" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="391" text-anchor="middle" class="mono pill-teal">comm::tryLookupSE3&lt;Imu, Opt&gt;(now, s, d)</text>
+
+    <!-- Card C2 -->
+    <rect x="1036" y="406" width="444" height="156" rx="8" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <rect x="1044" y="413" width="248" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1168" y="427" text-anchor="middle" class="mono pill-teal">Path-Selective Sync &amp; LCA Route</text>
+    <rect x="1320" y="413" width="152" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
+    <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LcaT = Base</text>
+    <text x="1046" y="450" class="mono code">Path: Imu -&gt; Base (static) -&gt; Yaw,Pitch (dyn) -&gt; Cam,Opt (static)</text>
+    <text x="1046" y="470" class="sans body">• Static edges read directly from static_tf.tree_ (0 atomics).</text>
+    <text x="1046" y="489" class="sans body">• Dynamic edges call syncEdge(now): acquire-load slot.getCount().</text>
+    <text x="1046" y="508" class="sans body">• Count unchanged -&gt; local edge_meta_ TTL check (0 payload copy).</text>
+    <text x="1046" y="527" class="sans body">• Count changed -&gt; SlotHandle::readWithMeta(now) updates mirror.</text>
+    <text x="1046" y="546" class="sans muted">• Unrelated dynamic edges (e.g. world-&gt;base) are never touched.</text>
+
+    <!-- Arrow C2 -> C3 -->
+    <line x1="1258" y1="562" x2="1258" y2="594" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1106" y="568" width="304" height="19" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="581" text-anchor="middle" class="sans pill-teal">All path edges fresh -&gt; compose SE(3) / Pose</text>
+
+    <!-- Card C3 -->
+    <rect x="1036" y="596" width="444" height="126" rx="8" fill="#D1FAE5" stroke="#0F766E" stroke-width="2.2"/>
+    <rect x="1044" y="603" width="248" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1168" y="617" text-anchor="middle" class="mono pill-teal">POD Composition &amp; On-Demand SE3</text>
+    <rect x="1318" y="603" width="154" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.1"/>
+    <text x="1395" y="617" text-anchor="middle" class="sans pill-teal">noexcept · Zero-Alloc</text>
+    <text x="1046" y="640" class="mono code">T_imu_opt = T_base_imu^-1 * T_base_yaw * ... * T_cam_opt</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• Composes full path in POD (q*v*q^-1); single normalize + SE3 fill.</text>
+    <text x="1046" y="680" class="sans body">• Promotes float/double edges cleanly; validates unit norm non-throwing.</text>
+    <text x="1046" y="700" class="sans muted">• Returns std::nullopt if any traversed edge expired or is non-unit.</text>
+  </g>
+
+  <!-- Zone 1 -> Zone 2 connectors -->
+  <line x1="263" y1="736" x2="263" y2="760" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+  <line x1="761" y1="736" x2="761" y2="760" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+  <line x1="1258" y1="736" x2="1258" y2="760" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+  <!-- ==================== ZONE 2: MMU & DIRECT SLOT BINDING ==================== -->
+  <g id="zone-mmu">
+    <rect x="24" y="762" width="1472" height="82" rx="10" fill="#F8FAFC" stroke="#475569" stroke-width="1.5" stroke-dasharray="6 4"/>
+    <text x="40" y="781" class="sans muted" font-weight="600">Pre-resolved SlotHandle&lt;StampedTransform&gt; caches direct process-local virtual addresses into Blackboard ctrl_slots[] and data_pool.</text>
+
+    <rect x="44" y="791" width="438" height="44" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="263" y="809" text-anchor="middle" class="sans card-title" fill="#005A9E">Process A · Static Blackboard Mapping (VA_A)</text>
+    <text x="263" y="827" text-anchor="middle" class="mono code">Published once -&gt; /dev/shm/aw_bb_tf_static_*</text>
+
+    <rect x="542" y="791" width="438" height="44" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="761" y="809" text-anchor="middle" class="sans card-title" fill="#92400E">Process B · Dynamic Writer SlotHandles (VA_B)</text>
+    <text x="761" y="827" text-anchor="middle" class="mono code">Direct ctrl_ + base_buf_ -&gt; /dev/shm/aw_bb_tf_dyn_*</text>
+
+    <rect x="1040" y="791" width="436" height="44" rx="7" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="1258" y="809" text-anchor="middle" class="sans card-title" fill="#065F46">Process C · Dual Reader Mapping (VA_C1 + VA_C2)</text>
+    <text x="1258" y="827" text-anchor="middle" class="mono code">Static pulled once + Dynamic lock-free SlotPack sync</text>
+  </g>
+
+  <!-- ==================== PIPELINE ARROWS (ZONE 2 <-> ZONE 3) ==================== -->
+  <g id="pipeline-arrows" fill="none">
+    <!-- Arrow 1: Process A -> Static Blackboard -->
+    <path d="M 263 835 L 263 872 L 750 872 L 750 988" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
+    <rect x="292" y="861" width="272" height="21" rx="4" fill="#EFF6FF" stroke="#0078D4" stroke-width="1"/>
+    <text x="428" y="875" text-anchor="middle" class="sans arrow-label" fill="#005A9E">1) Publish fixed extrinsics (Duration::max())</text>
+
+    <!-- Arrow 2: Process B -> Dynamic Blackboard -->
+    <path d="M 761 835 L 761 904 L 990 904 L 990 1124" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+    <rect x="654" y="893" width="318" height="21" rx="4" fill="#FFFBEB" stroke="#B45309" stroke-width="1"/>
+    <text x="813" y="907" text-anchor="middle" class="sans arrow-label" fill="#92400E">2) Per-edge OFD byte 63 + A/B 64 B atomic write</text>
+
+    <!-- Arrow 3: Process C -> Static + Dynamic Blackboards -->
+    <path d="M 1258 835 L 1258 988" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <rect x="1084" y="861" width="348" height="21" rx="4" fill="#ECFDF5" stroke="#0F766E" stroke-width="1"/>
+    <text x="1258" y="875" text-anchor="middle" class="sans arrow-label" fill="#065F46">3) Attach pull (static) + acquire count / readWithMeta (dyn)</text>
+  </g>
+
+  <!-- ==================== ZONE 3: /dev/shm LAYOUT & POD WIRE FORMAT ==================== -->
+  <g id="zone-shm">
+    <rect x="24" y="948" width="1472" height="492" rx="12" fill="#F8FAFC" stroke="#0F172A" stroke-width="3.2"/>
+
+    <!-- Zone 3 Header Badges -->
+    <rect x="44" y="956" width="380" height="24" rx="5" fill="#E2E8F0" stroke="#0F172A" stroke-width="1.3"/>
+    <text x="234" y="972" text-anchor="middle" class="sans pill-slate">Contiguous POD Wire Format &amp; Local Pack</text>
+
+    <rect x="622" y="956" width="446" height="24" rx="5" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="845" y="972" text-anchor="middle" class="sans pill-purple">/dev/shm Per-Edge Blackboard Segments (aw_bb_*)</text>
+
+    <!-- ===== LEFT COLUMN: POD FORMATS ===== -->
+    <!-- Card 3A: StampedTransform<double> & <float> -->
+    <rect x="44" y="990" width="560" height="196" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
+    <text x="60" y="1012" class="sans card-title" fill="#0F172A">StampedTransform&lt;Scalar&gt; · Padding-Free RawPodMessageCpt</text>
+
+    <!-- double 64B strip -->
+    <text x="60" y="1034" class="mono code" font-weight="700" fill="#1E3A8A">StampedTransform&lt;double&gt; · 64 B (exact 1 cache line, alignof = 8)</text>
+    <rect x="60" y="1042" width="186" height="40" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="153" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#1E3A8A">Translation (24 B)</text>
+    <text x="153" y="1075" text-anchor="middle" class="mono muted">0..23: x, y, z</text>
+
+    <rect x="246" y="1042" width="234" height="40" rx="0" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="363" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Rotation (32 B, Hamilton)</text>
+    <text x="363" y="1075" text-anchor="middle" class="mono muted">24..55: w, x, y, z</text>
+
+    <rect x="480" y="1042" width="108" height="40" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="534" y="1059" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">stamp (8 B)</text>
+    <text x="534" y="1075" text-anchor="middle" class="mono muted">56..63: ns</text>
+
+    <!-- float 40B strip -->
+    <text x="60" y="1108" class="mono code" font-weight="700" fill="#4C1D95">StampedTransform&lt;float&gt; · 40 B (explicit zero-init reserved field)</text>
+    <rect x="60" y="1116" width="144" height="40" rx="4" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="132" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#1E3A8A">Trans (12 B)</text>
+    <text x="132" y="1149" text-anchor="middle" class="mono muted">0..11: x, y, z</text>
+
+    <rect x="204" y="1116" width="176" height="40" rx="0" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="292" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">Rot (16 B)</text>
+    <text x="292" y="1149" text-anchor="middle" class="mono muted">12..27: w, x, y, z</text>
+
+    <rect x="380" y="1116" width="96" height="40" rx="0" fill="#F1F5F9" stroke="#64748B" stroke-width="1.4"/>
+    <text x="428" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#334155">res (4 B)</text>
+    <text x="428" y="1149" text-anchor="middle" class="mono muted">28..31: 0U</text>
+
+    <rect x="476" y="1116" width="112" height="40" rx="4" fill="#FEF3C7" stroke="#B45309" stroke-width="1.5"/>
+    <text x="532" y="1133" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">stamp (8 B)</text>
+    <text x="532" y="1149" text-anchor="middle" class="mono muted">32..39: ns</text>
+
+    <text x="60" y="1176" class="sans muted">REP-0103 SI right-handed meters; REP-0105 Parent -&gt; Child (p_parent = R * p_child + t).</text>
+
+    <!-- Card 3B: Local contiguous_pack_t + edge_meta_t -->
+    <rect x="44" y="1200" width="560" height="176" rx="10" fill="#EEF2FF" stroke="#4338CA" stroke-width="1.8" stroke-dasharray="6 3"/>
+    <text x="60" y="1222" class="sans card-title" fill="#312E81">Local Contiguous Mirror: TransformTree + edge_meta_t[]</text>
+
+    <rect x="60" y="1234" width="528" height="58" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.3"/>
+    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">utils::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
+    <text x="72" y="1272" class="sans body">Declaration-order composition; standard_layout &amp; trivially_copyable = true (0 std::tuple).</text>
+
+    <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>
+    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 32 B/edge cache-localized TTL &amp; version state</text>
+    <text x="72" y="1340" class="mono code">{ count (8 B), timestamp_ns (8 B), expiration_ns (8 B), stamp_ns (8 B) }</text>
+
+    <!-- ===== RIGHT COLUMN: /dev/shm BLACKBOARD SEGMENTS ===== -->
+    <!-- Card 3C: Static Blackboard -->
+    <rect x="622" y="990" width="854" height="118" rx="10" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
+    <text x="638" y="1012" class="sans card-title" fill="#005A9E">Static Segment · /dev/shm/aw_bb_tf_static_* (Immutable Extrinsics · TTL = Duration::max())</text>
+
+    <rect x="638" y="1024" width="264" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="650" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"gimbal_pitch-&gt;camera"</text>
+    <text x="650" y="1062" class="mono muted">ctrl_slots[0] (64 B) + A/B (128 B)</text>
+    <text x="650" y="1080" class="sans muted">Pulled once into static_tf.tree_</text>
+
+    <rect x="916" y="1024" width="264" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="928" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"camera-&gt;optical"</text>
+    <text x="928" y="1062" class="mono muted">ctrl_slots[1] (64 B) + A/B (128 B)</text>
+    <text x="928" y="1080" class="sans muted">Pulled once into static_tf.tree_</text>
+
+    <rect x="1194" y="1024" width="266" height="68" rx="7" fill="#FFFFFF" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="1206" y="1044" class="mono code" font-weight="700" fill="#1E3A8A">"base-&gt;imu"</text>
+    <text x="1206" y="1062" class="mono muted">ctrl_slots[2] (64 B) + A/B (128 B)</text>
+    <text x="1206" y="1080" class="sans muted">Pulled once into static_tf.tree_</text>
+
+    <!-- Card 3D: Dynamic Blackboard -->
+    <rect x="622" y="1126" width="854" height="250" rx="10" fill="#FFF7ED" stroke="#B45309" stroke-width="2"/>
+    <text x="638" y="1148" class="sans card-title" fill="#9A3412">Dynamic Segment · /dev/shm/aw_bb_tf_dyn_* (Per-Edge OFD Lock + 64 B ctrl_slot_t + A/B 128 B Data)</text>
+
+    <!-- Edge Row 0 -->
+    <rect x="638" y="1162" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#B45309" stroke-width="1.4"/>
+    <rect x="646" y="1171" width="160" height="42" rx="5" fill="#FEF3C7" stroke="#B45309" stroke-width="1.2"/>
+    <text x="726" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#92400E">"world-&gt;base"</text>
+    <text x="726" y="1205" text-anchor="middle" class="sans muted">slot #0 · Writer 1</text>
+
+    <rect x="816" y="1171" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1189" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[0]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1205" class="mono muted">Byte 63: OFD Lock held by Writer 1 (isolated)</text>
+
+    <rect x="1144" y="1171" width="146" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1217" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[0] · 64 B</text>
+    <text x="1217" y="1205" text-anchor="middle" class="sans muted">Prev Snapshot</text>
+
+    <rect x="1300" y="1171" width="150" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1375" y="1189" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[1] · Active</text>
+    <text x="1375" y="1205" text-anchor="middle" class="sans muted">(count-1)&amp;1</text>
+
+    <!-- Edge Row 1 -->
+    <rect x="638" y="1232" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
+    <rect x="646" y="1241" width="160" height="42" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="726" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"base-&gt;yaw"</text>
+    <text x="726" y="1275" text-anchor="middle" class="sans muted">slot #1 · Writer 2</text>
+
+    <rect x="816" y="1241" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1259" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[1]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1275" class="mono muted">Byte 63: OFD Lock held by Writer 2 (parallel)</text>
+
+    <rect x="1144" y="1241" width="146" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1217" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[0] · Active</text>
+    <text x="1217" y="1275" text-anchor="middle" class="sans muted">Read by Proc C</text>
+
+    <rect x="1300" y="1241" width="150" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1375" y="1259" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[1] · Next</text>
+    <text x="1375" y="1275" text-anchor="middle" class="sans muted">Writer 2 target</text>
+
+    <!-- Edge Row 2 -->
+    <rect x="638" y="1302" width="822" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.6"/>
+    <rect x="646" y="1311" width="160" height="42" rx="5" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="726" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">"yaw-&gt;pitch"</text>
+    <text x="726" y="1345" text-anchor="middle" class="sans muted">slot #2 · Writer 2</text>
+
+    <rect x="816" y="1311" width="318" height="42" rx="5" fill="#F5F3FF" stroke="#6D28D9" stroke-width="1.3"/>
+    <text x="826" y="1329" class="mono code" font-weight="700" fill="#4C1D95">ctrl_slots[2]: count, seq[2], ts[2], exp[2]</text>
+    <text x="826" y="1345" class="mono muted">Byte 63: OFD Lock · Independent TTL policy</text>
+
+    <rect x="1144" y="1311" width="146" height="42" rx="5" fill="#ECFDF5" stroke="#0F766E" stroke-width="1.2"/>
+    <text x="1217" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#065F46">buf[0] · 64 B</text>
+    <text x="1217" y="1345" text-anchor="middle" class="sans muted">Prev Snapshot</text>
+
+    <rect x="1300" y="1311" width="150" height="42" rx="5" fill="#A7F3D0" stroke="#047857" stroke-width="1.8"/>
+    <text x="1375" y="1329" text-anchor="middle" class="mono code" font-weight="700" fill="#064E3B">buf[1] · Active</text>
+    <text x="1375" y="1345" text-anchor="middle" class="sans muted">Read by Proc C</text>
+
+    <!-- Bottom Footprint Summary Strip -->
+    <rect x="44" y="1392" width="1432" height="32" rx="5" fill="#FFFFFF" stroke="#94A3B8" stroke-width="1.2"/>
+    <text x="60" y="1412" class="mono code">Segment sizing: exact 64 B-aligned Blackboard regions (header 128 B + RO hash index + N×64 B ctrl_slots + N×128 B A/B data_pool; 1024 B per 3-edge tree).</text>
+  </g>
+
+  <!-- ==================== ZONE 4: SYNC, TTL & FAULT PROTOCOLS ==================== -->
+  <g id="zone-protocols">
+    <rect x="24" y="1456" width="1472" height="278" rx="12" fill="#F8FAFC" stroke="#005A9E" stroke-width="2"/>
+    <text x="44" y="1482" class="sans zone-title" fill="#005A9E">Count-Short-Circuit Sync, Path-Selective TTL Isolation &amp; Multi-Process Fault Boundaries</text>
+
+    <!-- Left Panel: syncEdge(now) & Path-Selective TTL -->
+    <rect x="44" y="1496" width="706" height="222" rx="9" fill="#F0FDF4" stroke="#0F766E" stroke-width="1.8"/>
+    <text x="60" y="1518" class="sans card-title" fill="#065F46">A. DynamicTransform::syncEdge(now) Count-Short-Circuit Fast Path</text>
+
+    <!-- Step 1 -->
+    <rect x="60" y="1532" width="186" height="68" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="153" y="1551" text-anchor="middle" class="sans card-title" fill="#065F46">1. Load Live Count</text>
+    <text x="153" y="1570" text-anchor="middle" class="mono code">cur = slot.getCount()</text>
+    <text x="153" y="1588" text-anchor="middle" class="sans muted">1 acquire load (0 copy)</text>
+
+    <line x1="246" y1="1566" x2="274" y2="1566" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+
+    <!-- Step 2: Hit -->
+    <rect x="278" y="1532" width="214" height="68" rx="7" fill="#D1FAE5" stroke="#047857" stroke-width="1.6"/>
+    <text x="385" y="1551" text-anchor="middle" class="sans card-title" fill="#064E3B">2a. Hit (cur == meta.count)</text>
+    <text x="385" y="1570" text-anchor="middle" class="mono code">now - ts &lt;= exp (local)</text>
+    <text x="385" y="1588" text-anchor="middle" class="sans muted">Reuse tree_ · 0 SHM copy</text>
+
+    <line x1="492" y1="1566" x2="520" y2="1566" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
+
+    <!-- Step 3: Miss -->
+    <rect x="524" y="1532" width="210" height="68" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
+    <text x="629" y="1551" text-anchor="middle" class="sans card-title" fill="#92400E">2b. Miss (cur != meta.count)</text>
+    <text x="629" y="1570" text-anchor="middle" class="mono code">slot.readWithMeta(now)</text>
+    <text x="629" y="1588" text-anchor="middle" class="sans muted">Refresh tree_ + edge_meta_</text>
+
+    <rect x="60" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
+    <text x="72" y="1632" class="sans body">• Path-selective sync: tryLookupSE3&lt;Imu, Opt&gt; only syncs base-&gt;yaw and yaw-&gt;pitch.</text>
+    <text x="72" y="1652" class="sans body">• Sibling fault isolation: an expired world-&gt;base edge never breaks Imu -&gt; Optical.</text>
+    <text x="72" y="1672" class="sans body">• Monotonic TTL: checks CLOCK_MONOTONIC inside the active buffer's slot_seq bracket.</text>
+    <text x="72" y="1692" class="sans muted">• Snapshot fallback: if writer SIGKILL occurs mid-write, active buf stays valid until TTL.</text>
+
+    <!-- Right Panel: Compile-Time LCA & Fault Boundaries -->
+    <rect x="770" y="1496" width="706" height="222" rx="9" fill="#FAF8FF" stroke="#6D28D9" stroke-width="1.8"/>
+    <text x="786" y="1518" class="sans card-title" fill="#4C1D95">B. Compile-Time LCA Composition &amp; Multi-Process Recovery</text>
+
+    <!-- Step 1 -->
+    <rect x="786" y="1532" width="204" height="68" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
+    <text x="888" y="1551" text-anchor="middle" class="sans card-title" fill="#1E3A8A">1. Compile-Time LcaT</text>
+    <text x="888" y="1570" text-anchor="middle" class="mono code">LcaT&lt;FromT, ToT&gt;</text>
+    <text x="888" y="1588" text-anchor="middle" class="sans muted">0 graph search · depth &lt;= 64</text>
+
+    <line x1="990" y1="1566" x2="1018" y2="1566" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
+
+    <!-- Step 2 -->
+    <rect x="1022" y="1532" width="216" height="68" rx="7" fill="#EDE9FE" stroke="#6D28D9" stroke-width="1.5"/>
+    <text x="1130" y="1551" text-anchor="middle" class="sans card-title" fill="#4C1D95">2. Syncable Source Mix</text>
+    <text x="1130" y="1570" text-anchor="middle" class="mono code">Static + Dyn + LocalTree</text>
+    <text x="1130" y="1588" text-anchor="middle" class="sans muted">Unique edge ownership check</text>
+
+    <line x1="1238" y1="1566" x2="1266" y2="1566" stroke="#DC2626" stroke-width="2.2" marker-end="url(#arrow-slate)"/>
+
+    <!-- Step 3 -->
+    <rect x="1270" y="1532" width="190" height="68" rx="7" fill="#FEF2F2" stroke="#DC2626" stroke-width="1.5"/>
+    <text x="1365" y="1551" text-anchor="middle" class="sans card-title" fill="#991B1B">3. SIGKILL Self-Heal</text>
+    <text x="1365" y="1570" text-anchor="middle" class="mono code">OFD unlock + odd seq heal</text>
+    <text x="1365" y="1588" text-anchor="middle" class="sans muted">New writer resumes cleanly</text>
+
+    <rect x="786" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#C4B5FD" stroke-width="1.2"/>
+    <text x="798" y="1632" class="sans body">• Compile-time safety: SyncableTransformSourcesCpt rejects duplicate or missing path edges.</text>
+    <text x="798" y="1652" class="sans body">• Writer handoff: releaseWrite&lt;P,C&gt;() yields byte 63 OFD lock cleanly without restart.</text>
+    <text x="798" y="1672" class="sans body">• Session liveness: isSessionOk() validates owner byte 127 &amp; inode across parent chain.</text>
+    <text x="798" y="1692" class="sans muted">• Scope boundary: latest-state fixed topology (no runtime frame registration or SLERP history).</text>
+  </g>
+</svg>
