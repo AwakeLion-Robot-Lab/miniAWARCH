@@ -22,7 +22,7 @@ MemPool, PacketBuffer & IPC Pub/Sub (Phase 1):
   ✔ cover alignment, shared memory, pool ownership, subscriptions, FlatBuffers, blackboards, and synchronization with GoogleTest unit tests and multi-process tests using `fork()`. @comm @utils @high
 
 Phase 2 Host Framework, Math & ReadTheDocs:
-  ☐ implement `utils/eigen` (`eigen.hpp`) and `utils/tf` (`tf.hpp`) so the HAL-free host framework can immediately serve VIO and perception communication applications. @utils @high
+  ✔ implement compile-time contiguous POD coordinate transform trees (`utils/tf_traits.hpp`, `impl/utils/tf_traits_impl.hpp`), pre-resolved `Blackboard::SlotHandle` / `resolve()`, and cross-process `StaticTransform` / `DynamicTransform` (`comm/tf.hpp`, `impl/comm/tf_impl.hpp`) over `eigen 5.0.0` and `manif 0.0.5`, verified in `test_tf_traits.cpp`, `test_tf.cpp`, and `test_blackboard.cpp`. @utils @comm @high
   ☐ implement `miniawarch-core` (`node.hpp`, `rt_node.hpp`, `executor.hpp`, `lifecycle.hpp`) composing `osal`, `utils`, and `comm`. @core @high
   ☐ build complete ReadTheDocs documentation (API reference + concise Cookbook with runnable examples, centered on an accessible `comm` pipeline walkthrough covering fixed-size, variable-length, and non-POD `PacketBuffer`/`MemPool` channels, `SEAMSynchronizer`, and `LatestTimeSynchronizer`) as the Phase 2 closing milestone. @docs @examples @medium
 

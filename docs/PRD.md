@@ -39,7 +39,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 
 | ID | Area | Engineering requirement |
 | --- | --- | --- |
-| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept`, with independently updated counters isolated to prevent false sharing. |
+| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, coordinate transform lookups, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept` where applicable, with independently updated counters isolated to prevent false sharing. |
 | `R-RT-02` | Delivery order | Each subscriber maintains its own read position (`Latest` reads the newest commit; `Sequential` drains retained commits in order) and reports publisher drops separately from subscriber skips. |
 | `R-RT-03` | Recovery budget | Run reconnection, terminated-subscriber cleanup, and final detached handle release outside periodic loops; account for failure detection, restart, maintenance cadence, remapping, and first successful read in system timing budgets. |
 | `R-RT-04` | Fail-fast cold paths | Configuration parsing, OS initialization, and attach-time contract checks fail immediately with typed exceptions. |
@@ -75,7 +75,7 @@ Design reference: [docs/design/utils.md](design/utils.md).
 | `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with isolated critical traffic, synchronous zero-queue mode, bounded worker memory, live tag/keyword filtering, console and rotating file outputs, hex dumps, and assertion hooks. |
 | `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
 | `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
-| `R-UTILS-07` | `utils/tf`, `utils/urdf_parser` | Planned (Phase 2) | Provide rigid-body coordinate transforms over `eigen 5.0.0` and `manif 0.0.5`, plus URDF model parsing. |
+| `R-UTILS-07` | `utils/tf_traits` | Implemented | Provide compile-time 3D coordinate transform trees, strongly-typed frame poses, and subset views over `eigen 5.0.0` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton quaternion conventions. |
 
 ### Communication (`miniawarch-comm-ipc`, `miniawarch-comm-web`, and `miniawarch-comm-msgs`)
 
@@ -90,7 +90,8 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
 | `R-COMM-06` | `comm/web`, `comm/ipc/rt_*` | Planned (Phase 1) | Provide `miniawarch-comm-web` (`zenoh-pico`) C++ wrappers, IPC log forwarding over borrowed local slices, and real-time pub/sub wrappers. |
 | `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
-| `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
+| `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, pre-resolved direct slot handles, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
+| `R-COMM-09` | `comm/tf` | Implemented | Provide shared-memory static and dynamic coordinate transform trees over `comm/blackboard` with per-edge crash-recoverable write isolation, count-short-circuit synchronization, path-selective expiration checks, and cross-tree queries. |
 
 #### Acceptance criteria for process failures and consecutive sampling
 
@@ -121,7 +122,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 ## Release roadmap
 
 1. **Phase 1: Communication and infrastructure.** Complete `miniawarch-comm-web` (`zenoh-pico` C++ wrappers), `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/`.
-2. **Phase 2: Host framework, transforms, and ReadTheDocs.** Implement `utils/tf`, `utils/urdf_parser`, `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
+2. **Phase 2: Host framework and ReadTheDocs.** Implement `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
 3. **Phase 3: Generic Linux HAL and board bring-up.** Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
 4. **Phase 4: Architecture expansion and inter-processor communication.** Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
 5. **Companion repository (`miniAWARCH-plugins`).** Maintain vendor-specific SoC adapters outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` pipelines and Sophgo `CVI` media and buffer components.

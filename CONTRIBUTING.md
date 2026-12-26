@@ -34,7 +34,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 
 - Include the Apache-2.0 license header at the top of every source and header file.
 - Use `<LAYER>__<FILE>_HPP` and `IMPL__<LAYER>__<FILE>_IMPL_HPP` include guards with `//! <GUARD>` closing comments.
-- Group `#include` directives by origin (`// C++ standard library`, `// POSIX headers`, `// Third-party libraries`, `// miniAWARCH library`).
+- Group `#include` directives by origin (`// C++ standard library`, `// POSIX headers`, one `// <Library> library` group per external library such as `// Eigen library`, `// manif library`, `// FlatBuffers library`, `// RapidYAML library`, or `// GoogleTest library`, and `// miniAWARCH library`).
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
 - Use `/* ... */` for invariants a reader needs to verify, such as which release store a load observes or when a slot can be reused. Omit comments that repeat an assignment, loop, or function name.
 - Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.

@@ -9,6 +9,8 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 - **Slot Generation**: Monotonically incremented 48-bit tag stored in each `MemPool` slot to reject ABA reuse when a reader validates a descriptor.
 - **Double-Buffered Config**: Two configuration slots switched atomically under reference counting so real-time producers read active rules without locks while rare updates run under a mutex on the inactive slot.
 - **Slicing-by-8**: Software CRC algorithm processing 8 bytes per loop iteration using an `8 x 256` compile-time lookup table.
+- **Hamilton Quaternion**: Unit quaternion laid out scalar-first as `(w, x, y, z)` under Hamilton algebra (`i^2 = j^2 = k^2 = ijk = -1`) and ROS REP-0103 right-handed rotation rules.
+- **Lowest Common Ancestor (LCA)**: Deepest shared coordinate frame between two nodes in a single-parent ROS REP-0105 transform tree, resolved at compile time via `LcaT<FromT, ToT>`.
 
 ## Overview
 
@@ -17,7 +19,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 - **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
 - **Logging, YAML 1.2 config, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
-- **Planned Phase 2 robotics utilities**: `utils/tf.hpp` (rigid-body coordinate transforms over `eigen 5.0.0` and `manif 0.0.5`, built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`) and `utils/urdf_parser.hpp` (URDF model parsing).
+- **Coordinate transforms**: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (compile-time contiguous POD coordinate trees and rigid-body transforms over `eigen 5.0.0` and `manif 0.0.5`, paired with shared-memory [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp) and built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`).
 
 ## Design thinking
 
@@ -59,11 +61,17 @@ Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64
 
 `utils/crc` compiles each hardware kernel behind function-level `target` attributes and probes CPU support once into a relaxed atomic cache (`__builtin_cpu_supports` on x86_64, `getauxval(AT_HWCAP)` on Linux AArch64). Boards lacking an instruction fall back to deduplicated compile-time `8 x 256` `Slicing-by-8` tables shared across presets with identical `(WidthT, Poly, RefIn)`. `std::is_constant_evaluated()` enables full `constexpr` compile-time evaluation, and `combine()` merges split-buffer checksums without rereading payloads.
 
+### Coordinate transforms (`utils/tf_traits`): contiguous POD storage and compile-time topology
+
+Robotics pipelines on embedded Linux boards require both fast in-process rigid-body math and direct shared-memory exchange across processes. Storing `Translation<Scalar>` (`x, y, z` in meters) and Hamilton `Rotation<Scalar>` (`w, x, y, z`) as plain fields inside `BaseJoint` and laying out unique edges inside composition-based `details::contiguous_pack_t` keeps `Transform<double>` (`56 B`), `Transform<float>` (`28 B`), `StampedTransform<double>` (`64 B`), `StampedTransform<float>` (`40 B` with explicit zero-initialized 4-byte `reserved`), `BaseJoint`, and `TransformTree<ChildTs...>` trivially copyable and standard-layout (`RawPodMessageCpt`). Each joint materializes `manif::SE3<Scalar>` and `manif::SO3<Scalar>` on demand during group composition and projection.
+
+Following ROS REP-0103 (right-handed SI units), ROS REP-0105 (single-parent trees with canonical `Parent -> Child` edges mapping `p_parent = R * p_child + t`), and compile-time frame modeling inspired by [FastTF](https://github.com/qzhhhi/FastTF), each frame inherits CRTP `Link<Derived, Scalar>` and attaches to at most one parent by specializing `Joint<ChildT>` (`FixedJoint<Parent, Child>` or `DynamicJoint<Parent, Child>`, with `NullLink` marking roots). `LcaT<FromT, ToT>` computes the lowest common ancestor at compile time up to `details::kMaxTreeDepth` (`64`), eliminating runtime string hashing and graph search. Mixed `float` and `double` chains widen through `details::promoteToSE3()` and `details::promoteToSO3()`, which validate the unit-quaternion invariant at native source precision before casting and re-normalizing to the common scalar type.
+
 ## Requirements and real-time boundaries
 
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-07`.
 
-- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, and all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls.
+- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` verified under `EIGEN_RUNTIME_NO_MALLOC`.
 - **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, and invalid capacity or alignment configurations throw typed exceptions immediately.
 
 ## Use cases
@@ -134,12 +142,22 @@ const auto stats = logger.getStats();
 
 - `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>` covering 8-, 16-, and 32-bit widths (`CrcWidthCpt`): presets `Crc8`, `Crc8Maxim`, `Crc16Ccitt`, `Crc16Modbus`, `Crc32`, `Crc32c`; x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` and AArch64 ARMv8 `+crc` runtime dispatch; `constexpr` `Slicing-by-8` fallback; `compute()`, streaming `init()`/`update()`/`finalize()`, and `combine()` (`crc32Combine()`, `crc32cCombine()`).
 
+### Coordinate transforms (`utils/tf_traits`)
+
+Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp).
+
+- **Primitives**: `ScalarCpt`, `Translation<Scalar>` (`24 B` / `12 B`), Hamilton `Rotation<Scalar>` (`32 B` / `16 B` with `norm()`, `normalized()`, `fromEigen()`, `fromSO3()`, `toEigen()`, `toSO3()`), `Transform<Scalar>` (`56 B` / `28 B` with `fromSE3()`, `fromIsometry()`, `toSE3()`, `toSO3()`, `toIsometry()`), and padding-free `StampedTransform<Scalar>` (`64 B` for `double`, `40 B` with explicit `reserved` field for `float`), locked by `static_assert` for `std::is_trivially_copyable_v`, `std::is_standard_layout_v`, and exact `sizeof`.
+- **Links and typed poses**: `NullLink` root sentinel and CRTP `Link<LinkT, ScalarT>` providing nested frame-tagged `Pose` constrained by `LinkCpt` and `PoseCpt`.
+- **Joints**: `JointType` (`Fixed`, `Dynamic`), `BaseJoint<ParentT, ChildT, Type>` (compile-time write pruning via `requires(kIsDynamic)`), `FixedJoint<ParentT, ChildT>`, `DynamicJoint<ParentT, ChildT>`, primary `Joint<ChildT>` (defaulting `Parent` to `NullLink`), and concepts `RootLinkCpt`, `ChildLinkCpt`, `JointEdgeCpt`, `FixedJointCpt`, `DynamicJointCpt`, `WritableJointCpt`, `StatefulJointCpt`, and `TrackableJointCpt`.
+- **Trees, views, and operations**: `TransformTree<ChildTs...>` (backed by `details::contiguous_pack_t`, exposing `kJointCount`, `kIsContiguousPod`, `kContainsJoint`, `kJointIndex`, `getRawData()`, `getRawByteSize()`, `getJoint()`, `getTransform()`, `getSE3()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `forEach()`, `forEachModified()`, `clearModified()`, `lookupSE3()`, `lookupTransform()`, `cast()`, and `asView<SubTreeT>()`), non-owning `TransformTreeView<SourceTreeT, SubTreeT>`, and multi-tree free functions `getTransform()`, `getSE3()`, `lookupSE3()`, `lookupTransform()`, and `cast()` constrained by `ConnectedLinksCpt`, `TransformTreeCpt`, `TreeSubsetCpt`, `TreesContainUniqueEdgeCpt`, and `TreesContainPathCpt`.
+
 ## Verification
 
-Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), and [test_crc.cpp](../../test/test_crc.cpp):
+Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
 
 - Alignment/overflow bounds, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
 - `PacketBuffer` cache-line layout, control-block metadata checks, concurrent overwrite retries, and drop accounting.
 - Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, and rotating file output.
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.
 - Exhaustive CRC backend cross-checks across all lengths and unaligned offsets against byte-by-byte references, `constexpr` vectors, asymmetric reflection, and `combine()`.
+- Contiguous POD layout and `RawPodMessageCpt` verification for `Translation`, `Rotation`, `Transform`, `StampedTransform`, `Joint`, and `TransformTree`; direct `Blackboard` POD round-trips; compile-time `LcaT` and concept checks; `manif::SE3` and `Eigen::Isometry` round-trips; typed `Pose` `cast()`; mixed `float`/`double` precision promotion; `TransformTreeView` subset views; stateful and trackable joints; and debug unit-quaternion assertions under `EIGEN_RUNTIME_NO_MALLOC`.

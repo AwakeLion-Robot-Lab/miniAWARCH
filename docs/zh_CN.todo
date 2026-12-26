@@ -22,7 +22,7 @@ MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 使用 GoogleTest 单元测试与基于 `fork()` 的多进程测试覆盖对齐、共享内存、池归属、订阅、FlatBuffers、黑板与多通道同步。 @comm @utils @high
 
 阶段二：宿主机框架、数学组件与 ReadTheDocs 文档站:
-  ☐ 实现 `utils/eigen`（`eigen.hpp`）与 `utils/tf`（`tf.hpp`），使不依赖 HAL 的宿主机框架即可直接服务于 VIO 与感知通信应用。 @utils @high
+  ✔ 基于 `eigen 5.0.0` 与 `manif 0.0.5` 实现编译期连续内存 POD 坐标变换树（`utils/tf_traits.hpp`、`impl/utils/tf_traits_impl.hpp`）、预解析 `Blackboard::SlotHandle` 与 `resolve()`，以及跨进程共享内存 `StaticTransform` 与 `DynamicTransform`（`comm/tf.hpp`、`impl/comm/tf_impl.hpp`），并通过 `test_tf_traits.cpp`、`test_tf.cpp` 与 `test_blackboard.cpp` 验证。 @utils @comm @high
   ☐ 实现 `miniawarch-core`（`node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`），组合 `osal`、`utils` 与 `comm`。 @core @high
   ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
 

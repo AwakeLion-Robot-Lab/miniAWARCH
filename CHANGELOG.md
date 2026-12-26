@@ -11,7 +11,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Local publishers and subscribers for small inline samples, fixed or variable-length shared-memory frames, and FlatBuffers tables with in-place verification.
-- Hierarchical shared-memory blackboard (`Blackboard` in `comm/blackboard`) with creation-time static schema freezing (`add()` / `create()`), move-only independent descriptors, lazy per-slot Linux OFD write locks with `releaseWrite()`, double-buffered `ctrl_slot_t` slots, lock-free zero-allocation reads (`get()`, `getCount()`, `has()`, `isExpired()`), per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
+- Hierarchical shared-memory blackboard (`Blackboard` in `comm/blackboard`) with creation-time static schema freezing (`add()` / `create()`), move-only independent descriptors, lazy per-slot Linux OFD write locks with `releaseWrite()`, double-buffered `ctrl_slot_t` slots, lock-free zero-allocation reads (`get()`, `getCount()`, `has()`, `isExpired()`), pre-resolved direct slot handles (`resolve()` / `SlotHandle` / `SlotSnapshot`), per-key monotonic expiration, parent-child alias forwarding, and crash-safe recovery.
+- Compile-time contiguous coordinate transform trees (`utils/tf_traits`) over `eigen 5.0.0` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton `(w, x, y, z)` conventions, providing POD primitives (`Translation`, `Rotation`, `Transform`, `StampedTransform`), CRTP `Link::Pose`, `FixedJoint` and `DynamicJoint`, `TransformTree`, `TransformTreeView`, compile-time `LcaT` traversal, mixed `float`/`double` precision promotion, and multi-tree `lookupSE3()` / `lookupTransform()` / `cast()`.
+- Cross-process shared-memory coordinate transforms (`BaseTransform`, `StaticTransform`, `DynamicTransform`) and mixed-source `tryLookupSE3()` / `tryLookupTransform()` / `tryCast()` in `comm/tf` over per-edge `Blackboard` slots, supporting full and subset attachment, per-edge Linux OFD write isolation, count-short-circuit synchronization, and path-selective expiration.
 - `ReceivePolicy::Sequential` for ordered consumption of retained samples, `ReceiveInfo` reporting sequence numbers, skipped commits, and reconnection events, and `getMissedCount()` per subscriber.
 - Multi-channel synchronizers: `SEAMSynchronizer` (bounded timestamp disparity with `setMaxBuffered()` and `setMaxPendingSpan()`) and `LatestTimeSynchronizer` (rate-driven synchronization with `setPivotTimeout()` and `setMaxAge()`).
 - Build-time schema generation via `miniawarch.flatbuffers` and built-in standard messages (`Header`, `Imu`, `Servo`, and `Log`) under `miniawarch-comm-msgs`.
@@ -21,7 +23,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Value-semantic YAML 1.2 configuration (`YamlConfig`) with strict typed dot-path access, `std::optional` support, read-only root inspection, and power-loss-safe atomic saves.
 - Overflow-checked alignment and power-of-two capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
 - Repository [Agent Skills](skills/README.md) (`miniawarch-explore`, `miniawarch-design-module`, `miniawarch-rt-review`, `miniawarch-docs-sync`, and `miniawarch-paper-figures`) for navigating, extending, auditing, documenting, and plotting benchmarks for the codebase.
-- GoogleTest suites covering OSAL, utilities, local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
+- Multi-framework IPC latency, serialization, memory, leak, crash-recovery, and memory-pressure benchmark suites (`S1`–`S5` and `M0`–`M5`) with reproducible Docker scripts and summary SVG charts under `benchmark/` and `docs/assets/diagrams/`.
+- GoogleTest suites covering OSAL, utilities, coordinate transforms (`test_tf_traits.cpp`, `test_tf.cpp`), local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
 
 ### Changed
 
@@ -35,11 +38,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Unified option struct and accessor naming on singular `Option` across modules (`ThreadOption` with `this_thread::setOption()` / `getOption()`, `RateOption` with `setRateOption()` / `getRateOption()`, and `Logger::Option`).
 - Added blocking `SHM::lockRange()` for shared-memory byte-range locking, standardized raw nanosecond construction on `fromNanoseconds()` with floating-point unit accessors on `Duration`, and standardized event readiness checks on `Event::valid()` and `WaitResult::status`.
 - Reorganized documentation across the [setup guide](docs/DEV_SETUP.md), [PRD](docs/PRD.md), and modular [design guide](docs/design/README.md) covering `osal`, `utils`, `comm-ipc`, and `comm-synchronizer`.
+- Updated `#include` grouping conventions in [CONTRIBUTING.md](CONTRIBUTING.md) and across headers, tools, and tests to label each external library explicitly, unified `utils` namespace descriptions, adjusted light and dark logo wordmark contrast, and added `Eigen`, `FastTF`, and `manif` acknowledgments.
 
 ### Removed
 
 - Draft `imu.proto` and `servo.proto` schemas (replaced by [FlatBuffers schemas](include/miniawarch/comm/msg/)).
-- Unused `maths/pid.hpp` and `maths/rt_eigen.hpp` headers, obsolete hardware diagrams, and the EasyLogger design draft.
+- Unused `maths/pid.hpp`, `maths/rt_eigen.hpp`, and `utils/urdf_parser.hpp` draft headers, obsolete hardware diagrams, and the EasyLogger design draft.
 
 ### Fixed
 

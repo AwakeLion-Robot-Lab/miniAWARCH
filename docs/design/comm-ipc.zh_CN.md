@@ -294,10 +294,23 @@ sequenceDiagram
 | `buckets[]` | 只读开放寻址普通 `std::uint32_t` 哈希桶数组，初始化为 `UINT32_MAX`（负载因子不超过 `0.5`），随 `header_t::magic` 一次性原子发布。 |
 | `entry_t` | 单条 64 字节，创建后永久只读（`key_hash`、`type_id`、`key_offset`、`key_len`、`value_offset`、`value_size`、`value_align`、`slot_stride`、`slot_index`、`entry_type_t::LocalData` 或 `ParentLink`）。`ParentLink` 条目设 `slot_index = UINT32_MAX`，并将目标父键字节存于 `key_pool`。 |
 | `ctrl_slot_t` | 每个 `LocalData` 槽位占 64 字节（`count`、`slot_seq[2]`、`timestamp_ns[2]`、`expiration_ns[2]` 与末字节 `63` 单槽 OFD 写锁）。活跃缓冲区索引为 `(count - 1) & 1`，`data_pool` 为每槽分配 `2 * alignUp(sizeof(T), 64)` 字节双缓冲空间。 |
-| `slot_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图（绑定 `entry_`、`ctrl_` 与 `base_buf_`）。`check()` 核对 `LocalData` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。实例首次对 `slot_index` 调用 `set()` 时，由 `storage_t::ensureSlotWriteLock()` 执行一次非阻塞 `tryLockRange()` 并记录 `owned_slots[slot_index] = 1`，后续写入在纯用户态完成。`write()` 写入空闲缓冲区，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `slot_seq`，最后递增 `count` 原子切换活跃缓冲区。`read()` 在活跃缓冲区的 `slot_seq` 前后校验内按 `CLOCK_MONOTONIC` 判定过期，经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原。 |
+| `slot_view_t<T>` | 供 `set()` 与 `get()` 使用的私有零堆分配类型视图（绑定 `entry_`、`ctrl_` 与 `base_buf_`）。`check()` 核对 `LocalData` 类型、`layout::getTypeID<T>()`、`sizeof(T)` 与 `alignof(T)`。实例首次对 `slot_index` 调用 `set()` 时，由 `storage_t::ensureSlotWriteLock()` 执行一次非阻塞 `tryLockRange()` 并记录 `owned_slots[slot_index] = 1`，后续写入在纯用户态完成。`write()` 写入空闲缓冲区，通过 `(old_seq & 1) ? old_seq + 2 : old_seq + 1` 自愈写入中途被 `SIGKILL` 强制终止留下的奇数 `slot_seq`，最后递增 `count` 原子切换活跃缓冲区。`read()` 与 `readWithMeta()` 在活跃缓冲区的 `slot_seq` 前后校验内按 `CLOCK_MONOTONIC` 判定过期，经 `seqlockAtomicLoadBytes()` 复制并以 `std::bit_cast<T>` 还原（同步返回 `SlotSnapshot<T> { value, count, timestamp_ns, expiration_ns }`）。 |
+| `SlotHandle<T>` | 由冷路径 `Blackboard::resolve<T>(key)`（及返回 `SlotHandle<const ValueType>` 的 `const` 重载）返回的公开预解析句柄。创建时一次性校验键存在性、槽位边界、`type_id`、`sizeof` 与 `alignof`，绑定 `(storage_, entry_, ctrl_, base_buf_)`，在所属 `Blackboard` 移动后保持有效（`scope_t` 托管于堆内存）。`SlotHandle<T>` 支持隐式转换为 `SlotHandle<const T>`，并通过 `requires(!kIsConst)` 在编译期裁剪 `write()` 与 `releaseWrite()`。热路径 `getCount()`、`read()`、`readWithMeta()`、`isExpired()`、`write()` 与 `releaseWrite()` 直接访问 `ctrl_slot_t` 与 `data_pool`，跳过字符串哈希查找。 |
 
-- **作用域查找与父链转发**：`get()`、`getCount()`、`has()`、`isExpired()`、`set()` 与 `releaseWrite()` 共用 `scope_t::resolveValue()`，先查本地只读哈希表，命中 `ParentLink` 时沿 `parent` 跳转，未命中则沿父链向上回查。只读查询全程无锁、零堆内存分配、`noexcept`，支持多线程并发共享同一 `const Blackboard&`。
+- **作用域查找与父链转发**：`get()`、`getCount()`、`has()`、`isExpired()`、`set()`、`resolve()` 与 `releaseWrite()` 共用 `scope_t::resolveValue()`，先查本地只读哈希表，命中 `ParentLink` 时沿 `parent` 跳转，未命中则沿父链向上回查。只读查询与 `SlotHandle` 读取操作全程无锁、零堆内存分配、`noexcept`，支持多线程并发共享同一 `const Blackboard&`。
 - **会话活性检测**：`isSessionOk()` 遍历当前段及全部祖先段，逐级检查 `BBState::Active`、所有者 OFD 字节锁 `127` 与 `!shm.isBackingReplaced()`。
+
+### 共享内存坐标变换（`comm/tf`）
+
+头文件：[tf.hpp](../../include/miniawarch/comm/tf.hpp) 与 [tf_impl.hpp](../../include/miniawarch/impl/comm/tf_impl.hpp)。
+
+`comm/tf` 组合 [utils/tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) 与 [comm/blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)，通过基类 `BaseTransform<ChildTs...>` 派生两个终态子类：`StaticTransform<ChildTs...>`（受 `FixedChildLinksCpt` 约束，编译期裁剪写接口）与 `DynamicTransform<ChildTs...>`（受 `DynamicChildLinksCpt` 约束）。
+
+- **按边分槽黑板协议**：每条有向边 `Parent -> Child` 在 `Blackboard` 中注册独立 `LocalData` 键 `"<ParentName>-><ChildName>"`（优先取 `LinkT::kName`，缺省时取 `layout::TypeTag<LinkT>::getName()`），槽位载荷为无隐式填充的 `utils::StampedTransform<Scalar>`（`double` 占 `64 B`，`float` 占 `40 B`）。按边分槽使多个进程可以并发写入不同动态关节且互不阻塞，支持独立配置每条边的单调时钟 TTL，并允许消费进程仅附着所需的边子集。
+- **连续句柄包与缓存局部元数据**：`BaseTransform` 按声明顺序依次持有 `blackboard_`、由 `utils::details::contiguous_pack_t` 存放的预解析句柄包 `SlotPack`（`Blackboard::SlotHandle<StampedTransform<Scalar>>`）、本地连续 `utils::TransformTree<ChildTs...>` 镜像 `tree_`，以及每边 32 字节的缓存局部元数据数组 `std::array<edge_meta_t, kJointCount>`（包含 `count`、`timestamp_ns`、`expiration_ns`、`stamp_ns`）。`BaseTransform` 将移动构造、移动赋值与析构限定在 `protected` 作用域，并通过 `clearMovedFrom()` 清空被移走对象的句柄与缓存元数据。
+- **`StaticTransform` 热路径**：创建端以 `osal::Duration::max()` 一次性发布全部固定外参；附着端在构造期间拉取全部边并原地构造本地不可变 `tree_`。运行期坐标变换读取（`getTransform()`、`getSE3()`、`lookupSE3()`、`lookupTransform()` 与 `cast()`）全程仅访问本地连续内存，零原子操作、零共享内存拷贝（`getCount()` 直接查询共享内存）。
+- **`DynamicTransform` 计数短路同步与按路径过期判定**：`setTransform()` 接受 `Transform`、`(Translation, Rotation)` 或 `manif::SE3`，经 `SlotHandle::write()` 发布并同步刷新 `tree_` 与 `edge_meta_`；`releaseWrite()` 主动释放单边 OFD 写锁以支持写入进程交接。`syncEdge(now)` 先以 `memory_order_acquire` 读取 `slot.getCount()`：计数未变时直接在本地校验缓存的 `(timestamp_ns, expiration_ns)` 且零载荷拷贝；计数递增时调用 `slot.readWithMeta(now)` 刷新 `tree_` 与 `edge_meta_`。`tryLookupSE3(now)`、`tryLookupTransform(now)` 与 `tryCast(pose, now)` 仅同步 `From -> LCA -> To` 路径涉及的动态边，任一边过期或并发读取失败时返回 `std::nullopt`。
+- **静态与动态跨树联合查询**：自由函数 `comm::tryLookupSE3()`、`comm::tryLookupTransform()` 与 `comm::tryCast()` 接受 `const StaticTransform&`、非 `const` `DynamicTransform&` 及纯本地 `utils::TransformTree`/`TransformTreeView` 的任意组合，受 `SyncableTransformSourcesCpt` 约束（编译期校验路径上每条边归属唯一且动态树允许惰性同步）。
 
 ### 内置标准消息、安装导出与规划扩展
 
@@ -306,9 +319,10 @@ sequenceDiagram
 
 ## 验证方案
 
-由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp)、[test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) 与 [test_blackboard.cpp](../../test/test_blackboard.cpp) 覆盖：
+由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp)、[test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp)、[test_blackboard.cpp](../../test/test_blackboard.cpp) 与 [test_tf.cpp](../../test/test_tf.cpp) 覆盖：
 
 - 编译期概念检查（`PublisherLikeCpt`、`SubscriberLikeCpt`）、三通道自动分派与误传只读视图类拦截。
 - `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端反射测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`），验证 `force_align: 16`、根表 `file_identifier` 及 `subscribe(out)` 字段清空。
 - 基于 `fork()` 的跨进程零拷贝传输、发布者反复 `SIGKILL` 重启且旧 `ReadHandle` 保持可读、`SIGKILL` 与 `SIGSTOP` 订阅者清理（含 8 槽池中 7 个终止订阅者各自占用不同槽位），以及顺序读取遗漏计数验证。
-- `Blackboard` 的 `RawPodMessageCpt` 与仅可移动编译期约束、无默认构造函数 POD 读写、创建期静态建表与 `OpenExisting` 附着、纯别名子黑板、单调时钟过期、`getCount()` 单调性、16 层父子链、`add()` 重载别名转发、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 所有者恢复与非所有者写锁回收，以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈验证。
+- `Blackboard` 的 `RawPodMessageCpt` 与仅可移动编译期约束、无默认构造函数 POD 读写、创建期静态建表与 `OpenExisting` 附着、`resolve()` 与 `SlotHandle` 无哈希读写（`SlotSnapshot`、只读句柄转换、移动稳定性与 OFD 写锁交接）、纯别名子黑板、单调时钟过期、`getCount()` 单调性、16 层父子链、`add()` 重载别名转发、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 所有者恢复与非所有者写锁回收，以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈验证。
+- `StaticTransform` 与 `DynamicTransform` 的编译期写接口裁剪、创建与全量/子集 `OpenExisting` 附着、移动句柄稳定性、按边 Linux OFD 写锁隔离与 `releaseWrite()` 交接、计数短路 `syncEdge()`、按路径 TTL 过期判定、跨树联合 `tryLookupSE3()`/`tryLookupTransform()`/`tryCast()`，以及 `fork()` 多写者并发与 `SIGKILL` 崩溃恢复验证。

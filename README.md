@@ -52,6 +52,7 @@ Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for re
 - **Exchange data directly over shared memory between independent processes on one Linux board, with no central broker daemon.**
 - **Serve control loops and recorders from the same topic:** each subscriber reads either the latest frame or consecutive retained history frames in order, matching ROS 2 QoS semantics.
 - **Share typed state data and runtime parameters across processes through a shared-memory blackboard:** real-time threads read values on a lock-free, heap-free path and resolve inherited keys across parent-child blackboards, **enabling live debug parameter tuning**.
+- **Share static and dynamic 3D coordinate frames across processes with compile-time topology checks:** rigid-body transform trees follow ROS REP-0103, REP-0105, and Hamilton quaternion conventions, isolate concurrent writers per edge, and evaluate path lookups with zero heap allocations.
 - **Synchronize frames across multiple topics with zero heap allocations:** synchronizers pair frames within a fixed timestamp disparity bound or follow the fastest active topic with automatic failover when an input stalls.
 - **Recover links after a publisher restarts or a subscriber is force-terminated without blocking live processes:** surviving subscribers reconnect to the restarted publisher, and already-borrowed frames stay readable until released.
 
@@ -189,8 +190,8 @@ flowchart TB
 | Target | Header directory | Responsibility |
 | --- | --- | --- |
 | `miniawarch-al` | `include/miniawarch/osal/` | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, and real-time threads. |
-| `miniawarch-utils` | `include/miniawarch/utils/` | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging, and YAML 1.2 config. |
-| `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, and multi-sensor synchronizers. |
+| `miniawarch-utils` | `include/miniawarch/utils/` | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging, YAML 1.2 config, and compile-time coordinate transform trees. |
+| `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, shared-memory coordinate transforms, and multi-sensor synchronizers. |
 | `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Planned `zenoh-pico` remote communication and visualization bridge wrappers. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits. |
 | `miniawarch-core` | `include/miniawarch/core/` | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates. |
@@ -199,31 +200,52 @@ See [docs/design/README.md](docs/design/README.md) for the complete header map, 
 
 ## Benchmarks
 
-Measured on a bare-metal NVIDIA Jetson Orin Nano Super (`aarch64`, 6× Cortex-A78AE across 2×3 clusters, Linux `5.15.148-tegra`, `MAXN_SUPER`, `schedutil` at `1.73 GHz`, standard `SCHED_OTHER` kernel) running independent OS processes pinned to dedicated cores via Docker `--ipc=host --net=host --pid=host`. All frameworks were compiled in Release mode on the same host (GCC `13.3.0`, `rustc 1.100.1`, FlatBuffers `25.12.19`, `libzmq 4.3.5`): `miniAWARCH` (`76829b2`), `Eclipse iceoryx2 v0.11.0`, `HORUS v0.4.1`, and `ROS 2 Jazzy` (`rmw_fastrtps_cpp` default, bidirectional Fast DDS DataSharing `LoanedMessage`, and `rmw_cyclonedds_cpp`).
+Measured on a bare-metal NVIDIA Jetson Orin Nano Super (`aarch64`, 6× Cortex-A78AE across 2×3 clusters, Linux `5.15.148-tegra`, `MAXN_SUPER`, `schedutil` at `1.73 GHz`, standard `SCHED_OTHER` kernel, `7.44 GiB` RAM, `16.0 GiB` swap, `3.72 GiB` `/dev/shm`) running independent OS processes via Docker `--ipc=host --net=host --pid=host`. All frameworks were compiled in Release mode on the same host (GCC `13.3.0`, Clang `18.1.3`, `rustc 1.100.1`, FlatBuffers `25.12.19`, `libzmq 4.3.5`): `miniAWARCH` (`84ff07b`), `Eclipse iceoryx2 v0.11.0`, `HORUS v0.4.1`, and `ROS 2 Jazzy` (`rmw_fastrtps_cpp` default, Fast DDS DataSharing `LoanedMessage`, and `rmw_cyclonedds_cpp`).
+
+### Latency and serialization (S1–S5)
 
 ![miniAWARCH vs. Eclipse iceoryx2, HORUS, and ROS 2 Bare-Metal ARM64 IPC Benchmark](docs/assets/diagrams/comm-ipc-benchmark.svg)
 
 | Scenario | `miniAWARCH` | `iceoryx2 v0.11.0` | `HORUS v0.4.1` | `ROS 2 Jazzy` (`Loan` / `FastDDS` / `CycloneDDS`) | OS baseline |
 | --- | --- | --- | --- | --- | --- |
-| **S1** `16 B` / `64 B` full RTT (`p50`) | `480` / `608 ns` | `1.44` / `1.44 µs` | `416` / `480 ns` | `114` / `260` / `175 µs` (`16 B`) | `raw_shm` `576`/`640 ns` · `AF_UNIX` `20.7`/`21.8 µs` · `ZeroMQ` `95.1`/`96.1 µs` |
-| **S1** `4 MiB` zero-copy full RTT (`p50` / `p99`) | `993 ns` / `1.12 µs` | `1.41` / `1.73 µs` | `2.50` / `3.07 µs` | `164 µs` / `9.94 ms` / `15.3 ms` (`p50`) | `raw_shm` `449 ns` · `AF_UNIX` `2.41 ms` · `ZeroMQ` `5.71 ms` |
-| **S2** `1 kHz × 64 B` paced one-way (`p50` / `p99.9`) | `0.32` / `0.64 µs` | `0.38` / `2.82 µs` | `0.26` / `1.06 µs` | `85.1` / `129` / `84.2 µs` (`p50`) | `AF_UNIX` `16.8 µs` / `2.44 ms` |
-| **S2** `100 Hz × 1 MiB` paced one-way (`p50` / `p99.9`) | `0.51` / `2.50 µs` | `0.67` / `11.9 µs` | `0.67` / `2.98 µs` | `147 µs` / `1.25 ms` / `2.53 ms` (`p50`) | `AF_UNIX` `483 µs` / `2.38 ms` |
-| **S2** `30 Hz × 4 MiB` paced one-way (`p50` / `p99.9`) | `0.54` / `1.57 µs` | `0.83` / `15.5 µs` | `0.90` / `3.49 µs` | `195 µs` / `4.45 ms` / `9.05 ms` (`p50`) | `AF_UNIX` `1.78` / `2.69 ms` |
-| **S3** `1 MiB` fan-out `N = 1 → 5` (`p50` · `PSS`) | `0.42 → 2.11 µs` · `10.7 → 11.8 MiB` | `0.38 → 1.47 µs` · `5.5 → 9.3 MiB` | `0.48 → 3.23 µs` · `73.5 → 74.5 MiB` | `Loan`: `52 → 77 µs` · `56 → 106 MiB` (`FastDDS`: `1.39 ms` · `101 MiB`) | — |
-| **S4** `Nested4K` (~`3.8 KiB`) E2E / SubRead (`p50`) | `1.50 µs` / `192 ns` (`tryView`) | `3.23 µs` / `768 ns` (`Flatbuffer`) | `12.6 µs` / `8.90 µs` (`Bincode`) | `FastDDS`: `61.8` / `9.57 µs` · `Cyclone`: `39.2` / `10.6 µs` (`CDR`) | `miniAWARCH` unpack: `2.88` / `1.12 µs` |
-| **S5** `Blackboard` `64 B` idle / busy read (`p50` · `p99`) | `96 ns` / `128 ns` · `288 ns`* | `64 ns` / `288 ns` · `320 ns`** | — | — | `pthread_rwlock` busy: `2.24 µs` / `17.5 µs` (`p99.9` `102 µs`) |
+| **S1** `16 B` / `64 B` full RTT (`p50`) | `480` / `576 ns` | `1.41` / `1.41 µs` | `416` / `480 ns` | `119` / `207` / `166 µs` (`16 B`) | `raw_shm` `576`/`576 ns` · `AF_UNIX` `13.1`/`12.3 µs` · `ZeroMQ` `82.6`/`86.7 µs` |
+| **S1** `4 MiB` zero-copy full RTT (`p50` / `p99`) | `992 ns` / `1.12 µs` | `1.44` / `1.54 µs` | `2.30` / `2.88 µs` | `177 µs` / `16.0 ms` / `14.3 ms` (`p50`) | `raw_shm` `449 ns` · `AF_UNIX` `2.43 ms` · `ZeroMQ` `5.60 ms` |
+| **S2** `1 kHz × 64 B` paced one-way (`p50` / `p99.9`) | `0.29` / `0.61 µs` | `0.48` / `1.63 µs` | `0.26` / `1.15 µs` | `90.8` / `159` / `111 µs` (`p50`) | `AF_UNIX` `24.8` / `834 µs` |
+| **S2** `100 Hz × 1 MiB` paced one-way (`p50` / `p99.9`) | `0.54` / `1.98 µs` | `0.90` / `3.77 µs` | `0.74` / `3.36 µs` | `173 µs` / `1.26 ms` / `2.65 ms` (`p50`) | `AF_UNIX` `507 µs` / `5.60 ms` |
+| **S2** `30 Hz × 4 MiB` paced one-way (`p50` / `p99.9`) | `0.64` / `3.81 µs` | `1.66` / `6.87 µs` | `1.28` / `54.8 µs` | `248 µs` / `4.60 ms` / `9.41 ms` (`p50`) | `AF_UNIX` `1.82` / `7.35 ms` |
+| **S3** `1 MiB` fan-out `N = 1 → 5` (`p50` · `PSS`) | `0.42 → 2.11 µs` · `10.5 → 11.6 MiB` | `0.45 → 1.44 µs` · `5.5 → 9.3 MiB` | `0.51 → 3.01 µs` · `80.6 → 81.5 MiB` | `Loan`: `42 → 78 µs` · `55.8 → 102 MiB` (`FastDDS`: `1.51 ms` · `95.6 MiB`) | — |
+| **S4** `Nested4K` (~`3.8 KiB`) E2E / SubRead (`p50`) | `1.47 µs` / `192 ns` (`tryView`) | `3.26 µs` / `768 ns` (`Flatbuffer`) | `8.22 µs` / `4.51 µs` (`Bincode`) | `FastDDS`: `64.8` / `8.83 µs` · `Cyclone`: `38.9` / `10.9 µs` (`CDR`) | `miniAWARCH` unpack: `2.85` / `1.12 µs` |
+| **S5** `Blackboard` `64 B` idle / busy read (`p50` · `p99`) | `96 ns` / `288 ns` · `544 ns`* | `64 ns` / `288 ns` · `352 ns`** | — | — | `pthread_rwlock` busy: `2.11 µs` / `16.6 µs` (`p99.9` `99.7 µs`) |
 
 - **Practical boundaries**:
-  - `S1` reports full `A → B → A` round-trip times without halving; all shared-memory transports recorded `0` dropped frames and `0/0` steady-state page faults. Above `4 KiB`, value copy degrades linearly (`2.21 ms` in `miniAWARCH`, `2.23 ms` in `iceoryx2` at `4 MiB`), and fresh zero-scrubbed `HORUS` `Image::new` allocation takes `107 µs` at `1 MiB`.
-  - `S5` `*` `miniAWARCH` busy-writer read records `2,270 / 200k` (`1.14%`) bounded-retry misses while supporting crash-safe multi-writer `set()` (`2.18 µs`, `18.8k` writes); `**` `iceoryx2 v0.11.0` uses a single-writer atomic contract (`set()` `64 ns`, `0` misses across `390.7k` writes).
+  - `S1` reports full `A → B → A` round-trip times without halving; all shared-memory transports recorded `0` dropped frames and `0/0` steady-state page faults. Above `4 KiB`, value copy degrades linearly (`2.27 ms` in `miniAWARCH`, `2.26 ms` in `iceoryx2` at `4 MiB`), and fresh zero-scrubbed `HORUS` `Image::new` allocation takes `108 µs` at `1 MiB`.
+  - `S5` `*` `miniAWARCH` records `0 / 200k` misses under saturated concurrent writes (`430.1k` writes) with double-buffered `set()` (`128 ns`, `5.07M ops/s`) backed by a lazy per-slot crash-recoverable write lock; `**` `iceoryx2 v0.11.0` uses a single-writer atomic contract (`set()` `64 ns`, `0` misses across `415.9k` writes).
   - Under standard `SCHED_OTHER` (`schedutil`), `p50` and `p99` reflect transport overhead while `p99.9` and `max` include host preemption.
 
-Reproduce the full suite on any `aarch64` or `x86_64` Linux host using [benchmark/README.md](benchmark/README.md):
+### Memory, leak, and stress (M0–M5)
+
+![Bare-Metal ARM64 Memory and Stress Benchmark](docs/assets/diagrams/comm-ipc-memory-benchmark.svg)
+
+| Scenario | `miniAWARCH` | `iceoryx2 v0.11.0` | `HORUS v0.4.1` | `ROS 2 Jazzy` (`Loan` / `FastDDS` / `CycloneDDS`) | OS baseline |
+| --- | --- | --- | --- | --- | --- |
+| **M1b** `256 B` 32-process ring (`PSS` · `/dev/shm` · threads) | `12.8 MiB` · `122 KiB` · `32` | `34.0 MiB` · `442 KiB` · `32` | `7.97 MiB` · `1.05 MiB` · `32` | `447` / `424` / `202 MiB` (`384–512` threads) | — |
+| **M1c** `4 MiB` fan-out `N = 1 → 8` (`/dev/shm` · `PSS` · residual) | `32.0 → 32.1 MiB` · `34.1 → 36.5 MiB` · `0 B` | `152 → 656 MiB` · `3.39 → 10.4 MiB` · `16 B` | `1,024 MiB` · `65.7 → 67.1 MiB` · `1,024 MiB` | `Loan`: `SIGABRT` at `N=4`, `112 MiB` at `N=8` · `FastDDS 159` · `Cyclone 170 MiB` | — |
+| **M2a / M2b** `90 s` soak (`1 MiB @ 100 Hz` `PSS` · `p99`) & sanitizers | `10.1 MiB` · `11.5 µs` (`0` ASan/LSan/UBSan errors, `0 B` residual) | `3.44 MiB` · `1.38 µs` (`38.0 MiB` `/dev/shm`) | `131 MiB` · `4.96 µs` (`1,024 MiB` residual) | `FastDDS`: `71.5 MiB` · `2.23 ms` · `Cyclone`: `49.7–57.4 MiB` · `4.63 ms` (`131` drops) | — |
+| **M3** `1 MiB` `SIGKILL` recovery (`sub_kill` 20× · `pub_kill` 15× · residual) | `20/20` · `15/15` (`44.7 ms`* · `0 B`) | `20/20` · `15/15` (`97.2 ms`* · `16 B`) | `20/20` · `15/15` (`1,024 MiB` residual) | `FastDDS`: failed `sub_kill` (`0/20`, `1.25 MiB` res.), `pub_kill` `1.77–1.96 s` · `Cyclone`: `20/20`, `159 ms` | — |
+| **M4b** `1 MiB @ 100 Hz` under memory pressure (`p50` / `p99` / `p99.9` / `max`) | `mlock`: `8.83` / `13.4` / `128` / `877 µs` (`12.3 MiB` locked) · default: `8.99 µs` / `25.1 µs` / `2.15 ms` / `5.56 ms` | `0.74 µs` / `51.8 µs` / `7.97 ms` / `9.62 ms` | `2.66 µs` / `17.3 µs` / `4.30 ms` / `12.6 ms` | `FastDDS`: `1.56` / `5.38` / `7.85` / `8.32 ms` · `Cyclone`: `2.56` / `7.52` / `13.2` / `15.4 ms` | — |
+| **M5a / M5b** `Blackboard` `1024` keys × `16` procs (`PSS` · `/dev/shm` · `p99`) | `6.13 MiB` · `270 KiB` · `192 ns` (`20/20` writer crash recovery, `0 B` hot heap) | `10.9 MiB` · `570 KiB` · `128 ns` (`16 B` residual) | — | — | `pthread_rwlock`: `5.96 MiB` · `80.1 KiB` · `128 ns` |
+
+- **Practical boundaries**:
+  - In `M1c`, `M2a`, and `M4b`, `miniAWARCH` writes every `4 KiB` page of `1 MiB` and `4 MiB` frames so resident `PSS` includes the active frame buffers, whereas the `iceoryx2` benchmark writes only the 16-byte frame header inside its `38–656 MiB` `/dev/shm` pools.
+  - `M3` `*` publisher-kill durations include fixed confirmation windows (`5` paced frames at `100 Hz` in `miniAWARCH`, `10` frames in `iceoryx2` and `ROS 2`), giving sub-10 ms net reconnection for `miniAWARCH` and `iceoryx2`.
+  - Memory locking (`M4b`) requires `CAP_IPC_LOCK` and unlimited `memlock`; locking `12.3 MiB` reduces `1 MiB` `p99.9` latency under concurrent `~660 MiB` memory pressure by `16.9×`.
+
+Reproduce both benchmark suites on any `aarch64` or `x86_64` Linux host using [benchmark/README.md](benchmark/README.md) (which also lists complete per-scenario tables and methodological notes):
 
 ```bash
 docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
 docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
+docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit memlock=-1:-1 -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_memory_benchmarks.sh --phase all
 ```
 
 See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selection boundaries, and concurrency details.
@@ -233,10 +255,10 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 | Scope | Status | Highlights |
 | --- | --- | --- |
 | OS abstraction (`miniawarch-al`) | Ready | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads. |
-| Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, and hardware CRC. |
-| Local IPC and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, synchronizers, and built-in messages. |
+| Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, hardware CRC, and compile-time coordinate transform trees. |
+| Local IPC and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, shared-memory coordinate transforms, synchronizers, and built-in messages. |
 | Remote bridge, RT pub/sub, and `examples/` (`miniawarch-comm-web`) | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, real-time pub/sub, and runnable demos. |
-| Transforms, URDF parsing, `miniawarch-core`, and ReadTheDocs | Phase 2 | Rigid-body transforms over `eigen` and `manif`, URDF parsing, node lifecycle and executor runtime, atomic parameter updates, and cookbook. |
+| `miniawarch-core` and ReadTheDocs | Phase 2 | Node lifecycle and executor runtime, atomic parameter updates, API reference, and cookbook. |
 | Linux peripheral HAL and ARM64 board bring-up | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi. |
 | 32-bit ARM, RISC-V Linux, and inter-processor communication | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
 | Multi-vendor SoC adapters (`miniAWARCH-plugins`) | Companion repo | Vendor SDK integrations kept outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` and Sophgo `CVI` components. |
@@ -249,10 +271,10 @@ See [.todo](.todo) ([中文](docs/TODO.zh_CN.todo)) and [docs/PRD.md](docs/PRD.m
 | -------------------------------------------------------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------- |
 | [Development Setup](docs/DEV_SETUP.md) ([中文](docs/DEV_SETUP.zh_CN.md))                                 | New users and integrators     | Toolchain setup, native and `aarch64` cross-builds, installation, real-time permissions.    |
 | [Design Index](docs/design/README.md) ([中文](docs/design/README.zh_CN.md))                              | Readers and reviewers         | Layer architecture, full header map, cross-layer invariants, and test verification matrix.  |
-| [Comm IPC Design](docs/design/comm-ipc.md) ([中文](docs/design/comm-ipc.zh_CN.md))                       | IPC users and contributors    | Design walkthrough, serializer benchmarks, wire layouts, sequential delivery, recovery, and shared blackboards. |
+| [Comm IPC Design](docs/design/comm-ipc.md) ([中文](docs/design/comm-ipc.zh_CN.md))                       | IPC users and contributors    | Design walkthrough, serializer benchmarks, wire layouts, sequential delivery, recovery, shared blackboards, and shared-memory transforms. |
 | [Synchronizer Design](docs/design/comm-synchronizer.md) ([中文](docs/design/comm-synchronizer.zh_CN.md)) | Multi-sensor pipeline authors | Bounded-disparity and latest-time synchronization, pool headroom, and trigger failover.     |
 | [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
-| [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, and hardware CRC.      |
+| [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, hardware CRC, and coordinate transform trees. |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
@@ -273,8 +295,11 @@ Contributions, bug reports, design discussions, and pull requests are welcome. B
 | [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause     | Fixed-stride pools, cache-line isolation, and zero-copy buffer handles.                                   |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT              | Compile-time log stripping, dynamic tag/keyword filters, ANSI formatting, `hexdump`, and log rotation.    |
 | [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | Unified event and descriptor multiplexing in `WaitSet`, plus modular living design docs.                  |
+| [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | Fixed-size linear algebra, 3D geometry, and Hamilton quaternion arithmetic.                               |
+| [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | Compile-time coordinate frame tags, single-parent joint traits, lowest-common-ancestor traversal, typed pose casting, and subset tree views. |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | Cross-language zero-copy wire format, tail-aligned slot encoding, and runtime buffer verification.        |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | Monotonic phase-locked periodic waits with O(1) overrun skipping and policy-free timing primitives.       |
+| [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` and `SO(3)` Lie-group composition and rigid-body action math.                                     |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | Online rate estimation, trigger failover, and zero-order hold synchronization.                            |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | Loaned zero-copy publishing, hierarchical topics, static wait sets, and planned node/executor model.      |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | Build-time schema-to-traits code generation.                                                              |

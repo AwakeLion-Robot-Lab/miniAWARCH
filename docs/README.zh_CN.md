@@ -53,6 +53,7 @@
 - **在同一块 Linux 开发板上的独立进程之间通过共享内存直接交换数据，无需常驻中心代理进程。**
 - **用同一个话题同时服务控制循环和录包程序：**每个订阅者可以读取最新一帧，也可以按顺序消费连续保留的历史帧，也就是 ROS 2 的 QoS。
 - **通过共享内存黑板在多进程之间共享带类型的状态数据和运行期参数：**实时线程在无锁且零堆内存分配的路径上获取数值，并沿父子黑板层级解析继承的键，**也就是实时的 Debug 调参**。
+- **通过编译期拓扑校验在多进程之间共享静态与动态三维坐标系：**刚体坐标变换树遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定，按边隔离并发写入权限，并在零堆内存分配的路径上完成路径组合查询。
 - **同步多个话题的数据帧，全程零堆内存分配：**同步器可以按固定时间差上限配对多路数据帧，也可以跟踪当前最快的活跃话题，在输入停滞时自动完成故障切换。
 - **在发布者重启或订阅者被强制终止后恢复链路，不阻塞其余存活进程：**存活的订阅者可以重新连接到重启后的发布者，已经借出的旧帧在释放前依然可读。
 
@@ -190,8 +191,8 @@ flowchart TB
 | 构建目标               | 头文件目录                     | 职责范围                                                                                 |
 | ---------------------- | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | `include/miniawarch/osal/`     | 共享内存、单调与墙上时钟、周期定时器、事件等待集与实时线程封装。                         |
-| `miniawarch-utils`     | `include/miniawarch/utils/`    | 对齐工具、硬件加速 CRC、无锁队列与内存池、异步日志与 YAML 1.2 配置。                     |
-| `miniawarch-comm-ipc`  | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、层级共享黑板与多传感器同步器。 |
+| `miniawarch-utils`     | `include/miniawarch/utils/`    | 对齐工具、硬件加速 CRC、无锁队列与内存池、异步日志、YAML 1.2 配置与编译期坐标变换树。                     |
+| `miniawarch-comm-ipc`  | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、层级共享黑板、共享内存坐标变换与多传感器同步器。 |
 | `miniawarch-comm-web`  | `include/miniawarch/comm/web/` | 规划中的 `zenoh-pico` 远程通信与可视化桥接封装。                                         |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | 内置 FlatBuffers 消息 Schema，在构建期生成头文件与编译期类型特征。                       |
 | `miniawarch-core`      | `include/miniawarch/core/`     | 规划中的节点生命周期管理、执行器调度与无锁参数更新运行时层。                             |
@@ -200,31 +201,52 @@ flowchart TB
 
 ## 性能实测
 
-以下数据实测于裸机 NVIDIA Jetson Orin Nano Super（`aarch64`、6 核 Cortex-A78AE `2×3` 双核簇、Linux `5.15.148-tegra`、`MAXN_SUPER`、`schedutil` `1.73 GHz`、常规 `SCHED_OTHER` 内核），所有框架通过 Docker `--ipc=host --net=host --pid=host` 在宿主机内核与独立物理核心上以独立操作系统进程运行。全部对标对象在同机同环境 Release 编译（GCC `13.3.0`、`rustc 1.100.1`、FlatBuffers `25.12.19`、`libzmq 4.3.5`）：`miniAWARCH`（`76829b2`）、`Eclipse iceoryx2 v0.11.0`、`HORUS v0.4.1` 与 `ROS 2 Jazzy`（`rmw_fastrtps_cpp` 默认传输、双向 Fast DDS DataSharing `LoanedMessage` 及 `rmw_cyclonedds_cpp`）。
+以下数据实测于裸机 NVIDIA Jetson Orin Nano Super（`aarch64`、6 核 Cortex-A78AE `2×3` 双核簇、Linux `5.15.148-tegra`、`MAXN_SUPER`、`schedutil` `1.73 GHz`、常规 `SCHED_OTHER` 内核、`7.44 GiB` 物理内存、`16.0 GiB` 交换空间、`3.72 GiB` `/dev/shm`），所有框架通过 Docker `--ipc=host --net=host --pid=host` 在宿主机内核上以独立操作系统进程运行。全部对标对象在同机同环境 Release 编译（GCC `13.3.0`、Clang `18.1.3`、`rustc 1.100.1`、FlatBuffers `25.12.19`、`libzmq 4.3.5`）：`miniAWARCH`（`84ff07b`）、`Eclipse iceoryx2 v0.11.0`、`HORUS v0.4.1` 与 `ROS 2 Jazzy`（`rmw_fastrtps_cpp` 默认传输、Fast DDS DataSharing `LoanedMessage` 及 `rmw_cyclonedds_cpp`）。
+
+### 延迟与序列化实测（S1–S5）
 
 ![miniAWARCH、Eclipse iceoryx2、HORUS 与 ROS 2 裸机 ARM64 通信实测对比](assets/diagrams/comm-ipc-benchmark.zh_CN.svg)
 
-| 测试场景                                                            | `miniAWARCH`                         | `iceoryx2 v0.11.0`                   | `HORUS v0.4.1`                       | `ROS 2 Jazzy`（`Loan` / `FastDDS` / `CycloneDDS`）                        | 系统基线                                                                          |
-| ------------------------------------------------------------------- | ------------------------------------ | ------------------------------------ | ------------------------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
-| **S1** `16 B` / `64 B` 完整往返（`p50`）                            | `480` / `608 ns`                     | `1.44` / `1.44 µs`                   | `416` / `480 ns`                     | `114` / `260` / `175 µs`（`16 B`）                                        | `raw_shm` `576`/`640 ns` · `AF_UNIX` `20.7`/`21.8 µs` · `ZeroMQ` `95.1`/`96.1 µs` |
-| **S1** `4 MiB` 零拷贝完整往返（`p50` / `p99`）                      | `993 ns` / `1.12 µs`                 | `1.41` / `1.73 µs`                   | `2.50` / `3.07 µs`                   | `164 µs` / `9.94 ms` / `15.3 ms`（`p50`）                                 | `raw_shm` `449 ns` · `AF_UNIX` `2.41 ms` · `ZeroMQ` `5.71 ms`                     |
-| **S2** `1 kHz × 64 B` 定频单向（`p50` / `p99.9`）                   | `0.32` / `0.64 µs`                   | `0.38` / `2.82 µs`                   | `0.26` / `1.06 µs`                   | `85.1` / `129` / `84.2 µs`（`p50`）                                       | `AF_UNIX` `16.8 µs` / `2.44 ms`                                                   |
-| **S2** `100 Hz × 1 MiB` 定频单向（`p50` / `p99.9`）                 | `0.51` / `2.50 µs`                   | `0.67` / `11.9 µs`                   | `0.67` / `2.98 µs`                   | `147 µs` / `1.25 ms` / `2.53 ms`（`p50`）                                 | `AF_UNIX` `483 µs` / `2.38 ms`                                                    |
-| **S2** `30 Hz × 4 MiB` 定频单向（`p50` / `p99.9`）                  | `0.54` / `1.57 µs`                   | `0.83` / `15.5 µs`                   | `0.90` / `3.49 µs`                   | `195 µs` / `4.45 ms` / `9.05 ms`（`p50`）                                 | `AF_UNIX` `1.78` / `2.69 ms`                                                      |
-| **S3** `1 MiB` 一对多扇出 `N = 1 → 5`（`p50` · `PSS`）              | `0.42 → 2.11 µs` · `10.7 → 11.8 MiB` | `0.38 → 1.47 µs` · `5.5 → 9.3 MiB`   | `0.48 → 3.23 µs` · `73.5 → 74.5 MiB` | `Loan`：`52 → 77 µs` · `56 → 106 MiB`（`FastDDS`：`1.39 ms` · `101 MiB`） | —                                                                                 |
-| **S4** `Nested4K`（约 `3.8 KiB`）端到端 / 纯读取（`p50`）           | `1.50 µs` / `192 ns`（`tryView`）    | `3.23 µs` / `768 ns`（`Flatbuffer`） | `12.6 µs` / `8.90 µs`（`Bincode`）   | `FastDDS`：`61.8` / `9.57 µs` · `Cyclone`：`39.2` / `10.6 µs`（`CDR`）    | `miniAWARCH` 解包：`2.88` / `1.12 µs`                                             |
-| **S5** `Blackboard` `64 B` 无竞争 / 持续写竞争读取（`p50` · `p99`） | `96 ns` / `128 ns` · `288 ns`*       | `64 ns` / `288 ns` · `320 ns`**      | —                                    | —                                                                         | `pthread_rwlock` 写竞争：`2.24 µs` / `17.5 µs`（`p99.9` `102 µs`）                |
+| 测试场景                                                            | `miniAWARCH`                         | `iceoryx2 v0.11.0`                   | `HORUS v0.4.1`                       | `ROS 2 Jazzy`（`Loan` / `FastDDS` / `CycloneDDS`）                          | 系统基线                                                                          |
+| ------------------------------------------------------------------- | ------------------------------------ | ------------------------------------ | ------------------------------------ | --------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| **S1** `16 B` / `64 B` 完整往返（`p50`）                            | `480` / `576 ns`                     | `1.41` / `1.41 µs`                   | `416` / `480 ns`                     | `119` / `207` / `166 µs`（`16 B`）                                          | `raw_shm` `576`/`576 ns` · `AF_UNIX` `13.1`/`12.3 µs` · `ZeroMQ` `82.6`/`86.7 µs` |
+| **S1** `4 MiB` 零拷贝完整往返（`p50` / `p99`）                      | `992 ns` / `1.12 µs`                 | `1.44` / `1.54 µs`                   | `2.30` / `2.88 µs`                   | `177 µs` / `16.0 ms` / `14.3 ms`（`p50`）                                   | `raw_shm` `449 ns` · `AF_UNIX` `2.43 ms` · `ZeroMQ` `5.60 ms`                     |
+| **S2** `1 kHz × 64 B` 定频单向（`p50` / `p99.9`）                   | `0.29` / `0.61 µs`                   | `0.48` / `1.63 µs`                   | `0.26` / `1.15 µs`                   | `90.8` / `159` / `111 µs`（`p50`）                                          | `AF_UNIX` `24.8` / `834 µs`                                                       |
+| **S2** `100 Hz × 1 MiB` 定频单向（`p50` / `p99.9`）                 | `0.54` / `1.98 µs`                   | `0.90` / `3.77 µs`                   | `0.74` / `3.36 µs`                   | `173 µs` / `1.26 ms` / `2.65 ms`（`p50`）                                   | `AF_UNIX` `507 µs` / `5.60 ms`                                                    |
+| **S2** `30 Hz × 4 MiB` 定频单向（`p50` / `p99.9`）                  | `0.64` / `3.81 µs`                   | `1.66` / `6.87 µs`                   | `1.28` / `54.8 µs`                   | `248 µs` / `4.60 ms` / `9.41 ms`（`p50`）                                   | `AF_UNIX` `1.82` / `7.35 ms`                                                      |
+| **S3** `1 MiB` 一对多扇出 `N = 1 → 5`（`p50` · `PSS`）              | `0.42 → 2.11 µs` · `10.5 → 11.6 MiB` | `0.45 → 1.44 µs` · `5.5 → 9.3 MiB`   | `0.51 → 3.01 µs` · `80.6 → 81.5 MiB` | `Loan`：`42 → 78 µs` · `55.8 → 102 MiB`（`FastDDS`：`1.51 ms` · `95.6 MiB`） | —                                                                                 |
+| **S4** `Nested4K`（约 `3.8 KiB`）端到端 / 纯读取（`p50`）           | `1.47 µs` / `192 ns`（`tryView`）    | `3.26 µs` / `768 ns`（`Flatbuffer`） | `8.22 µs` / `4.51 µs`（`Bincode`）   | `FastDDS`：`64.8` / `8.83 µs` · `Cyclone`：`38.9` / `10.9 µs`（`CDR`）      | `miniAWARCH` 解包：`2.85` / `1.12 µs`                                             |
+| **S5** `Blackboard` `64 B` 无竞争 / 持续写竞争读取（`p50` · `p99`） | `96 ns` / `288 ns` · `544 ns`*       | `64 ns` / `288 ns` · `352 ns`**      | —                                    | —                                                                           | `pthread_rwlock` 写竞争：`2.11 µs` / `16.6 µs`（`p99.9` `99.7 µs`）               |
 
 - **实测边界说明**：
-  - `S1` 直接报告完整 `A → B → A` 往返耗时；所有共享内存通道均零丢帧且稳态缺页 `0/0`。超过 `4 KiB` 后值拷贝随内存拷贝线性退化（`4 MiB` 时 `miniAWARCH` 为 `2.21 ms`、`iceoryx2` 为 `2.23 ms`）；`HORUS` 每次新建清零的 `1 MiB` `Image::new` 耗时 `107 µs`。
-  - `S5` `*` `miniAWARCH` 在持续写竞争下产生 `2,270 / 200k`（`1.14%`）有界重试空值，支持多写者崩溃自愈写入（`set()` `2.18 µs`，同期写入 `1.88 万`次）；`**` `iceoryx2 v0.11.0` 采用单写者原子契约（`set()` `64 ns`，同期 `39.07 万`次写入零空值）。
+  - `S1` 直接报告完整 `A → B → A` 往返耗时；所有共享内存通道均零丢帧且稳态缺页 `0/0`。超过 `4 KiB` 后值拷贝随内存拷贝线性退化（`4 MiB` 时 `miniAWARCH` 为 `2.27 ms`、`iceoryx2` 为 `2.26 ms`）；`HORUS` 每次新建清零的 `1 MiB` `Image::new` 耗时 `108 µs`。
+  - `S5` `*` `miniAWARCH` 在持续写竞争下对 `20 万`次读取保持零空值（同期写入 `43.0 万`次），双缓冲 `set()` 耗时 `128 ns`（`5.07M ops/s`），并保留单槽惰性崩溃可恢复写锁；`**` `iceoryx2 v0.11.0` 采用单写者原子契约（`set()` `64 ns`，同期 `41.6 万`次写入零空值）。
   - 常规 `SCHED_OTHER` 与 `schedutil` 条件下，`p50` 与 `p99` 反映传输路径耗时，`p99.9` 与 `max` 包含宿主机调度抢占。
 
-在任意 `aarch64` 或 `x86_64` Linux 主机上按 [benchmark/README.md](../benchmark/README.md) 复现完整基准测试套件：
+### 内存占用、泄漏与压力实测（M0–M5）
+
+![裸机 ARM64 内存占用与压力实测](assets/diagrams/comm-ipc-memory-benchmark.zh_CN.svg)
+
+| 测试场景                                                                | `miniAWARCH`                                                                       | `iceoryx2 v0.11.0`                          | `HORUS v0.4.1`                            | `ROS 2 Jazzy`（`Loan` / `FastDDS` / `CycloneDDS`）                                             | 系统基线                                      |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------- | ------------------------------------------- | ----------------------------------------- | ---------------------------------------------------------------------------------------------- | --------------------------------------------- |
+| **M1b** `256 B` 32 进程环形拓扑（`PSS` · `/dev/shm` · 线程数）          | `12.8 MiB` · `122 KiB` · `32`                                                      | `34.0 MiB` · `442 KiB` · `32`               | `7.97 MiB` · `1.05 MiB` · `32`            | `447` / `424` / `202 MiB`（`384–512` 线程）                                                    | —                                             |
+| **M1c** `4 MiB` 一对多扇出 `N = 1 → 8`（`/dev/shm` · `PSS` · 退出残留） | `32.0 → 32.1 MiB` · `34.1 → 36.5 MiB` · `0 B`                                      | `152 → 656 MiB` · `3.39 → 10.4 MiB` · `16 B`| `1,024 MiB` · `65.7 → 67.1 MiB` · `1,024 MiB` | `Loan`：`N=4` 异常中止（`SIGABRT`），`N=8` 为 `112 MiB` · `FastDDS 159` · `Cyclone 170 MiB`   | —                                             |
+| **M2a / M2b** `90 s` 浸泡（`1 MiB @ 100 Hz` `PSS` · `p99`）与 Sanitizer 验证 | `10.1 MiB` · `11.5 µs`（`ASan/LSan/UBSan` 零泄漏零报错，`0 B` 残留）               | `3.44 MiB` · `1.38 µs`（`38.0 MiB` 共享内存）| `131 MiB` · `4.96 µs`（`1,024 MiB` 残留） | `FastDDS`：`71.5 MiB` · `2.23 ms` · `Cyclone`：`49.7–57.4 MiB` · `4.63 ms`（丢帧 `131`）       | —                                             |
+| **M3** `1 MiB` 强制终止恢复（`sub_kill` 20× · `pub_kill` 15× · 残留）   | `20/20` · `15/15`（`44.7 ms`* · `0 B`）                                            | `20/20` · `15/15`（`97.2 ms`* · `16 B`）    | `20/20` · `15/15`（`1,024 MiB` 残留）     | `FastDDS`：`sub_kill` 失败（`0/20`，残留 `1.25 MiB`），`pub_kill` `1.77–1.96 s` · `Cyclone` `20/20`（`159 ms`） | — |
+| **M4b** `1 MiB @ 100 Hz` 内存压力尾延迟（`p50` / `p99` / `p99.9` / `max`） | `mlock`：`8.83` / `13.4` / `128` / `877 µs`（锁定 `12.3 MiB`）· 默认：`8.99 µs` / `25.1 µs` / `2.15 ms` / `5.56 ms` | `0.74 µs` / `51.8 µs` / `7.97 ms` / `9.62 ms` | `2.66 µs` / `17.3 µs` / `4.30 ms` / `12.6 ms` | `FastDDS`：`1.56` / `5.38` / `7.85` / `8.32 ms` · `Cyclone`：`2.56` / `7.52` / `13.2` / `15.4 ms` | —                                             |
+| **M5a / M5b** `Blackboard` `1024` 键 × `16` 进程（`PSS` · `/dev/shm` · `p99`） | `6.13 MiB` · `270 KiB` · `192 ns`（写者崩溃恢复 `20/20`，热路径零堆增长）           | `10.9 MiB` · `570 KiB` · `128 ns`（`16 B` 残留） | —                                         | —                                                                                              | `pthread_rwlock`：`5.96 MiB` · `80.1 KiB` · `128 ns` |
+
+- **实测边界说明**：
+  - 在 `M1c`、`M2a` 与 `M4b` 中，`miniAWARCH` 逐页写入 `1 MiB` 与 `4 MiB` 数据帧的每个 `4 KiB` 页，实测 `PSS` 完整包含常驻帧缓冲；`iceoryx2` 基准程序在其 `38–656 MiB` `/dev/shm` 共享内存池中仅写入 `16 B` 帧头。
+  - `M3` `*` 发布者终止恢复耗时包含固定帧确认窗口（`100 Hz` 下 `miniAWARCH` 确认 `5` 帧，`iceoryx2` 与 `ROS 2` 确认 `10` 帧），扣除窗口后 `miniAWARCH` 与 `iceoryx2` 净重连均低于 `10 ms`。
+  - `M4b` 启用内存锁定需要 `CAP_IPC_LOCK` 与无上限 `memlock` 权限；锁定 `12.3 MiB` 可在约 `660 MiB` 并发内存压力下消除缺页回收抖动，使 `1 MiB` 负载的 `p99.9` 尾延迟降低 `16.9×`。
+
+在任意 `aarch64` 或 `x86_64` Linux 主机上按 [benchmark/README.md](../benchmark/README.md) 复现两套基准测试（完整分项数据表与方法学边界说明亦收录于该文档）：
 
 ```bash
 docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
 docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
+docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit memlock=-1:-1 -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_memory_benchmarks.sh --phase all
 ```
 
 共享内存布局、通道选择边界与并发机制详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)。
@@ -234,10 +256,10 @@ docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-benc
 | 范围                                                                        | 当前状态 | 主要内容                                                                                                     |
 | --------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
 | 系统抽象层（`miniawarch-al`）                                               | 已就绪   | 支持崩溃恢复的共享内存、单调周期定时器、零堆分配事件等待集与实时线程封装。                                   |
-| 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2 与硬件加速 CRC。                         |
-| 本地共享内存通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道发布与订阅、FlatBuffers 特征生成、层级共享黑板、多传感器同步器与内置标准消息。                   |
+| 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2、硬件加速 CRC 与编译期坐标变换树。       |
+| 本地共享内存通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道发布与订阅、FlatBuffers 特征生成、层级共享黑板、共享内存坐标变换、多传感器同步器与内置标准消息。 |
 | 远程桥接、实时通信与 `examples/`（`miniawarch-comm-web`）                   | 阶段一   | 面向 Foxglove、PlotJuggler 与 `rqt` 的零拷贝远程观测（`zenoh-pico`）、实时发布订阅与示例。                   |
-| 坐标变换、URDF 解析、`miniawarch-core` 与文档站                             | 阶段二   | 基于 `eigen` 与 `manif` 的刚体坐标变换、URDF 解析、节点生命周期与执行器、无锁参数通道及 ReadTheDocs 文档站。 |
+| `miniawarch-core` 与文档站                                                  | 阶段二   | 节点生命周期与执行器、无锁参数更新通道、API 参考及 ReadTheDocs 文档站。                                      |
 | 通用 Linux 外设驱动与 ARM64 开发板验证                                      | 阶段三   | 通用 Linux `gpio`、`pwm`、`spi` 与 `uart` 驱动，在 SG2002 LicheeRV Nano 与银河派实测。                       |
 | 32 位 ARM、RISC-V Linux 与多核间通信                                        | 阶段四   | 扩展目标架构支持，提供 Linux 与协处理器实时核之间的异构多核通信链路。                                        |
 | 多厂商 SoC 适配伴生仓库（`miniAWARCH-plugins`）                             | 伴生规划 | 在核心头文件之外维护芯片厂商 SDK 适配，涵盖瑞芯微 `RK`/`RV` 的 `DMA-BUF` 与 `RGA` 以及算能 `CVI` 组件。      |
@@ -250,10 +272,10 @@ docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-benc
 | ----------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
 | [开发环境配置](DEV_SETUP.zh_CN.md)（[English](DEV_SETUP.md)）                                   | 新手与集成者         | 工具链安装、本机与 `aarch64` 交叉编译、安装导出与实时运行权限配置。    |
 | [设计文档总览](design/README.zh_CN.md)（[English](design/README.md)）                           | 读者与评审者         | 五层架构、完整源码地图、跨层不变式与自动化测试验证矩阵。               |
-| [通信 IPC 设计](design/comm-ipc.zh_CN.md)（[English](design/comm-ipc.md)）                      | 通信层使用者与贡献者 | 设计推演、序列化实测对比、共享内存布局、连续采样、崩溃恢复与层级黑板。 |
-| [多通道同步器设计](design/comm-synchronizer.zh_CN.md)（[English](design/comm-synchronizer.md)） | 多传感器融合开发者   | 有界时间差与最新时间同步、池槽位余量保留与枢轴通道超时切换。           |
-| [OSAL 设计](design/osal.zh_CN.md)（[English](design/osal.md)）                                  | 系统层开发者         | 共享内存、时钟、事件与实时线程的底层设计与实现。                       |
-| [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置与硬件加速 CRC。      |
+| [通信 IPC 设计](design/comm-ipc.zh_CN.md)（[English](design/comm-ipc.md)）                      | 通信层使用者与贡献者 | 设计推演、序列化实测对比、共享内存布局、连续采样、崩溃恢复、层级黑板与共享内存坐标变换。 |
+| [多通道同步器设计](design/comm-synchronizer.zh_CN.md)（[English](design/comm-synchronizer.md)） | 多传感器融合开发者   | 有界时间差与最新时间同步、池槽位余量保留与枢轴通道超时切换。                             |
+| [OSAL 设计](design/osal.zh_CN.md)（[English](design/osal.md)）                                  | 系统层开发者         | 共享内存、时钟、事件与实时线程的底层设计与实现。                                         |
+| [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置、硬件加速 CRC 与编译期坐标变换树。     |
 | [设计文档模板](design/template.zh_CN.md)（[English](design/template.md)）                       | 新功能作者           | 编写和评审新模块设计文档的参考模板。                                   |
 | [仓库 Agent Skills](../skills/README.md)                                                        | 贡献者与 AI 工具     | 用于源码导读、模块设计、实时代码审查与双语文档同步的仓库内技能集。     |
 | [产品需求文档](PRD.zh_CN.md)（[English](PRD.md)）                                               | 维护者               | 带编号的实时性、各层功能、构建 CI 要求与发布阶段规划。                 |
@@ -274,8 +296,11 @@ docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-benc
 | [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause     | 固定步长内存池、缓存行隔离与零拷贝报文句柄设计。                                  |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT              | 编译期级别裁剪、动态标签与关键字过滤、ANSI 着色、`hexdump` 及按体积轮转日志。     |
 | [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | 在 `WaitSet` 中统一复用原生事件与文件描述符的接口设计，以及模块化演进式设计文档。 |
+| [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | 固定维度线性代数、三维几何与 Hamilton 四元数运算。                                |
+| [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | 编译期坐标系标签、单父节点关节特征、最近公共祖先遍历、强类型位姿转换与子树视图思路。 |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | 跨语言零拷贝线格式、槽内尾对齐原地构造与运行期缓冲区校验。                        |
 | [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | 单调相位锁定周期等待、O(1) 跳过超时周期及计时基础件与调度策略解耦。               |
+| [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` 与 `SO(3)` 李群组合和刚体作用运算。                                       |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | 在线频率估计、枢轴通道故障切换与低频样本零阶保持同步。                            |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | 借出式零拷贝发布、层级话题命名、静态等待集划分及规划中的节点与执行器运行时模型。  |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | 构建期从消息 Schema 自动生成编译期类型特征头文件的流程。                          |

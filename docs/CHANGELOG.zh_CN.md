@@ -11,7 +11,9 @@
 ### 新增
 
 - 支持本地共享内存发布者与订阅者，覆盖小载荷内联传输、定长或变长共享内存帧，以及支持原地校验的 FlatBuffers 表格。
-- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`ctrl_slot_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
+- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`ctrl_slot_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、预解析直接槽位句柄（`resolve()` / `SlotHandle` / `SlotSnapshot`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
+- 基于 `eigen 5.0.0` 与 `manif 0.0.5` 新增编译期连续内存坐标变换树（`utils/tf_traits`），遵循 ROS REP-0103、REP-0105 与 Hamilton `(w, x, y, z)` 约定，提供 POD 原语（`Translation`、`Rotation`、`Transform`、`StampedTransform`）、CRTP `Link::Pose`、`FixedJoint` 与 `DynamicJoint`、`TransformTree`、`TransformTreeView`、编译期 `LcaT` 遍历、`float`/`double` 混合精度提升以及多树 `lookupSE3()` / `lookupTransform()` / `cast()`。
+- 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与混合源 `tryLookupSE3()` / `tryLookupTransform()` / `tryCast()`，支持全量与子集附着、按边 Linux OFD 写锁隔离、计数短路增量同步及按路径过期判定。
 - 新增按序消费保留样本的 `ReceivePolicy::Sequential`、报告序列号、跳过提交数与重连事件的 `ReceiveInfo`，以及单订阅者遗漏计数 `getMissedCount()`。
 - 新增多通道同步器：`SEAMSynchronizer`（通过 `setMaxBuffered()` 与 `setMaxPendingSpan()` 约束缓冲深度与时间差跨度）和 `LatestTimeSynchronizer`（通过 `setPivotTimeout()` 与 `setMaxAge()` 驱动高频枢轴通道同步）。
 - 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers` 与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`）。
@@ -21,7 +23,8 @@
 - 新增具备值语义的 YAML 1.2 配置模块（`YamlConfig`），提供严格类型点路径访问、`std::optional` 查询、只读根节点查看与防断电原子保存。
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
-- 新增覆盖 OSAL、基础工具、本地共享内存通信、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
+- 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 与 `M0`–`M5`）、可复现 Docker 脚本及汇总 SVG 图表。
+- 新增覆盖 OSAL、基础工具、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
 
 ### 变更
 
@@ -35,11 +38,12 @@
 - 跨模块统一配置结构体与访问器命名为单数 `Option`（`ThreadOption` 配合 `this_thread::setOption()` / `getOption()`、`RateOption` 配合 `setRateOption()` / `getRateOption()` 与 `Logger::Option`）。
 - 新增共享内存字节范围阻塞加锁 `SHM::lockRange()`，将原始纳秒构造统一为 `fromNanoseconds()` 并为 `Duration` 提供浮点单位访问器，将事件就绪检查统一为 `Event::valid()` 与 `WaitResult::status`。
 - 重组文档结构，拆分为[开发环境配置](DEV_SETUP.zh_CN.md)、[产品需求文档](PRD.zh_CN.md)以及覆盖 `osal`、`utils`、`comm-ipc` 与 `comm-synchronizer` 的模块化[设计文档总览](design/README.zh_CN.md)。
+- 更新 [CONTRIBUTING.md](../CONTRIBUTING.md) 与全仓头文件、工具及测试中的 `#include` 分组注释规范以按外部库逐一标注，统一 `utils` 命名空间简介，调整浅色与深色 Logo 文字对比度，并在致谢中补充 `Eigen`、`FastTF` 与 `manif`。
 
 ### 移除
 
 - 移除草案 `imu.proto` 与 `servo.proto` Schema（已由 [FlatBuffers Schema](../include/miniawarch/comm/msg/) 替代）。
-- 移除未使用的 `maths/pid.hpp` 与 `maths/rt_eigen.hpp` 头文件、过时硬件架构图以及 EasyLogger 设计草案。
+- 移除未使用的 `maths/pid.hpp`、`maths/rt_eigen.hpp` 与 `utils/urdf_parser.hpp` 草案头文件、过时硬件架构图以及 EasyLogger 设计草案。
 
 ### 修复
 

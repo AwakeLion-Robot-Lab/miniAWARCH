@@ -9,6 +9,8 @@
 - **槽位代次（Slot Generation）**：`MemPool` 每个槽位保存的单调递增 48 位标签，用于在读取端校验描述符时拒绝 ABA 复用。
 - **双缓冲配置**：维护两份配置槽位并通过原子引用计数切换，让实时生产者无锁读取生效规则，低频修改者在互斥锁下更新非活跃槽位。
 - **Slicing-by-8**：每次循环按 8 字节查 `8 x 256` 编译期表计算校验和的软件 CRC 算法。
+- **Hamilton 四元数**：遵循 Hamilton 代数（`i^2 = j^2 = k^2 = ijk = -1`）与 ROS REP-0103 右手旋转规则、按标量在前的 `(w, x, y, z)` 布局存储的单位四元数。
+- **最近公共祖先（LCA）**：单父节点 ROS REP-0105 坐标树中两个坐标系的最深公共祖先帧，通过 `LcaT<FromT, ToT>` 在编译期求值。
 
 ## 概览与问题背景
 
@@ -17,7 +19,7 @@
 - **对齐与无锁并发基础件**：[align.hpp](../../include/miniawarch/utils/align.hpp)、[spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp)、[mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp)、[seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp)。
 - **共享内存存储**：[mempool.hpp](../../include/miniawarch/utils/mempool.hpp)、[packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)。
 - **日志、YAML 1.2 配置与 CRC**：[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
-- **阶段二规划工具**：`utils/tf.hpp`（基于 `eigen 5.0.0` 与 `manif 0.0.5` 的刚体位姿变换，构建时启用 `EIGEN_DONT_PARALLELIZE`，调试模式启用 `EIGEN_RUNTIME_NO_MALLOC`）与 `utils/urdf_parser.hpp`（URDF 模型解析）。
+- **坐标变换**：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp)（基于 `eigen 5.0.0` 与 `manif 0.0.5` 的编译期连续内存 POD 坐标变换树，配合跨进程共享内存封装 [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp)，构建时启用 `EIGEN_DONT_PARALLELIZE`，调试模式启用 `EIGEN_RUNTIME_NO_MALLOC`）。
 
 ## 设计思考
 
@@ -59,11 +61,17 @@
 
 `utils/crc` 将各硬件内核放在独立的函数级 `target` 属性下，首次调用时探测处理器能力并缓存到松弛原子变量（x86_64 用 `__builtin_cpu_supports`，Linux AArch64 用 `getauxval(AT_HWCAP)`）。不支持对应指令集的平台自动执行按 `(WidthT, Poly, RefIn)` 去重的编译期 `8 x 256` `Slicing-by-8` 查表实现；同时通过 `std::is_constant_evaluated()` 支持编译期 `constexpr` 求值，并提供 `combine()` 在不重读载荷的前提下拼接分片校验和。
 
+### 坐标变换（`utils/tf_traits`）：连续内存 POD 存储与编译期拓扑
+
+嵌入式 Linux 开发板上的机器人管线既需要高速进程内刚体数学运算，也需要跨进程共享内存直接传输。`BaseJoint` 以普通字段存放 `Translation<Scalar>`（米制 `x, y, z`）与 Hamilton `Rotation<Scalar>`（`w, x, y, z`），并通过基于组合的 `details::contiguous_pack_t` 依次排列唯一边，使 `Transform<double>`（`56 B`）、`Transform<float>`（`28 B`）、`StampedTransform<double>`（`64 B`）、`StampedTransform<float>`（`40 B`，含显式零初始化的 4 字节 `reserved` 字段）、`BaseJoint` 以及整棵 `TransformTree<ChildTs...>` 均保持可平凡复制与标准布局（满足 `RawPodMessageCpt`）。执行李群组合或几何投影时按需构造 `manif::SE3<Scalar>` 与 `manif::SO3<Scalar>`。
+
+模块遵循 ROS REP-0103（右手坐标系与国际单位制）、ROS REP-0105（单父节点坐标树及 `p_parent = R * p_child + t` 规范边方向），并参考 [FastTF](https://github.com/qzhhhi/FastTF) 的编译期拓扑建模方式：每个坐标系继承 CRTP `Link<Derived, Scalar>`，通过特化 `Joint<ChildT>`（继承 `FixedJoint<Parent, Child>` 或 `DynamicJoint<Parent, Child>`，根节点默认 `Parent = NullLink`）绑定唯一父节点。`LcaT<FromT, ToT>` 在编译期完成最近公共祖先求值（最大深度受 `details::kMaxTreeDepth = 64` 保护），免去运行期字符串哈希与图遍历。混合 `float` 与 `double` 链路经 `details::promoteToSE3()` 与 `details::promoteToSO3()` 提升精度：先在源标量精度下校验单位四元数不变式，再拓宽并重新归一化到公共标量类型。
+
 ## 需求与实时边界
 
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-07`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SpscQueue` 与 `MpmcQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Logger` 日志提交与 `getStats()`、`const YamlConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`，以及 `Crc` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SpscQueue` 与 `MpmcQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Logger` 日志提交与 `getStats()`、`const YamlConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`、`Crc` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口，以及 `utils/tf_traits` 的 POD 读写接口（`getTransform()`、`getTranslation()`、`getRotation()`、`setTransform()`、`getRawData()`）和在 `EIGEN_RUNTIME_NO_MALLOC` 下通过验证的零堆内存分配 `lookupSE3()`、`lookupTransform()` 与 `cast()`。
 - **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`YamlConfig::fromFile()`/`fromString()`/`set()`/`save()` 以及非法容量或内存对齐配置在入口立即抛出类型化异常。
 
 ## 使用场景
@@ -134,12 +142,22 @@ const auto stats = logger.getStats();
 
 - 覆盖 8/16/32 位宽（`CrcWidthCpt`）的 `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>`：内置 `Crc8`、`Crc8Maxim`、`Crc16Ccitt`、`Crc16Modbus`、`Crc32`、`Crc32c`；x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 ARMv8 `+crc` 运行期自动分派；编译期 `constexpr` `Slicing-by-8` 软件路径；`compute()`、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine()`、`crc32cCombine()`）。
 
+### 坐标变换（`utils/tf_traits`）
+
+头文件：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) 与 [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp)。
+
+- **基础原语**：`ScalarCpt`、`Translation<Scalar>`（`24 B` / `12 B`）、Hamilton `Rotation<Scalar>`（`32 B` / `16 B`，提供 `norm()`、`normalized()`、`fromEigen()`、`fromSO3()`、`toEigen()`、`toSO3()`）、`Transform<Scalar>`（`56 B` / `28 B`，提供 `fromSE3()`、`fromIsometry()`、`toSE3()`、`toSO3()`、`toIsometry()`）与无隐式填充的 `StampedTransform<Scalar>`（`double` 占 `64 B`，`float` 含显式 `reserved` 字段占 `40 B`），全部通过 `static_assert` 锁定 `std::is_trivially_copyable_v`、`std::is_standard_layout_v` 与精确字节尺寸。
+- **坐标系与强类型位姿**：根节点标记 `NullLink` 与 CRTP `Link<LinkT, ScalarT>`，内嵌携带所属坐标系类型的 `Pose`，受 `LinkCpt` 与 `PoseCpt` 约束。
+- **关节边定义**：`JointType`（`Fixed`、`Dynamic`）、`BaseJoint<ParentT, ChildT, Type>`（通过 `requires(kIsDynamic)` 在编译期裁剪写接口）、`FixedJoint<ParentT, ChildT>`、`DynamicJoint<ParentT, ChildT>`、默认 `Parent = NullLink` 的主模板 `Joint<ChildT>`，以及 `RootLinkCpt`、`ChildLinkCpt`、`JointEdgeCpt`、`FixedJointCpt`、`DynamicJointCpt`、`WritableJointCpt`、`StatefulJointCpt`、`TrackableJointCpt`。
+- **坐标变换树、子树视图与组合操作**：基于 `details::contiguous_pack_t` 存储的 `TransformTree<ChildTs...>`（暴露 `kJointCount`、`kIsContiguousPod`、`kContainsJoint`、`kJointIndex`、`getRawData()`、`getRawByteSize()`、`getJoint()`、`getTransform()`、`getSE3()`、`getTranslation()`、`getRotation()`、`setTransform()`、`setState()`、`forEach()`、`forEachModified()`、`clearModified()`、`lookupSE3()`、`lookupTransform()`、`cast()` 与 `asView<SubTreeT>()`）、非持有视图 `TransformTreeView<SourceTreeT, SubTreeT>`，以及受 `ConnectedLinksCpt`、`TransformTreeCpt`、`TreeSubsetCpt`、`TreesContainUniqueEdgeCpt`、`TreesContainPathCpt` 约束的多树自由函数 `getTransform()`、`getSE3()`、`lookupSE3()`、`lookupTransform()` 与 `cast()`。
+
 ## 验证方案
 
-由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp) 与 [test_crc.cpp](../../test/test_crc.cpp) 覆盖：
+由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
 
 - 对齐与溢出边界、队列并发、48 位代次防 ABA 与零泄露多线程内存池压力测试。
 - `PacketBuffer` 缓存行布局、控制块元数据校验、并发覆写重试与丢弃计数。
 - 日志编译期裁剪、关键队列隔离、`sizeof(Logger) <= 512`、同步模式零队列分配、`pthread_getattr_np` 线程内存核验、重入防死锁守卫与文件轮转。
 - YAML 1.2 锚点别名展开、`VALNIL` 覆写清除、自动内存区整理、原子 `save()` 与多线程 `const` 无锁并发只读。
 - 全长度与非对齐偏移下的 CRC 多后端逐字节交叉核对、`constexpr` 标准向量、非对称反射与 `combine()`。
+- `Translation`、`Rotation`、`Transform`、`StampedTransform`、`Joint` 与 `TransformTree` 的连续内存 POD 布局及 `RawPodMessageCpt` 验证；直接存入 `Blackboard` 槽位往返；编译期 `LcaT` 与概念约束；`manif::SE3` 与 `Eigen::Isometry` 双向往返；强类型 `Pose` `cast()`；`float`/`double` 混合精度提升；`TransformTreeView` 子树视图；状态与脏标记关节；以及 `EIGEN_RUNTIME_NO_MALLOC` 调试模式下的单位四元数断言。
