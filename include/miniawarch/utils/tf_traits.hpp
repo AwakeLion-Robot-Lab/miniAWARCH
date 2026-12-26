@@ -42,12 +42,12 @@ namespace utils {
     /* ---------------------------------- Types: Primitives --------------------------------- */
 
     /***
-     * @brief constraint satisfied by unqualified floating-point scalar types (`float`, `double`,
-     *        `long double`)
+     * @brief constraint satisfied by unqualified IEEE-754 floating-point scalar types (`float` and
+     *        `double`)
      * @tparam T candidate scalar type
      */
     template<typename T>
-    concept ScalarCpt = std::floating_point<T> && std::same_as<T, std::remove_cv_t<T>>;
+    concept ScalarCpt = std::same_as<T, float> || std::same_as<T, double>;
 
     /***
      * @brief 3D Cartesian translation vector in right-handed SI coordinates (meters)
@@ -174,6 +174,24 @@ namespace utils {
         [[nodiscard]] Rotation normalized() const noexcept;
 
         /***
+         * @brief return the unit-quaternion inverse (conjugate `(w, -x, -y, -z)`)
+         */
+        [[nodiscard]] constexpr Rotation inverse() const noexcept;
+
+        /***
+         * @brief rotate a 3D translation vector by this unit quaternion (`q * v * q^-1`)
+         * @param vec 3D vector to rotate
+         */
+        [[nodiscard]] constexpr Translation<Scalar>
+        rotate(const Translation<Scalar>& vec) const noexcept;
+
+        /***
+         * @brief compose two Hamilton unit quaternions (`this * rhs`)
+         * @param rhs right-hand quaternion operand
+         */
+        [[nodiscard]] constexpr Rotation operator*(const Rotation& rhs) const noexcept;
+
+        /***
          * @brief convert to an `Eigen::Quaternion<Scalar>` (Hamilton convention)
          */
         [[nodiscard]] Eigen::Quaternion<Scalar> toEigen() const noexcept;
@@ -203,8 +221,10 @@ namespace utils {
      * @tparam ScalarT unqualified floating-point scalar type
      * @details compliant with ROS REP-0103 and ROS REP-0105 (canonical `Parent -> Child` transform
      *          mapping points as `p_parent = R * p_child + t`). Occupies `56 B` for `double` and
-     *          `28 B` for `float` with zero internal padding, and converts to `manif::SE3<Scalar>`
-     *          on demand for Lie-group composition and projection.
+     *          `28 B` for `float` with zero internal padding; supports direct POD group
+     *          composition and inversion (`operator*`, `inverse()`, `normalized()`) and converts
+     *          to `manif::SE3<Scalar>` on demand when `toSE3()`, `getSE3()`, or `lookupSE3()` is
+     *          requested.
      */
     template<ScalarCpt ScalarT = double>
     struct Transform {
@@ -288,6 +308,22 @@ namespace utils {
          */
         template<ScalarCpt TargetScalarT>
         [[nodiscard]] constexpr Transform<TargetScalarT> cast() const noexcept;
+
+        /***
+         * @brief return a copy whose rotational quaternion is unit-normalized
+         */
+        [[nodiscard]] Transform normalized() const noexcept;
+
+        /***
+         * @brief return the rigid-body inverse `(-R^-1 * t, R^-1)`
+         */
+        [[nodiscard]] constexpr Transform inverse() const noexcept;
+
+        /***
+         * @brief compose two rigid-body transforms (`this * rhs`) directly in POD arithmetic
+         * @param rhs right-hand transform operand
+         */
+        [[nodiscard]] constexpr Transform operator*(const Transform& rhs) const noexcept;
 
         /***
          * @brief exact component-wise equality comparison
@@ -618,7 +654,6 @@ namespace utils {
      */
     template<LinkCpt ParentT, LinkCpt ChildT, JointType Type = JointType::Dynamic>
     struct BaseJoint {
-    public:
         /***
          * @brief parent coordinate frame type
          */
@@ -998,29 +1033,6 @@ namespace utils {
          * @brief compile-time lowest common ancestor (`NullLink` if disconnected)
          */
         template<std::size_t DepthA, std::size_t DepthB, typename LinkA, typename LinkB>
-        struct lca_impl_t;
-
-        template<std::size_t DepthA, std::size_t DepthB, typename LinkA>
-        struct lca_impl_t<DepthA, DepthB, LinkA, LinkA> {
-            using type = LinkA;
-        };
-
-        template<std::size_t DepthA, std::size_t DepthB, typename LinkB>
-        struct lca_impl_t<DepthA, DepthB, NullLink, LinkB> {
-            using type = NullLink;
-        };
-
-        template<std::size_t DepthA, std::size_t DepthB, typename LinkA>
-        struct lca_impl_t<DepthA, DepthB, LinkA, NullLink> {
-            using type = NullLink;
-        };
-
-        template<std::size_t DepthA, std::size_t DepthB>
-        struct lca_impl_t<DepthA, DepthB, NullLink, NullLink> {
-            using type = NullLink;
-        };
-
-        template<std::size_t DepthA, std::size_t DepthB, typename LinkA, typename LinkB>
         struct lca_impl_t {
             using next_a_t =
                 std::conditional_t<(DepthA >= DepthB), typename Joint<LinkA>::Parent, LinkA>;
@@ -1031,8 +1043,31 @@ namespace utils {
             using type = typename lca_impl_t<kNextDepthA, kNextDepthB, next_a_t, next_b_t>::type;
         };
 
+        template<std::size_t DepthA, std::size_t DepthB, typename LinkA>
+        struct lca_impl_t<DepthA, DepthB, LinkA, LinkA> {
+            using type = LinkA;
+        };
+
         template<LinkCpt FromT, LinkCpt ToT>
         using lca_t = typename lca_impl_t<kLinkDepth<FromT>, kLinkDepth<ToT>, FromT, ToT>::type;
+
+#if defined(NDEBUG) || defined(MANIF_NO_DEBUG)
+        inline constexpr bool kNoDebugUnitCheck = true;
+#else
+        inline constexpr bool kNoDebugUnitCheck = false;
+#endif
+
+        template<typename ChildT>
+        inline constexpr bool kNothrowSetModified = []() {
+            if constexpr (TrackableJointCpt<ChildT>)
+            {
+                return noexcept(std::declval<Joint<ChildT>&>().setModified(true));
+            }
+            else
+            {
+                return true;
+            }
+        }();
 
         /***
          * @brief common floating-point scalar type along ancestor chain `AncestorT -> TargetT`
@@ -1128,7 +1163,7 @@ namespace utils {
     template<typename ParentT, typename ChildT, typename... TreeTs>
     concept TreesContainUniqueEdgeCpt =
         JointEdgeCpt<ParentT, ChildT> && (TransformTreeCpt<TreeTs> && ...)
-        && (((TreeContainsJointCpt<TreeTs, ChildT> ? 1U : 0U) + ...) == 1U);
+        && ((0U + ... + (TreeContainsJointCpt<TreeTs, ChildT> ? 1U : 0U)) == 1U);
 
     namespace details {
         /***
@@ -1200,7 +1235,7 @@ namespace utils {
         requires TreesContainPathCpt<FromT, ToT, TreeTs...>
     [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3(
         const TreeTs&... trees
-    );
+    ) noexcept(details::kNoDebugUnitCheck);
 
     /***
      * @brief compose the relative rigid-body POD `Transform` `T_{From -> To}` across one or more
@@ -1214,7 +1249,7 @@ namespace utils {
         requires TreesContainPathCpt<FromT, ToT, TreeTs...>
     [[nodiscard]] Transform<details::lookup_scalar_t<FromT, ToT>> lookupTransform(
         const TreeTs&... trees
-    );
+    ) noexcept(details::kNoDebugUnitCheck);
 
     /***
      * @brief transform a strongly-typed 6-DoF `Pose` from its embedded frame into `ToT`
@@ -1226,7 +1261,8 @@ namespace utils {
      */
     template<LinkCpt ToT, PoseCpt PoseT, TransformTreeCpt... TreeTs>
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TreeTs...>
-    [[nodiscard]] typename ToT::Pose cast(const PoseT& pose, const TreeTs&... trees);
+    [[nodiscard]] typename ToT::Pose
+    cast(const PoseT& pose, const TreeTs&... trees) noexcept(details::kNoDebugUnitCheck);
 
     /* -------------------------------- Types: TransformTree -------------------------------- */
 
@@ -1356,14 +1392,20 @@ namespace utils {
          * @brief update edge `ParentT -> ChildT` and mark dirty if trackable
          */
         template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-        constexpr void setTransform(ArgTs&&... args)
+        constexpr void setTransform(ArgTs&&... args) noexcept(
+            noexcept(std::declval<Joint<ChildT>&>().setTransform(std::declval<ArgTs>()...))
+            && details::kNothrowSetModified<ChildT>
+        )
             requires TreeWritableEdgeCpt<TransformTree, ParentT, ChildT, ArgTs...>;
 
         /***
          * @brief update a stateful edge via `Joint<ChildT>::setState` and mark dirty if trackable
          */
         template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-        constexpr void setState(ArgTs&&... args)
+        constexpr void setState(ArgTs&&... args) noexcept(
+            noexcept(std::declval<Joint<ChildT>&>().setState(std::declval<ArgTs>()...))
+            && details::kNothrowSetModified<ChildT>
+        )
             requires(
                 TreeContainsJointCpt<TransformTree, ChildT>
                 && StatefulJointCpt<ParentT, ChildT, ArgTs...>
@@ -1399,7 +1441,8 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3() const
+        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>>
+        lookupSE3() const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<FromT, ToT, TransformTree>;
 
         /***
@@ -1407,14 +1450,16 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] Transform<details::lookup_scalar_t<FromT, ToT>> lookupTransform() const
+        [[nodiscard]] Transform<details::lookup_scalar_t<FromT, ToT>>
+        lookupTransform() const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<FromT, ToT, TransformTree>;
 
         /***
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` within this tree
          */
         template<LinkCpt ToT, PoseCpt PoseT>
-        [[nodiscard]] typename ToT::Pose cast(const PoseT& pose) const
+        [[nodiscard]] typename ToT::Pose
+        cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTree>;
 
         /***
@@ -1522,14 +1567,20 @@ namespace utils {
          * @brief update an edge within a mutable view
          */
         template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-        constexpr void setTransform(ArgTs&&... args)
+        constexpr void setTransform(ArgTs&&... args) noexcept(
+            noexcept(std::declval<Joint<ChildT>&>().setTransform(std::declval<ArgTs>()...))
+            && details::kNothrowSetModified<ChildT>
+        )
             requires(!kIsConst && TreeWritableEdgeCpt<TransformTreeView, ParentT, ChildT, ArgTs...>);
 
         /***
          * @brief update a stateful edge within a mutable view
          */
         template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-        constexpr void setState(ArgTs&&... args)
+        constexpr void setState(ArgTs&&... args) noexcept(
+            noexcept(std::declval<Joint<ChildT>&>().setState(std::declval<ArgTs>()...))
+            && details::kNothrowSetModified<ChildT>
+        )
             requires(
                 !kIsConst && TreeContainsJointCpt<TransformTreeView, ChildT>
                 && StatefulJointCpt<ParentT, ChildT, ArgTs...>
@@ -1546,7 +1597,8 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3() const
+        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>>
+        lookupSE3() const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<FromT, ToT, TransformTreeView>;
 
         /***
@@ -1554,14 +1606,16 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] Transform<details::lookup_scalar_t<FromT, ToT>> lookupTransform() const
+        [[nodiscard]] Transform<details::lookup_scalar_t<FromT, ToT>>
+        lookupTransform() const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<FromT, ToT, TransformTreeView>;
 
         /***
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` using only edges in this view
          */
         template<LinkCpt ToT, PoseCpt PoseT>
-        [[nodiscard]] typename ToT::Pose cast(const PoseT& pose) const
+        [[nodiscard]] typename ToT::Pose
+        cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
             requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTreeView>;
 
     private:

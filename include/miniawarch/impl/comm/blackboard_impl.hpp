@@ -426,6 +426,10 @@ namespace comm {
                 {
                     continue;
                 }
+                if (ctrl->count.load(std::memory_order_relaxed) != cur_count)
+                {
+                    continue;
+                }
                 const std::int64_t ts_ns =
                     ctrl->timestamp_ns[buf_idx].load(std::memory_order_relaxed);
                 const std::int64_t exp_ns =
@@ -1082,6 +1086,10 @@ namespace comm {
             const std::size_t buf_idx = static_cast<std::size_t>((cur_count - 1ULL) & 1ULL);
             const std::uint64_t s1 = ctrl_->slot_seq[buf_idx].load(std::memory_order_acquire);
             if (s1 == 0ULL || (s1 & 1ULL) != 0ULL)
+            {
+                continue;
+            }
+            if (ctrl_->count.load(std::memory_order_relaxed) != cur_count)
             {
                 continue;
             }

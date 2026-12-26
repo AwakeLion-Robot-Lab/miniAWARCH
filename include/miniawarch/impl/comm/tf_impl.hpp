@@ -16,6 +16,8 @@
 #define IMPL__COMM__TF_IMPL_HPP
 
 // C++ standard library
+/* required before <manif/SE3.h> (manif 0.0.5 omits <cassert>) */
+#include <cassert>
 #include <concepts>
 #include <cstdint>
 #include <optional>
@@ -23,6 +25,9 @@
 #include <string>
 #include <string_view>
 #include <utility>
+
+// manif library
+#include <manif/SE3.h>
 
 // miniAWARCH library
 #include "miniawarch/comm/blackboard.hpp"
@@ -54,7 +59,7 @@ namespace comm {
     inline BaseTransform<ChildTs...>::BaseTransform(BaseTransform&& other) noexcept:
         blackboard_(std::move(other.blackboard_)),
         slots_(other.slots_),
-        tree_(other.tree_),
+        tree_(std::move(other.tree_)),
         edge_meta_(other.edge_meta_)
     {
         other.clearMovedFrom();
@@ -71,7 +76,7 @@ namespace comm {
         }
         blackboard_ = std::move(other.blackboard_);
         slots_ = other.slots_;
-        tree_ = other.tree_;
+        tree_ = std::move(other.tree_);
         edge_meta_ = other.edge_meta_;
         other.clearMovedFrom();
         return *this;
@@ -124,14 +129,15 @@ namespace comm {
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline Blackboard BaseTransform<ChildTs...>::createBlackboard(
         std::string_view name,
-        std::string_view parent_name,
+        std::optional<std::string_view> parent_name,
         const Tree& initial_tree,
         osal::MonotonicTimePoint init_stamp,
         osal::Duration expiration,
         osal::SHMOpenMode open_mode
     )
     {
-        Blackboard bb = parent_name.empty() ? Blackboard(name) : Blackboard(name, parent_name);
+        Blackboard bb =
+            parent_name.has_value() ? Blackboard(name, *parent_name) : Blackboard(name);
         Tree::forEach([&bb, &initial_tree, init_stamp, expiration]<
                           typename ParentT,
                           typename ChildT>() {
@@ -149,12 +155,12 @@ namespace comm {
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline Blackboard BaseTransform<ChildTs...>::attachBlackboard(
         std::string_view name,
-        std::string_view parent_name,
+        std::optional<std::string_view> parent_name,
         osal::SHMOpenMode open_mode
     )
     {
-        return parent_name.empty() ? Blackboard(name, open_mode)
-                                   : Blackboard(name, parent_name, open_mode);
+        return parent_name.has_value() ? Blackboard(name, *parent_name, open_mode)
+                                       : Blackboard(name, open_mode);
     }
 
     template<utils::ChildLinkCpt... ChildTs>
@@ -217,7 +223,7 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT>
         requires utils::ConnectedLinksCpt<FromT, ToT>
     inline manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>
-    BaseTransform<ChildTs...>::lookupSE3() const
+    BaseTransform<ChildTs...>::lookupSE3() const noexcept(utils::details::kNoDebugUnitCheck)
         requires utils::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return tree_.template lookupSE3<FromT, ToT>();
@@ -228,7 +234,7 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT>
         requires utils::ConnectedLinksCpt<FromT, ToT>
     inline utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>
-    BaseTransform<ChildTs...>::lookupTransform() const
+    BaseTransform<ChildTs...>::lookupTransform() const noexcept(utils::details::kNoDebugUnitCheck)
         requires utils::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return tree_.template lookupTransform<FromT, ToT>();
@@ -237,7 +243,9 @@ namespace comm {
     template<utils::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
-    inline typename ToT::Pose BaseTransform<ChildTs...>::cast(const PoseT& pose) const
+    inline typename ToT::Pose
+    BaseTransform<ChildTs...>::cast(const PoseT& pose) const
+        noexcept(utils::details::kNoDebugUnitCheck)
         requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
     {
         return tree_.template cast<ToT>(pose);
@@ -248,48 +256,37 @@ namespace comm {
     template<utils::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
+        internal_tag_t,
         std::string_view name,
+        std::optional<std::string_view> parent_name,
         const Tree& initial_tree,
-        osal::SHMOpenMode open_mode
-    ):
-        StaticTransform(name, std::string_view {}, initial_tree, open_mode)
-    {}
-
-    template<utils::ChildLinkCpt... ChildTs>
-        requires details::FixedChildLinksCpt<ChildTs...>
-    inline StaticTransform<ChildTs...>::StaticTransform(
-        std::string_view name,
-        std::string_view parent_name,
-        const Tree& initial_tree,
+        osal::MonotonicTimePoint init_stamp,
         osal::SHMOpenMode open_mode
     ):
         Base(Base::createBlackboard(
             name,
             parent_name,
             initial_tree,
-            osal::MonotonicTimePoint::now(),
+            init_stamp,
             osal::Duration::max(),
             open_mode
         ))
     {
         this->resolveAllSlots();
-        pullAllImmutableOnce();
+        this->tree_ = initial_tree;
+        const std::int64_t stamp_ns = init_stamp.nanoseconds();
+        const std::int64_t exp_ns = osal::Duration::max().nanoseconds();
+        Tree::forEach([this, stamp_ns, exp_ns]<typename, typename ChildT>() {
+            this->template recordEdgeMeta<ChildT>(1ULL, stamp_ns, exp_ns, stamp_ns);
+        });
     }
 
     template<utils::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
+        internal_tag_t,
         std::string_view name,
-        osal::SHMOpenMode open_mode
-    ):
-        StaticTransform(name, std::string_view {}, open_mode)
-    {}
-
-    template<utils::ChildLinkCpt... ChildTs>
-        requires details::FixedChildLinksCpt<ChildTs...>
-    inline StaticTransform<ChildTs...>::StaticTransform(
-        std::string_view name,
-        std::string_view parent_name,
+        std::optional<std::string_view> parent_name,
         osal::SHMOpenMode open_mode
     ):
         Base(Base::attachBlackboard(name, parent_name, open_mode))
@@ -297,6 +294,65 @@ namespace comm {
         this->resolveAllSlots();
         pullAllImmutableOnce();
     }
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
+    inline StaticTransform<ChildTs...>::StaticTransform(
+        std::string_view name,
+        const Tree& initial_tree,
+        osal::SHMOpenMode open_mode
+    ):
+        StaticTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view> {},
+            initial_tree,
+            osal::MonotonicTimePoint::now(),
+            open_mode
+        )
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
+    inline StaticTransform<ChildTs...>::StaticTransform(
+        std::string_view name,
+        std::string_view parent_name,
+        const Tree& initial_tree,
+        osal::SHMOpenMode open_mode
+    ):
+        StaticTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view>(parent_name),
+            initial_tree,
+            osal::MonotonicTimePoint::now(),
+            open_mode
+        )
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
+    inline StaticTransform<ChildTs...>::StaticTransform(
+        std::string_view name,
+        osal::SHMOpenMode open_mode
+    ):
+        StaticTransform(internal_tag_t {}, name, std::optional<std::string_view> {}, open_mode)
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
+    inline StaticTransform<ChildTs...>::StaticTransform(
+        std::string_view name,
+        std::string_view parent_name,
+        osal::SHMOpenMode open_mode
+    ):
+        StaticTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view>(parent_name),
+            open_mode
+        )
+    {}
 
     template<utils::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
@@ -327,29 +383,9 @@ namespace comm {
     template<utils::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
+        internal_tag_t,
         std::string_view name,
-        osal::Duration default_expiration,
-        osal::SHMOpenMode open_mode
-    ):
-        DynamicTransform(name, std::string_view {}, Tree {}, default_expiration, open_mode)
-    {}
-
-    template<utils::ChildLinkCpt... ChildTs>
-        requires details::DynamicChildLinksCpt<ChildTs...>
-    inline DynamicTransform<ChildTs...>::DynamicTransform(
-        std::string_view name,
-        const Tree& initial_tree,
-        osal::Duration default_expiration,
-        osal::SHMOpenMode open_mode
-    ):
-        DynamicTransform(name, std::string_view {}, initial_tree, default_expiration, open_mode)
-    {}
-
-    template<utils::ChildLinkCpt... ChildTs>
-        requires details::DynamicChildLinksCpt<ChildTs...>
-    inline DynamicTransform<ChildTs...>::DynamicTransform(
-        std::string_view name,
-        std::string_view parent_name,
+        std::optional<std::string_view> parent_name,
         const Tree& initial_tree,
         osal::Duration default_expiration,
         osal::SHMOpenMode open_mode
@@ -363,7 +399,20 @@ namespace comm {
             open_mode
         ))
     {
-        this->tree_ = initial_tree;
+        this->resolveAllSlots();
+        (void)syncAll(osal::MonotonicTimePoint::now());
+    }
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline DynamicTransform<ChildTs...>::DynamicTransform(
+        internal_tag_t,
+        std::string_view name,
+        std::optional<std::string_view> parent_name,
+        osal::SHMOpenMode open_mode
+    ):
+        Base(Base::attachBlackboard(name, parent_name, open_mode))
+    {
         this->resolveAllSlots();
         (void)syncAll(osal::MonotonicTimePoint::now());
     }
@@ -372,9 +421,63 @@ namespace comm {
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
+        osal::Duration default_expiration,
         osal::SHMOpenMode open_mode
     ):
-        DynamicTransform(name, std::string_view {}, open_mode)
+        DynamicTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view> {},
+            Tree {},
+            default_expiration,
+            open_mode
+        )
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline DynamicTransform<ChildTs...>::DynamicTransform(
+        std::string_view name,
+        const Tree& initial_tree,
+        osal::Duration default_expiration,
+        osal::SHMOpenMode open_mode
+    ):
+        DynamicTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view> {},
+            initial_tree,
+            default_expiration,
+            open_mode
+        )
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline DynamicTransform<ChildTs...>::DynamicTransform(
+        std::string_view name,
+        std::string_view parent_name,
+        const Tree& initial_tree,
+        osal::Duration default_expiration,
+        osal::SHMOpenMode open_mode
+    ):
+        DynamicTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view>(parent_name),
+            initial_tree,
+            default_expiration,
+            open_mode
+        )
+    {}
+
+    template<utils::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline DynamicTransform<ChildTs...>::DynamicTransform(
+        std::string_view name,
+        osal::SHMOpenMode open_mode
+    ):
+        DynamicTransform(internal_tag_t {}, name, std::optional<std::string_view> {}, open_mode)
     {}
 
     template<utils::ChildLinkCpt... ChildTs>
@@ -384,11 +487,13 @@ namespace comm {
         std::string_view parent_name,
         osal::SHMOpenMode open_mode
     ):
-        Base(Base::attachBlackboard(name, parent_name, open_mode))
-    {
-        this->resolveAllSlots();
-        (void)syncAll(osal::MonotonicTimePoint::now());
-    }
+        DynamicTransform(
+            internal_tag_t {},
+            name,
+            std::optional<std::string_view>(parent_name),
+            open_mode
+        )
+    {}
 
     template<utils::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
@@ -473,18 +578,14 @@ namespace comm {
         requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         const auto& slot = this->template getSlot<ChildT>();
-        if (!slot.isValid())
-        {
-            return false;
-        }
         const std::uint64_t cur_count = slot.getCount();
-        if (cur_count == 0ULL)
+        if (cur_count == 0ULL) [[unlikely]]
         {
             return false;
         }
 
         const auto& meta = this->edge_meta_[Base::template kJointIndex<ChildT>];
-        if (cur_count == meta.count)
+        if (cur_count == meta.count) [[likely]]
         {
             return !details::isExpiredTimestamp(meta.timestamp_ns, meta.expiration_ns, now);
         }
@@ -533,7 +634,7 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT>
         requires utils::ConnectedLinksCpt<FromT, ToT>
     inline std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
-    DynamicTransform<ChildTs...>::tryLookupSE3(osal::MonotonicTimePoint now)
+    DynamicTransform<ChildTs...>::tryLookupSE3(osal::MonotonicTimePoint now) noexcept
         requires utils::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return comm::tryLookupSE3<FromT, ToT>(now, *this);
@@ -544,7 +645,7 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT>
         requires utils::ConnectedLinksCpt<FromT, ToT>
     inline std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
-    DynamicTransform<ChildTs...>::tryLookupTransform(osal::MonotonicTimePoint now)
+    DynamicTransform<ChildTs...>::tryLookupTransform(osal::MonotonicTimePoint now) noexcept
         requires utils::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return comm::tryLookupTransform<FromT, ToT>(now, *this);
@@ -554,7 +655,10 @@ namespace comm {
         requires details::DynamicChildLinksCpt<ChildTs...>
     template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
     inline std::optional<typename ToT::Pose>
-    DynamicTransform<ChildTs...>::tryCast(const PoseT& pose, osal::MonotonicTimePoint now)
+    DynamicTransform<ChildTs...>::tryCast(
+        const PoseT& pose,
+        osal::MonotonicTimePoint now
+    ) noexcept
         requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
     {
         return comm::tryCast<ToT>(pose, now, *this);
@@ -568,29 +672,28 @@ namespace comm {
             utils::ChildLinkCpt ChildT,
             TransformSourceCpt HeadSourceT,
             TransformSourceCpt... TailSourceTs>
-        [[nodiscard]] inline std::optional<typename ChildT::Transform> routeTryGetTransform(
+        [[nodiscard]] inline bool routeTryGetTransform(
             osal::MonotonicTimePoint now,
-            HeadSourceT&& head,
-            TailSourceTs&&... tail
+            typename ChildT::Transform& out,
+            HeadSourceT& head,
+            TailSourceTs&... tail
         ) noexcept
         {
             if constexpr (kSourceContainsJoint<HeadSourceT, ChildT>)
             {
                 if constexpr (DynamicTransformCpt<HeadSourceT>)
                 {
-                    if (!head.template syncEdge<ParentT, ChildT>(now))
+                    if (!head.template syncEdge<ParentT, ChildT>(now)) [[unlikely]]
                     {
-                        return std::nullopt;
+                        return false;
                     }
                 }
-                return head.template getTransform<ParentT, ChildT>();
+                out = head.template getTransform<ParentT, ChildT>();
+                return true;
             }
             else
             {
-                return routeTryGetTransform<ParentT, ChildT>(
-                    now,
-                    std::forward<TailSourceTs>(tail)...
-                );
+                return routeTryGetTransform<ParentT, ChildT>(now, out, tail...);
             }
         }
 
@@ -599,130 +702,158 @@ namespace comm {
             utils::LinkCpt AncestorT,
             utils::LinkCpt TargetT,
             TransformSourceCpt... SourceTs>
-        [[nodiscard]] inline std::optional<manif::SE3<CommonScalarT>>
-        tryAccumulateSE3(osal::MonotonicTimePoint now, SourceTs&&... sources)
+        [[nodiscard]] inline bool tryAccumulateTransform(
+            osal::MonotonicTimePoint now,
+            utils::Transform<CommonScalarT>& out,
+            SourceTs&... sources
+        ) noexcept
         {
-            if constexpr (std::same_as<AncestorT, TargetT>)
+            using ParentT = typename utils::Joint<TargetT>::Parent;
+            typename TargetT::Transform raw_edge {};
+            if (!routeTryGetTransform<ParentT, TargetT>(now, raw_edge, sources...)) [[unlikely]]
             {
-                return manif::SE3<CommonScalarT>::Identity();
+                return false;
+            }
+            utils::Transform<CommonScalarT> edge {};
+            if (!utils::details::tryPromoteTransform<CommonScalarT>(raw_edge, edge)) [[unlikely]]
+            {
+                return false;
+            }
+            if constexpr (std::same_as<ParentT, AncestorT>)
+            {
+                out = edge;
+                return true;
             }
             else
             {
-                using ParentT = typename utils::Joint<TargetT>::Parent;
-                const auto edge_opt =
-                    routeTryGetTransform<ParentT, TargetT>(now, std::forward<SourceTs>(sources)...);
-                if (!edge_opt.has_value())
-                {
-                    return std::nullopt;
-                }
-                const manif::SE3<CommonScalarT> edge =
-                    utils::details::promoteToSE3<CommonScalarT>(*edge_opt);
-                if constexpr (std::same_as<ParentT, AncestorT>)
-                {
-                    return edge;
-                }
-                else
-                {
-                    const auto prefix_opt = tryAccumulateSE3<CommonScalarT, AncestorT, ParentT>(
+                utils::Transform<CommonScalarT> prefix {};
+                if (!tryAccumulateTransform<CommonScalarT, AncestorT, ParentT>(
                         now,
-                        std::forward<SourceTs>(sources)...
-                    );
-                    if (!prefix_opt.has_value())
-                    {
-                        return std::nullopt;
-                    }
-                    return (*prefix_opt) * edge;
+                        prefix,
+                        sources...
+                    )) [[unlikely]]
+                {
+                    return false;
                 }
+                out = prefix * edge;
+                return true;
             }
         }
     } // namespace details
 
     template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] inline std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
-    tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources)
+    [[nodiscard]] inline std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
         using CommonScalar = utils::details::lookup_scalar_t<FromT, ToT>;
         if constexpr (std::same_as<FromT, ToT>)
         {
-            return manif::SE3<CommonScalar>::Identity();
+            return utils::Transform<CommonScalar>::identity();
         }
         else
         {
             using Lca = utils::LcaT<FromT, ToT>;
+            utils::Transform<CommonScalar> from_tf {};
+            utils::Transform<CommonScalar> to_tf {};
+            if constexpr (!std::same_as<Lca, FromT>)
+            {
+                if (!details::tryAccumulateTransform<CommonScalar, Lca, FromT>(
+                        now,
+                        from_tf,
+                        sources...
+                    )) [[unlikely]]
+                {
+                    return std::nullopt;
+                }
+            }
+            if constexpr (!std::same_as<Lca, ToT>)
+            {
+                if (!details::tryAccumulateTransform<CommonScalar, Lca, ToT>(
+                        now,
+                        to_tf,
+                        sources...
+                    )) [[unlikely]]
+                {
+                    return std::nullopt;
+                }
+            }
+
+            utils::Transform<CommonScalar> result {};
             if constexpr (std::same_as<Lca, FromT>)
             {
-                return details::tryAccumulateSE3<CommonScalar, Lca, ToT>(
-                    now,
-                    std::forward<SourceTs>(sources)...
-                );
+                result = to_tf;
             }
             else if constexpr (std::same_as<Lca, ToT>)
             {
-                const auto t_opt = details::tryAccumulateSE3<CommonScalar, Lca, FromT>(
-                    now,
-                    std::forward<SourceTs>(sources)...
-                );
-                if (!t_opt.has_value())
-                {
-                    return std::nullopt;
-                }
-                return t_opt->inverse();
+                result = from_tf.inverse();
             }
             else
             {
-                const auto from_opt = details::tryAccumulateSE3<CommonScalar, Lca, FromT>(
-                    now,
-                    std::forward<SourceTs>(sources)...
-                );
-                if (!from_opt.has_value())
-                {
-                    return std::nullopt;
-                }
-                const auto to_opt = details::tryAccumulateSE3<CommonScalar, Lca, ToT>(
-                    now,
-                    std::forward<SourceTs>(sources)...
-                );
-                if (!to_opt.has_value())
-                {
-                    return std::nullopt;
-                }
-                return from_opt->inverse() * (*to_opt);
+                result = from_tf.inverse() * to_tf;
+            }
+
+            if constexpr (utils::details::kPathNeedsNormalize<FromT, ToT>)
+            {
+                return result.normalized();
+            }
+            else
+            {
+                return result;
             }
         }
     }
 
     template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] inline std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
-    tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources)
+    [[nodiscard]] inline std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        const auto se3_opt = tryLookupSE3<FromT, ToT>(now, std::forward<SourceTs>(sources)...);
-        if (!se3_opt.has_value())
+        const auto tf_opt = tryLookupTransform<FromT, ToT>(now, sources...);
+        if (!tf_opt.has_value()) [[unlikely]]
         {
             return std::nullopt;
         }
-        return utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>::fromSE3(*se3_opt);
+        return utils::details::toSE3Unchecked(*tf_opt);
     }
 
     template<utils::LinkCpt ToT, utils::PoseCpt PoseT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] inline std::optional<typename ToT::Pose>
-    tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources)
+    tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
         using FromT = typename PoseT::LinkType;
         if constexpr (std::same_as<FromT, ToT>)
         {
+            if (!utils::details::isUnitRotation(pose.value.rotation)) [[unlikely]]
+            {
+                return std::nullopt;
+            }
             return pose;
         }
         else
         {
-            const auto t_opt = tryLookupSE3<ToT, FromT>(now, std::forward<SourceTs>(sources)...);
-            if (!t_opt.has_value())
+            using CommonScalar = utils::details::lookup_scalar_t<ToT, FromT>;
+            utils::Transform<CommonScalar> pose_from {};
+            if (!utils::details::tryPromoteTransform<CommonScalar>(pose.value, pose_from))
+                [[unlikely]]
             {
                 return std::nullopt;
             }
-            return utils::details::applyPoseCast<ToT>(*t_opt, pose);
+            const auto t_opt = tryLookupTransform<ToT, FromT>(now, sources...);
+            if (!t_opt.has_value()) [[unlikely]]
+            {
+                return std::nullopt;
+            }
+            const utils::Transform<CommonScalar> pose_to = ((*t_opt) * pose_from).normalized();
+            if constexpr (std::same_as<CommonScalar, typename ToT::Scalar>)
+            {
+                return typename ToT::Pose(pose_to);
+            }
+            else
+            {
+                return typename ToT::Pose(pose_to.template cast<typename ToT::Scalar>());
+            }
         }
     }
 } // namespace comm

@@ -16,7 +16,6 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -128,6 +127,21 @@ using miniawarch::test::uniqueTestName;
 
 constexpr double kPi = 3.14159265358979323846;
 
+struct NoEigenMallocGuard {
+    NoEigenMallocGuard() noexcept
+    {
+#ifdef EIGEN_RUNTIME_NO_MALLOC
+        Eigen::internal::set_is_malloc_allowed(false);
+#endif
+    }
+    ~NoEigenMallocGuard() noexcept
+    {
+#ifdef EIGEN_RUNTIME_NO_MALLOC
+        Eigen::internal::set_is_malloc_allowed(true);
+#endif
+    }
+};
+
 static_assert(RawPodMessageCpt<Translation<double>>);
 static_assert(RawPodMessageCpt<Translation<float>>);
 static_assert(RawPodMessageCpt<Rotation<double>>);
@@ -200,8 +214,14 @@ static_assert(TreeSubsetCpt<DoubleTree, TransformTree<ImuLink>>);
 static_assert(!TreeSubsetCpt<TransformTree<ImuLink>, DoubleTree>);
 static_assert(TreesContainUniqueEdgeCpt<BaseLink, ImuLink, StaticSubTree, DynamicSubTree>);
 static_assert(!TreesContainUniqueEdgeCpt<BaseLink, ImuLink, StaticSubTree, DoubleTree>);
+static_assert(!TreesContainUniqueEdgeCpt<BaseLink, ImuLink>);
 static_assert(TreesContainPathCpt<CameraLink, GimbalPitchLink, StaticSubTree, DynamicSubTree>);
 static_assert(!TreesContainPathCpt<CameraLink, DisconnectedRootLink, StaticSubTree, DynamicSubTree>);
+static_assert(!TreesContainPathCpt<WorldLink, BaseLink>);
+static_assert(noexcept(std::declval<DoubleTree&>().setTransform<WorldLink, BaseLink>(
+    std::declval<const Transform<double>&>()
+)));
+static_assert(!ScalarCpt<long double>);
 
 template<typename ViewT>
 constexpr bool kCanViewWriteBase =
@@ -271,45 +291,69 @@ TEST(TfTraitsTest, HamiltonQuaternionRoundTripAndLookupCastGeometry)
         Joint<CameraLink>(t_base_cam)
     };
 
-    const auto se3_wb = tree.getSE3<WorldLink, BaseLink>();
-    const auto roundtrip = Transform<double>::fromSE3(se3_wb);
-    EXPECT_NEAR(roundtrip.translation.x, 10.0, 1e-12);
-    EXPECT_NEAR(roundtrip.rotation.w, std::cos(kPi * 0.25), 1e-12);
-    EXPECT_NEAR(roundtrip.rotation.z, std::sin(kPi * 0.25), 1e-12);
-    const auto iso_rt = Transform<double>::fromIsometry(t_world_base.toIsometry());
-    EXPECT_NEAR(iso_rt.translation.x, 10.0, 1e-12);
-    EXPECT_NEAR(std::abs(iso_rt.rotation.w), std::cos(kPi * 0.25), 1e-12);
+    {
+        const NoEigenMallocGuard no_malloc {};
 
-    const auto t_same = tree.lookupSE3<ImuLink, ImuLink>();
-    EXPECT_TRUE(t_same.coeffs().isApprox(manif::SE3d::Identity().coeffs(), 1e-12));
+        const auto se3_wb = tree.getSE3<WorldLink, BaseLink>();
+        const auto roundtrip = Transform<double>::fromSE3(se3_wb);
+        EXPECT_NEAR(roundtrip.translation.x, 10.0, 1e-12);
+        EXPECT_NEAR(roundtrip.rotation.w, std::cos(kPi * 0.25), 1e-12);
+        EXPECT_NEAR(roundtrip.rotation.z, std::sin(kPi * 0.25), 1e-12);
+        const auto iso_rt = Transform<double>::fromIsometry(t_world_base.toIsometry());
+        EXPECT_NEAR(iso_rt.translation.x, 10.0, 1e-12);
+        EXPECT_NEAR(std::abs(iso_rt.rotation.w), std::cos(kPi * 0.25), 1e-12);
 
-    const auto t_world_imu = tree.lookupSE3<WorldLink, ImuLink>();
-    EXPECT_NEAR(t_world_imu.x(), 10.0, 1e-12);
-    EXPECT_NEAR(t_world_imu.y(), 1.0, 1e-12);
-    EXPECT_NEAR(t_world_imu.z(), 0.0, 1e-12);
+        const Translation<double> rotated =
+            rotZ(kPi * 0.5).rotate(Translation<double> { 1.0, 0.0, 0.0 });
+        EXPECT_NEAR(rotated.x, 0.0, 1e-12);
+        EXPECT_NEAR(rotated.y, 1.0, 1e-12);
+        EXPECT_NEAR(rotated.z, 0.0, 1e-12);
 
-    const auto t_imu_world = tree.lookupSE3<ImuLink, WorldLink>();
-    EXPECT_TRUE((t_world_imu * t_imu_world).coeffs().isApprox(manif::SE3d::Identity().coeffs(), 1e-12));
+        const Transform<double> pod_prod = t_world_base * t_base_imu;
+        const Transform<double> pod_ident = pod_prod * pod_prod.inverse();
+        EXPECT_NEAR(pod_prod.translation.x, 10.0, 1e-12);
+        EXPECT_NEAR(pod_prod.translation.y, 1.0, 1e-12);
+        EXPECT_NEAR(pod_ident.translation.x, 0.0, 1e-12);
+        EXPECT_NEAR(pod_ident.translation.y, 0.0, 1e-12);
+        EXPECT_NEAR(std::abs(pod_ident.rotation.w), 1.0, 1e-12);
 
-    const auto t_imu_cam = tree.lookupTransform<ImuLink, CameraLink>();
-    EXPECT_NEAR(t_imu_cam.translation.x, -1.0, 1e-12);
-    EXPECT_NEAR(t_imu_cam.translation.y, 2.0, 1e-12);
-    EXPECT_NEAR(t_imu_cam.translation.z, 0.0, 1e-12);
+        const auto t_same = tree.lookupSE3<ImuLink, ImuLink>();
+        EXPECT_TRUE(t_same.coeffs().isApprox(manif::SE3d::Identity().coeffs(), 1e-12));
 
-    const BaseLink::Pose pose_base(Translation<double> { 1.0, 0.0, 0.0 }, Rotation<double>::identity());
-    const WorldLink::Pose pose_base_in_world = tree.cast<WorldLink>(pose_base);
-    EXPECT_NEAR(pose_base_in_world.value.translation.x, 10.0, 1e-12);
-    EXPECT_NEAR(pose_base_in_world.value.translation.y, 1.0, 1e-12);
-    EXPECT_NEAR(pose_base_in_world.value.translation.z, 0.0, 1e-12);
+        const auto t_world_imu = tree.lookupSE3<WorldLink, ImuLink>();
+        EXPECT_NEAR(t_world_imu.x(), 10.0, 1e-12);
+        EXPECT_NEAR(t_world_imu.y(), 1.0, 1e-12);
+        EXPECT_NEAR(t_world_imu.z(), 0.0, 1e-12);
 
-    const CameraLink::Pose pose_cam(Transform<double>::identity());
-    const WorldLink::Pose pose_world = tree.cast<WorldLink>(pose_cam);
-    EXPECT_NEAR(pose_world.value.translation.x, 8.0, 1e-12);
-    EXPECT_NEAR(pose_world.value.translation.y, 0.0, 1e-12);
-    EXPECT_NEAR(pose_world.value.translation.z, 0.0, 1e-12);
-    EXPECT_TRUE(pose_world.toSE3().rotation().isApprox(Eigen::Matrix3d::Identity(), 1e-12));
+        const auto t_imu_world = tree.lookupSE3<ImuLink, WorldLink>();
+        EXPECT_TRUE(
+            (t_world_imu * t_imu_world).coeffs().isApprox(manif::SE3d::Identity().coeffs(), 1e-12)
+        );
 
-    EXPECT_EQ(tree.cast<BaseLink>(pose_base), pose_base);
+        const auto t_imu_cam = tree.lookupTransform<ImuLink, CameraLink>();
+        EXPECT_NEAR(t_imu_cam.translation.x, -1.0, 1e-12);
+        EXPECT_NEAR(t_imu_cam.translation.y, 2.0, 1e-12);
+        EXPECT_NEAR(t_imu_cam.translation.z, 0.0, 1e-12);
+        EXPECT_NEAR(t_imu_cam.rotation.norm(), 1.0, 1e-14);
+
+        const BaseLink::Pose pose_base(
+            Translation<double> { 1.0, 0.0, 0.0 },
+            Rotation<double>::identity()
+        );
+        const WorldLink::Pose pose_base_in_world = tree.cast<WorldLink>(pose_base);
+        EXPECT_NEAR(pose_base_in_world.value.translation.x, 10.0, 1e-12);
+        EXPECT_NEAR(pose_base_in_world.value.translation.y, 1.0, 1e-12);
+        EXPECT_NEAR(pose_base_in_world.value.translation.z, 0.0, 1e-12);
+
+        const CameraLink::Pose pose_cam(Transform<double>::identity());
+        const WorldLink::Pose pose_world = tree.cast<WorldLink>(pose_cam);
+        EXPECT_NEAR(pose_world.value.translation.x, 8.0, 1e-12);
+        EXPECT_NEAR(pose_world.value.translation.y, 0.0, 1e-12);
+        EXPECT_NEAR(pose_world.value.translation.z, 0.0, 1e-12);
+        EXPECT_TRUE(pose_world.toSE3().rotation().isApprox(Eigen::Matrix3d::Identity(), 1e-12));
+
+        EXPECT_EQ(tree.cast<BaseLink>(pose_base), pose_base);
+    }
 }
 
 TEST(TfTraitsTest, MultiTreeMixedPrecisionAndSubsetView)
@@ -352,8 +396,20 @@ TEST(TfTraitsTest, MultiTreeMixedPrecisionAndSubsetView)
     EXPECT_NEAR((dynamic_tree.getTranslation<BaseLink, GimbalYawLink>().z), 1.0, 1e-12);
 
     const auto const_static_view = static_tree.asView<TransformTree<CameraLink>>();
-    const auto se3_via_views = lookupSE3<CameraLink, GimbalPitchLink>(const_static_view, yaw_view);
-    EXPECT_NEAR(se3_via_views.z(), 1.25, 1e-6);
+    {
+        const NoEigenMallocGuard no_malloc {};
+        const auto se3_via_views =
+            lookupSE3<CameraLink, GimbalPitchLink>(const_static_view, yaw_view);
+        EXPECT_NEAR(se3_via_views.z(), 1.25, 1e-6);
+    }
+
+    dynamic_tree.setTransform<GimbalYawLink, GimbalPitchLink>(Transform<float> {
+        { 0.0F, 100.0F, 0.0F },
+        Rotation<float> { 0.0F, 1.000004F, 0.0F, 0.0F }
+    });
+    const auto rev_pitch_yaw = dynamic_tree.lookupTransform<GimbalPitchLink, GimbalYawLink>();
+    EXPECT_NEAR(rev_pitch_yaw.translation.y, 100.0, 1e-4);
+    EXPECT_NEAR(rev_pitch_yaw.rotation.norm(), 1.0, 1e-14);
 }
 
 TEST(TfTraitsTest, StatefulTrackableJointForEachModifiedAndDebugUnitAssert)
@@ -381,9 +437,19 @@ TEST(TfTraitsTest, StatefulTrackableJointForEachModifiedAndDebugUnitAssert)
     EXPECT_NEAR(unnorm.norm(), 2.0, 1e-12);
     EXPECT_EQ(unnorm.normalized(), Rotation<double>::identity());
 
+    const Rotation<double> huge { 1e200, 0.0, 0.0, 0.0 };
+    EXPECT_EQ(huge.normalized(), Rotation<double>::identity());
+    const Rotation<float> huge_f { 0.0F, 1e20F, 0.0F, 0.0F };
+    EXPECT_NEAR(huge_f.normalized().x, 1.0F, 1e-6F);
+
 #if !defined(NDEBUG) && !defined(MANIF_NO_DEBUG)
     const Transform<double> invalid_tf { { 0.0, 0.0, 0.0 }, unnorm };
     EXPECT_THROW((void)invalid_tf.toSE3(), manif::invalid_argument);
+    EXPECT_THROW((void)(tree.cast<BaseLink>(BaseLink::Pose(invalid_tf))), manif::invalid_argument);
+    tree.setTransform<WorldLink, BaseLink>(invalid_tf);
+    EXPECT_THROW((void)(tree.lookupTransform<WorldLink, BaseLink>()), manif::invalid_argument);
+    EXPECT_THROW((void)(tree.lookupSE3<WorldLink, BaseLink>()), manif::invalid_argument);
+    EXPECT_THROW((void)(tree.cast<WorldLink>(BaseLink::Pose {})), manif::invalid_argument);
 #endif
 }
 

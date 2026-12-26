@@ -16,6 +16,7 @@
 #include <cmath>
 #include <csignal>
 #include <cstdint>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
@@ -25,6 +26,9 @@
 // POSIX headers
 #include <sys/wait.h>
 #include <unistd.h>
+
+// Eigen library
+#include <Eigen/Core>
 
 // GoogleTest library
 #include <gtest/gtest.h>
@@ -114,10 +118,32 @@ using miniawarch::test::uniqueTestName;
 
 constexpr double kPi = 3.14159265358979323846;
 
+struct NoEigenMallocGuard {
+    NoEigenMallocGuard() noexcept
+    {
+#ifdef EIGEN_RUNTIME_NO_MALLOC
+        Eigen::internal::set_is_malloc_allowed(false);
+#endif
+    }
+    ~NoEigenMallocGuard() noexcept
+    {
+#ifdef EIGEN_RUNTIME_NO_MALLOC
+        Eigen::internal::set_is_malloc_allowed(true);
+#endif
+    }
+};
+
 using FullStaticTf = StaticTransform<ImuLink, CameraLink, OpticalLink>;
 using SubStaticTf = StaticTransform<CameraLink, OpticalLink>;
 using FullDynamicTf = DynamicTransform<BaseLink, GimbalLink>;
 using SubDynamicTf = DynamicTransform<GimbalLink>;
+
+static_assert(StaticTransformCpt<FullStaticTf>);
+static_assert(DynamicTransformCpt<FullDynamicTf>);
+static_assert(SharedTransformCpt<FullStaticTf>);
+static_assert(SharedTransformCpt<FullDynamicTf>);
+static_assert(!SharedTransformCpt<FullStaticTf::Tree>);
+static_assert(!TransformSourcesContainPathCpt<WorldLink, BaseLink>);
 
 static_assert(!std::is_default_constructible_v<FullStaticTf>);
 static_assert(!std::is_copy_constructible_v<FullStaticTf>);
@@ -163,6 +189,20 @@ static_assert(kCanMemberLookup<FullStaticTf, GimbalLink, OpticalLink>);
 static_assert(!kCanMemberLookup<FullStaticTf, GimbalLink, DetachedLink>);
 static_assert(kCanMemberTryLookup<FullDynamicTf, WorldLink, GimbalLink>);
 static_assert(!kCanMemberTryLookup<FullDynamicTf, WorldLink, DetachedLink>);
+static_assert(noexcept(std::declval<FullDynamicTf&>().tryLookupSE3<WorldLink, GimbalLink>(
+    std::declval<MonotonicTimePoint>()
+)));
+static_assert(noexcept(tryLookupSE3<WorldLink, OpticalLink>(
+    std::declval<MonotonicTimePoint>(),
+    std::declval<const FullStaticTf&>(),
+    std::declval<FullDynamicTf&>()
+)));
+static_assert(noexcept(tryCast<WorldLink>(
+    std::declval<const OpticalLink::Pose&>(),
+    std::declval<MonotonicTimePoint>(),
+    std::declval<const FullStaticTf&>(),
+    std::declval<FullDynamicTf&>()
+)));
 
 Rotation<double> rotZ(double rad) noexcept
 {
@@ -211,6 +251,26 @@ TEST(TfTest, StaticTransformCreateAttachSubsetAndMoveStability)
     EXPECT_TRUE(moved_owner.isSessionOk());
     EXPECT_EQ((moved_owner.getCount<BaseLink, ImuLink>()), 1ULL);
     EXPECT_EQ((moved_owner.getTransform<GimbalLink, CameraLink>()), t_cam);
+
+    FullStaticTf& self_ref = moved_owner;
+    moved_owner = std::move(self_ref);
+    EXPECT_TRUE(moved_owner.isSessionOk());
+    EXPECT_EQ((moved_owner.getTransform<GimbalLink, CameraLink>()), t_cam);
+
+    const std::string child_name = "tf_static_child/" + uniqueTestName("hier");
+    SubStaticTf::Tree sub_init { Joint<CameraLink>(t_cam), Joint<OpticalLink>(t_opt) };
+    EXPECT_THROW((FullStaticTf(name, std::string_view {}, init_tree)), std::invalid_argument);
+    EXPECT_THROW((FullStaticTf(name, std::string_view {}, SHMOpenMode::OpenExisting)), std::invalid_argument);
+
+    SubStaticTf child_owner(child_name, name, sub_init);
+    EXPECT_TRUE(child_owner.hasParent());
+    SubStaticTf child_joiner(child_name, name, SHMOpenMode::OpenExisting);
+    EXPECT_TRUE(child_joiner.hasParent());
+    EXPECT_EQ((child_joiner.getTransform<CameraLink, OpticalLink>()), t_opt);
+    EXPECT_THROW(
+        (SubStaticTf(child_name, "wrong/parent", SHMOpenMode::OpenExisting)),
+        std::runtime_error
+    );
 }
 
 TEST(TfTest, DynamicTransformSyncExpirationShortCircuitAndPerEdgeOfdLocks)
@@ -314,23 +374,43 @@ TEST(TfTest, CrossTreeStaticDynamicTryLookupAndTryCast)
     );
 
     const MonotonicTimePoint t_ok = t0 + Duration::fromMilliseconds(10);
-    const auto se3_world_opt = tryLookupSE3<WorldLink, OpticalLink>(t_ok, static_tf, dynamic_tf);
-    ASSERT_TRUE(se3_world_opt.has_value());
-    EXPECT_NEAR(se3_world_opt->x(), 2.0, 1e-6);
-    EXPECT_NEAR(se3_world_opt->y(), 2.5, 1e-6);
-    EXPECT_NEAR(se3_world_opt->z(), 0.75, 1e-6);
-
     const OpticalLink::Pose pose_opt(
         Translation<float> { 1.0F, 0.0F, 0.0F },
         Rotation<float>::identity()
     );
-    const auto pose_world = tryCast<WorldLink>(pose_opt, t_ok, static_tf, dynamic_tf);
-    ASSERT_TRUE(pose_world.has_value());
-    EXPECT_NEAR(pose_world->value.translation.x, 2.0, 1e-5);
-    EXPECT_NEAR(pose_world->value.translation.y, 3.5, 1e-5);
-    EXPECT_NEAR(pose_world->value.translation.z, 0.75, 1e-5);
-    EXPECT_NEAR(pose_world->value.rotation.w, std::cos(kPi * 0.25), 1e-5);
-    EXPECT_NEAR(pose_world->value.rotation.z, std::sin(kPi * 0.25), 1e-5);
+    {
+        const NoEigenMallocGuard no_malloc {};
+
+        const auto se3_world_opt = tryLookupSE3<WorldLink, OpticalLink>(t_ok, static_tf, dynamic_tf);
+        ASSERT_TRUE(se3_world_opt.has_value());
+        EXPECT_NEAR(se3_world_opt->x(), 2.0, 1e-6);
+        EXPECT_NEAR(se3_world_opt->y(), 2.5, 1e-6);
+        EXPECT_NEAR(se3_world_opt->z(), 0.75, 1e-6);
+
+        const auto pose_world = tryCast<WorldLink>(pose_opt, t_ok, static_tf, dynamic_tf);
+        ASSERT_TRUE(pose_world.has_value());
+        EXPECT_NEAR(pose_world->value.translation.x, 2.0, 1e-5);
+        EXPECT_NEAR(pose_world->value.translation.y, 3.5, 1e-5);
+        EXPECT_NEAR(pose_world->value.translation.z, 0.75, 1e-5);
+        EXPECT_NEAR(pose_world->value.rotation.w, std::cos(kPi * 0.25), 1e-5);
+        EXPECT_NEAR(pose_world->value.rotation.z, std::sin(kPi * 0.25), 1e-5);
+
+        const OpticalLink::Pose bad_pose(
+            Translation<float> { 0.0F, 0.0F, 0.0F },
+            Rotation<float> { 2.0F, 0.0F, 0.0F, 0.0F }
+        );
+        EXPECT_FALSE((tryCast<OpticalLink>(bad_pose, t_ok, static_tf, dynamic_tf).has_value()));
+        EXPECT_FALSE((tryCast<WorldLink>(bad_pose, t_ok, static_tf, dynamic_tf).has_value()));
+    }
+
+    dynamic_tf.setTransform<BaseLink, GimbalLink>(
+        Transform<double> { { 0.0, 0.0, 0.0 }, Rotation<double> { 2.0, 0.0, 0.0, 0.0 } },
+        t0,
+        Duration::fromMilliseconds(50),
+        t0
+    );
+    EXPECT_FALSE((tryLookupTransform<WorldLink, OpticalLink>(t_ok, static_tf, dynamic_tf).has_value()));
+    EXPECT_FALSE((tryLookupSE3<WorldLink, OpticalLink>(t_ok, static_tf, dynamic_tf).has_value()));
 
     const MonotonicTimePoint t_late = t0 + Duration::fromMilliseconds(80);
     EXPECT_FALSE((tryLookupSE3<WorldLink, OpticalLink>(t_late, static_tf, dynamic_tf).has_value()));
@@ -347,21 +427,35 @@ TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
     const std::string dyn_name = "tf_ipc/" + uniqueTestName("fork_multi");
     const std::string static_name = "tf_ipc_s/" + uniqueTestName("fork_static");
 
-    FullStaticTf::Tree s_init {
-        Joint<ImuLink>(Transform<double> { { 0.1, 0.0, 0.0 }, Rotation<double>::identity() }),
-        Joint<CameraLink>(Transform<double> { { 0.2, 0.0, 0.0 }, Rotation<double>::identity() }),
-        Joint<OpticalLink>(Transform<float> { { 0.0F, 0.0F, 0.3F }, Rotation<float>::identity() })
-    };
-    FullStaticTf static_owner(static_name, s_init);
-    FullDynamicTf dyn_owner(dyn_name);
-
     constexpr int kIters = 50;
+    int start_base[2] { -1, -1 };
+    int start_gimbal[2] { -1, -1 };
+    int start_crash[2] { -1, -1 };
+    int ready_crash[2] { -1, -1 };
+    ASSERT_EQ(::pipe(start_base), 0);
+    ASSERT_EQ(::pipe(start_gimbal), 0);
+    ASSERT_EQ(::pipe(start_crash), 0);
+    ASSERT_EQ(::pipe(ready_crash), 0);
+
     const pid_t pid_base = ::fork();
     ASSERT_GE(pid_base, 0);
     if (pid_base == 0)
     {
         try
         {
+            (void)::close(start_base[1]);
+            (void)::close(start_gimbal[0]);
+            (void)::close(start_gimbal[1]);
+            (void)::close(start_crash[0]);
+            (void)::close(start_crash[1]);
+            (void)::close(ready_crash[0]);
+            (void)::close(ready_crash[1]);
+            char go = 0;
+            if (::read(start_base[0], &go, 1) != 1)
+            {
+                ::_exit(2);
+            }
+            (void)::close(start_base[0]);
             {
                 FullDynamicTf writer(dyn_name, SHMOpenMode::OpenExisting);
                 for (int i = 1; i <= kIters; ++i)
@@ -385,12 +479,25 @@ TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
     {
         try
         {
+            (void)::close(start_base[0]);
+            (void)::close(start_base[1]);
+            (void)::close(start_gimbal[1]);
+            (void)::close(start_crash[0]);
+            (void)::close(start_crash[1]);
+            (void)::close(ready_crash[0]);
+            (void)::close(ready_crash[1]);
+            char go = 0;
+            if (::read(start_gimbal[0], &go, 1) != 1)
+            {
+                ::_exit(2);
+            }
+            (void)::close(start_gimbal[0]);
             {
                 SubStaticTf static_sub(static_name, SHMOpenMode::OpenExisting);
                 SubDynamicTf writer(dyn_name, SHMOpenMode::OpenExisting);
                 if (std::abs(static_sub.getTranslation<GimbalLink, CameraLink>().x - 0.2) > 1e-9)
                 {
-                    ::_exit(2);
+                    ::_exit(3);
                 }
                 for (int i = 1; i <= kIters; ++i)
                 {
@@ -406,6 +513,63 @@ TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
             ::_exit(1);
         }
     }
+
+    const pid_t pid_crash = ::fork();
+    ASSERT_GE(pid_crash, 0);
+    if (pid_crash == 0)
+    {
+        try
+        {
+            (void)::close(start_base[0]);
+            (void)::close(start_base[1]);
+            (void)::close(start_gimbal[0]);
+            (void)::close(start_gimbal[1]);
+            (void)::close(start_crash[1]);
+            (void)::close(ready_crash[0]);
+            char go = 0;
+            if (::read(start_crash[0], &go, 1) != 1)
+            {
+                ::_exit(2);
+            }
+            (void)::close(start_crash[0]);
+            SubDynamicTf writer(dyn_name, SHMOpenMode::OpenExisting);
+            writer.setTransform<BaseLink, GimbalLink>(
+                Transform<double> { { 0.0, 77.0, 0.0 }, Rotation<double>::identity() }
+            );
+            const char ready = 'R';
+            if (::write(ready_crash[1], &ready, 1) != 1)
+            {
+                ::_exit(3);
+            }
+            (void)::close(ready_crash[1]);
+            for (;;)
+            {
+                ::pause();
+            }
+        } catch (...)
+        {
+            ::_exit(1);
+        }
+    }
+
+    (void)::close(start_base[0]);
+    (void)::close(start_gimbal[0]);
+    (void)::close(start_crash[0]);
+    (void)::close(ready_crash[1]);
+
+    FullStaticTf::Tree s_init {
+        Joint<ImuLink>(Transform<double> { { 0.1, 0.0, 0.0 }, Rotation<double>::identity() }),
+        Joint<CameraLink>(Transform<double> { { 0.2, 0.0, 0.0 }, Rotation<double>::identity() }),
+        Joint<OpticalLink>(Transform<float> { { 0.0F, 0.0F, 0.3F }, Rotation<float>::identity() })
+    };
+    FullStaticTf static_owner(static_name, s_init);
+    FullDynamicTf dyn_owner(dyn_name);
+
+    const char go = 'G';
+    ASSERT_EQ(::write(start_base[1], &go, 1), 1);
+    ASSERT_EQ(::write(start_gimbal[1], &go, 1), 1);
+    (void)::close(start_base[1]);
+    (void)::close(start_gimbal[1]);
 
     int status_base = 0;
     int status_gimbal = 0;
@@ -424,39 +588,11 @@ TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
     EXPECT_NEAR(se3_all->y(), 50.0, 1e-6);
     EXPECT_NEAR(se3_all->z(), 0.3, 1e-6);
 
-    int ready_pipe[2] { -1, -1 };
-    ASSERT_EQ(::pipe(ready_pipe), 0);
-    const pid_t pid_crash = ::fork();
-    ASSERT_GE(pid_crash, 0);
-    if (pid_crash == 0)
-    {
-        try
-        {
-            (void)::close(ready_pipe[0]);
-            SubDynamicTf writer(dyn_name, SHMOpenMode::OpenExisting);
-            writer.setTransform<BaseLink, GimbalLink>(
-                Transform<double> { { 0.0, 77.0, 0.0 }, Rotation<double>::identity() }
-            );
-            const char ready = 'R';
-            if (::write(ready_pipe[1], &ready, 1) != 1)
-            {
-                ::_exit(1);
-            }
-            (void)::close(ready_pipe[1]);
-            for (;;)
-            {
-                ::pause();
-            }
-        } catch (...)
-        {
-            ::_exit(1);
-        }
-    }
-
-    (void)::close(ready_pipe[1]);
+    ASSERT_EQ(::write(start_crash[1], &go, 1), 1);
+    (void)::close(start_crash[1]);
     char sig = 0;
-    ASSERT_EQ(::read(ready_pipe[0], &sig, 1), 1);
-    (void)::close(ready_pipe[0]);
+    ASSERT_EQ(::read(ready_crash[0], &sig, 1), 1);
+    (void)::close(ready_crash[0]);
     ASSERT_EQ(sig, 'R');
 
     ASSERT_TRUE((dyn_owner.syncEdge<BaseLink, GimbalLink>()));
@@ -476,6 +612,53 @@ TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
         Transform<double> { { 0.0, 88.0, 0.0 }, Rotation<double>::identity() }
     );
     EXPECT_NEAR((dyn_owner.getTranslation<BaseLink, GimbalLink>().y), 88.0, 1e-12);
+}
+
+TEST(TfTest, CrossProcessOwnerSigkillRecovery)
+{
+    const std::string recover_name = "tf_ipc_rec/" + uniqueTestName("owner_kill");
+    int owner_ready[2] { -1, -1 };
+    ASSERT_EQ(::pipe(owner_ready), 0);
+    const pid_t pid_owner = ::fork();
+    ASSERT_GE(pid_owner, 0);
+    if (pid_owner == 0)
+    {
+        try
+        {
+            (void)::close(owner_ready[0]);
+            FullDynamicTf doomed_owner(recover_name);
+            const char r = 'O';
+            if (::write(owner_ready[1], &r, 1) != 1)
+            {
+                ::_exit(1);
+            }
+            (void)::close(owner_ready[1]);
+            for (;;)
+            {
+                ::pause();
+            }
+        } catch (...)
+        {
+            ::_exit(1);
+        }
+    }
+    (void)::close(owner_ready[1]);
+    char osig = 0;
+    ASSERT_EQ(::read(owner_ready[0], &osig, 1), 1);
+    (void)::close(owner_ready[0]);
+    ASSERT_EQ(osig, 'O');
+
+    FullDynamicTf observer(recover_name, SHMOpenMode::OpenExisting);
+    EXPECT_TRUE(observer.isSessionOk());
+    ASSERT_EQ(::kill(pid_owner, SIGKILL), 0);
+    int owner_status = 0;
+    ASSERT_EQ(::waitpid(pid_owner, &owner_status, 0), pid_owner);
+    ASSERT_TRUE(WIFSIGNALED(owner_status));
+    EXPECT_FALSE(observer.isSessionOk());
+
+    FullDynamicTf recovered(recover_name, Duration::max(), SHMOpenMode::CreateOrRecover);
+    EXPECT_TRUE(recovered.isOwner());
+    EXPECT_TRUE(recovered.isSessionOk());
 }
 
 } // namespace

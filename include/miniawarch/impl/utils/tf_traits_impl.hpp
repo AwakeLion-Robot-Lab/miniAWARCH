@@ -16,6 +16,9 @@
 #define IMPL__UTILS__TF_TRAITS_IMPL_HPP
 
 // C++ standard library
+#include <algorithm>
+/* required before <manif/SE3.h> (manif 0.0.5 omits <cassert>) */
+#include <cassert>
 #include <cmath>
 #include <concepts>
 #include <utility>
@@ -76,16 +79,98 @@ namespace utils {
         return std::sqrt(w * w + x * x + y * y + z * z);
     }
 
+    namespace details {
+        template<ScalarCpt ScalarT>
+        [[nodiscard]] inline bool isUnitRotation(const Rotation<ScalarT>& rot) noexcept
+        {
+            const ScalarT sq = rot.w * rot.w + rot.x * rot.x + rot.y * rot.y + rot.z * rot.z;
+            return std::isfinite(sq)
+                && std::abs(sq - ScalarT(1)) < (ScalarT(2) * manif::Constants<ScalarT>::eps);
+        }
+
+        template<ScalarCpt ScalarT>
+        inline void debugAssertUnitRotation([[maybe_unused]] const Rotation<ScalarT>& rot)
+            noexcept(kNoDebugUnitCheck)
+        {
+#if !defined(NDEBUG) && !defined(MANIF_NO_DEBUG)
+            MANIF_ASSERT(
+                isUnitRotation(rot),
+                "The quaternion is not normalized !",
+                manif::invalid_argument
+            );
+#endif
+        }
+
+        template<ScalarCpt ScalarT>
+        [[nodiscard]] inline manif::SE3<ScalarT>
+        toSE3Unchecked(const Transform<ScalarT>& tf) noexcept
+        {
+            manif::SE3<ScalarT> out;
+            auto& c = out.coeffs();
+            c[0] = tf.translation.x;
+            c[1] = tf.translation.y;
+            c[2] = tf.translation.z;
+            c[3] = tf.rotation.x;
+            c[4] = tf.rotation.y;
+            c[5] = tf.rotation.z;
+            c[6] = tf.rotation.w;
+            return out;
+        }
+    } // namespace details
+
     template<ScalarCpt ScalarT>
     inline Rotation<ScalarT> Rotation<ScalarT>::normalized() const noexcept
     {
         const Scalar n = norm();
-        if (n <= Scalar(0))
+        if (n <= Scalar(0)) [[unlikely]]
         {
             return identity();
         }
+        if (!std::isfinite(n)) [[unlikely]]
+        {
+            const Scalar max_c =
+                std::max({ std::abs(w), std::abs(x), std::abs(y), std::abs(z) });
+            if (max_c <= Scalar(0) || !std::isfinite(max_c))
+            {
+                return identity();
+            }
+            const Scalar inv_max = Scalar(1) / max_c;
+            const Rotation scaled { w * inv_max, x * inv_max, y * inv_max, z * inv_max };
+            const Scalar inv_sn = Scalar(1) / scaled.norm();
+            return Rotation { scaled.w * inv_sn,
+                              scaled.x * inv_sn,
+                              scaled.y * inv_sn,
+                              scaled.z * inv_sn };
+        }
         const Scalar inv_n = Scalar(1) / n;
         return Rotation { w * inv_n, x * inv_n, y * inv_n, z * inv_n };
+    }
+
+    template<ScalarCpt ScalarT>
+    constexpr Rotation<ScalarT> Rotation<ScalarT>::inverse() const noexcept
+    {
+        return Rotation { w, -x, -y, -z };
+    }
+
+    template<ScalarCpt ScalarT>
+    constexpr Translation<ScalarT>
+    Rotation<ScalarT>::rotate(const Translation<Scalar>& vec) const noexcept
+    {
+        const Scalar tx = Scalar(2) * (y * vec.z - z * vec.y);
+        const Scalar ty = Scalar(2) * (z * vec.x - x * vec.z);
+        const Scalar tz = Scalar(2) * (x * vec.y - y * vec.x);
+        return Translation<Scalar> { vec.x + w * tx + (y * tz - z * ty),
+                                     vec.y + w * ty + (z * tx - x * tz),
+                                     vec.z + w * tz + (x * ty - y * tx) };
+    }
+
+    template<ScalarCpt ScalarT>
+    constexpr Rotation<ScalarT> Rotation<ScalarT>::operator*(const Rotation& rhs) const noexcept
+    {
+        return Rotation { w * rhs.w - x * rhs.x - y * rhs.y - z * rhs.z,
+                          w * rhs.x + x * rhs.w + y * rhs.z - z * rhs.y,
+                          w * rhs.y - x * rhs.z + y * rhs.w + z * rhs.x,
+                          w * rhs.z + x * rhs.y - y * rhs.x + z * rhs.w };
     }
 
     template<ScalarCpt ScalarT>
@@ -129,7 +214,8 @@ namespace utils {
     template<ScalarCpt ScalarT>
     inline manif::SE3<ScalarT> Transform<ScalarT>::toSE3() const
     {
-        return SE3(translation.toEigen(), rotation.toEigen());
+        details::debugAssertUnitRotation(rotation);
+        return details::toSE3Unchecked(*this);
     }
 
     template<ScalarCpt ScalarT>
@@ -157,6 +243,30 @@ namespace utils {
                                           rotation.template cast<TargetScalarT>() };
     }
 
+    template<ScalarCpt ScalarT>
+    inline Transform<ScalarT> Transform<ScalarT>::normalized() const noexcept
+    {
+        return Transform { translation, rotation.normalized() };
+    }
+
+    template<ScalarCpt ScalarT>
+    constexpr Transform<ScalarT> Transform<ScalarT>::inverse() const noexcept
+    {
+        const Rotation inv_rot = rotation.inverse();
+        const Translation neg_t { -translation.x, -translation.y, -translation.z };
+        return Transform { inv_rot.rotate(neg_t), inv_rot };
+    }
+
+    template<ScalarCpt ScalarT>
+    constexpr Transform<ScalarT> Transform<ScalarT>::operator*(const Transform& rhs) const noexcept
+    {
+        const Translation rotated = rotation.rotate(rhs.translation);
+        return Transform { Translation { translation.x + rotated.x,
+                                         translation.y + rotated.y,
+                                         translation.z + rotated.z },
+                           rotation * rhs.rotation };
+    }
+
     /* ------------------------------ Operations: TransformTree ----------------------------- */
 
     namespace details {
@@ -179,75 +289,83 @@ namespace utils {
         }
 
         template<ScalarCpt TargetScalarT, ScalarCpt SrcScalarT>
-        [[nodiscard]] inline manif::SO3<TargetScalarT>
-        promoteToSO3(const Rotation<SrcScalarT>& rot)
+        [[nodiscard]] inline Transform<TargetScalarT>
+        promoteTransform(const Transform<SrcScalarT>& tf) noexcept(kNoDebugUnitCheck)
         {
+            debugAssertUnitRotation(tf.rotation);
             if constexpr (std::same_as<TargetScalarT, SrcScalarT>)
             {
-                return rot.toSO3();
+                return tf;
             }
             else
             {
-                /* manif debug builds check unit norm at TargetScalarT epsilon; validate at native
-                 * source precision first, then renormalize after widening (e.g., float -> double) */
-                (void)rot.toSO3();
-                return rot.template cast<TargetScalarT>().normalized().toSO3();
+                return tf.template cast<TargetScalarT>().normalized();
             }
         }
 
         template<ScalarCpt TargetScalarT, ScalarCpt SrcScalarT>
-        [[nodiscard]] inline manif::SE3<TargetScalarT>
-        promoteToSE3(const Transform<SrcScalarT>& tf)
+        [[nodiscard]] inline bool tryPromoteTransform(
+            const Transform<SrcScalarT>& tf,
+            Transform<TargetScalarT>& out
+        ) noexcept
         {
+            if (!isUnitRotation(tf.rotation)) [[unlikely]]
+            {
+                return false;
+            }
             if constexpr (std::same_as<TargetScalarT, SrcScalarT>)
             {
-                return tf.toSE3();
+                out = tf;
             }
             else
             {
-                return manif::SE3<TargetScalarT>(
-                    tf.translation.template cast<TargetScalarT>().toEigen(),
-                    promoteToSO3<TargetScalarT>(tf.rotation).quat()
-                );
+                out = tf.template cast<TargetScalarT>().normalized();
             }
+            return true;
         }
+
+        template<LinkCpt FromT, LinkCpt ToT>
+        inline constexpr bool kPathNeedsNormalize =
+            ((kLinkDepth<FromT> + kLinkDepth<ToT> - 2U * kLinkDepth<lca_t<FromT, ToT>>) > 1U)
+            || !std::same_as<typename FromT::Scalar, typename ToT::Scalar>;
 
         template<
             ScalarCpt CommonScalarT,
             LinkCpt AncestorT,
             LinkCpt TargetT,
             TransformTreeCpt... TreeTs>
-        [[nodiscard]] inline manif::SE3<CommonScalarT> accumulateSE3(const TreeTs&... trees)
+        [[nodiscard]] inline Transform<CommonScalarT>
+        accumulateTransform(const TreeTs&... trees) noexcept(kNoDebugUnitCheck)
         {
-            if constexpr (std::same_as<AncestorT, TargetT>)
+            using ParentT = typename Joint<TargetT>::Parent;
+            const Transform<CommonScalarT> edge =
+                promoteTransform<CommonScalarT>(getTransform<ParentT, TargetT>(trees...));
+            if constexpr (std::same_as<ParentT, AncestorT>)
             {
-                return manif::SE3<CommonScalarT>::Identity();
+                return edge;
             }
             else
             {
-                using ParentT = typename Joint<TargetT>::Parent;
-                const manif::SE3<CommonScalarT> edge =
-                    promoteToSE3<CommonScalarT>(getTransform<ParentT, TargetT>(trees...));
-                if constexpr (std::same_as<ParentT, AncestorT>)
-                {
-                    return edge;
-                }
-                else
-                {
-                    return accumulateSE3<CommonScalarT, AncestorT, ParentT>(trees...) * edge;
-                }
+                return accumulateTransform<CommonScalarT, AncestorT, ParentT>(trees...) * edge;
             }
         }
 
         template<LinkCpt ToT, PoseCpt PoseT, ScalarCpt CommonScalarT>
-        [[nodiscard]] inline typename ToT::Pose
-        applyPoseCast(const manif::SE3<CommonScalarT>& t_to_from, const PoseT& pose)
+        [[nodiscard]] inline typename ToT::Pose applyPoseCast(
+            const Transform<CommonScalarT>& t_to_from,
+            const PoseT& pose
+        ) noexcept(kNoDebugUnitCheck)
         {
-            const auto pose_from = promoteToSE3<CommonScalarT>(pose.value);
-            const auto pose_to = t_to_from * pose_from;
-            return typename ToT::Pose(
-                Transform<CommonScalarT>::fromSE3(pose_to).template cast<typename ToT::Scalar>()
-            );
+            const Transform<CommonScalarT> pose_from = promoteTransform<CommonScalarT>(pose.value);
+            const Transform<CommonScalarT> pose_to = (t_to_from * pose_from).normalized();
+            if constexpr (std::same_as<CommonScalarT, typename ToT::Scalar>)
+            {
+                return typename ToT::Pose(pose_to);
+            }
+            else
+            {
+                return typename ToT::Pose(pose_to.template cast<typename ToT::Scalar>());
+            }
         }
     } // namespace details
 
@@ -267,57 +385,67 @@ namespace utils {
 
     template<LinkCpt FromT, LinkCpt ToT, TransformTreeCpt... TreeTs>
         requires TreesContainPathCpt<FromT, ToT, TreeTs...>
-    [[nodiscard]] inline manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3(
+    [[nodiscard]] inline Transform<details::lookup_scalar_t<FromT, ToT>> lookupTransform(
         const TreeTs&... trees
-    )
+    ) noexcept(details::kNoDebugUnitCheck)
     {
         using CommonScalar = details::lookup_scalar_t<FromT, ToT>;
         if constexpr (std::same_as<FromT, ToT>)
         {
-            return manif::SE3<CommonScalar>::Identity();
+            return Transform<CommonScalar>::identity();
         }
         else
         {
             using Lca = LcaT<FromT, ToT>;
+            Transform<CommonScalar> result {};
             if constexpr (std::same_as<Lca, FromT>)
             {
-                return details::accumulateSE3<CommonScalar, Lca, ToT>(trees...);
+                result = details::accumulateTransform<CommonScalar, Lca, ToT>(trees...);
             }
             else if constexpr (std::same_as<Lca, ToT>)
             {
-                return details::accumulateSE3<CommonScalar, Lca, FromT>(trees...).inverse();
+                result = details::accumulateTransform<CommonScalar, Lca, FromT>(trees...).inverse();
             }
             else
             {
-                return details::accumulateSE3<CommonScalar, Lca, FromT>(trees...).inverse()
-                    * details::accumulateSE3<CommonScalar, Lca, ToT>(trees...);
+                result = details::accumulateTransform<CommonScalar, Lca, FromT>(trees...).inverse()
+                    * details::accumulateTransform<CommonScalar, Lca, ToT>(trees...);
+            }
+
+            if constexpr (details::kPathNeedsNormalize<FromT, ToT>)
+            {
+                return result.normalized();
+            }
+            else
+            {
+                return result;
             }
         }
     }
 
     template<LinkCpt FromT, LinkCpt ToT, TransformTreeCpt... TreeTs>
         requires TreesContainPathCpt<FromT, ToT, TreeTs...>
-    [[nodiscard]] inline Transform<details::lookup_scalar_t<FromT, ToT>> lookupTransform(
+    [[nodiscard]] inline manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3(
         const TreeTs&... trees
-    )
+    ) noexcept(details::kNoDebugUnitCheck)
     {
-        return Transform<details::lookup_scalar_t<FromT, ToT>>::fromSE3(
-            lookupSE3<FromT, ToT>(trees...)
-        );
+        return details::toSE3Unchecked(lookupTransform<FromT, ToT>(trees...));
     }
 
     template<LinkCpt ToT, PoseCpt PoseT, TransformTreeCpt... TreeTs>
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TreeTs...>
-    [[nodiscard]] inline typename ToT::Pose cast(const PoseT& pose, const TreeTs&... trees)
+    [[nodiscard]] inline typename ToT::Pose
+    cast(const PoseT& pose, const TreeTs&... trees) noexcept(details::kNoDebugUnitCheck)
     {
         using FromT = typename PoseT::LinkType;
         if constexpr (std::same_as<FromT, ToT>)
         {
+            details::debugAssertUnitRotation(pose.value.rotation);
             return pose;
         }
         else
         {
-            return details::applyPoseCast<ToT>(lookupSE3<ToT, FromT>(trees...), pose);
+            return details::applyPoseCast<ToT>(lookupTransform<ToT, FromT>(trees...), pose);
         }
     }
 
@@ -382,7 +510,10 @@ namespace utils {
     template<ChildLinkCpt... ChildTs>
         requires details::kAreTypesUnique<ChildTs...>
     template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-    constexpr void TransformTree<ChildTs...>::setTransform(ArgTs&&... args)
+    constexpr void TransformTree<ChildTs...>::setTransform(ArgTs&&... args) noexcept(
+        noexcept(std::declval<Joint<ChildT>&>().setTransform(std::declval<ArgTs>()...))
+        && details::kNothrowSetModified<ChildT>
+    )
         requires TreeWritableEdgeCpt<TransformTree, ParentT, ChildT, ArgTs...>
     {
         auto& joint = getJoint<ParentT, ChildT>();
@@ -396,7 +527,10 @@ namespace utils {
     template<ChildLinkCpt... ChildTs>
         requires details::kAreTypesUnique<ChildTs...>
     template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-    constexpr void TransformTree<ChildTs...>::setState(ArgTs&&... args)
+    constexpr void TransformTree<ChildTs...>::setState(ArgTs&&... args) noexcept(
+        noexcept(std::declval<Joint<ChildT>&>().setState(std::declval<ArgTs>()...))
+        && details::kNothrowSetModified<ChildT>
+    )
         requires(
             TreeContainsJointCpt<TransformTree, ChildT>
             && StatefulJointCpt<ParentT, ChildT, ArgTs...>
@@ -457,7 +591,7 @@ namespace utils {
     template<LinkCpt FromT, LinkCpt ToT>
         requires ConnectedLinksCpt<FromT, ToT>
     inline manif::SE3<details::lookup_scalar_t<FromT, ToT>>
-    TransformTree<ChildTs...>::lookupSE3() const
+    TransformTree<ChildTs...>::lookupSE3() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTree>
     {
         return utils::lookupSE3<FromT, ToT>(*this);
@@ -468,7 +602,7 @@ namespace utils {
     template<LinkCpt FromT, LinkCpt ToT>
         requires ConnectedLinksCpt<FromT, ToT>
     inline Transform<details::lookup_scalar_t<FromT, ToT>>
-    TransformTree<ChildTs...>::lookupTransform() const
+    TransformTree<ChildTs...>::lookupTransform() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTree>
     {
         return utils::lookupTransform<FromT, ToT>(*this);
@@ -477,7 +611,8 @@ namespace utils {
     template<ChildLinkCpt... ChildTs>
         requires details::kAreTypesUnique<ChildTs...>
     template<LinkCpt ToT, PoseCpt PoseT>
-    inline typename ToT::Pose TransformTree<ChildTs...>::cast(const PoseT& pose) const
+    inline typename ToT::Pose
+    TransformTree<ChildTs...>::cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTree>
     {
         return utils::cast<ToT>(pose, *this);
@@ -557,7 +692,10 @@ namespace utils {
 
     template<typename SourceTreeT, typename SubTreeT>
     template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-    constexpr void TransformTreeView<SourceTreeT, SubTreeT>::setTransform(ArgTs&&... args)
+    constexpr void TransformTreeView<SourceTreeT, SubTreeT>::setTransform(ArgTs&&... args) noexcept(
+        noexcept(std::declval<Joint<ChildT>&>().setTransform(std::declval<ArgTs>()...))
+        && details::kNothrowSetModified<ChildT>
+    )
         requires(!kIsConst && TreeWritableEdgeCpt<TransformTreeView, ParentT, ChildT, ArgTs...>)
     {
         source_->template setTransform<ParentT, ChildT>(std::forward<ArgTs>(args)...);
@@ -565,7 +703,10 @@ namespace utils {
 
     template<typename SourceTreeT, typename SubTreeT>
     template<LinkCpt ParentT, ChildLinkCpt ChildT, typename... ArgTs>
-    constexpr void TransformTreeView<SourceTreeT, SubTreeT>::setState(ArgTs&&... args)
+    constexpr void TransformTreeView<SourceTreeT, SubTreeT>::setState(ArgTs&&... args) noexcept(
+        noexcept(std::declval<Joint<ChildT>&>().setState(std::declval<ArgTs>()...))
+        && details::kNothrowSetModified<ChildT>
+    )
         requires(
             !kIsConst && TreeContainsJointCpt<TransformTreeView, ChildT>
             && StatefulJointCpt<ParentT, ChildT, ArgTs...>
@@ -585,7 +726,7 @@ namespace utils {
     template<LinkCpt FromT, LinkCpt ToT>
         requires ConnectedLinksCpt<FromT, ToT>
     inline manif::SE3<details::lookup_scalar_t<FromT, ToT>>
-    TransformTreeView<SourceTreeT, SubTreeT>::lookupSE3() const
+    TransformTreeView<SourceTreeT, SubTreeT>::lookupSE3() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTreeView>
     {
         return utils::lookupSE3<FromT, ToT>(*this);
@@ -596,6 +737,7 @@ namespace utils {
         requires ConnectedLinksCpt<FromT, ToT>
     inline Transform<details::lookup_scalar_t<FromT, ToT>>
     TransformTreeView<SourceTreeT, SubTreeT>::lookupTransform() const
+        noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTreeView>
     {
         return utils::lookupTransform<FromT, ToT>(*this);
@@ -603,8 +745,9 @@ namespace utils {
 
     template<typename SourceTreeT, typename SubTreeT>
     template<LinkCpt ToT, PoseCpt PoseT>
-    inline typename ToT::Pose
-    TransformTreeView<SourceTreeT, SubTreeT>::cast(const PoseT& pose) const
+    inline typename ToT::Pose TransformTreeView<SourceTreeT, SubTreeT>::cast(
+        const PoseT& pose
+    ) const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTreeView>
     {
         return utils::cast<ToT>(pose, *this);

@@ -17,6 +17,8 @@
 
 // C++ standard library
 #include <array>
+/* required before <manif/SE3.h> (manif 0.0.5 omits <cassert>) */
+#include <cassert>
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
@@ -24,7 +26,9 @@
 #include <string>
 #include <string_view>
 #include <type_traits>
-#include <utility>
+
+// manif library
+#include <manif/SE3.h>
 
 // miniAWARCH library
 #include "miniawarch/comm/blackboard.hpp"
@@ -92,26 +96,40 @@ namespace comm {
         }
 
         /***
-         * @brief constraint satisfied by non-empty unique child-link parameter packs
+         * @brief constraint satisfied by non-empty unique default-initializable nothrow-movable
+         *        child-link parameter packs
          */
         template<typename... ChildTs>
-        concept UniqueChildLinksCpt =
-            (sizeof...(ChildTs) > 0U) && (utils::ChildLinkCpt<ChildTs> && ...)
-            && utils::details::kAreTypesUnique<ChildTs...>;
+        concept UniqueChildLinksCpt = (sizeof...(ChildTs) > 0U)
+            && (utils::ChildLinkCpt<ChildTs> && ...)
+            && utils::details::kAreTypesUnique<ChildTs...>
+            && (std::default_initializable<utils::Joint<ChildTs>> && ...)
+            && ((std::is_nothrow_move_constructible_v<utils::Joint<ChildTs>>
+                 && std::is_nothrow_move_assignable_v<utils::Joint<ChildTs>>)
+                && ...);
 
         /***
-         * @brief constraint satisfied when all edges in `ChildTs...` are fixed joints
+         * @brief constraint satisfied when all edges in `ChildTs...` are fixed joints constructible
+         *        from `Transform`
          */
         template<typename... ChildTs>
         concept FixedChildLinksCpt = UniqueChildLinksCpt<ChildTs...>
-            && (utils::FixedJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...);
+            && (utils::FixedJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...)
+            && (std::constructible_from<utils::Joint<ChildTs>, const typename ChildTs::Transform&>
+                && ...);
 
         /***
-         * @brief constraint satisfied when all edges in `ChildTs...` are dynamic joints
+         * @brief constraint satisfied when all edges in `ChildTs...` are dynamic joints writable
+         *        from `Transform`
          */
         template<typename... ChildTs>
         concept DynamicChildLinksCpt = UniqueChildLinksCpt<ChildTs...>
-            && (utils::DynamicJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...);
+            && (utils::DynamicJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...)
+            && (utils::WritableJointCpt<
+                    typename utils::Joint<ChildTs>::Parent,
+                    ChildTs,
+                    const typename ChildTs::Transform&>
+                && ...);
     } // namespace details
 
     /* ------------------------------- Types: SharedTransform ------------------------------- */
@@ -259,7 +277,8 @@ namespace comm {
          */
         template<utils::LinkCpt FromT, utils::LinkCpt ToT>
             requires utils::ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>> lookupSE3() const
+        [[nodiscard]] manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>
+        lookupSE3() const noexcept(utils::details::kNoDebugUnitCheck)
             requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
@@ -268,14 +287,15 @@ namespace comm {
         template<utils::LinkCpt FromT, utils::LinkCpt ToT>
             requires utils::ConnectedLinksCpt<FromT, ToT>
         [[nodiscard]] utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>
-        lookupTransform() const
+        lookupTransform() const noexcept(utils::details::kNoDebugUnitCheck)
             requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` using the local mirror
          */
         template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
-        [[nodiscard]] typename ToT::Pose cast(const PoseT& pose) const
+        [[nodiscard]] typename ToT::Pose
+        cast(const PoseT& pose) const noexcept(utils::details::kNoDebugUnitCheck)
             requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
     protected:
@@ -328,7 +348,7 @@ namespace comm {
 
         static Blackboard createBlackboard(
             std::string_view name,
-            std::string_view parent_name,
+            std::optional<std::string_view> parent_name,
             const Tree& initial_tree,
             osal::MonotonicTimePoint init_stamp,
             osal::Duration expiration,
@@ -337,7 +357,7 @@ namespace comm {
 
         static Blackboard attachBlackboard(
             std::string_view name,
-            std::string_view parent_name,
+            std::optional<std::string_view> parent_name,
             osal::SHMOpenMode open_mode
         );
 
@@ -440,6 +460,24 @@ namespace comm {
         );
 
     private:
+        struct internal_tag_t {};
+
+        StaticTransform(
+            internal_tag_t,
+            std::string_view name,
+            std::optional<std::string_view> parent_name,
+            const Tree& initial_tree,
+            osal::MonotonicTimePoint init_stamp,
+            osal::SHMOpenMode open_mode
+        );
+
+        StaticTransform(
+            internal_tag_t,
+            std::string_view name,
+            std::optional<std::string_view> parent_name,
+            osal::SHMOpenMode open_mode
+        );
+
         void pullAllImmutableOnce();
     };
 
@@ -618,35 +656,56 @@ namespace comm {
 
         /***
          * @brief lazily synchronize edges along `FromT -> LCA -> ToT` and compose `SE(3)`
-         * @return composed `manif::SE3` when all path edges are fresh; `std::nullopt` otherwise
+         * @return composed `manif::SE3` when all path edges are fresh and valid; `std::nullopt`
+         *         otherwise
          */
         template<utils::LinkCpt FromT, utils::LinkCpt ToT>
             requires utils::ConnectedLinksCpt<FromT, ToT>
         [[nodiscard]] std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
-        tryLookupSE3(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now())
+        tryLookupSE3(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
             requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief lazily synchronize edges along `FromT -> LCA -> ToT` and compose POD `Transform`
-         * @return composed POD `Transform` when all path edges are fresh; `std::nullopt` otherwise
+         * @return composed POD `Transform` when all path edges are fresh and valid; `std::nullopt`
+         *         otherwise
          */
         template<utils::LinkCpt FromT, utils::LinkCpt ToT>
             requires utils::ConnectedLinksCpt<FromT, ToT>
         [[nodiscard]] std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
-        tryLookupTransform(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now())
+        tryLookupTransform(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
             requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief lazily synchronize path edges and transform a strongly-typed 6-DoF `Pose`
-         * @return transformed pose in `ToT` when all path edges are fresh; `std::nullopt`
-         *         otherwise
+         * @return transformed pose in `ToT` when all path edges and `pose` are fresh and valid;
+         *         `std::nullopt` otherwise
          */
         template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
         [[nodiscard]] std::optional<typename ToT::Pose> tryCast(
             const PoseT& pose,
             osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        )
+        ) noexcept
             requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
+
+    private:
+        struct internal_tag_t {};
+
+        DynamicTransform(
+            internal_tag_t,
+            std::string_view name,
+            std::optional<std::string_view> parent_name,
+            const Tree& initial_tree,
+            osal::Duration default_expiration,
+            osal::SHMOpenMode open_mode
+        );
+
+        DynamicTransform(
+            internal_tag_t,
+            std::string_view name,
+            std::optional<std::string_view> parent_name,
+            osal::SHMOpenMode open_mode
+        );
     };
 
     /* ----------------------------- Concepts: SharedTransform ------------------------------ */
@@ -679,7 +738,7 @@ namespace comm {
         template<typename ParentT, typename ChildT, typename... SourceTs>
         concept SourcesContainUniqueEdgeCpt = utils::JointEdgeCpt<ParentT, ChildT>
             && (kIsAnyTransformSource<std::remove_cvref_t<SourceTs>> && ...)
-            && (((kSourceContainsJoint<SourceTs, ChildT> ? 1U : 0U) + ...) == 1U);
+            && ((0U + ... + (kSourceContainsJoint<SourceTs, ChildT> ? 1U : 0U)) == 1U);
 
         template<typename AncestorT, typename TargetT, typename... SourceTs>
         struct sources_contain_chain_t {
@@ -757,7 +816,7 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
     [[nodiscard]] std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
-    tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources);
+    tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
      * @brief compose `T_{From -> To}` as POD `utils::Transform` across mixed transform sources
@@ -765,17 +824,17 @@ namespace comm {
     template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
     [[nodiscard]] std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
-    tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources);
+    tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
      * @brief transform a strongly-typed 6-DoF `Pose` across mixed transform sources
-     * @return transformed pose in `ToT` when every traversed dynamic edge is fresh; `std::nullopt`
-     *         otherwise
+     * @return transformed pose in `ToT` when every traversed dynamic edge and `pose` are fresh and
+     *         valid; `std::nullopt` otherwise
      */
     template<utils::LinkCpt ToT, utils::PoseCpt PoseT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] std::optional<typename ToT::Pose>
-    tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources);
+    tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 } // namespace comm
 } // namespace miniawarch
 
