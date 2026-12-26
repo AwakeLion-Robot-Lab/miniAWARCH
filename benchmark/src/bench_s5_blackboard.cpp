@@ -1,14 +1,18 @@
 #include "common.hpp"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
-#include <fcntl.h>
 #include <pthread.h>
+#include <stdexcept>
 #include <string>
-#include <sys/mman.h>
+#include <string_view>
 #include <tuple>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 #include "miniawarch/comm/blackboard.hpp"
@@ -22,15 +26,16 @@ namespace {
 
 using Pod64 = bench::PodPayload<64U>;
 
+constexpr std::size_t kWarmup = 10000U;
+constexpr std::size_t kIters = 500000U;
+constexpr std::uint64_t kWriterReadyTimeoutNs = 10'000'000'000ULL;
+
 struct alignas(64) WriterCtrl {
     alignas(64) std::atomic<std::uint64_t> ready { 0 };
     alignas(64) std::atomic<std::uint64_t> stop { 0 };
     alignas(64) std::atomic<std::uint64_t> writes { 0 };
 };
 
-// ============================================================================
-// Baseline: PTHREAD_PROCESS_SHARED pthread_rwlock_t + /dev/shm KV store
-// ============================================================================
 struct alignas(64) RwLockKvEntry {
     char key[64];
     Pod64 val;
@@ -43,167 +48,212 @@ struct alignas(64) RwLockKvShm {
     RwLockKvEntry entries[64];
 };
 
-void rwKvInit(RwLockKvShm* shm)
-{
-    std::memset(static_cast<void*>(shm), 0, sizeof(RwLockKvShm));
-    pthread_rwlockattr_t attr;
-    if (::pthread_rwlockattr_init(&attr) != 0)
+class ScopedRwLockKv {
+public:
+    static ScopedRwLockKv create(const std::string& name)
     {
-        throw std::runtime_error("pthread_rwlockattr_init failed");
+        auto shm = bench::PosixShmMapping<RwLockKvShm>::create(name);
+        bench::initProcessSharedRwLock(shm->lock);
+        return ScopedRwLockKv(std::move(shm), true);
     }
-    if (::pthread_rwlockattr_setpshared(&attr, PTHREAD_PROCESS_SHARED) != 0)
-    {
-        ::pthread_rwlockattr_destroy(&attr);
-        throw std::runtime_error("pthread_rwlockattr_setpshared failed");
-    }
-    if (::pthread_rwlock_init(&shm->lock, &attr) != 0)
-    {
-        ::pthread_rwlockattr_destroy(&attr);
-        throw std::runtime_error("pthread_rwlock_init failed");
-    }
-    ::pthread_rwlockattr_destroy(&attr);
-}
 
-void rwKvSet(RwLockKvShm* shm, std::string_view key, const Pod64& val)
-{
-    ::pthread_rwlock_wrlock(&shm->lock);
-    for (std::uint32_t i = 0; i < shm->count; ++i)
+    static ScopedRwLockKv open(const std::string& name)
     {
-        if (shm->entries[i].used && std::string_view(shm->entries[i].key) == key)
+        return ScopedRwLockKv(bench::PosixShmMapping<RwLockKvShm>::open(name), false);
+    }
+
+    ScopedRwLockKv(const ScopedRwLockKv&) = delete;
+    ScopedRwLockKv& operator=(const ScopedRwLockKv&) = delete;
+
+    ScopedRwLockKv(ScopedRwLockKv&& other) noexcept
+        : shm_(std::move(other.shm_)), owner_(std::exchange(other.owner_, false))
+    {
+    }
+
+    ~ScopedRwLockKv()
+    {
+        if (owner_ && shm_.get() != nullptr)
         {
-            shm->entries[i].val = val;
-            ::pthread_rwlock_unlock(&shm->lock);
-            return;
+            (void)::pthread_rwlock_destroy(&shm_->lock);
         }
     }
-    if (shm->count < 64U)
+
+    void set(std::string_view key, const Pod64& val)
     {
+        auto* shm = shm_.get();
+        bench::rwLockWrite(shm->lock);
+        for (std::uint32_t i = 0U; i < shm->count; ++i)
+        {
+            if (shm->entries[i].used && std::string_view(shm->entries[i].key) == key)
+            {
+                shm->entries[i].val = val;
+                bench::rwUnlock(shm->lock);
+                return;
+            }
+        }
+        if (shm->count >= 64U)
+        {
+            bench::rwUnlock(shm->lock);
+            throw std::runtime_error("RwLockKvShm key capacity exceeded");
+        }
         auto& e = shm->entries[shm->count++];
         std::memset(e.key, 0, sizeof(e.key));
         std::memcpy(e.key, key.data(), std::min(key.size(), sizeof(e.key) - 1U));
         e.val = val;
         e.used = true;
+        bench::rwUnlock(shm->lock);
     }
-    ::pthread_rwlock_unlock(&shm->lock);
-}
 
-bool rwKvGet(RwLockKvShm* shm, std::string_view key, Pod64& out)
-{
-    ::pthread_rwlock_rdlock(&shm->lock);
-    for (std::uint32_t i = 0; i < shm->count; ++i)
+    bool get(std::string_view key, Pod64& out) const
     {
-        if (shm->entries[i].used && std::string_view(shm->entries[i].key) == key)
+        auto* shm = shm_.get();
+        bench::rwLockRead(shm->lock);
+        bool found = false;
+        for (std::uint32_t i = 0U; i < shm->count; ++i)
         {
-            out = shm->entries[i].val;
-            ::pthread_rwlock_unlock(&shm->lock);
-            return true;
+            if (shm->entries[i].used && std::string_view(shm->entries[i].key) == key)
+            {
+                out = shm->entries[i].val;
+                found = true;
+                break;
+            }
         }
+        bench::rwUnlock(shm->lock);
+        return found;
     }
-    ::pthread_rwlock_unlock(&shm->lock);
-    return false;
+
+private:
+    ScopedRwLockKv(bench::PosixShmMapping<RwLockKvShm> shm, bool owner) noexcept
+        : shm_(std::move(shm)), owner_(owner)
+    {
+    }
+
+    bench::PosixShmMapping<RwLockKvShm> shm_;
+    bool owner_ { false };
+};
+
+template<typename WriteFn>
+void runWriterLoop(const std::string& ctrl_name, double freq_hz, WriteFn&& write_fn)
+{
+    auto ctrl = bench::PosixShmMapping<WriterCtrl>::open(ctrl_name);
+    Pod64 val {};
+    std::uint64_t seq = 1U;
+    ctrl->ready.store(1ULL, std::memory_order_release);
+
+    if (freq_hz <= 0.0)
+    {
+        while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
+        {
+            val.seq = seq++;
+            val.send_ns = bench::nowNs();
+            write_fn(val);
+            ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
+        }
+        return;
+    }
+
+    PeriodicTimer timer = PeriodicTimer::fromFrequency(freq_hz);
+    while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
+    {
+        (void)timer.wait();
+        val.seq = seq++;
+        val.send_ns = bench::nowNs();
+        write_fn(val);
+        ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
+    }
 }
 
 void runBbWriterWorker(const std::string& bb_name, const std::string& ctrl_name, double freq_hz)
 {
     bench::pinToCore(1);
     Blackboard bb(bb_name, miniawarch::osal::SHMOpenMode::OpenExisting);
-
-    int fd = ::shm_open(ctrl_name.c_str(), O_RDWR, 0600);
-    if (fd < 0)
-    {
-        throw std::runtime_error("S5 bb writer ctrl shm_open failed");
-    }
-    void* mem = ::mmap(nullptr, sizeof(WriterCtrl), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    ::close(fd);
-    auto* ctrl = reinterpret_cast<WriterCtrl*>(mem);
-
-    Pod64 val {};
-    std::uint64_t seq = 1;
-    ctrl->ready.store(1ULL, std::memory_order_release);
-
-    if (freq_hz <= 0.0)
-    {
-        while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
-        {
-            val.seq = seq++;
-            val.send_ns = bench::nowNs();
-            bb.set<Pod64>("state/pose", val);
-            ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
-        }
-    }
-    else
-    {
-        PeriodicTimer timer = PeriodicTimer::fromFrequency(freq_hz);
-        while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
-        {
-            (void)timer.wait();
-            val.seq = seq++;
-            val.send_ns = bench::nowNs();
-            bb.set<Pod64>("state/pose", val);
-            ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
-        }
-    }
-
-    ::munmap(mem, sizeof(WriterCtrl));
+    runWriterLoop(ctrl_name, freq_hz, [&](const Pod64& val) { bb.set<Pod64>("state/pose", val); });
 }
 
 void runRwWriterWorker(const std::string& kv_name, const std::string& ctrl_name, double freq_hz)
 {
     bench::pinToCore(1);
-    int kfd = ::shm_open(kv_name.c_str(), O_RDWR, 0600);
-    if (kfd < 0)
-    {
-        throw std::runtime_error("S5 rw writer kv shm_open failed");
-    }
-    void* kmem = ::mmap(nullptr, sizeof(RwLockKvShm), PROT_READ | PROT_WRITE, MAP_SHARED, kfd, 0);
-    ::close(kfd);
-    auto* kv = reinterpret_cast<RwLockKvShm*>(kmem);
+    auto kv = ScopedRwLockKv::open(kv_name);
+    runWriterLoop(ctrl_name, freq_hz, [&](const Pod64& val) { kv.set("state/pose", val); });
+}
 
-    int cfd = ::shm_open(ctrl_name.c_str(), O_RDWR, 0600);
-    if (cfd < 0)
+void waitWriterReady(const WriterCtrl* ctrl, bench::ChildReaper& reaper, const char* label)
+{
+    const std::uint64_t deadline = bench::nowNs() + kWriterReadyTimeoutNs;
+    while (ctrl->ready.load(std::memory_order_acquire) == 0ULL)
     {
-        throw std::runtime_error("S5 rw writer ctrl shm_open failed");
-    }
-    void* cmem = ::mmap(nullptr, sizeof(WriterCtrl), PROT_READ | PROT_WRITE, MAP_SHARED, cfd, 0);
-    ::close(cfd);
-    auto* ctrl = reinterpret_cast<WriterCtrl*>(cmem);
-
-    Pod64 val {};
-    std::uint64_t seq = 1;
-    ctrl->ready.store(1ULL, std::memory_order_release);
-
-    if (freq_hz <= 0.0)
-    {
-        while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
+        reaper.checkAllAlive(label);
+        if (bench::nowNs() >= deadline)
         {
-            val.seq = seq++;
-            val.send_ns = bench::nowNs();
-            rwKvSet(kv, "state/pose", val);
-            ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
+            throw std::runtime_error(std::string(label) + ": writer ready timeout");
         }
+        ::usleep(500);
+    }
+}
+
+struct TimedResult {
+    bench::Stats stats {};
+    bench::RusageSnap ru {};
+};
+
+template<typename CallFn, typename AfterFn>
+TimedResult measureLoop(std::size_t warmup, std::size_t iters, CallFn&& call_fn, AfterFn&& after_fn)
+{
+    std::vector<std::uint64_t> samples;
+    bench::preTouchSamples(samples, iters);
+    std::uint64_t t_start = 0U;
+    bench::RusageSnap ru_start {};
+    for (std::size_t i = 0U; i < warmup + iters; ++i)
+    {
+        if (i == warmup)
+        {
+            ru_start = bench::readRusage();
+            t_start = bench::nowNs();
+        }
+        const std::uint64_t t0 = bench::nowNs();
+        auto result = call_fn(i);
+        const std::uint64_t t1 = bench::nowNs();
+        after_fn(result, i >= warmup);
+        if (i >= warmup)
+        {
+            samples.push_back(t1 >= t0 ? (t1 - t0) : 0ULL);
+        }
+    }
+    const std::uint64_t elapsed = bench::nowNs() - t_start;
+    const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+    return { bench::computeStats(samples, elapsed), ru };
+}
+
+void printS5Row(
+    std::string transport,
+    std::string mode,
+    const TimedResult& res,
+    bool is_pub,
+    std::uint64_t missed,
+    std::string backend_note
+)
+{
+    bench::CsvRow row {};
+    row.scenario = "S5_Blackboard";
+    row.transport = std::move(transport);
+    row.mode = std::move(mode);
+    row.payload_bytes = sizeof(Pod64);
+    row.stats = res.stats;
+    row.missed = missed;
+    if (is_pub)
+    {
+        row.pub_ru = res.ru;
     }
     else
     {
-        PeriodicTimer timer = PeriodicTimer::fromFrequency(freq_hz);
-        while (ctrl->stop.load(std::memory_order_acquire) == 0ULL)
-        {
-            (void)timer.wait();
-            val.seq = seq++;
-            val.send_ns = bench::nowNs();
-            rwKvSet(kv, "state/pose", val);
-            ctrl->writes.fetch_add(1ULL, std::memory_order_relaxed);
-        }
+        row.sub_ru = res.ru;
     }
-
-    ::munmap(cmem, sizeof(WriterCtrl));
-    ::munmap(kmem, sizeof(RwLockKvShm));
+    row.backend_note = std::move(backend_note);
+    bench::printCsvRow(row);
 }
 
 void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string& pid_str)
 {
-    constexpr std::size_t kWarmup = 10000U;
-    constexpr std::size_t kIters = 500000U;
-
     bench::pinToCore(0);
     const std::string root_name = "bench/s5_root_" + pid_str;
     Pod64 val {};
@@ -211,120 +261,79 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
     Blackboard root(root_name);
     root.add<Pod64>("state/pose", val).create();
 
-    // 1. Uncontended get<T>() (default clock_gettime inside get)
     {
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, kIters);
-        volatile std::uint64_t sink = 0;
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
+        volatile std::uint64_t sink = 0U;
+        const auto res = measureLoop(
+            kWarmup,
+            kIters,
+            [&](std::size_t) { return root.get<Pod64>("state/pose"); },
+            [&](const auto& got, bool) {
+                if (!got.has_value())
+                {
+                    throw std::runtime_error("S5 uncontended get returned nullopt");
+                }
+                sink += got->seq;
             }
-            const std::uint64_t t0 = bench::nowNs();
-            auto res = root.get<Pod64>("state/pose");
-            const std::uint64_t t1 = bench::nowNs();
-            if (!res.has_value())
-            {
-                throw std::runtime_error("S5 uncontended get returned nullopt");
-            }
-            sink += res->seq;
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        );
         (void)sink;
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "miniAWARCH_Blackboard";
-        row.mode = "get_uncontended";
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.sub_ru = ru;
-        row.backend_note = "seqlock_default_now";
-        bench::printCsvRow(row);
+        printS5Row(
+            "miniAWARCH_Blackboard",
+            "get_uncontended",
+            res,
+            false,
+            0U,
+            "seqlock_default_now"
+        );
     }
 
-    // 2. Uncontended get<T>(key, cached_now)
     {
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, kIters);
-        volatile std::uint64_t sink = 0;
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
+        volatile std::uint64_t sink = 0U;
         const MonotonicTimePoint tick_now = MonotonicTimePoint::now();
-        for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
+        const auto res = measureLoop(
+            kWarmup,
+            kIters,
+            [&](std::size_t) { return root.get<Pod64>("state/pose", tick_now); },
+            [&](const auto& got, bool) {
+                if (!got.has_value())
+                {
+                    throw std::runtime_error("S5 cached_now get returned nullopt");
+                }
+                sink += got->seq;
             }
-            const std::uint64_t t0 = bench::nowNs();
-            auto res = root.get<Pod64>("state/pose", tick_now);
-            const std::uint64_t t1 = bench::nowNs();
-            if (!res.has_value())
-            {
-                throw std::runtime_error("S5 cached_now get returned nullopt");
-            }
-            sink += res->seq;
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        );
         (void)sink;
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "miniAWARCH_Blackboard";
-        row.mode = "get_uncontended_cached_now";
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.sub_ru = ru;
-        row.backend_note = "seqlock_cached_now";
-        bench::printCsvRow(row);
+        printS5Row(
+            "miniAWARCH_Blackboard",
+            "get_uncontended_cached_now",
+            res,
+            false,
+            0U,
+            "seqlock_cached_now"
+        );
     }
 
-    // 3. set<T>() overwrite latency (lazy first-write OFD lock, zero-syscall hot path)
     {
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, kIters);
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
-            }
-            val.seq = i;
-            const std::uint64_t t0 = bench::nowNs();
-            root.set<Pod64>("state/pose", val);
-            const std::uint64_t t1 = bench::nowNs();
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        const auto res = measureLoop(
+            kWarmup,
+            kIters,
+            [&](std::size_t i) {
+                val.seq = i;
+                root.set<Pod64>("state/pose", val);
+                return 0;
+            },
+            [](int, bool) {}
+        );
         root.releaseWrite("state/pose");
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "miniAWARCH_Blackboard";
-        row.mode = "set_overwrite";
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.pub_ru = ru;
-        row.backend_note = "double_buf_lazy_ofd";
-        bench::printCsvRow(row);
+        printS5Row(
+            "miniAWARCH_Blackboard",
+            "set_overwrite",
+            res,
+            true,
+            0U,
+            "double_buf_lazy_ofd"
+        );
     }
 
-    // 4 & 5. 4-level parent alias chain get<T>() (default now and cached_now)
     {
         Blackboard l1("bench/s5_l1_" + pid_str, root_name);
         l1.add("alias_l1", "state/pose").create();
@@ -335,295 +344,177 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
         Blackboard l4("bench/s5_l4_" + pid_str, "bench/s5_l3_" + pid_str);
         l4.add("alias_l4", "alias_l3").create();
 
-        for (bool use_cached_now: { false, true })
+        for (const bool use_cached_now: { false, true })
         {
-            std::vector<std::uint64_t> samples;
-            bench::preTouchSamples(samples, kIters);
-            volatile std::uint64_t sink = 0;
-            std::uint64_t t_start = 0;
-            bench::RusageSnap ru_start {};
+            volatile std::uint64_t sink = 0U;
             const MonotonicTimePoint tick_now = MonotonicTimePoint::now();
-            for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-            {
-                if (i == kWarmup)
-                {
-                    ru_start = bench::readRusage();
-                    t_start = bench::nowNs();
+            const auto res = measureLoop(
+                kWarmup,
+                kIters,
+                [&](std::size_t) {
+                    return use_cached_now
+                        ? l4.get<Pod64>("alias_l4", tick_now)
+                        : l4.get<Pod64>("alias_l4");
+                },
+                [&](const auto& got, bool) {
+                    if (!got.has_value())
+                    {
+                        throw std::runtime_error("S5 4-level alias get returned nullopt");
+                    }
+                    sink += got->seq;
                 }
-                const std::uint64_t t0 = bench::nowNs();
-                auto res = use_cached_now
-                    ? l4.get<Pod64>("alias_l4", tick_now)
-                    : l4.get<Pod64>("alias_l4");
-                const std::uint64_t t1 = bench::nowNs();
-                if (!res.has_value())
-                {
-                    throw std::runtime_error("S5 4-level alias get returned nullopt");
-                }
-                sink += res->seq;
-                if (i >= kWarmup) samples.push_back(t1 - t0);
-            }
-            const std::uint64_t elapsed = bench::nowNs() - t_start;
-            const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+            );
             (void)sink;
-
-            bench::CsvRow row {};
-            row.scenario = "S5_Blackboard";
-            row.transport = "miniAWARCH_Blackboard";
-            row.mode = use_cached_now ? "get_4level_alias_cached_now" : "get_4level_alias";
-            row.payload_bytes = sizeof(Pod64);
-            row.stats = bench::computeStats(samples, elapsed);
-            row.sub_ru = ru;
-            row.backend_note = use_cached_now ? "alias_4hop_cached_now" : "alias_4hop_default_now";
-            bench::printCsvRow(row);
+            printS5Row(
+                "miniAWARCH_Blackboard",
+                use_cached_now ? "get_4level_alias_cached_now" : "get_4level_alias",
+                res,
+                false,
+                0U,
+                use_cached_now ? "alias_4hop_cached_now" : "alias_4hop_default_now"
+            );
         }
     }
 
-    // 6 & 7. Contended get<T>() under 10 kHz writer and saturated busy writer
-    for (const auto& [label, freq_arg, reads]: std::vector<std::tuple<std::string, std::string, std::size_t>> {
-             { "get_contended_10kHz_writer", "10000", 500000U },
-             { "get_contended_busy_writer", "0", 200000U },
-         })
+    const std::vector<std::tuple<std::string, std::string, std::size_t>> contended_cases {
+        { "get_contended_10kHz_writer", "10000", 500000U },
+        { "get_contended_busy_writer", "0", 200000U },
+    };
+    for (const auto& [label, freq_arg, reads]: contended_cases)
     {
         const std::string ctrl_name = "/bench_s5_bbctrl_" + pid_str + "_" + freq_arg;
-        ::shm_unlink(ctrl_name.c_str());
-        int cfd = ::shm_open(ctrl_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-        if (cfd < 0 || ::ftruncate(cfd, sizeof(WriterCtrl)) != 0)
-        {
-            throw std::runtime_error("S5 ctrl shm setup failed");
-        }
-        void* cmem = ::mmap(nullptr, sizeof(WriterCtrl), PROT_READ | PROT_WRITE, MAP_SHARED, cfd, 0);
-        ::close(cfd);
-        auto* ctrl = new (cmem) WriterCtrl();
+        auto ctrl = bench::PosixShmMapping<WriterCtrl>::create(ctrl_name);
+        bench::ChildReaper reaper(&ctrl->stop);
+        reaper.add(bench::spawnSelf(exe_path, { "--bb-writer", root_name, ctrl_name, freq_arg }));
+        waitWriterReady(ctrl.get(), reaper, "s5_bb_writer");
 
-        pid_t writer = bench::spawnSelf(
-            exe_path,
-            { "--bb-writer", root_name, ctrl_name, freq_arg }
+        std::uint64_t nullopt_count = 0U;
+        std::uint64_t ok_count = 0U;
+        volatile std::uint64_t sink = 0U;
+        const auto res = measureLoop(
+            kWarmup,
+            reads,
+            [&](std::size_t) { return root.get<Pod64>("state/pose"); },
+            [&](const auto& got, bool measured) {
+                if (got.has_value())
+                {
+                    sink += got->seq;
+                    if (measured)
+                    {
+                        ++ok_count;
+                    }
+                }
+                else if (measured)
+                {
+                    ++nullopt_count;
+                }
+            }
         );
-        while (ctrl->ready.load(std::memory_order_acquire) == 0ULL)
-        {
-            ::usleep(500);
-        }
-
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, reads);
-        std::uint64_t nullopt_count = 0;
-        std::uint64_t ok_count = 0;
-        volatile std::uint64_t sink = 0;
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + reads; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
-            }
-            const std::uint64_t t0 = bench::nowNs();
-            auto res = root.get<Pod64>("state/pose");
-            const std::uint64_t t1 = bench::nowNs();
-            if (res.has_value())
-            {
-                sink += res->seq;
-                if (i >= kWarmup) ++ok_count;
-            }
-            else if (i >= kWarmup)
-            {
-                ++nullopt_count;
-            }
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
         (void)sink;
 
         ctrl->stop.store(1ULL, std::memory_order_release);
-        bench::waitChildOrThrow(writer, "s5_bb_writer");
+        reaper.waitAllOrThrow("s5_bb_writer");
         const std::uint64_t total_writes = ctrl->writes.load(std::memory_order_acquire);
-
-        ::munmap(cmem, sizeof(WriterCtrl));
-        ::shm_unlink(ctrl_name.c_str());
 
         if (ok_count == 0ULL)
         {
             throw std::runtime_error("S5 contended Blackboard had zero successful reads");
         }
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "miniAWARCH_Blackboard";
-        row.mode = label;
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.missed = nullopt_count;
-        row.sub_ru = ru;
-        row.backend_note = "writes=" + std::to_string(total_writes);
-        bench::printCsvRow(row);
+        printS5Row(
+            "miniAWARCH_Blackboard",
+            label,
+            res,
+            false,
+            nullopt_count,
+            "writes=" + std::to_string(total_writes)
+        );
     }
 }
 
 void runPthreadRwlockSuite(const std::string& exe_path, const std::string& pid_str)
 {
-    constexpr std::size_t kWarmup = 10000U;
-    constexpr std::size_t kIters = 500000U;
-
     bench::pinToCore(0);
     const std::string kv_name = "/bench_s5_rwkv_" + pid_str;
-    ::shm_unlink(kv_name.c_str());
-    int kfd = ::shm_open(kv_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-    if (kfd < 0 || ::ftruncate(kfd, sizeof(RwLockKvShm)) != 0)
-    {
-        throw std::runtime_error("S5 rwkv shm setup failed");
-    }
-    void* kmem = ::mmap(nullptr, sizeof(RwLockKvShm), PROT_READ | PROT_WRITE, MAP_SHARED, kfd, 0);
-    ::close(kfd);
-    auto* kv = reinterpret_cast<RwLockKvShm*>(kmem);
-    rwKvInit(kv);
+    auto kv = ScopedRwLockKv::create(kv_name);
 
     Pod64 val {};
     val.seq = 42ULL;
-    rwKvSet(kv, "state/pose", val);
+    kv.set("state/pose", val);
 
-    // 1. Uncontended rdlock get
     {
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, kIters);
         Pod64 out {};
-        volatile std::uint64_t sink = 0;
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
+        volatile std::uint64_t sink = 0U;
+        const auto res = measureLoop(
+            kWarmup,
+            kIters,
+            [&](std::size_t) { return kv.get("state/pose", out); },
+            [&](bool ok, bool) {
+                if (!ok)
+                {
+                    throw std::runtime_error("rwKvGet failed");
+                }
+                sink += out.seq;
             }
-            const std::uint64_t t0 = bench::nowNs();
-            bool ok = rwKvGet(kv, "state/pose", out);
-            const std::uint64_t t1 = bench::nowNs();
-            if (!ok) throw std::runtime_error("rwKvGet failed");
-            sink += out.seq;
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        );
         (void)sink;
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "pthread_rwlock_shm";
-        row.mode = "get_uncontended";
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.sub_ru = ru;
-        row.backend_note = "pshared_rwlock";
-        bench::printCsvRow(row);
+        printS5Row("pthread_rwlock_shm", "get_uncontended", res, false, 0U, "pshared_rwlock");
     }
 
-    // 2. wrlock overwrite
     {
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, kIters);
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + kIters; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
-            }
-            val.seq = i;
-            const std::uint64_t t0 = bench::nowNs();
-            rwKvSet(kv, "state/pose", val);
-            const std::uint64_t t1 = bench::nowNs();
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "pthread_rwlock_shm";
-        row.mode = "set_overwrite";
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.pub_ru = ru;
-        row.backend_note = "pshared_rwlock";
-        bench::printCsvRow(row);
+        const auto res = measureLoop(
+            kWarmup,
+            kIters,
+            [&](std::size_t i) {
+                val.seq = i;
+                kv.set("state/pose", val);
+                return 0;
+            },
+            [](int, bool) {}
+        );
+        printS5Row("pthread_rwlock_shm", "set_overwrite", res, true, 0U, "pshared_rwlock");
     }
 
-    // 3 & 4. Contended rdlock get under 10 kHz writer and saturated busy writer
-    for (const auto& [label, freq_arg, reads]: std::vector<std::tuple<std::string, std::string, std::size_t>> {
-             { "get_contended_10kHz_writer", "10000", 500000U },
-             { "get_contended_busy_writer", "0", 200000U },
-         })
+    const std::vector<std::tuple<std::string, std::string, std::size_t>> contended_cases {
+        { "get_contended_10kHz_writer", "10000", 500000U },
+        { "get_contended_busy_writer", "0", 200000U },
+    };
+    for (const auto& [label, freq_arg, reads]: contended_cases)
     {
         const std::string ctrl_name = "/bench_s5_rwctrl_" + pid_str + "_" + freq_arg;
-        ::shm_unlink(ctrl_name.c_str());
-        int cfd = ::shm_open(ctrl_name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-        if (cfd < 0 || ::ftruncate(cfd, sizeof(WriterCtrl)) != 0)
-        {
-            throw std::runtime_error("S5 rwctrl shm setup failed");
-        }
-        void* cmem = ::mmap(nullptr, sizeof(WriterCtrl), PROT_READ | PROT_WRITE, MAP_SHARED, cfd, 0);
-        ::close(cfd);
-        auto* ctrl = new (cmem) WriterCtrl();
+        auto ctrl = bench::PosixShmMapping<WriterCtrl>::create(ctrl_name);
+        bench::ChildReaper reaper(&ctrl->stop);
+        reaper.add(bench::spawnSelf(exe_path, { "--rw-writer", kv_name, ctrl_name, freq_arg }));
+        waitWriterReady(ctrl.get(), reaper, "s5_rw_writer");
 
-        pid_t writer = bench::spawnSelf(
-            exe_path,
-            { "--rw-writer", kv_name, ctrl_name, freq_arg }
-        );
-        while (ctrl->ready.load(std::memory_order_acquire) == 0ULL)
-        {
-            ::usleep(500);
-        }
-
-        std::vector<std::uint64_t> samples;
-        bench::preTouchSamples(samples, reads);
         Pod64 out {};
-        volatile std::uint64_t sink = 0;
-        std::uint64_t t_start = 0;
-        bench::RusageSnap ru_start {};
-        for (std::size_t i = 0; i < kWarmup + reads; ++i)
-        {
-            if (i == kWarmup)
-            {
-                ru_start = bench::readRusage();
-                t_start = bench::nowNs();
+        volatile std::uint64_t sink = 0U;
+        const auto res = measureLoop(
+            kWarmup,
+            reads,
+            [&](std::size_t) { return kv.get("state/pose", out); },
+            [&](bool ok, bool) {
+                if (!ok)
+                {
+                    throw std::runtime_error("rwKvGet contended failed");
+                }
+                sink += out.seq;
             }
-            const std::uint64_t t0 = bench::nowNs();
-            bool ok = rwKvGet(kv, "state/pose", out);
-            const std::uint64_t t1 = bench::nowNs();
-            if (!ok) throw std::runtime_error("rwKvGet contended failed");
-            sink += out.seq;
-            if (i >= kWarmup) samples.push_back(t1 - t0);
-        }
-        const std::uint64_t elapsed = bench::nowNs() - t_start;
-        const auto ru = bench::diffRusage(ru_start, bench::readRusage());
+        );
         (void)sink;
 
         ctrl->stop.store(1ULL, std::memory_order_release);
-        bench::waitChildOrThrow(writer, "s5_rw_writer");
+        reaper.waitAllOrThrow("s5_rw_writer");
         const std::uint64_t total_writes = ctrl->writes.load(std::memory_order_acquire);
 
-        ::munmap(cmem, sizeof(WriterCtrl));
-        ::shm_unlink(ctrl_name.c_str());
-
-        bench::CsvRow row {};
-        row.scenario = "S5_Blackboard";
-        row.transport = "pthread_rwlock_shm";
-        row.mode = label;
-        row.payload_bytes = sizeof(Pod64);
-        row.stats = bench::computeStats(samples, elapsed);
-        row.sub_ru = ru;
-        row.backend_note = "writes=" + std::to_string(total_writes);
-        bench::printCsvRow(row);
+        printS5Row(
+            "pthread_rwlock_shm",
+            label,
+            res,
+            false,
+            0U,
+            "writes=" + std::to_string(total_writes)
+        );
     }
-
-    ::pthread_rwlock_destroy(&kv->lock);
-    ::munmap(kmem, sizeof(RwLockKvShm));
-    ::shm_unlink(kv_name.c_str());
 }
 
 } // namespace

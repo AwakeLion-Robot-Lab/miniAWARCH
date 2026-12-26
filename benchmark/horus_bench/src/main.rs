@@ -12,6 +12,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+mod mem_bench;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct Pod16 {
@@ -102,21 +104,21 @@ struct ShmCoord {
 }
 
 #[derive(Clone, Copy, Default)]
-struct RusageSnap {
-    minflt: i64,
-    majflt: i64,
-    nvcsw: i64,
-    nivcsw: i64,
+pub(crate) struct RusageSnap {
+    pub(crate) minflt: i64,
+    pub(crate) majflt: i64,
+    pub(crate) nvcsw: i64,
+    pub(crate) nivcsw: i64,
 }
 
-fn scratch_dir() -> PathBuf {
+pub(crate) fn scratch_dir() -> PathBuf {
     PathBuf::from(
         env::var("BENCH_SCRATCH_DIR").unwrap_or_else(|_| "/work/.tmp/benchmark".to_string()),
     )
 }
 
 #[inline(always)]
-fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -157,7 +159,7 @@ fn fanout_counts_for_host() -> Vec<usize> {
     out
 }
 
-fn read_rusage() -> RusageSnap {
+pub(crate) fn read_rusage() -> RusageSnap {
     unsafe {
         let mut ru: libc::rusage = std::mem::zeroed();
         libc::getrusage(libc::RUSAGE_SELF, &mut ru);
@@ -170,7 +172,7 @@ fn read_rusage() -> RusageSnap {
     }
 }
 
-fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
+pub(crate) fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
     RusageSnap {
         minflt: end.minflt - start.minflt,
         majflt: end.majflt - start.majflt,
@@ -180,6 +182,9 @@ fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
 }
 
 fn write_rusage_file(path: &str, snap: RusageSnap) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(
         path,
         format!("{} {} {} {}\n", snap.minflt, snap.majflt, snap.nvcsw, snap.nivcsw),
@@ -187,47 +192,44 @@ fn write_rusage_file(path: &str, snap: RusageSnap) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn read_rusage_file(path: &str) -> RusageSnap {
-    let mut snap = RusageSnap::default();
-    if let Ok(content) = fs::read_to_string(path) {
-        let parts: Vec<i64> = content
-            .split_whitespace()
-            .filter_map(|s| s.parse::<i64>().ok())
-            .collect();
-        if parts.len() >= 4 {
-            snap = RusageSnap {
-                minflt: parts[0],
-                majflt: parts[1],
-                nvcsw: parts[2],
-                nivcsw: parts[3],
-            };
-        }
-    }
+fn read_rusage_file(path: &str) -> Result<RusageSnap, Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(path)?;
     let _ = fs::remove_file(path);
-    snap
+    let parts: Vec<i64> = content
+        .split_whitespace()
+        .map(|s| s.parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()?;
+    if parts.len() < 4 {
+        return Err(format!("malformed rusage file {path}").into());
+    }
+    Ok(RusageSnap {
+        minflt: parts[0],
+        majflt: parts[1],
+        nvcsw: parts[2],
+        nivcsw: parts[3],
+    })
 }
 
-fn read_process_mem(pid: u32) -> (u64, u64) {
+fn read_process_mem(pid: u32) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     let path = format!("/proc/{}/smaps_rollup", pid);
+    let content = fs::read_to_string(&path)?;
     let mut pss_kb = 0u64;
     let mut rss_kb = 0u64;
-    if let Ok(content) = fs::read_to_string(path) {
-        for line in content.lines() {
-            if let Some(rest) = line.strip_prefix("Pss:") {
-                if let Some(tok) = rest.split_whitespace().next() {
-                    pss_kb = tok.parse().unwrap_or(0);
-                }
-            } else if let Some(rest) = line.strip_prefix("Rss:") {
-                if let Some(tok) = rest.split_whitespace().next() {
-                    rss_kb = tok.parse().unwrap_or(0);
-                }
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                pss_kb = tok.parse()?;
+            }
+        } else if let Some(rest) = line.strip_prefix("Rss:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                rss_kb = tok.parse()?;
             }
         }
     }
-    (pss_kb, rss_kb)
+    Ok((pss_kb, rss_kb))
 }
 
-fn pre_touch_samples(n: usize) -> Vec<u64> {
+pub(crate) fn pre_touch_samples(n: usize) -> Vec<u64> {
     let mut v = vec![1u64; n];
     for idx in (0..n).step_by(512) {
         std::hint::black_box(&mut v[idx]);
@@ -240,7 +242,7 @@ fn pre_touch_samples(n: usize) -> Vec<u64> {
     v
 }
 
-fn percentile(sorted: &[u64], p: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[u64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
@@ -249,6 +251,129 @@ fn percentile(sorted: &[u64], p: f64) -> f64 {
     let hi = (lo + 1).min(sorted.len() - 1);
     let frac = idx - (lo as f64);
     (sorted[lo] as f64) * (1.0 - frac) + (sorted[hi] as f64) * frac
+}
+
+struct ScopedChild(Option<std::process::Child>);
+
+impl ScopedChild {
+    fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn wait_success(mut self, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(mut child) = self.0.take() {
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(format!("{label} exited with {status:?}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScopedChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+struct ScopedChildren(Vec<std::process::Child>);
+
+impl ScopedChildren {
+    fn with_capacity(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+
+    fn push(&mut self, child: std::process::Child) {
+        self.0.push(child);
+    }
+
+    fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().map(std::process::Child::id)
+    }
+
+    fn wait_all_success(mut self, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let mut first_err: Option<String> = None;
+        for mut ch in self.0.drain(..) {
+            let st = ch.wait()?;
+            if !st.success() && first_err.is_none() {
+                first_err = Some(format!("{label} exited with {st:?}"));
+            }
+        }
+        if let Some(msg) = first_err {
+            return Err(msg.into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScopedChildren {
+    fn drop(&mut self) {
+        for ch in &mut self.0 {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+}
+
+pub(crate) fn touch_pages_write(bytes: &mut [u8], tag: u8) {
+    for off in (0..bytes.len()).step_by(4096) {
+        bytes[off] = tag;
+    }
+    if let Some(last) = bytes.last_mut() {
+        *last = tag;
+    }
+}
+
+fn touch_pages_read(bytes: &[u8]) {
+    let mut acc = 0u8;
+    for off in (0..bytes.len()).step_by(4096) {
+        acc ^= bytes[off];
+    }
+    std::hint::black_box(acc);
+}
+
+fn store_pub_rusage(c: &ShmCoord, ru: RusageSnap) {
+    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
+    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
+    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
+    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
+}
+
+fn load_pub_rusage(c: &ShmCoord) -> RusageSnap {
+    RusageSnap {
+        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
+        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
+        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
+        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
+    }
+}
+
+fn store_s3_sub_rusage_and_hold(c: &ShmCoord, sub_idx: usize, ru: RusageSnap) {
+    c.sub_minflt[sub_idx]
+        .value
+        .store(ru.minflt as u64, Ordering::Release);
+    c.sub_majflt[sub_idx]
+        .value
+        .store(ru.majflt as u64, Ordering::Release);
+    c.sub_nvcsw[sub_idx]
+        .value
+        .store(ru.nvcsw as u64, Ordering::Release);
+    c.sub_nivcsw[sub_idx]
+        .value
+        .store(ru.nivcsw as u64, Ordering::Release);
+    while c.hold_phase.value.load(Ordering::Acquire) == 0 {
+        thread::sleep(Duration::from_micros(500));
+    }
+}
+
+fn req_arg<'a>(args: &'a [String], idx: usize) -> Result<&'a str, Box<dyn std::error::Error>> {
+    args.get(idx)
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing argument at position {idx}").into())
 }
 
 struct CsvRow<'a> {
@@ -460,6 +585,7 @@ impl AbsPeriodicTimer {
 trait PodMsg: Copy + Send + Sync + Serialize + for<'de> Deserialize<'de> + 'static {
     fn make(seq: u64, send_ns: u64) -> Self;
     fn seq(&self) -> u64;
+    fn send_ns(&self) -> u64;
     fn tail(&self) -> u8;
 }
 
@@ -469,6 +595,9 @@ impl PodMsg for Pod16 {
     }
     fn seq(&self) -> u64 {
         self.seq
+    }
+    fn send_ns(&self) -> u64 {
+        self.send_ns
     }
     fn tail(&self) -> u8 {
         (self.seq & 0xFF) as u8
@@ -488,6 +617,9 @@ impl PodMsg for Pod64 {
     fn seq(&self) -> u64 {
         self.seq
     }
+    fn send_ns(&self) -> u64 {
+        self.send_ns
+    }
     fn tail(&self) -> u8 {
         (self.data[5] & 0xFF) as u8
     }
@@ -506,6 +638,9 @@ impl PodMsg for Pod256 {
     fn seq(&self) -> u64 {
         self.seq
     }
+    fn send_ns(&self) -> u64 {
+        self.send_ns
+    }
     fn tail(&self) -> u8 {
         (self.data[29] & 0xFF) as u8
     }
@@ -514,7 +649,9 @@ impl PodMsg for Pod256 {
 impl PodMsg for Pod4K {
     fn make(seq: u64, send_ns: u64) -> Self {
         let mut d = [0u64; 510];
-        d[509] = seq & 0xFF;
+        let tag = seq & 0xFF;
+        d[0] = tag;
+        d[509] = tag;
         Self {
             seq,
             send_ns,
@@ -523,6 +660,9 @@ impl PodMsg for Pod4K {
     }
     fn seq(&self) -> u64 {
         self.seq
+    }
+    fn send_ns(&self) -> u64 {
+        self.send_ns
     }
     fn tail(&self) -> u8 {
         (self.data[509] & 0xFF) as u8
@@ -532,7 +672,11 @@ impl PodMsg for Pod4K {
 impl PodMsg for Pod64K {
     fn make(seq: u64, send_ns: u64) -> Self {
         let mut d = [0u64; 8190];
-        d[8189] = seq & 0xFF;
+        let tag = seq & 0xFF;
+        for idx in (0..d.len()).step_by(512) {
+            d[idx] = tag;
+        }
+        d[8189] = tag;
         Self {
             seq,
             send_ns,
@@ -541,6 +685,9 @@ impl PodMsg for Pod64K {
     }
     fn seq(&self) -> u64 {
         self.seq
+    }
+    fn send_ns(&self) -> u64 {
+        self.send_ns
     }
     fn tail(&self) -> u8 {
         (self.data[8189] & 0xFF) as u8
@@ -572,16 +719,18 @@ fn run_s1_pod_initiator<T: PodMsg>(
         .to_string_lossy()
         .to_string();
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s1-pod-worker",
-            &sz.to_string(),
-            tag,
-            &warmup.to_string(),
-            &iters.to_string(),
-            &mpath,
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s1-pod-worker",
+                &sz.to_string(),
+                tag,
+                &warmup.to_string(),
+                &iters.to_string(),
+                &mpath,
+            ])
+            .spawn()?,
+    );
 
     while coord.get().ready_count.value.load(Ordering::Acquire) == 0 {
         thread::sleep(Duration::from_micros(500));
@@ -618,11 +767,8 @@ fn run_s1_pod_initiator<T: PodMsg>(
     let t_end_all = now_ns();
     let pub_ru = diff_rusage(ru_start, read_rusage());
     let backend = format!("horus_v0.4.1_tx={}_rx={}", tx_ab.backend_name(), rx_ba.backend_name());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("HORUS S1 POD worker exited with {:?}", status).into());
-    }
-    let sub_ru = read_rusage_file(&mpath);
+    child.wait_success("HORUS S1 POD worker")?;
+    let sub_ru = read_rusage_file(&mpath)?;
 
     emit_csv(CsvRow {
         scenario: "S1_PingPong_RTT",
@@ -631,7 +777,7 @@ fn run_s1_pod_initiator<T: PodMsg>(
         payload_bytes: sz,
         subscribers: 1,
         samples: &mut samples,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -685,13 +831,13 @@ fn run_s1_pod_worker<T: PodMsg>(
 // ============================================================================
 // S1b: HORUS Cross-Process Pool-Backed Image Zero-Copy Ping-Pong Full RTT
 // ============================================================================
-fn image_dims_for_size(sz: usize) -> (u32, u32) {
+fn image_dims_for_size(sz: usize) -> Result<(u32, u32), Box<dyn std::error::Error>> {
     match sz {
-        4096 => (64, 64),
-        65536 => (256, 256),
-        1_048_576 => (1024, 1024),
-        4_194_304 => (2048, 2048),
-        _ => panic!("Unsupported HORUS image size {}", sz),
+        4096 => Ok((64, 64)),
+        65536 => Ok((256, 256)),
+        1_048_576 => Ok((1024, 1024)),
+        4_194_304 => Ok((2048, 2048)),
+        _ => Err(format!("unsupported HORUS image size {sz}").into()),
     }
 }
 
@@ -704,7 +850,7 @@ fn run_s1_image_initiator(
     fresh_alloc: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     pin_to_core(0);
-    let (w, h) = image_dims_for_size(sz);
+    let (w, h) = image_dims_for_size(sz)?;
     let coord_name = format!("/bench_horus_s1i_{}", tag);
     let coord = ShmCoordHandle::create(&coord_name)?;
     let ab_topic = format!("bench.horus.s1i.{}.ab", tag);
@@ -719,17 +865,19 @@ fn run_s1_image_initiator(
         .to_string_lossy()
         .to_string();
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s1-img-worker",
-            &sz.to_string(),
-            tag,
-            &warmup.to_string(),
-            &iters.to_string(),
-            if fresh_alloc { "1" } else { "0" },
-            &mpath,
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s1-img-worker",
+                &sz.to_string(),
+                tag,
+                &warmup.to_string(),
+                &iters.to_string(),
+                if fresh_alloc { "1" } else { "0" },
+                &mpath,
+            ])
+            .spawn()?,
+    );
 
     while coord.get().ready_count.value.load(Ordering::Acquire) == 0 {
         thread::sleep(Duration::from_micros(500));
@@ -737,7 +885,7 @@ fn run_s1_image_initiator(
 
     let base_frame = Image::new(w, h, ImageEncoding::Mono8)?;
     assert_eq!(base_frame.nbytes() as usize, sz);
-    base_frame.data_mut()[0] = 1;
+    touch_pages_write(base_frame.data_mut(), 1);
 
     let total = (warmup + iters) as u64;
     let mut samples = pre_touch_samples(iters);
@@ -756,7 +904,11 @@ fn run_s1_image_initiator(
         } else {
             base_frame.clone()
         };
-        img.data_mut()[sz - 1] = tail;
+        if i <= warmup as u64 {
+            touch_pages_write(img.data_mut(), tail);
+        } else {
+            img.data_mut()[sz - 1] = tail;
+        }
         img.set_timestamp_ns(i);
         tx_ab.send(img);
 
@@ -767,6 +919,9 @@ fn run_s1_image_initiator(
             std::hint::spin_loop();
         };
         let rx_seq = rx.timestamp_ns();
+        if i <= warmup as u64 {
+            touch_pages_read(rx.data());
+        }
         let rx_tail = rx.data()[sz - 1];
         drop(rx);
         let t1 = now_ns();
@@ -782,11 +937,8 @@ fn run_s1_image_initiator(
     let t_end_all = now_ns();
     let pub_ru = diff_rusage(ru_start, read_rusage());
     let backend = format!("horus_v0.4.1_tx={}_rx={}", tx_ab.backend_name(), rx_ba.backend_name());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("HORUS S1 Image worker exited with {:?}", status).into());
-    }
-    let sub_ru = read_rusage_file(&mpath);
+    child.wait_success("HORUS S1 Image worker")?;
+    let sub_ru = read_rusage_file(&mpath)?;
 
     emit_csv(CsvRow {
         scenario: "S1_PingPong_RTT",
@@ -799,7 +951,7 @@ fn run_s1_image_initiator(
         payload_bytes: sz,
         subscribers: 1,
         samples: &mut samples,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -823,7 +975,7 @@ fn run_s1_image_worker(
     mpath: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
     pin_to_core(1);
-    let (w, h) = image_dims_for_size(sz);
+    let (w, h) = image_dims_for_size(sz)?;
     let coord_name = format!("/bench_horus_s1i_{}", tag);
     let coord = ShmCoordHandle::open(&coord_name)?;
     let ab_topic = format!("bench.horus.s1i.{}.ab", tag);
@@ -833,6 +985,7 @@ fn run_s1_image_worker(
     let tx_ba: Topic<Image> = Topic::with_capacity(&ba_topic, 32, None)?;
     let _ = rx_ab.recv();
     let base_frame = Image::new(w, h, ImageEncoding::Mono8)?;
+    touch_pages_write(base_frame.data_mut(), 1);
     coord.get().ready_count.value.store(1, Ordering::Release);
 
     let total = (warmup + iters) as u64;
@@ -848,6 +1001,9 @@ fn run_s1_image_worker(
             std::hint::spin_loop();
         };
         let seq = rx.timestamp_ns();
+        if i <= warmup as u64 {
+            touch_pages_read(rx.data());
+        }
         let tail = rx.data()[sz - 1];
         drop(rx);
 
@@ -856,7 +1012,11 @@ fn run_s1_image_worker(
         } else {
             base_frame.clone()
         };
-        reply.data_mut()[sz - 1] = tail;
+        if i <= warmup as u64 {
+            touch_pages_write(reply.data_mut(), tail);
+        } else {
+            reply.data_mut()[sz - 1] = tail;
+        }
         reply.set_timestamp_ns(seq);
         tx_ba.send(reply);
     }
@@ -884,15 +1044,17 @@ fn run_s2_pod64_subscriber(
     let _ = rx.recv();
     let mut samples = pre_touch_samples(iters);
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s2-pod64-pub",
-            tag,
-            &freq_hz.to_string(),
-            &warmup.to_string(),
-            &iters.to_string(),
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s2-pod64-pub",
+                tag,
+                &freq_hz.to_string(),
+                &warmup.to_string(),
+                &iters.to_string(),
+            ])
+            .spawn()?,
+    );
 
     coord.get().ready_count.value.store(1, Ordering::Release);
 
@@ -901,9 +1063,11 @@ fn run_s2_pod64_subscriber(
     let mut missed = 0u64;
     let mut ru_start = RusageSnap::default();
     let mut ru_started = false;
+    let mut drained_after_done = false;
 
     while last_seq < total {
         if let Some(m) = rx.recv() {
+            drained_after_done = false;
             let recv_ns = now_ns();
             if m.seq > last_seq + 1 {
                 missed += m.seq - last_seq - 1;
@@ -916,10 +1080,10 @@ fn run_s2_pod64_subscriber(
                 }
                 samples.push(recv_ns.saturating_sub(m.send_ns));
             }
+        } else if drained_after_done {
+            break;
         } else if coord.get().pub_done.value.load(Ordering::Acquire) != 0 {
-            if rx.recv().is_none() {
-                break;
-            }
+            drained_after_done = true;
         } else {
             std::hint::spin_loop();
         }
@@ -927,17 +1091,9 @@ fn run_s2_pod64_subscriber(
 
     let sub_ru = diff_rusage(ru_start, read_rusage());
     let backend = format!("horus_v0.4.1_rx={}", rx.backend_name());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("HORUS S2 pod64 pub exited with {:?}", status).into());
-    }
+    child.wait_success("HORUS S2 pod64 pub")?;
     let c = coord.get();
-    let pub_ru = RusageSnap {
-        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
-        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
-        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
-        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
-    };
+    let pub_ru = load_pub_rusage(c);
 
     emit_csv(CsvRow {
         scenario: "S2_Paced_OneWay",
@@ -994,11 +1150,10 @@ fn run_s2_pod64_publisher(
     let ru = diff_rusage(ru_start, read_rusage());
     let c = coord.get();
     c.pub_missed_ticks.value.store(timer.missed_ticks, Ordering::Release);
-    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
-    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
-    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
-    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
-    c.pub_elapsed_ns.value.store(t_end - t_start, Ordering::Release);
+    store_pub_rusage(c, ru);
+    c.pub_elapsed_ns
+        .value
+        .store(t_end.saturating_sub(t_start), Ordering::Release);
     thread::sleep(Duration::from_millis(20));
     c.pub_done.value.store(1, Ordering::Release);
     Ok(())
@@ -1021,16 +1176,18 @@ fn run_s2_image_subscriber(
     let _ = rx.recv();
     let mut samples = pre_touch_samples(iters);
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s2-img-pub",
-            &sz.to_string(),
-            tag,
-            &freq_hz.to_string(),
-            &warmup.to_string(),
-            &iters.to_string(),
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s2-img-pub",
+                &sz.to_string(),
+                tag,
+                &freq_hz.to_string(),
+                &warmup.to_string(),
+                &iters.to_string(),
+            ])
+            .spawn()?,
+    );
 
     coord.get().ready_count.value.store(1, Ordering::Release);
 
@@ -1038,11 +1195,16 @@ fn run_s2_image_subscriber(
     let mut seen = 0u64;
     let mut ru_start = RusageSnap::default();
     let mut ru_started = false;
+    let mut drained_after_done = false;
 
     while seen < total {
         if let Some(img) = rx.recv() {
+            drained_after_done = false;
             let recv_ns = now_ns();
             let send_ns = img.timestamp_ns();
+            if seen < warmup as u64 {
+                touch_pages_read(img.data());
+            }
             std::hint::black_box(img.data()[sz - 1]);
             drop(img);
             seen += 1;
@@ -1053,10 +1215,10 @@ fn run_s2_image_subscriber(
                 }
                 samples.push(recv_ns.saturating_sub(send_ns));
             }
+        } else if drained_after_done {
+            break;
         } else if coord.get().pub_done.value.load(Ordering::Acquire) != 0 {
-            if rx.recv().is_none() {
-                break;
-            }
+            drained_after_done = true;
         } else {
             std::hint::spin_loop();
         }
@@ -1064,17 +1226,9 @@ fn run_s2_image_subscriber(
 
     let sub_ru = diff_rusage(ru_start, read_rusage());
     let backend = format!("horus_v0.4.1_rx={}", rx.backend_name());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("HORUS S2 image pub exited with {:?}", status).into());
-    }
+    child.wait_success("HORUS S2 image pub")?;
     let c = coord.get();
-    let pub_ru = RusageSnap {
-        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
-        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
-        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
-        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
-    };
+    let pub_ru = load_pub_rusage(c);
     let mode = if sz == 1_048_576 {
         "100Hz_1MB_Image_Pool"
     } else {
@@ -1111,13 +1265,13 @@ fn run_s2_image_publisher(
     iters: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
     pin_to_core(0);
-    let (w, h) = image_dims_for_size(sz);
+    let (w, h) = image_dims_for_size(sz)?;
     let coord_name = format!("/bench_horus_s2i_{}", tag);
     let coord = ShmCoordHandle::open(&coord_name)?;
     let topic_name = format!("bench.horus.s2i.{}", tag);
     let tx: Topic<Image> = Topic::with_capacity(&topic_name, 32, None)?;
     let base_frame = Image::new(w, h, ImageEncoding::Mono8)?;
-    base_frame.data_mut()[0] = 1;
+    touch_pages_write(base_frame.data_mut(), 1);
 
     while coord.get().ready_count.value.load(Ordering::Acquire) == 0 {
         thread::sleep(Duration::from_micros(500));
@@ -1144,11 +1298,10 @@ fn run_s2_image_publisher(
     let ru = diff_rusage(ru_start, read_rusage());
     let c = coord.get();
     c.pub_missed_ticks.value.store(timer.missed_ticks, Ordering::Release);
-    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
-    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
-    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
-    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
-    c.pub_elapsed_ns.value.store(t_end - t_start, Ordering::Release);
+    store_pub_rusage(c, ru);
+    c.pub_elapsed_ns
+        .value
+        .store(t_end.saturating_sub(t_start), Ordering::Release);
     thread::sleep(Duration::from_millis(20));
     c.pub_done.value.store(1, Ordering::Release);
     Ok(())
@@ -1165,12 +1318,15 @@ fn run_s3_coordinator(
     warmup: usize,
     iters: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if num_subs == 0 || num_subs > 16 {
+        return Err(format!("invalid S3 subscriber count: {num_subs}").into());
+    }
     pin_to_core(0);
     let coord_name = format!("/bench_horus_s3_{}", tag);
     let coord = ShmCoordHandle::create(&coord_name)?;
     let topic_name = format!("bench.horus.s3.{}", tag);
 
-    let mut children = Vec::with_capacity(num_subs);
+    let mut children = ScopedChildren::with_capacity(num_subs);
     for k in 0..num_subs {
         let ch = Command::new(exe)
             .args([
@@ -1218,14 +1374,15 @@ fn run_s3_coordinator(
             iters,
             &coord,
             children,
-            t_end_all - t_start_all,
+            t_end_all.saturating_sub(t_start_all),
             pub_ru,
             &backend_name,
         )?;
     } else {
-        let (w, h) = image_dims_for_size(sz);
+        let (w, h) = image_dims_for_size(sz)?;
         let tx: Topic<Image> = Topic::with_capacity(&topic_name, 32, None)?;
         let base_frame = Image::new(w, h, ImageEncoding::Mono8)?;
+        touch_pages_write(base_frame.data_mut(), 1);
         while coord.get().ready_count.value.load(Ordering::Acquire) < num_subs as u64 {
             thread::sleep(Duration::from_micros(500));
         }
@@ -1255,7 +1412,7 @@ fn run_s3_coordinator(
             iters,
             &coord,
             children,
-            t_end_all - t_start_all,
+            t_end_all.saturating_sub(t_start_all),
             pub_ru,
             &backend_name,
         )?;
@@ -1271,25 +1428,20 @@ fn finish_s3_report(
     tag: &str,
     iters: usize,
     coord: &ShmCoordHandle,
-    children: Vec<std::process::Child>,
+    children: ScopedChildren,
     elapsed_ns: u64,
     pub_ru: RusageSnap,
     backend_note: &str,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let (mut agg_pss_kb, mut agg_rss_kb) = read_process_mem(std::process::id());
-    for ch in &children {
-        let (p, r) = read_process_mem(ch.id());
+    let (mut agg_pss_kb, mut agg_rss_kb) = read_process_mem(std::process::id())?;
+    for pid in children.ids() {
+        let (p, r) = read_process_mem(pid)?;
         agg_pss_kb += p;
         agg_rss_kb += r;
     }
 
     coord.get().hold_phase.value.store(1, Ordering::Release);
-    for mut ch in children {
-        let st = ch.wait()?;
-        if !st.success() {
-            return Err(format!("HORUS S3 sub exited with {:?}", st).into());
-        }
-    }
+    children.wait_all_success("HORUS S3 sub")?;
 
     let mut sub_ru = RusageSnap::default();
     let mut frame_max = vec![0u64; iters];
@@ -1341,6 +1493,9 @@ fn run_s3_subscriber(
     warmup: usize,
     iters: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if sub_idx >= 16 {
+        return Err(format!("invalid S3 subscriber index {sub_idx}").into());
+    }
     let ncpus = num_cpus();
     let core = if ncpus > 1 {
         1 + (sub_idx % (ncpus - 1))
@@ -1377,15 +1532,7 @@ fn run_s3_subscriber(
             }
             coord.get().ack[sub_idx].value.store(i, Ordering::Release);
         }
-        let ru = diff_rusage(ru_start, read_rusage());
-        let c = coord.get();
-        c.sub_minflt[sub_idx].value.store(ru.minflt as u64, Ordering::Release);
-        c.sub_majflt[sub_idx].value.store(ru.majflt as u64, Ordering::Release);
-        c.sub_nvcsw[sub_idx].value.store(ru.nvcsw as u64, Ordering::Release);
-        c.sub_nivcsw[sub_idx].value.store(ru.nivcsw as u64, Ordering::Release);
-        while c.hold_phase.value.load(Ordering::Acquire) == 0 {
-            thread::sleep(Duration::from_micros(500));
-        }
+        store_s3_sub_rusage_and_hold(coord.get(), sub_idx, diff_rusage(ru_start, read_rusage()));
     } else {
         let rx: Topic<Image> = Topic::with_capacity(&topic_name, 32, None)?;
         let _ = rx.recv();
@@ -1403,14 +1550,7 @@ fn run_s3_subscriber(
             let recv_ns = now_ns();
             let send_ns = img.timestamp_ns();
             if i <= warmup as u64 {
-                let data = img.data();
-                let mut acc = 0u8;
-                let mut off = 0usize;
-                while off < sz {
-                    acc ^= data[off];
-                    off += 4096;
-                }
-                std::hint::black_box(acc);
+                touch_pages_read(img.data());
             }
             std::hint::black_box(img.data()[sz - 1]);
             drop(img);
@@ -1419,20 +1559,12 @@ fn run_s3_subscriber(
             }
             coord.get().ack[sub_idx].value.store(i, Ordering::Release);
         }
-        let ru = diff_rusage(ru_start, read_rusage());
-        let c = coord.get();
-        c.sub_minflt[sub_idx].value.store(ru.minflt as u64, Ordering::Release);
-        c.sub_majflt[sub_idx].value.store(ru.majflt as u64, Ordering::Release);
-        c.sub_nvcsw[sub_idx].value.store(ru.nvcsw as u64, Ordering::Release);
-        c.sub_nivcsw[sub_idx].value.store(ru.nivcsw as u64, Ordering::Release);
-        while c.hold_phase.value.load(Ordering::Acquire) == 0 {
-            thread::sleep(Duration::from_micros(500));
-        }
+        store_s3_sub_rusage_and_hold(coord.get(), sub_idx, diff_rusage(ru_start, read_rusage()));
     }
 
-    let fpath = scratch_dir()
-        .join("s3")
-        .join(format!("horus_s3_{}_{}.bin", tag, sub_idx));
+    let s3_dir = scratch_dir().join("s3");
+    fs::create_dir_all(&s3_dir)?;
+    let fpath = s3_dir.join(format!("horus_s3_{}_{}.bin", tag, sub_idx));
     let mut f = fs::File::create(&fpath)?;
     for v in &samples {
         f.write_all(&v.to_ne_bytes())?;
@@ -1484,9 +1616,11 @@ fn run_s4_serde_subscriber(
     let _ = rx.recv();
     let mut samples = pre_touch_samples(iters);
 
-    let mut child = Command::new(exe)
-        .args(["--s4-pub", tag, &warmup.to_string(), &iters.to_string()])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args(["--s4-pub", tag, &warmup.to_string(), &iters.to_string()])
+            .spawn()?,
+    );
 
     coord.get().ready_count.value.store(1, Ordering::Release);
 
@@ -1520,18 +1654,10 @@ fn run_s4_serde_subscriber(
     let t_end_all = now_ns();
     let sub_ru = diff_rusage(ru_start, read_rusage());
     let backend = format!("horus_v0.4.1_rx={}", rx.backend_name());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("HORUS S4 pub exited with {:?}", status).into());
-    }
+    child.wait_success("HORUS S4 pub")?;
     let c = coord.get();
     let wire_sz = c.wire_bytes.value.load(Ordering::Acquire) as usize;
-    let pub_ru = RusageSnap {
-        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
-        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
-        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
-        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
-    };
+    let pub_ru = load_pub_rusage(c);
 
     emit_csv(CsvRow {
         scenario: "S4_Serialized",
@@ -1540,7 +1666,7 @@ fn run_s4_serde_subscriber(
         payload_bytes: wire_sz,
         subscribers: 1,
         samples: &mut samples,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -1585,7 +1711,7 @@ fn run_s4_serde_subscriber(
         payload_bytes: wire.len(),
         subscribers: 1,
         samples: &mut read_samples,
-        elapsed_ns: r_end - r_start,
+        elapsed_ns: r_end.saturating_sub(r_start),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -1634,11 +1760,7 @@ fn run_s4_serde_publisher(
     }
 
     let ru = diff_rusage(ru_start, read_rusage());
-    let c = coord.get();
-    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
-    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
-    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
-    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
+    store_pub_rusage(coord.get(), ru);
     Ok(())
 }
 
@@ -1647,11 +1769,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.len() >= 2 {
         match args[1].as_str() {
             "--s1-pod-worker" => {
-                let sz: usize = args[2].parse()?;
-                let tag = &args[3];
-                let warmup: usize = args[4].parse()?;
-                let iters: usize = args[5].parse()?;
-                let mpath = &args[6];
+                let sz: usize = req_arg(&args, 2)?.parse()?;
+                let tag = req_arg(&args, 3)?;
+                let warmup: usize = req_arg(&args, 4)?.parse()?;
+                let iters: usize = req_arg(&args, 5)?.parse()?;
+                let mpath = req_arg(&args, 6)?;
                 return match sz {
                     16 => run_s1_pod_worker::<Pod16>(tag, warmup, iters, mpath),
                     64 => run_s1_pod_worker::<Pod64>(tag, warmup, iters, mpath),
@@ -1663,52 +1785,66 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             "--s1-img-worker" => {
                 return run_s1_image_worker(
-                    args[2].parse()?,
-                    &args[3],
-                    args[4].parse()?,
-                    args[5].parse()?,
-                    args[6] == "1",
-                    &args[7],
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?.parse()?,
+                    req_arg(&args, 6)? == "1",
+                    req_arg(&args, 7)?,
                 );
             }
             "--s2-pod64-pub" => {
                 return run_s2_pod64_publisher(
-                    &args[2],
-                    args[3].parse()?,
-                    args[4].parse()?,
-                    args[5].parse()?,
+                    req_arg(&args, 2)?,
+                    req_arg(&args, 3)?.parse()?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?.parse()?,
                 );
             }
             "--s2-img-pub" => {
                 return run_s2_image_publisher(
-                    args[2].parse()?,
-                    &args[3],
-                    args[4].parse()?,
-                    args[5].parse()?,
-                    args[6].parse()?,
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?.parse()?,
+                    req_arg(&args, 6)?.parse()?,
                 );
             }
             "--s3-sub" => {
                 return run_s3_subscriber(
-                    args[2].parse()?,
-                    args[3].parse()?,
-                    &args[4],
-                    args[5].parse()?,
-                    args[6].parse()?,
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?.parse()?,
+                    req_arg(&args, 4)?,
+                    req_arg(&args, 5)?.parse()?,
+                    req_arg(&args, 6)?.parse()?,
                 );
             }
             "--s4-pub" => {
-                return run_s4_serde_publisher(&args[2], args[3].parse()?, args[4].parse()?);
+                return run_s4_serde_publisher(
+                    req_arg(&args, 2)?,
+                    req_arg(&args, 3)?.parse()?,
+                    req_arg(&args, 4)?.parse()?,
+                );
             }
+            "--mem-pubsub"
+            | "--mem-ring"
+            | "--mem-churn"
+            | "--mem-worker"
+            | "--mem-churn-worker" => return mem_bench::run(&args),
             _ => {}
         }
     }
 
     let mode = if args.len() >= 3 && args[1] == "--mode" {
         args[2].as_str()
-    } else {
+    } else if args.len() == 1 {
         "all"
+    } else {
+        return Err(format!("unknown arguments: {:?}", &args[1..]).into());
     };
+    if !matches!(mode, "all" | "s1" | "s2" | "s3" | "s4") {
+        return Err(format!("unknown --mode value: {mode}").into());
+    }
     let exe = &args[0];
     let pid = std::process::id().to_string();
 

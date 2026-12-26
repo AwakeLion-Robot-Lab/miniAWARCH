@@ -5,21 +5,27 @@ import os
 import platform
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+LSCPU_FIELD_RE = re.compile(r"Model name|Architecture|CPU\(s\):|Thread\(s\)|Core\(s\)|Cluster")
 
 
-def run_cmd(cmd: str) -> str:
+def run_argv(argv: list[str]) -> str:
     # 执行单条环境探测命令并返回清理后的输出文本
     try:
-        out = subprocess.check_output(
-            cmd, shell=True, stderr=subprocess.STDOUT, text=True
+        result = subprocess.run(
+            argv,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            check=False,
         )
-        return ANSI_RE.sub("", out).strip()
-    except Exception:
+    except (FileNotFoundError, OSError, subprocess.SubprocessError):
         return "unavailable"
+    if result.returncode != 0:
+        return "unavailable"
+    return ANSI_RE.sub("", result.stdout).strip()
 
 
 def read_first_line(path: str) -> str:
@@ -28,8 +34,38 @@ def read_first_line(path: str) -> str:
         return "unavailable"
     try:
         return p.read_text(encoding="utf-8", errors="ignore").replace("\x00", "").strip()
-    except Exception:
+    except OSError:
         return "unavailable"
+
+
+def detect_ros_distro() -> str:
+    if "ROS_DISTRO" in os.environ:
+        return os.environ["ROS_DISTRO"]
+    opt_ros = Path("/opt/ros")
+    if not opt_ros.is_dir():
+        return "unavailable"
+    entries = sorted(entry.name for entry in opt_ros.iterdir())
+    return entries[0] if entries else "unavailable"
+
+
+def filter_lscpu() -> str:
+    raw = run_argv(["lscpu"])
+    if raw == "unavailable":
+        return raw
+    matched = [line for line in raw.splitlines() if LSCPU_FIELD_RE.search(line)]
+    return "\n".join(matched) if matched else "unavailable"
+
+
+def first_line_of(output: str) -> str:
+    if output == "unavailable" or not output:
+        return "unavailable"
+    return output.splitlines()[0]
+
+
+def last_line_of(output: str) -> str:
+    if output == "unavailable" or not output:
+        return "unavailable"
+    return output.splitlines()[-1]
 
 
 def collect_env(repo_root: Path) -> None:
@@ -54,38 +90,36 @@ def collect_env(repo_root: Path) -> None:
     isolcpus = read_first_line("/sys/devices/system/cpu/isolated")
 
     env = {
-        "git_sha": run_cmd(f"git -c safe.directory='*' -C '{repo_root}' rev-parse --short HEAD"),
-        "git_full_sha": run_cmd(f"git -c safe.directory='*' -C '{repo_root}' rev-parse HEAD"),
-        "uname": run_cmd("uname -a"),
-        "kernel": run_cmd("uname -r"),
+        "git_sha": run_argv(["git", "-c", "safe.directory=*", "-C", str(repo_root), "rev-parse", "--short", "HEAD"]),
+        "git_full_sha": run_argv(["git", "-c", "safe.directory=*", "-C", str(repo_root), "rev-parse", "HEAD"]),
+        "uname": run_argv(["uname", "-a"]),
+        "kernel": run_argv(["uname", "-r"]),
         "arch": platform.machine(),
-        "nproc": run_cmd("nproc"),
+        "nproc": run_argv(["nproc"]),
         "board_model": board_model,
-        "cpu_model": run_cmd(
-            "lscpu | grep -E 'Model name|Architecture|CPU\\(s\\):|Thread\\(s\\)|Core\\(s\\)|Cluster'"
-        ),
+        "cpu_model": filter_lscpu(),
         "measurement_quality": {
             "scaling_governor": governor,
             "scaling_cur_freq_khz": cur_freq,
             "scaling_max_freq_khz": max_freq,
             "isolated_cores": isolcpus,
             "preempt_rt_sysfs": rt_sysfs,
-            "rtprio_limit": run_cmd("ulimit -r"),
-            "memlock_limit": run_cmd("ulimit -l"),
+            "rtprio_limit": run_argv(["bash", "-c", "ulimit -r"]),
+            "memlock_limit": run_argv(["bash", "-c", "ulimit -l"]),
             "scheduler_policy": "SCHED_OTHER",
         },
-        "gpp_version": run_cmd("g++ --version | head -n 1"),
-        "flatc_version": run_cmd("flatc --version"),
-        "libzmq_version": run_cmd("pkg-config --modversion libzmq"),
-        "rustc_version": run_cmd("rustc --version"),
-        "cargo_version": run_cmd("cargo --version"),
-        "ros_distro": os.environ.get("ROS_DISTRO", run_cmd("ls /opt/ros | head -n 1")),
+        "gpp_version": first_line_of(run_argv(["g++", "--version"])),
+        "flatc_version": run_argv(["flatc", "--version"]),
+        "libzmq_version": run_argv(["pkg-config", "--modversion", "libzmq"]),
+        "rustc_version": run_argv(["rustc", "--version"]),
+        "cargo_version": run_argv(["cargo", "--version"]),
+        "ros_distro": detect_ros_distro(),
         "iceoryx2_tag": "v0.11.0",
         "horus_tag": "v0.4.1",
-        "ram": run_cmd("free -h"),
-        "shm_df": run_cmd("df -h /dev/shm | tail -n 1"),
+        "ram": run_argv(["free", "-h"]),
+        "shm_df": last_line_of(run_argv(["df", "-h", "/dev/shm"])),
     }
-    env_json.write_text(json.dumps(env, indent=2), encoding="utf-8")
+    env_json.write_text(json.dumps(env, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(env, indent=2))
 
 
@@ -152,7 +186,14 @@ def validate_rows(rows) -> None:
     for r in rows:
         if r["samples"] <= 0:
             raise RuntimeError(f"Row has zero samples: {r}")
-        if r["min_ns"] > r["p50_ns"] or r["p50_ns"] > r["p99_ns"] or r["p99_ns"] > r["max_ns"]:
+        if (
+            r["min_ns"] < 0.0
+            or r["min_ns"] > r["p50_ns"]
+            or r["p50_ns"] > r["p95_ns"]
+            or r["p95_ns"] > r["p99_ns"]
+            or r["p99_ns"] > r["p999_ns"]
+            or r["p999_ns"] > r["max_ns"]
+        ):
             raise RuntimeError(f"Monotonic quantile check failed: {r}")
         if r["scenario"] != "S5_Blackboard" and r["dropped"] > 0:
             raise RuntimeError(f"Unexpected dropped frames in {r['scenario']}: {r}")
@@ -174,7 +215,7 @@ def generate_report(repo_root: Path) -> None:
     validate_rows(rows)
 
     raw_json.write_text(
-        json.dumps({"environment": env, "peer_status": peer_status, "results": rows}, indent=2),
+        json.dumps({"environment": env, "peer_status": peer_status, "results": rows}, indent=2) + "\n",
         encoding="utf-8",
     )
 

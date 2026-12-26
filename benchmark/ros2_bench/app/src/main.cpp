@@ -1,16 +1,21 @@
 #include "common.hpp"
+#include "mem_bench.hpp"
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <fstream>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
-#include <sys/mman.h>
+#include <type_traits>
 #include <unistd.h>
 #include <vector>
 
@@ -42,6 +47,12 @@ using ros2_bench_msgs::msg::Pod64k;
 using ros2_bench_msgs::msg::SensorChunk;
 using ros2_bench_msgs::msg::Vec3;
 
+constexpr std::size_t kMaxFanoutSubs = 16U;
+constexpr std::uint64_t kDiscTimeoutNs = 15'000'000'000ULL;
+constexpr std::uint64_t kFanoutDiscTimeoutNs = 20'000'000'000ULL;
+constexpr std::uint64_t kChildPeerTimeoutNs = 20'000'000'000ULL;
+constexpr std::uint64_t kHoldPhaseTimeoutNs = 60'000'000'000ULL;
+
 std::string rmwImplName()
 {
     if (const char* env = std::getenv("RMW_IMPLEMENTATION"); env != nullptr && env[0] != '\0')
@@ -49,6 +60,42 @@ std::string rmwImplName()
         return std::string(env);
     }
     return "rmw_default";
+}
+
+std::string makeBackendNote(bool pub_loan, bool sub_loan)
+{
+    return rmwImplName()
+        + ";pub_loan=" + (pub_loan ? "true" : "false")
+        + ";sub_loan=" + (sub_loan ? "true" : "false")
+        + ";qos=Reliable";
+}
+
+std::size_t parseSizeArg(const char* raw, const char* label)
+{
+    const std::string text(raw);
+    if (text.empty() || !std::isdigit(static_cast<unsigned char>(text[0])))
+    {
+        throw std::invalid_argument(std::string("invalid unsigned integer for ") + label + ": " + text);
+    }
+    std::size_t pos = 0U;
+    const auto val = std::stoull(text, &pos);
+    if (pos != text.size())
+    {
+        throw std::invalid_argument(std::string("invalid unsigned integer for ") + label + ": " + text);
+    }
+    return static_cast<std::size_t>(val);
+}
+
+double parseDoubleArg(const char* raw, const char* label)
+{
+    const std::string text(raw);
+    std::size_t pos = 0U;
+    const double val = std::stod(text, &pos);
+    if (pos != text.size() || !std::isfinite(val))
+    {
+        throw std::invalid_argument(std::string("invalid float for ") + label + ": " + text);
+    }
+    return val;
 }
 
 struct alignas(64) Ros2Coord {
@@ -62,101 +109,45 @@ struct alignas(64) Ros2Coord {
     bench::PaddedAtomicU64 pub_nvcsw;
     bench::PaddedAtomicU64 pub_nivcsw;
     bench::PaddedAtomicU64 wire_bytes;
-    bench::PaddedAtomicU64 ack[16];
-    bench::PaddedAtomicU64 sub_minflt[16];
-    bench::PaddedAtomicU64 sub_majflt[16];
-    bench::PaddedAtomicU64 sub_nvcsw[16];
-    bench::PaddedAtomicU64 sub_nivcsw[16];
+    bench::PaddedAtomicU64 ack[kMaxFanoutSubs];
+    bench::PaddedAtomicU64 sub_minflt[kMaxFanoutSubs];
+    bench::PaddedAtomicU64 sub_majflt[kMaxFanoutSubs];
+    bench::PaddedAtomicU64 sub_nvcsw[kMaxFanoutSubs];
+    bench::PaddedAtomicU64 sub_nivcsw[kMaxFanoutSubs];
 };
 
-class CoordHandle {
-public:
-    static CoordHandle create(const std::string& name)
-    {
-        ::shm_unlink(name.c_str());
-        int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
-        if (fd < 0)
-        {
-            throw std::runtime_error("ros2 coord shm_open create failed");
-        }
-        if (::ftruncate(fd, sizeof(Ros2Coord)) != 0)
-        {
-            ::close(fd);
-            ::shm_unlink(name.c_str());
-            throw std::runtime_error("ros2 coord ftruncate failed");
-        }
-        void* mem = ::mmap(nullptr, sizeof(Ros2Coord), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        ::close(fd);
-        if (mem == MAP_FAILED)
-        {
-            ::shm_unlink(name.c_str());
-            throw std::runtime_error("ros2 coord mmap failed");
-        }
-        std::memset(mem, 0, sizeof(Ros2Coord));
-        auto* ptr = new (mem) Ros2Coord();
-        return CoordHandle(name, ptr, true);
-    }
+void storePubRusage(Ros2Coord* coord, const bench::RusageSnap& ru) noexcept
+{
+    coord->pub_minflt.value.store(static_cast<std::uint64_t>(ru.minflt), std::memory_order_release);
+    coord->pub_majflt.value.store(static_cast<std::uint64_t>(ru.majflt), std::memory_order_release);
+    coord->pub_nvcsw.value.store(static_cast<std::uint64_t>(ru.nvcsw), std::memory_order_release);
+    coord->pub_nivcsw.value.store(static_cast<std::uint64_t>(ru.nivcsw), std::memory_order_release);
+}
 
-    static CoordHandle open(const std::string& name)
-    {
-        int fd = ::shm_open(name.c_str(), O_RDWR, 0600);
-        if (fd < 0)
-        {
-            throw std::runtime_error("ros2 coord shm_open open failed");
-        }
-        void* mem = ::mmap(nullptr, sizeof(Ros2Coord), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        ::close(fd);
-        if (mem == MAP_FAILED)
-        {
-            throw std::runtime_error("ros2 coord mmap open failed");
-        }
-        return CoordHandle(name, reinterpret_cast<Ros2Coord*>(mem), false);
-    }
-
-    ~CoordHandle()
-    {
-        if (ptr_ != nullptr)
-        {
-            ::munmap(ptr_, sizeof(Ros2Coord));
-            if (owner_)
-            {
-                ::shm_unlink(name_.c_str());
-            }
-        }
-    }
-
-    CoordHandle(CoordHandle&& other) noexcept
-        : name_(std::move(other.name_))
-        , ptr_(other.ptr_)
-        , owner_(other.owner_)
-    {
-        other.ptr_ = nullptr;
-        other.owner_ = false;
-    }
-
-    CoordHandle(const CoordHandle&) = delete;
-    CoordHandle& operator=(const CoordHandle&) = delete;
-
-    Ros2Coord* operator->() noexcept { return ptr_; }
-
-private:
-    CoordHandle(std::string name, Ros2Coord* ptr, bool owner)
-        : name_(std::move(name))
-        , ptr_(ptr)
-        , owner_(owner)
-    {}
-
-    std::string name_;
-    Ros2Coord* ptr_ { nullptr };
-    bool owner_ { false };
-};
+bench::RusageSnap loadPubRusage(const Ros2Coord* coord) noexcept
+{
+    return {
+        static_cast<long>(coord->pub_minflt.value.load(std::memory_order_acquire)),
+        static_cast<long>(coord->pub_majflt.value.load(std::memory_order_acquire)),
+        static_cast<long>(coord->pub_nvcsw.value.load(std::memory_order_acquire)),
+        static_cast<long>(coord->pub_nivcsw.value.load(std::memory_order_acquire)),
+    };
+}
 
 class AbsPeriodicTimer {
 public:
     explicit AbsPeriodicTimer(double freq_hz)
-        : period_ns_(static_cast<std::uint64_t>(std::llround(1e9 / freq_hz)))
-        , next_ns_(bench::nowNs() + period_ns_)
-    {}
+    {
+        if (!std::isfinite(freq_hz) || !(freq_hz > 0.0))
+        {
+            throw std::invalid_argument("AbsPeriodicTimer requires finite positive frequency");
+        }
+        period_ns_ = std::max<std::uint64_t>(
+            1ULL,
+            static_cast<std::uint64_t>(std::llround(1e9 / freq_hz))
+        );
+        next_ns_ = bench::nowNs() + period_ns_;
+    }
 
     void wait() noexcept
     {
@@ -164,7 +155,8 @@ public:
         ts.tv_sec = static_cast<time_t>(next_ns_ / 1000000000ULL);
         ts.tv_nsec = static_cast<long>(next_ns_ % 1000000000ULL);
         while (::clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, nullptr) == EINTR)
-        {}
+        {
+        }
         const std::uint64_t now = bench::nowNs();
         next_ns_ += period_ns_;
         if (now > next_ns_)
@@ -175,7 +167,10 @@ public:
         }
     }
 
-    std::uint64_t missedTicks() const noexcept { return missed_ticks_; }
+    std::uint64_t missedTicks() const noexcept
+    {
+        return missed_ticks_;
+    }
 
 private:
     std::uint64_t period_ns_ { 0 };
@@ -215,7 +210,7 @@ void touchPages(MsgT& msg, std::uint8_t v) noexcept
 {
     if constexpr (!std::is_same_v<MsgT, Pod16>)
     {
-        for (std::size_t off = 0; off < msg.data.size(); off += 4096U)
+        for (std::size_t off = 0U; off < msg.data.size(); off += 4096U)
         {
             msg.data[off] = v;
         }
@@ -225,11 +220,6 @@ void touchPages(MsgT& msg, std::uint8_t v) noexcept
         (void)msg;
         (void)v;
     }
-}
-
-rclcpp::QoS benchQos()
-{
-    return rclcpp::QoS(rclcpp::KeepLast(16)).reliable().durability_volatile();
 }
 
 struct ReceivedMeta {
@@ -261,35 +251,41 @@ bool takeNextMeta(
                 &rmw_info,
                 nullptr
             );
-            if (ret == RCL_RET_OK && loaned_ptr != nullptr)
+            if (ret == RCL_RET_SUBSCRIPTION_TAKE_FAILED)
             {
-                const auto* m = static_cast<const MsgT*>(loaned_ptr);
-                out.seq = m->seq;
-                out.send_ns = m->send_ns;
-                out.tail = getTailByte(*m);
-                if (touch_pages)
-                {
-                    if constexpr (!std::is_same_v<MsgT, Pod16>)
-                    {
-                        volatile std::uint8_t acc = 0;
-                        for (std::size_t off = 0; off < m->data.size(); off += 4096U)
-                        {
-                            acc = static_cast<std::uint8_t>(acc ^ m->data[off]);
-                        }
-                        (void)acc;
-                    }
-                }
-                const rcl_ret_t ret_rel = ::rcl_return_loaned_message_from_subscription(
-                    sub->get_subscription_handle().get(),
-                    loaned_ptr
-                );
-                if (ret_rel != RCL_RET_OK)
-                {
-                    throw std::runtime_error("rcl_return_loaned_message_from_subscription failed");
-                }
-                return true;
+                return false;
             }
-            return false;
+            if (ret != RCL_RET_OK || loaned_ptr == nullptr)
+            {
+                throw std::runtime_error(
+                    "rcl_take_loaned_message failed: rc=" + std::to_string(ret)
+                );
+            }
+            const auto* m = static_cast<const MsgT*>(loaned_ptr);
+            out.seq = m->seq;
+            out.send_ns = m->send_ns;
+            out.tail = getTailByte(*m);
+            if (touch_pages)
+            {
+                if constexpr (!std::is_same_v<MsgT, Pod16>)
+                {
+                    volatile std::uint8_t acc = 0U;
+                    for (std::size_t off = 0U; off < m->data.size(); off += 4096U)
+                    {
+                        acc = static_cast<std::uint8_t>(acc ^ m->data[off]);
+                    }
+                    (void)acc;
+                }
+            }
+            const rcl_ret_t ret_rel = ::rcl_return_loaned_message_from_subscription(
+                sub->get_subscription_handle().get(),
+                loaned_ptr
+            );
+            if (ret_rel != RCL_RET_OK)
+            {
+                throw std::runtime_error("rcl_return_loaned_message_from_subscription failed");
+            }
+            return true;
         }
         rclcpp::MessageInfo info;
         if (sub->take(scratch_rx, info))
@@ -372,9 +368,6 @@ void publishMsg(
     }
 }
 
-// ============================================================================
-// S1: ROS 2 Cross-Process Ping-Pong Full RTT
-// ============================================================================
 template<typename MsgT, std::size_t N>
 void runS1Initiator(
     const std::string& exe,
@@ -387,19 +380,24 @@ void runS1Initiator(
 {
     bench::pinToCore(0);
     const std::string coord_name = "/bench_ros2_s1_" + tag;
-    auto coord = CoordHandle::create(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::create(coord_name);
     auto node = std::make_shared<rclcpp::Node>("bench_s1_init_" + tag);
     const std::string topic_ab = "/bench_s1_" + tag + "_ab";
     const std::string topic_ba = "/bench_s1_" + tag + "_ba";
     const std::string mpath = bench::scratchDir() + "/ros2_s1_ru_" + tag + ".txt";
 
-    auto pub_ab = node->create_publisher<MsgT>(topic_ab, benchQos());
-    auto sub_ba = node->create_subscription<MsgT>(topic_ba, benchQos(), [](typename MsgT::ConstSharedPtr) {});
+    auto pub_ab = node->create_publisher<MsgT>(topic_ab, ros2_bench::benchQos());
+    auto sub_ba = node->create_subscription<MsgT>(
+        topic_ba,
+        ros2_bench::benchQos(),
+        [](typename MsgT::ConstSharedPtr) {}
+    );
 
     rclcpp::WaitSet wait_set;
     wait_set.add_subscription(sub_ba);
 
-    pid_t child = bench::spawnSelf(
+    bench::ChildReaper reaper;
+    reaper.add(bench::spawnSelf(
         exe,
         {
             "--s1-worker",
@@ -410,18 +408,17 @@ void runS1Initiator(
             use_loan ? "1" : "0",
             mpath,
         }
-    );
+    ));
 
-    const std::uint64_t disc_deadline = bench::nowNs() + 15000000000ULL;
-    while (pub_ab->get_subscription_count() == 0U
-        || sub_ba->get_publisher_count() == 0U
-        || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
+    const std::uint64_t disc_deadline = bench::nowNs() + kDiscTimeoutNs;
+    while (pub_ab->get_subscription_count() == 0U || sub_ba->get_publisher_count() == 0U
+           || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
     {
         if (bench::nowNs() > disc_deadline)
         {
             throw std::runtime_error("ROS 2 S1 discovery timed out");
         }
-        bench::checkChildAlive(child, "ros2_s1_disc");
+        reaper.checkAllAlive("ros2_s1_disc");
         ::usleep(1000);
     }
     ::usleep(50000);
@@ -431,14 +428,16 @@ void runS1Initiator(
     const bool loan_active = pub_loan || sub_loan;
     auto tx = std::make_unique<MsgT>();
     auto rx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(tx.get(), sizeof(MsgT));
+    bench::preTouchBuffer(rx.get(), sizeof(MsgT));
     std::vector<std::uint64_t> samples;
     bench::preTouchSamples(samples, iters);
 
     const std::size_t total = warmup + iters;
-    std::uint64_t t_start_all = 0;
+    std::uint64_t t_start_all = 0U;
     bench::RusageSnap ru_start {};
 
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -459,13 +458,13 @@ void runS1Initiator(
         }
         if (i > warmup)
         {
-            samples.push_back(t1 - t0);
+            samples.push_back(t1 >= t0 ? (t1 - t0) : 0ULL);
         }
     }
 
     const std::uint64_t t_end_all = bench::nowNs();
     const auto pub_ru = bench::diffRusage(ru_start, bench::readRusage());
-    bench::waitChildOrThrow(child, "ros2_s1");
+    reaper.waitAllOrThrow("ros2_s1");
     const auto sub_ru = bench::readRusageFile(mpath);
 
     bench::CsvRow row {};
@@ -477,10 +476,7 @@ void runS1Initiator(
     row.stats = bench::computeStats(samples, t_end_all - t_start_all);
     row.pub_ru = pub_ru;
     row.sub_ru = sub_ru;
-    row.backend_note = rmwImplName()
-        + ";pub_loan=" + (pub_loan ? "true" : "false")
-        + ";sub_loan=" + (sub_loan ? "true" : "false")
-        + ";qos=Reliable";
+    row.backend_note = makeBackendNote(pub_loan, sub_loan);
     bench::printCsvRow(row);
 }
 
@@ -495,18 +491,22 @@ void runS1Worker(
 {
     bench::pinToCore(1);
     const std::string coord_name = "/bench_ros2_s1_" + tag;
-    auto coord = CoordHandle::open(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::open(coord_name);
     auto node = std::make_shared<rclcpp::Node>("bench_s1_work_" + tag);
     const std::string topic_ab = "/bench_s1_" + tag + "_ab";
     const std::string topic_ba = "/bench_s1_" + tag + "_ba";
 
-    auto sub_ab = node->create_subscription<MsgT>(topic_ab, benchQos(), [](typename MsgT::ConstSharedPtr) {});
-    auto pub_ba = node->create_publisher<MsgT>(topic_ba, benchQos());
+    auto sub_ab = node->create_subscription<MsgT>(
+        topic_ab,
+        ros2_bench::benchQos(),
+        [](typename MsgT::ConstSharedPtr) {}
+    );
+    auto pub_ba = node->create_publisher<MsgT>(topic_ba, ros2_bench::benchQos());
 
     rclcpp::WaitSet wait_set;
     wait_set.add_subscription(sub_ab);
 
-    const std::uint64_t disc_deadline = bench::nowNs() + 15000000000ULL;
+    const std::uint64_t disc_deadline = bench::nowNs() + kDiscTimeoutNs;
     while (sub_ab->get_publisher_count() == 0U || pub_ba->get_subscription_count() == 0U)
     {
         if (bench::nowNs() > disc_deadline)
@@ -519,10 +519,12 @@ void runS1Worker(
 
     auto rx = std::make_unique<MsgT>();
     auto tx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(rx.get(), sizeof(MsgT));
+    bench::preTouchBuffer(tx.get(), sizeof(MsgT));
     const std::size_t total = warmup + iters;
     bench::RusageSnap ru_start {};
 
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -539,12 +541,9 @@ void runS1Worker(
     bench::writeRusageFile(mpath, bench::diffRusage(ru_start, bench::readRusage()));
 }
 
-// ============================================================================
-// S2: ROS 2 Fixed-Rate Paced One-Way Latency
-// ============================================================================
 std::string s2ModeLabel(double freq_hz, std::size_t n, bool loan_active)
 {
-    std::string prefix = (freq_hz >= 999.0 && n == 64U)
+    const std::string prefix = (freq_hz >= 999.0 && n == 64U)
         ? "1kHz_64B_"
         : ((freq_hz >= 99.0 && n == 1048576U) ? "100Hz_1MB_" : "30Hz_4MB_");
     return prefix + (loan_active ? "LoanedMessage" : "Rclcpp_WaitSet");
@@ -563,19 +562,25 @@ void runS2Subscriber(
 {
     bench::pinToCore(1);
     const std::string coord_name = "/bench_ros2_s2_" + tag;
-    auto coord = CoordHandle::create(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::create(coord_name);
 
     auto node = std::make_shared<rclcpp::Node>("bench_s2_sub_" + tag);
     const std::string topic = "/bench_s2_" + tag;
-    auto sub = node->create_subscription<MsgT>(topic, benchQos(), [](typename MsgT::ConstSharedPtr) {});
+    auto sub = node->create_subscription<MsgT>(
+        topic,
+        ros2_bench::benchQos(),
+        [](typename MsgT::ConstSharedPtr) {}
+    );
     rclcpp::WaitSet wait_set;
     wait_set.add_subscription(sub);
 
     std::vector<std::uint64_t> samples;
     bench::preTouchSamples(samples, iters);
     auto rx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(rx.get(), sizeof(MsgT));
 
-    pid_t pub_pid = bench::spawnSelf(
+    bench::ChildReaper reaper;
+    reaper.add(bench::spawnSelf(
         exe,
         {
             "--s2-pub",
@@ -586,23 +591,23 @@ void runS2Subscriber(
             std::to_string(iters),
             use_loan ? "1" : "0",
         }
-    );
+    ));
 
-    const std::uint64_t disc_deadline = bench::nowNs() + 15000000000ULL;
+    const std::uint64_t disc_deadline = bench::nowNs() + kDiscTimeoutNs;
     while (sub->get_publisher_count() == 0U)
     {
         if (bench::nowNs() > disc_deadline)
         {
             throw std::runtime_error("ROS 2 S2 discovery timed out");
         }
-        bench::checkChildAlive(pub_pid, "ros2_s2_disc");
+        reaper.checkAllAlive("ros2_s2_disc");
         ::usleep(1000);
     }
     coord->ready_count.value.store(1ULL, std::memory_order_release);
 
     const std::size_t total = warmup + iters;
-    std::uint64_t last_seq = 0;
-    std::uint64_t missed = 0;
+    std::uint64_t last_seq = 0U;
+    std::uint64_t missed = 0U;
     bench::RusageSnap ru_start {};
     bool ru_started = false;
 
@@ -631,17 +636,20 @@ void runS2Subscriber(
         {
             break;
         }
+        else
+        {
+            reaper.checkAllAlive("ros2_s2_recv");
+        }
     }
 
-    const auto sub_ru = bench::diffRusage(ru_start, bench::readRusage());
-    bench::waitChildOrThrow(pub_pid, "ros2_s2_pub");
+    const auto sub_ru = ru_started ? bench::diffRusage(ru_start, bench::readRusage()) : bench::RusageSnap {};
+    reaper.waitAllOrThrow("ros2_s2_pub");
+    if (iters > 0U && samples.empty())
+    {
+        throw std::runtime_error("ROS 2 S2 received zero measured samples");
+    }
 
-    const bench::RusageSnap pub_ru {
-        static_cast<long>(coord->pub_minflt.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_majflt.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_nvcsw.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_nivcsw.value.load(std::memory_order_acquire)),
-    };
+    const auto pub_ru = loadPubRusage(coord.get());
     const bool pub_loan = coord->wire_bytes.value.load(std::memory_order_acquire) != 0ULL;
     const bool sub_loan = use_loan && sub->can_loan_messages();
     const bool loan_active = pub_loan || sub_loan;
@@ -652,15 +660,13 @@ void runS2Subscriber(
     row.mode = s2ModeLabel(freq_hz, N, loan_active);
     row.payload_bytes = N;
     row.subscribers = 1U;
-    row.stats = bench::computeStats(samples, coord->pub_elapsed_ns.value.load(std::memory_order_acquire));
+    row.stats =
+        bench::computeStats(samples, coord->pub_elapsed_ns.value.load(std::memory_order_acquire));
     row.missed = missed;
     row.missed_ticks = coord->pub_missed_ticks.value.load(std::memory_order_acquire);
     row.pub_ru = pub_ru;
     row.sub_ru = sub_ru;
-    row.backend_note = rmwImplName()
-        + ";pub_loan=" + (pub_loan ? "true" : "false")
-        + ";sub_loan=" + (sub_loan ? "true" : "false")
-        + ";qos=Reliable";
+    row.backend_note = makeBackendNote(pub_loan, sub_loan);
     bench::printCsvRow(row);
 }
 
@@ -675,15 +681,20 @@ void runS2Publisher(
 {
     bench::pinToCore(0);
     const std::string coord_name = "/bench_ros2_s2_" + tag;
-    auto coord = CoordHandle::open(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::open(coord_name);
 
     auto node = std::make_shared<rclcpp::Node>("bench_s2_pub_" + tag);
     const std::string topic = "/bench_s2_" + tag;
-    auto pub = node->create_publisher<MsgT>(topic, benchQos());
+    auto pub = node->create_publisher<MsgT>(topic, ros2_bench::benchQos());
 
+    const std::uint64_t disc_deadline = bench::nowNs() + kChildPeerTimeoutNs;
     while (pub->get_subscription_count() == 0U
-        || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
+           || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
     {
+        if (bench::nowNs() > disc_deadline)
+        {
+            throw std::runtime_error("ROS 2 S2 publisher discovery timed out");
+        }
         ::usleep(1000);
     }
     ::usleep(50000);
@@ -694,12 +705,13 @@ void runS2Publisher(
     );
 
     auto tx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(tx.get(), sizeof(MsgT));
     AbsPeriodicTimer timer(freq_hz);
     const std::size_t total = warmup + iters;
     bench::RusageSnap ru_start {};
-    std::uint64_t t_start = 0;
+    std::uint64_t t_start = 0U;
 
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         timer.wait();
         if (i == warmup + 1U)
@@ -713,18 +725,12 @@ void runS2Publisher(
     const std::uint64_t t_end = bench::nowNs();
     const auto ru = bench::diffRusage(ru_start, bench::readRusage());
     coord->pub_missed_ticks.value.store(timer.missedTicks(), std::memory_order_release);
-    coord->pub_minflt.value.store(static_cast<std::uint64_t>(ru.minflt), std::memory_order_release);
-    coord->pub_majflt.value.store(static_cast<std::uint64_t>(ru.majflt), std::memory_order_release);
-    coord->pub_nvcsw.value.store(static_cast<std::uint64_t>(ru.nvcsw), std::memory_order_release);
-    coord->pub_nivcsw.value.store(static_cast<std::uint64_t>(ru.nivcsw), std::memory_order_release);
+    storePubRusage(coord.get(), ru);
     coord->pub_elapsed_ns.value.store(t_end - t_start, std::memory_order_release);
     ::usleep(50000);
     coord->pub_done.value.store(1ULL, std::memory_order_release);
 }
 
-// ============================================================================
-// S3: ROS 2 1-to-N Fan-Out Scaling & Aggregate PSS/RSS
-// ============================================================================
 template<typename MsgT, std::size_t N>
 void runS3Coordinator(
     const std::string& exe,
@@ -736,19 +742,22 @@ void runS3Coordinator(
     bool use_loan
 )
 {
+    if (num_subs == 0U || num_subs > kMaxFanoutSubs)
+    {
+        throw std::invalid_argument("ROS 2 S3 subscriber count out of bounds");
+    }
     bench::pinToCore(0);
     const std::string coord_name = "/bench_ros2_s3_" + tag;
-    auto coord = CoordHandle::create(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::create(coord_name);
 
     auto node = std::make_shared<rclcpp::Node>("bench_s3_pub_" + tag);
     const std::string topic = "/bench_s3_" + tag;
-    auto pub = node->create_publisher<MsgT>(topic, benchQos());
+    auto pub = node->create_publisher<MsgT>(topic, ros2_bench::benchQos());
 
-    std::vector<pid_t> children;
-    children.reserve(num_subs);
-    for (std::size_t k = 0; k < num_subs; ++k)
+    bench::ChildReaper reaper;
+    for (std::size_t k = 0U; k < num_subs; ++k)
     {
-        children.push_back(bench::spawnSelf(
+        reaper.add(bench::spawnSelf(
             exe,
             {
                 "--s3-sub",
@@ -762,14 +771,15 @@ void runS3Coordinator(
         ));
     }
 
-    const std::uint64_t disc_deadline = bench::nowNs() + 20000000000ULL;
+    const std::uint64_t disc_deadline = bench::nowNs() + kFanoutDiscTimeoutNs;
     while (pub->get_subscription_count() < num_subs
-        || coord->ready_count.value.load(std::memory_order_acquire) < num_subs)
+           || coord->ready_count.value.load(std::memory_order_acquire) < num_subs)
     {
         if (bench::nowNs() > disc_deadline)
         {
             throw std::runtime_error("ROS 2 S3 discovery timed out");
         }
+        reaper.checkAllAlive("ros2_s3_disc");
         ::usleep(1000);
     }
     ::usleep(50000);
@@ -778,11 +788,12 @@ void runS3Coordinator(
     const bool sub_loan = coord->wire_bytes.value.load(std::memory_order_acquire) != 0ULL;
     const bool loan_active = pub_loan || sub_loan;
     auto tx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(tx.get(), sizeof(MsgT));
     const std::size_t total = warmup + iters;
-    std::uint64_t t_start_all = 0;
+    std::uint64_t t_start_all = 0U;
     bench::RusageSnap ru_start {};
 
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -790,10 +801,15 @@ void runS3Coordinator(
             t_start_all = bench::nowNs();
         }
         publishMsg<MsgT>(pub, tx, i, bench::nowNs(), use_loan, i <= warmup);
-        for (std::size_t k = 0; k < num_subs; ++k)
+        for (std::size_t k = 0U; k < num_subs; ++k)
         {
+            std::uint32_t spins = 0U;
             while (coord->ack[k].value.load(std::memory_order_acquire) < i)
             {
+                if ((++spins & 0xFFFFFU) == 0U)
+                {
+                    reaper.checkAllAlive("ros2_s3_ack");
+                }
                 bench::cpuPause();
             }
         }
@@ -805,7 +821,7 @@ void runS3Coordinator(
     const auto pub_mem = bench::readProcessMem(::getpid());
     std::uint64_t agg_pss_kb = pub_mem.pss_kb;
     std::uint64_t agg_rss_kb = pub_mem.rss_kb;
-    for (pid_t pid: children)
+    for (const pid_t pid: reaper.pids())
     {
         const auto m = bench::readProcessMem(pid);
         agg_pss_kb += m.pss_kb;
@@ -813,19 +829,20 @@ void runS3Coordinator(
     }
 
     coord->hold_phase.value.store(1ULL, std::memory_order_release);
-    for (pid_t pid: children)
-    {
-        bench::waitChildOrThrow(pid, "ros2_s3_sub");
-    }
+    reaper.waitAllOrThrow("ros2_s3_sub");
 
     bench::RusageSnap sub_ru {};
     std::vector<std::uint64_t> frame_max(iters, 0ULL);
-    for (std::size_t k = 0; k < num_subs; ++k)
+    for (std::size_t k = 0U; k < num_subs; ++k)
     {
-        sub_ru.minflt += static_cast<long>(coord->sub_minflt[k].value.load(std::memory_order_acquire));
-        sub_ru.majflt += static_cast<long>(coord->sub_majflt[k].value.load(std::memory_order_acquire));
-        sub_ru.nvcsw += static_cast<long>(coord->sub_nvcsw[k].value.load(std::memory_order_acquire));
-        sub_ru.nivcsw += static_cast<long>(coord->sub_nivcsw[k].value.load(std::memory_order_acquire));
+        sub_ru.minflt +=
+            static_cast<long>(coord->sub_minflt[k].value.load(std::memory_order_acquire));
+        sub_ru.majflt +=
+            static_cast<long>(coord->sub_majflt[k].value.load(std::memory_order_acquire));
+        sub_ru.nvcsw +=
+            static_cast<long>(coord->sub_nvcsw[k].value.load(std::memory_order_acquire));
+        sub_ru.nivcsw +=
+            static_cast<long>(coord->sub_nivcsw[k].value.load(std::memory_order_acquire));
 
         const std::string fpath =
             bench::scratchDir() + "/s3/ros2_s3_" + tag + "_" + std::to_string(k) + ".bin";
@@ -839,9 +856,14 @@ void runS3Coordinator(
             reinterpret_cast<char*>(part.data()),
             static_cast<std::streamsize>(iters * sizeof(std::uint64_t))
         );
+        const bool ok_read = static_cast<bool>(ifs);
         ifs.close();
         ::unlink(fpath.c_str());
-        for (std::size_t idx = 0; idx < iters; ++idx)
+        if (!ok_read)
+        {
+            throw std::runtime_error("ROS 2 S3: truncated sample file " + fpath);
+        }
+        for (std::size_t idx = 0U; idx < iters; ++idx)
         {
             if (part[idx] > frame_max[idx])
             {
@@ -861,10 +883,7 @@ void runS3Coordinator(
     row.sub_ru = sub_ru;
     row.agg_pss_kb = agg_pss_kb;
     row.agg_rss_kb = agg_rss_kb;
-    row.backend_note = rmwImplName()
-        + ";pub_loan=" + (pub_loan ? "true" : "false")
-        + ";sub_loan=" + (sub_loan ? "true" : "false")
-        + ";qos=Reliable";
+    row.backend_note = makeBackendNote(pub_loan, sub_loan);
     bench::printCsvRow(row);
 }
 
@@ -877,26 +896,42 @@ void runS3Subscriber(
     bool use_loan
 )
 {
+    if (sub_idx >= kMaxFanoutSubs)
+    {
+        throw std::invalid_argument("ROS 2 S3 subscriber index out of bounds");
+    }
     const int ncpus = bench::numCpus();
-    const int core =
-        (ncpus > 1) ? (1 + static_cast<int>(sub_idx % static_cast<std::size_t>(ncpus - 1))) : 0;
+    const int core = (ncpus > 1)
+        ? (1 + static_cast<int>(sub_idx % static_cast<std::size_t>(ncpus - 1)))
+        : 0;
     bench::pinToCore(core);
 
     const std::string coord_name = "/bench_ros2_s3_" + tag;
-    auto coord = CoordHandle::open(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::open(coord_name);
 
-    auto node = std::make_shared<rclcpp::Node>("bench_s3_sub_" + tag + "_" + std::to_string(sub_idx));
+    auto node =
+        std::make_shared<rclcpp::Node>("bench_s3_sub_" + tag + "_" + std::to_string(sub_idx));
     const std::string topic = "/bench_s3_" + tag;
-    auto sub = node->create_subscription<MsgT>(topic, benchQos(), [](typename MsgT::ConstSharedPtr) {});
+    auto sub = node->create_subscription<MsgT>(
+        topic,
+        ros2_bench::benchQos(),
+        [](typename MsgT::ConstSharedPtr) {}
+    );
     rclcpp::WaitSet wait_set;
     wait_set.add_subscription(sub);
 
     std::vector<std::uint64_t> samples;
     bench::preTouchSamples(samples, iters);
     auto rx = std::make_unique<MsgT>();
+    bench::preTouchBuffer(rx.get(), sizeof(MsgT));
 
+    const std::uint64_t disc_deadline = bench::nowNs() + kFanoutDiscTimeoutNs;
     while (sub->get_publisher_count() == 0U)
     {
+        if (bench::nowNs() > disc_deadline)
+        {
+            throw std::runtime_error("ROS 2 S3 subscriber discovery timed out");
+        }
         ::usleep(1000);
     }
     if (sub_idx == 0U && use_loan && sub->can_loan_messages())
@@ -907,7 +942,7 @@ void runS3Subscriber(
 
     const std::size_t total = warmup + iters;
     bench::RusageSnap ru_start {};
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -927,28 +962,52 @@ void runS3Subscriber(
     }
 
     const auto ru = bench::diffRusage(ru_start, bench::readRusage());
-    coord->sub_minflt[sub_idx].value.store(static_cast<std::uint64_t>(ru.minflt), std::memory_order_release);
-    coord->sub_majflt[sub_idx].value.store(static_cast<std::uint64_t>(ru.majflt), std::memory_order_release);
-    coord->sub_nvcsw[sub_idx].value.store(static_cast<std::uint64_t>(ru.nvcsw), std::memory_order_release);
-    coord->sub_nivcsw[sub_idx].value.store(static_cast<std::uint64_t>(ru.nivcsw), std::memory_order_release);
+    coord->sub_minflt[sub_idx].value.store(
+        static_cast<std::uint64_t>(ru.minflt),
+        std::memory_order_release
+    );
+    coord->sub_majflt[sub_idx].value.store(
+        static_cast<std::uint64_t>(ru.majflt),
+        std::memory_order_release
+    );
+    coord->sub_nvcsw[sub_idx].value.store(
+        static_cast<std::uint64_t>(ru.nvcsw),
+        std::memory_order_release
+    );
+    coord->sub_nivcsw[sub_idx].value.store(
+        static_cast<std::uint64_t>(ru.nivcsw),
+        std::memory_order_release
+    );
 
+    const std::uint64_t hold_deadline = bench::nowNs() + kHoldPhaseTimeoutNs;
     while (coord->hold_phase.value.load(std::memory_order_acquire) == 0ULL)
     {
+        if (bench::nowNs() > hold_deadline)
+        {
+            throw std::runtime_error("ROS 2 S3 subscriber hold phase timed out");
+        }
         ::usleep(500);
     }
 
     const std::string fpath =
         bench::scratchDir() + "/s3/ros2_s3_" + tag + "_" + std::to_string(sub_idx) + ".bin";
-    std::ofstream ofs(fpath, std::ios::binary);
+    bench::ensureParentDirectory(fpath);
+    std::ofstream ofs(fpath, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open())
+    {
+        throw std::runtime_error("ROS 2 S3: failed to open sample output " + fpath);
+    }
     ofs.write(
         reinterpret_cast<const char*>(samples.data()),
         static_cast<std::streamsize>(samples.size() * sizeof(std::uint64_t))
     );
+    ofs.flush();
+    if (!ofs)
+    {
+        throw std::runtime_error("ROS 2 S3: failed to write sample output " + fpath);
+    }
 }
 
-// ============================================================================
-// S4: ROS 2 Structured CDR Serialization (Nested4K)
-// ============================================================================
 NestedFrame makeNested4K()
 {
     NestedFrame msg;
@@ -956,13 +1015,13 @@ NestedFrame makeNested4K()
     msg.send_ns = 1735020000000000ULL;
     msg.frame_id = "sensor_fusion_frame_4kb";
     msg.chunks.resize(4U);
-    for (std::uint32_t c = 0; c < 4U; ++c)
+    for (std::uint32_t c = 0U; c < 4U; ++c)
     {
         auto& ch = msg.chunks[c];
         ch.sensor_id = c + 1U;
         ch.label = "imu_lidar_chunk_" + std::to_string(c);
         ch.samples.resize(32U);
-        for (std::uint32_t s = 0; s < 32U; ++s)
+        for (std::uint32_t s = 0U; s < 32U; ++s)
         {
             ch.samples[s].x = static_cast<float>(c) + 0.1F;
             ch.samples[s].y = static_cast<float>(s) * 0.25F;
@@ -983,11 +1042,15 @@ void runS4Subscriber(
 {
     bench::pinToCore(1);
     const std::string coord_name = "/bench_ros2_s4_" + tag;
-    auto coord = CoordHandle::create(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::create(coord_name);
 
     auto node = std::make_shared<rclcpp::Node>("bench_s4_sub_" + tag);
     const std::string topic = "/bench_s4_" + tag;
-    auto sub = node->create_subscription<NestedFrame>(topic, benchQos(), [](NestedFrame::ConstSharedPtr) {});
+    auto sub = node->create_subscription<NestedFrame>(
+        topic,
+        ros2_bench::benchQos(),
+        [](NestedFrame::ConstSharedPtr) {}
+    );
     rclcpp::WaitSet wait_set;
     wait_set.add_subscription(sub);
 
@@ -995,28 +1058,30 @@ void runS4Subscriber(
     bench::preTouchSamples(samples, iters);
     NestedFrame rx;
 
-    pid_t pub_pid = bench::spawnSelf(
+    bench::ChildReaper reaper;
+    reaper.add(bench::spawnSelf(
         exe,
         { "--s4-pub", tag, std::to_string(warmup), std::to_string(iters) }
-    );
+    ));
 
-    const std::uint64_t disc_deadline = bench::nowNs() + 15000000000ULL;
+    const std::uint64_t disc_deadline = bench::nowNs() + kDiscTimeoutNs;
     while (sub->get_publisher_count() == 0U)
     {
         if (bench::nowNs() > disc_deadline)
         {
             throw std::runtime_error("ROS 2 S4 discovery timed out");
         }
+        reaper.checkAllAlive("ros2_s4_disc");
         ::usleep(1000);
     }
     coord->ready_count.value.store(1ULL, std::memory_order_release);
 
     const std::size_t total = warmup + iters;
-    std::uint64_t t_start_all = 0;
+    std::uint64_t t_start_all = 0U;
     bench::RusageSnap ru_start {};
-    volatile std::uint64_t sink = 0;
+    volatile std::uint64_t sink = 0U;
 
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -1039,15 +1104,10 @@ void runS4Subscriber(
 
     const std::uint64_t t_end_all = bench::nowNs();
     const auto sub_ru = bench::diffRusage(ru_start, bench::readRusage());
-    bench::waitChildOrThrow(pub_pid, "ros2_s4_pub");
+    reaper.waitAllOrThrow("ros2_s4_pub");
 
-    const std::size_t wire_sz = static_cast<std::size_t>(coord->wire_bytes.value.load(std::memory_order_acquire));
-    const bench::RusageSnap pub_ru {
-        static_cast<long>(coord->pub_minflt.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_majflt.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_nvcsw.value.load(std::memory_order_acquire)),
-        static_cast<long>(coord->pub_nivcsw.value.load(std::memory_order_acquire)),
-    };
+    const std::size_t wire_sz =
+        static_cast<std::size_t>(coord->wire_bytes.value.load(std::memory_order_acquire));
 
     bench::CsvRow row {};
     row.scenario = "S4_Serialized";
@@ -1056,12 +1116,11 @@ void runS4Subscriber(
     row.payload_bytes = wire_sz;
     row.subscribers = 1U;
     row.stats = bench::computeStats(samples, t_end_all - t_start_all);
-    row.pub_ru = pub_ru;
+    row.pub_ru = loadPubRusage(coord.get());
     row.sub_ru = sub_ru;
     row.backend_note = rmwImplName() + ";cdr";
     bench::printCsvRow(row);
 
-    // Symmetric SubReadOnly microbenchmark: CDR deserialize via rclcpp::Serialization
     rclcpp::Serialization<NestedFrame> ser;
     NestedFrame tmpl = makeNested4K();
     rclcpp::SerializedMessage serialized;
@@ -1070,10 +1129,10 @@ void runS4Subscriber(
     std::vector<std::uint64_t> read_samples;
     bench::preTouchSamples(read_samples, iters);
     NestedFrame decoded;
-    std::uint64_t r_start = 0;
+    std::uint64_t r_start = 0U;
     bench::RusageSnap r_ru_start {};
-    volatile std::uint64_t rsink = 0;
-    for (std::size_t i = 0; i < warmup + iters; ++i)
+    volatile std::uint64_t rsink = 0U;
+    for (std::size_t i = 0U; i < warmup + iters; ++i)
     {
         if (i == warmup)
         {
@@ -1109,11 +1168,11 @@ void runS4Publisher(const std::string& tag, std::size_t warmup, std::size_t iter
 {
     bench::pinToCore(0);
     const std::string coord_name = "/bench_ros2_s4_" + tag;
-    auto coord = CoordHandle::open(coord_name);
+    auto coord = bench::PosixShmMapping<Ros2Coord>::open(coord_name);
 
     auto node = std::make_shared<rclcpp::Node>("bench_s4_pub_" + tag);
     const std::string topic = "/bench_s4_" + tag;
-    auto pub = node->create_publisher<NestedFrame>(topic, benchQos());
+    auto pub = node->create_publisher<NestedFrame>(topic, ros2_bench::benchQos());
 
     NestedFrame msg = makeNested4K();
     {
@@ -1123,16 +1182,21 @@ void runS4Publisher(const std::string& tag, std::size_t warmup, std::size_t iter
         coord->wire_bytes.value.store(serialized.size(), std::memory_order_release);
     }
 
+    const std::uint64_t disc_deadline = bench::nowNs() + kChildPeerTimeoutNs;
     while (pub->get_subscription_count() == 0U
-        || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
+           || coord->ready_count.value.load(std::memory_order_acquire) == 0ULL)
     {
+        if (bench::nowNs() > disc_deadline)
+        {
+            throw std::runtime_error("ROS 2 S4 publisher discovery timed out");
+        }
         ::usleep(1000);
     }
     ::usleep(50000);
 
     const std::size_t total = warmup + iters;
     bench::RusageSnap ru_start {};
-    for (std::size_t i = 1; i <= total; ++i)
+    for (std::size_t i = 1U; i <= total; ++i)
     {
         if (i == warmup + 1U)
         {
@@ -1141,156 +1205,154 @@ void runS4Publisher(const std::string& tag, std::size_t warmup, std::size_t iter
         msg.seq = i;
         msg.send_ns = bench::nowNs();
         pub->publish(msg);
+        const std::uint64_t ack_deadline = bench::nowNs() + kChildPeerTimeoutNs;
         while (coord->ack[0].value.load(std::memory_order_acquire) < i)
         {
+            if (bench::nowNs() > ack_deadline)
+            {
+                throw std::runtime_error("ROS 2 S4 publisher ack timed out");
+            }
             bench::cpuPause();
         }
     }
 
-    const auto ru = bench::diffRusage(ru_start, bench::readRusage());
-    coord->pub_minflt.value.store(static_cast<std::uint64_t>(ru.minflt), std::memory_order_release);
-    coord->pub_majflt.value.store(static_cast<std::uint64_t>(ru.majflt), std::memory_order_release);
-    coord->pub_nvcsw.value.store(static_cast<std::uint64_t>(ru.nvcsw), std::memory_order_release);
-    coord->pub_nivcsw.value.store(static_cast<std::uint64_t>(ru.nivcsw), std::memory_order_release);
+    storePubRusage(coord.get(), bench::diffRusage(ru_start, bench::readRusage()));
 }
 
-void dispatchS1Initiator(
-    const std::string& exe,
-    const std::string& transport,
-    std::size_t sz,
-    const std::string& tag,
-    std::size_t warmup,
-    std::size_t iters,
-    bool use_loan
-)
+template<typename Fn>
+void dispatchPodSize(std::size_t sz, Fn&& fn)
 {
     switch (sz)
     {
-        case 16U: runS1Initiator<Pod16, 16U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 64U: runS1Initiator<Pod64, 64U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 256U: runS1Initiator<Pod256, 256U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 4096U: runS1Initiator<Pod4k, 4096U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 65536U: runS1Initiator<Pod64k, 65536U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 1048576U: runS1Initiator<Pod1m, 1048576U>(exe, transport, tag, warmup, iters, use_loan); break;
-        case 4194304U: runS1Initiator<Pod4m, 4194304U>(exe, transport, tag, warmup, iters, use_loan); break;
-        default: throw std::invalid_argument("Unsupported ROS 2 S1 size");
+        case 16U: fn.template operator()<Pod16, 16U>(); break;
+        case 64U: fn.template operator()<Pod64, 64U>(); break;
+        case 256U: fn.template operator()<Pod256, 256U>(); break;
+        case 4096U: fn.template operator()<Pod4k, 4096U>(); break;
+        case 65536U: fn.template operator()<Pod64k, 65536U>(); break;
+        case 1048576U: fn.template operator()<Pod1m, 1048576U>(); break;
+        case 4194304U: fn.template operator()<Pod4m, 4194304U>(); break;
+        default: throw std::invalid_argument("Unsupported ROS 2 POD size: " + std::to_string(sz));
     }
 }
 
-void dispatchS1Worker(
-    std::size_t sz,
-    const std::string& tag,
-    std::size_t warmup,
-    std::size_t iters,
-    bool use_loan,
-    const std::string& mpath
-)
+bool handleWorkerCommand(int argc, char** argv)
 {
-    switch (sz)
+    if (argc < 2)
     {
-        case 16U: runS1Worker<Pod16>(tag, warmup, iters, use_loan, mpath); break;
-        case 64U: runS1Worker<Pod64>(tag, warmup, iters, use_loan, mpath); break;
-        case 256U: runS1Worker<Pod256>(tag, warmup, iters, use_loan, mpath); break;
-        case 4096U: runS1Worker<Pod4k>(tag, warmup, iters, use_loan, mpath); break;
-        case 65536U: runS1Worker<Pod64k>(tag, warmup, iters, use_loan, mpath); break;
-        case 1048576U: runS1Worker<Pod1m>(tag, warmup, iters, use_loan, mpath); break;
-        case 4194304U: runS1Worker<Pod4m>(tag, warmup, iters, use_loan, mpath); break;
-        default: throw std::invalid_argument("Unsupported ROS 2 S1 worker size");
+        return false;
     }
+    const std::string_view cmd = argv[1];
+    if (cmd == "--s1-worker" && argc >= 8)
+    {
+        const std::size_t sz = parseSizeArg(argv[2], "s1-size");
+        const std::string tag = argv[3];
+        const std::size_t warmup = parseSizeArg(argv[4], "s1-warmup");
+        const std::size_t iters = parseSizeArg(argv[5], "s1-iters");
+        const bool use_loan = (std::string_view(argv[6]) == "1");
+        const std::string mpath = argv[7];
+        dispatchPodSize(sz, [&]<typename MsgT, std::size_t>() {
+            runS1Worker<MsgT>(tag, warmup, iters, use_loan, mpath);
+        });
+        return true;
+    }
+    if (cmd == "--s2-pub" && argc >= 8)
+    {
+        const std::size_t sz = parseSizeArg(argv[2], "s2-size");
+        const std::string tag = argv[3];
+        const double freq_hz = parseDoubleArg(argv[4], "s2-freq");
+        const std::size_t warmup = parseSizeArg(argv[5], "s2-warmup");
+        const std::size_t iters = parseSizeArg(argv[6], "s2-iters");
+        const bool use_loan = (std::string_view(argv[7]) == "1");
+        if (sz != 64U && sz != 1048576U && sz != 4194304U)
+        {
+            throw std::invalid_argument("Unsupported ROS 2 S2 size");
+        }
+        dispatchPodSize(sz, [&]<typename MsgT, std::size_t>() {
+            runS2Publisher<MsgT>(tag, freq_hz, warmup, iters, use_loan);
+        });
+        return true;
+    }
+    if (cmd == "--s3-sub" && argc >= 8)
+    {
+        const std::size_t sz = parseSizeArg(argv[2], "s3-size");
+        const std::size_t sub_idx = parseSizeArg(argv[3], "s3-sub-idx");
+        const std::string tag = argv[4];
+        const std::size_t warmup = parseSizeArg(argv[5], "s3-warmup");
+        const std::size_t iters = parseSizeArg(argv[6], "s3-iters");
+        const bool use_loan = (std::string_view(argv[7]) == "1");
+        if (sz != 64U && sz != 1048576U)
+        {
+            throw std::invalid_argument("Unsupported ROS 2 S3 size");
+        }
+        dispatchPodSize(sz, [&]<typename MsgT, std::size_t>() {
+            runS3Subscriber<MsgT>(sub_idx, tag, warmup, iters, use_loan);
+        });
+        return true;
+    }
+    if (cmd == "--s4-pub" && argc >= 5)
+    {
+        runS4Publisher(
+            argv[2],
+            parseSizeArg(argv[3], "s4-warmup"),
+            parseSizeArg(argv[4], "s4-iters")
+        );
+        return true;
+    }
+    return false;
 }
 
 } // namespace
 
 int main(int argc, char** argv)
 {
-    rclcpp::init(argc, argv);
-    int rc = 0;
+    if (argc >= 2 && std::string_view(argv[1]).starts_with("--mem-"))
+    {
+        return runRos2MemBench(argc, argv);
+    }
+
     try
     {
-        if (argc >= 2)
+        ros2_bench::ScopedRclcpp rcl(argc, argv);
+        if (handleWorkerCommand(argc, argv))
         {
-            const std::string_view cmd = argv[1];
-            if (cmd == "--s1-worker" && argc >= 8)
-            {
-                dispatchS1Worker(
-                    std::stoull(argv[2]),
-                    argv[3],
-                    std::stoull(argv[4]),
-                    std::stoull(argv[5]),
-                    std::string_view(argv[6]) == "1",
-                    argv[7]
-                );
-                rclcpp::shutdown();
-                return 0;
-            }
-            if (cmd == "--s2-pub" && argc >= 8)
-            {
-                const std::size_t sz = std::stoull(argv[2]);
-                const bool use_loan = (std::string_view(argv[7]) == "1");
-                if (sz == 64U)
-                {
-                    runS2Publisher<Pod64>(argv[3], std::stod(argv[4]), std::stoull(argv[5]), std::stoull(argv[6]), use_loan);
-                }
-                else if (sz == 1048576U)
-                {
-                    runS2Publisher<Pod1m>(argv[3], std::stod(argv[4]), std::stoull(argv[5]), std::stoull(argv[6]), use_loan);
-                }
-                else if (sz == 4194304U)
-                {
-                    runS2Publisher<Pod4m>(argv[3], std::stod(argv[4]), std::stoull(argv[5]), std::stoull(argv[6]), use_loan);
-                }
-                else
-                {
-                    throw std::invalid_argument("Unsupported ROS 2 S2 size");
-                }
-                rclcpp::shutdown();
-                return 0;
-            }
-            if (cmd == "--s3-sub" && argc >= 8)
-            {
-                const std::size_t sz = std::stoull(argv[2]);
-                const bool use_loan = (std::string_view(argv[7]) == "1");
-                if (sz == 64U)
-                {
-                    runS3Subscriber<Pod64>(std::stoull(argv[3]), argv[4], std::stoull(argv[5]), std::stoull(argv[6]), use_loan);
-                }
-                else if (sz == 1048576U)
-                {
-                    runS3Subscriber<Pod1m>(std::stoull(argv[3]), argv[4], std::stoull(argv[5]), std::stoull(argv[6]), use_loan);
-                }
-                else
-                {
-                    throw std::invalid_argument("Unsupported ROS 2 S3 size");
-                }
-                rclcpp::shutdown();
-                return 0;
-            }
-            if (cmd == "--s4-pub" && argc >= 5)
-            {
-                runS4Publisher(argv[2], std::stoull(argv[3]), std::stoull(argv[4]));
-                rclcpp::shutdown();
-                return 0;
-            }
+            return 0;
         }
 
+        const auto clean_args = rclcpp::remove_ros_arguments(argc, argv);
         std::string transport_label = "ros2_" + rmwImplName();
         std::string mode = "all";
         bool use_loan = false;
-        for (int i = 1; i < argc; ++i)
+        for (std::size_t i = 1U; i < clean_args.size(); ++i)
         {
-            const std::string_view a = argv[i];
-            if (a == "--transport" && i + 1 < argc)
+            const std::string_view a = clean_args[i];
+            if (a == "--transport")
             {
-                transport_label = argv[++i];
+                if (i + 1U >= clean_args.size())
+                {
+                    throw std::invalid_argument("missing value for --transport");
+                }
+                transport_label = clean_args[++i];
             }
-            else if (a == "--mode" && i + 1 < argc)
+            else if (a == "--mode")
             {
-                mode = argv[++i];
+                if (i + 1U >= clean_args.size())
+                {
+                    throw std::invalid_argument("missing value for --mode");
+                }
+                mode = clean_args[++i];
             }
             else if (a == "--loan")
             {
                 use_loan = true;
             }
+            else
+            {
+                throw std::invalid_argument("unknown argument: " + std::string(a));
+            }
+        }
+        if (mode != "all" && mode != "s1" && mode != "s2" && mode != "s3" && mode != "s4")
+        {
+            throw std::invalid_argument("unknown --mode: " + mode);
         }
 
         const std::string exe = argv[0];
@@ -1301,35 +1363,79 @@ int main(int argc, char** argv)
             const std::vector<std::size_t> sizes {
                 16U, 64U, 256U, 4096U, 65536U, 1048576U, 4194304U
             };
-            for (std::size_t sz: sizes)
+            for (const std::size_t sz: sizes)
             {
                 const std::size_t warmup = (sz >= 1048576U) ? 100U : 1000U;
-                const std::size_t iters = (sz >= 4194304U) ? 500U : ((sz >= 1048576U) ? 1000U : 10000U);
-                dispatchS1Initiator(
-                    exe, transport_label, sz, pid + "_" + std::to_string(sz), warmup, iters, use_loan
-                );
+                const std::size_t iters =
+                    (sz >= 4194304U) ? 500U : ((sz >= 1048576U) ? 1000U : 10000U);
+                dispatchPodSize(sz, [&]<typename MsgT, std::size_t N>() {
+                    runS1Initiator<MsgT, N>(
+                        exe,
+                        transport_label,
+                        pid + "_" + std::to_string(sz),
+                        warmup,
+                        iters,
+                        use_loan
+                    );
+                });
             }
         }
 
         if (mode == "s2" || mode == "all")
         {
-            runS2Subscriber<Pod64, 64U>(exe, transport_label, pid + "_64", 1000.0, 1000U, 10000U, use_loan);
-            runS2Subscriber<Pod1m, 1048576U>(exe, transport_label, pid + "_1m", 100.0, 100U, 1000U, use_loan);
-            runS2Subscriber<Pod4m, 4194304U>(exe, transport_label, pid + "_4m", 30.0, 30U, 300U, use_loan);
+            runS2Subscriber<Pod64, 64U>(
+                exe,
+                transport_label,
+                pid + "_64",
+                1000.0,
+                1000U,
+                10000U,
+                use_loan
+            );
+            runS2Subscriber<Pod1m, 1048576U>(
+                exe,
+                transport_label,
+                pid + "_1m",
+                100.0,
+                100U,
+                1000U,
+                use_loan
+            );
+            runS2Subscriber<Pod4m, 4194304U>(
+                exe,
+                transport_label,
+                pid + "_4m",
+                30.0,
+                30U,
+                300U,
+                use_loan
+            );
         }
 
         if (mode == "s3" || mode == "all")
         {
-            for (std::size_t n: bench::fanoutCountsForHost())
+            for (const std::size_t n: bench::fanoutCountsForHost())
             {
                 runS3Coordinator<Pod64, 64U>(
-                    exe, transport_label, n, pid + "_64_n" + std::to_string(n), 500U, 5000U, use_loan
+                    exe,
+                    transport_label,
+                    n,
+                    pid + "_64_n" + std::to_string(n),
+                    500U,
+                    5000U,
+                    use_loan
                 );
             }
-            for (std::size_t n: bench::fanoutCountsForHost())
+            for (const std::size_t n: bench::fanoutCountsForHost())
             {
                 runS3Coordinator<Pod1m, 1048576U>(
-                    exe, transport_label, n, pid + "_1m_n" + std::to_string(n), 100U, 500U, use_loan
+                    exe,
+                    transport_label,
+                    n,
+                    pid + "_1m_n" + std::to_string(n),
+                    100U,
+                    500U,
+                    use_loan
                 );
             }
         }
@@ -1338,12 +1444,11 @@ int main(int argc, char** argv)
         {
             runS4Subscriber(exe, transport_label + "_CDR", pid + "_n4k", 500U, 5000U);
         }
+        return 0;
     }
     catch (const std::exception& e)
     {
         std::fprintf(stderr, "ROS2 BENCH ERROR: %s\n", e.what());
-        rc = 1;
+        return 1;
     }
-    rclcpp::shutdown();
-    return rc;
 }

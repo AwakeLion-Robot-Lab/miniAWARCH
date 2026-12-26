@@ -5,6 +5,10 @@ BUILD_ONLY=0
 for arg in "$@"; do
     case "$arg" in
         --build-only) BUILD_ONLY=1 ;;
+        *)
+            echo "ERROR: unknown argument: $arg" >&2
+            exit 2
+            ;;
     esac
 done
 
@@ -158,39 +162,33 @@ run_and_capture "S4 SerializedPool FlatBuffers (miniAWARCH)" "$BUILD_DIR/bench_s
 run_and_capture "S5 Blackboard (miniAWARCH, pthread_rwlock_shm)" "$BUILD_DIR/bench_s5_blackboard"
 
 # 2. Eclipse iceoryx2 v0.11.0 (S1..S5)
-if [[ "$IOX2_STATUS" == "BUILT" ]]; then
-    run_and_capture "S1..S5 (Eclipse iceoryx2 v0.11.0)" \
-        env ICEORYX2_BENCH_ROOT="$IOX2_ROOT/" "$CARGO_TARGET_DIR/release/iceoryx2_bench" --mode all
-fi
+run_and_capture "S1..S5 (Eclipse iceoryx2 v0.11.0)" \
+    env ICEORYX2_BENCH_ROOT="$IOX2_ROOT/" "$CARGO_TARGET_DIR/release/iceoryx2_bench" --mode all
 
 # 3. HORUS v0.4.1 (S1..S4)
-if [[ "$HORUS_STATUS" == "BUILT" ]]; then
-    run_and_capture "S1..S4 (HORUS v0.4.1)" \
-        "$CARGO_TARGET_DIR/release/horus_bench" --mode all
-fi
+run_and_capture "S1..S4 (HORUS v0.4.1)" \
+    "$CARGO_TARGET_DIR/release/horus_bench" --mode all
 
 # 4. ROS 2 Jazzy (FastDDS default, FastDDS DataSharing LoanedMessage, CycloneDDS default)
-if [[ "$ROS2_STATUS" == "BUILT" ]]; then
-    set +u
-    source "$ROS2_WS/install/setup.bash"
-    set -u
-    ROS2_BIN="$ROS2_WS/install/ros2_bench_app/lib/ros2_bench_app/ros2_bench"
+set +u
+source "$ROS2_WS/install/setup.bash"
+set -u
+ROS2_BIN="$ROS2_WS/install/ros2_bench_app/lib/ros2_bench_app/ros2_bench"
 
-    run_and_capture "S1..S4 (ROS 2 Jazzy rmw_fastrtps_cpp default)" \
-        env RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=41 \
-        "$ROS2_BIN" --transport ros2_fastrtps --mode all
+run_and_capture "S1..S4 (ROS 2 Jazzy rmw_fastrtps_cpp default)" \
+    env RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=41 \
+    "$ROS2_BIN" --transport ros2_fastrtps --mode all
 
-    run_and_capture "S1..S3 (ROS 2 Jazzy rmw_fastrtps_cpp LoanedMessage DataSharing)" \
-        env RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=42 \
-        ROS_DISABLE_LOANED_MESSAGES=0 \
-        RMW_FASTRTPS_USE_QOS_FROM_XML=1 \
-        FASTRTPS_DEFAULT_PROFILES_FILE="$BENCH_ROOT/ros2_bench/fastdds_datasharing.xml" \
-        "$ROS2_BIN" --transport ros2_fastrtps_loan --loan --mode all
+run_and_capture "S1..S3 (ROS 2 Jazzy rmw_fastrtps_cpp LoanedMessage DataSharing)" \
+    env RMW_IMPLEMENTATION=rmw_fastrtps_cpp ROS_DOMAIN_ID=42 \
+    ROS_DISABLE_LOANED_MESSAGES=0 \
+    RMW_FASTRTPS_USE_QOS_FROM_XML=1 \
+    FASTRTPS_DEFAULT_PROFILES_FILE="$BENCH_ROOT/ros2_bench/fastdds_datasharing.xml" \
+    "$ROS2_BIN" --transport ros2_fastrtps_loan --loan --mode all
 
-    run_and_capture "S1..S4 (ROS 2 Jazzy rmw_cyclonedds_cpp default)" \
-        env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=43 \
-        "$ROS2_BIN" --transport ros2_cyclonedds --mode all
-fi
+run_and_capture "S1..S4 (ROS 2 Jazzy rmw_cyclonedds_cpp default)" \
+    env RMW_IMPLEMENTATION=rmw_cyclonedds_cpp ROS_DOMAIN_ID=43 \
+    "$ROS2_BIN" --transport ros2_cyclonedds --mode all
 
 python3 "$BENCH_ROOT/generate_report.py" --repo-root "$REPO_ROOT"
 echo "=== Multi-framework benchmark suite complete: $RESULTS_DIR/local_report.md ==="

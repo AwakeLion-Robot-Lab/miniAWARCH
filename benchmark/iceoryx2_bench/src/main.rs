@@ -13,6 +13,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 use std::time::Duration;
 
+mod mem_bench;
+
 #[allow(dead_code, unused_imports, clippy::all)]
 mod bench_nested_fb {
     include!(concat!(env!("OUT_DIR"), "/bench_nested_generated.rs"));
@@ -59,20 +61,20 @@ struct ShmCoord {
 }
 
 #[derive(Clone, Copy, Default)]
-struct RusageSnap {
-    minflt: i64,
-    majflt: i64,
-    nvcsw: i64,
-    nivcsw: i64,
+pub(crate) struct RusageSnap {
+    pub(crate) minflt: i64,
+    pub(crate) majflt: i64,
+    pub(crate) nvcsw: i64,
+    pub(crate) nivcsw: i64,
 }
 
-fn scratch_dir() -> PathBuf {
+pub(crate) fn scratch_dir() -> PathBuf {
     PathBuf::from(
         env::var("BENCH_SCRATCH_DIR").unwrap_or_else(|_| "/work/.tmp/benchmark".to_string()),
     )
 }
 
-fn build_iox2_config() -> Result<Config, Box<dyn std::error::Error>> {
+pub(crate) fn build_iox2_config() -> Result<Config, Box<dyn std::error::Error>> {
     if let Ok(root_dir) = env::var("ICEORYX2_BENCH_ROOT") {
         let mut cfg = Config::default();
         let path = IoxPath::new(root_dir.as_bytes())?;
@@ -87,7 +89,7 @@ fn build_iox2_config() -> Result<Config, Box<dyn std::error::Error>> {
 }
 
 #[inline(always)]
-fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     let mut ts = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
@@ -128,7 +130,7 @@ fn fanout_counts_for_host() -> Vec<usize> {
     out
 }
 
-fn read_rusage() -> RusageSnap {
+pub(crate) fn read_rusage() -> RusageSnap {
     unsafe {
         let mut ru: libc::rusage = std::mem::zeroed();
         libc::getrusage(libc::RUSAGE_SELF, &mut ru);
@@ -141,7 +143,7 @@ fn read_rusage() -> RusageSnap {
     }
 }
 
-fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
+pub(crate) fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
     RusageSnap {
         minflt: end.minflt - start.minflt,
         majflt: end.majflt - start.majflt,
@@ -151,6 +153,9 @@ fn diff_rusage(start: RusageSnap, end: RusageSnap) -> RusageSnap {
 }
 
 fn write_rusage_file(path: &str, snap: RusageSnap) -> Result<(), Box<dyn std::error::Error>> {
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        fs::create_dir_all(parent)?;
+    }
     fs::write(
         path,
         format!("{} {} {} {}\n", snap.minflt, snap.majflt, snap.nvcsw, snap.nivcsw),
@@ -158,47 +163,44 @@ fn write_rusage_file(path: &str, snap: RusageSnap) -> Result<(), Box<dyn std::er
     Ok(())
 }
 
-fn read_rusage_file(path: &str) -> RusageSnap {
-    let mut snap = RusageSnap::default();
-    if let Ok(content) = fs::read_to_string(path) {
-        let parts: Vec<i64> = content
-            .split_whitespace()
-            .filter_map(|s| s.parse::<i64>().ok())
-            .collect();
-        if parts.len() >= 4 {
-            snap = RusageSnap {
-                minflt: parts[0],
-                majflt: parts[1],
-                nvcsw: parts[2],
-                nivcsw: parts[3],
-            };
-        }
-    }
+fn read_rusage_file(path: &str) -> Result<RusageSnap, Box<dyn std::error::Error>> {
+    let content = fs::read_to_string(path)?;
     let _ = fs::remove_file(path);
-    snap
+    let parts: Vec<i64> = content
+        .split_whitespace()
+        .map(|s| s.parse::<i64>())
+        .collect::<Result<Vec<_>, _>>()?;
+    if parts.len() < 4 {
+        return Err(format!("malformed rusage file {path}").into());
+    }
+    Ok(RusageSnap {
+        minflt: parts[0],
+        majflt: parts[1],
+        nvcsw: parts[2],
+        nivcsw: parts[3],
+    })
 }
 
-fn read_process_mem(pid: u32) -> (u64, u64) {
+fn read_process_mem(pid: u32) -> Result<(u64, u64), Box<dyn std::error::Error>> {
     let path = format!("/proc/{}/smaps_rollup", pid);
+    let content = fs::read_to_string(&path)?;
     let mut pss_kb = 0u64;
     let mut rss_kb = 0u64;
-    if let Ok(content) = fs::read_to_string(path) {
-        for line in content.lines() {
-            if let Some(rest) = line.strip_prefix("Pss:") {
-                if let Some(tok) = rest.split_whitespace().next() {
-                    pss_kb = tok.parse().unwrap_or(0);
-                }
-            } else if let Some(rest) = line.strip_prefix("Rss:") {
-                if let Some(tok) = rest.split_whitespace().next() {
-                    rss_kb = tok.parse().unwrap_or(0);
-                }
+    for line in content.lines() {
+        if let Some(rest) = line.strip_prefix("Pss:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                pss_kb = tok.parse()?;
+            }
+        } else if let Some(rest) = line.strip_prefix("Rss:") {
+            if let Some(tok) = rest.split_whitespace().next() {
+                rss_kb = tok.parse()?;
             }
         }
     }
-    (pss_kb, rss_kb)
+    Ok((pss_kb, rss_kb))
 }
 
-fn pre_touch_samples(n: usize) -> Vec<u64> {
+pub(crate) fn pre_touch_samples(n: usize) -> Vec<u64> {
     let mut v = vec![1u64; n];
     for idx in (0..n).step_by(512) {
         std::hint::black_box(&mut v[idx]);
@@ -211,7 +213,7 @@ fn pre_touch_samples(n: usize) -> Vec<u64> {
     v
 }
 
-fn percentile(sorted: &[u64], p: f64) -> f64 {
+pub(crate) fn percentile(sorted: &[u64], p: f64) -> f64 {
     if sorted.is_empty() {
         return 0.0;
     }
@@ -220,6 +222,128 @@ fn percentile(sorted: &[u64], p: f64) -> f64 {
     let hi = (lo + 1).min(sorted.len() - 1);
     let frac = idx - (lo as f64);
     (sorted[lo] as f64) * (1.0 - frac) + (sorted[hi] as f64) * frac
+}
+
+struct ScopedChild(Option<std::process::Child>);
+
+impl ScopedChild {
+    fn new(child: std::process::Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn wait_success(mut self, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+        if let Some(mut child) = self.0.take() {
+            let status = child.wait()?;
+            if !status.success() {
+                return Err(format!("{label} exited with {status:?}").into());
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScopedChild {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+struct ScopedChildren(Vec<std::process::Child>);
+
+impl ScopedChildren {
+    fn with_capacity(cap: usize) -> Self {
+        Self(Vec::with_capacity(cap))
+    }
+
+    fn push(&mut self, child: std::process::Child) {
+        self.0.push(child);
+    }
+
+    fn ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.0.iter().map(std::process::Child::id)
+    }
+
+    fn wait_all_success(mut self, label: &str) -> Result<(), Box<dyn std::error::Error>> {
+        let mut first_err: Option<String> = None;
+        for mut ch in self.0.drain(..) {
+            let st = ch.wait()?;
+            if !st.success() && first_err.is_none() {
+                first_err = Some(format!("{label} exited with {st:?}"));
+            }
+        }
+        if let Some(msg) = first_err {
+            return Err(msg.into());
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ScopedChildren {
+    fn drop(&mut self) {
+        for ch in &mut self.0 {
+            let _ = ch.kill();
+            let _ = ch.wait();
+        }
+    }
+}
+
+fn touch_pages_uninit(bytes: &mut [std::mem::MaybeUninit<u8>], tag: u8) {
+    for off in (0..bytes.len()).step_by(4096) {
+        bytes[off].write(tag);
+    }
+}
+
+fn touch_pages_read(bytes: &[u8]) {
+    let mut acc = 0u8;
+    for off in (0..bytes.len()).step_by(4096) {
+        acc ^= bytes[off];
+    }
+    std::hint::black_box(acc);
+}
+
+fn open_u8_pubsub(
+    node: &Node<ipc::Service>,
+    name: &str,
+    max_subs: usize,
+    buf_size: usize,
+) -> Result<
+    iceoryx2::service::port_factory::publish_subscribe::PortFactory<ipc::Service, [u8], ()>,
+    Box<dyn std::error::Error>,
+> {
+    let svc_name = ServiceName::new(name)?;
+    Ok(node
+        .service_builder(&svc_name)
+        .publish_subscribe::<[u8]>()
+        .max_publishers(1)
+        .max_subscribers(max_subs)
+        .subscriber_max_buffer_size(buf_size)
+        .enable_safe_overflow(true)
+        .open_or_create()?)
+}
+
+fn store_pub_rusage(c: &ShmCoord, ru: RusageSnap) {
+    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
+    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
+    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
+    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
+}
+
+fn load_pub_rusage(c: &ShmCoord) -> RusageSnap {
+    RusageSnap {
+        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
+        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
+        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
+        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
+    }
+}
+
+fn req_arg<'a>(args: &'a [String], idx: usize) -> Result<&'a str, Box<dyn std::error::Error>> {
+    args.get(idx)
+        .map(String::as_str)
+        .ok_or_else(|| format!("missing argument at position {idx}").into())
 }
 
 struct CsvRow<'a> {
@@ -443,25 +567,8 @@ fn run_s1_initiator(
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
 
-    let ab_name = ServiceName::new(&format!("bench/iox2_s1_{}_ab", tag))?;
-    let ba_name = ServiceName::new(&format!("bench/iox2_s1_{}_ba", tag))?;
-
-    let svc_ab = node
-        .service_builder(&ab_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
-    let svc_ba = node
-        .service_builder(&ba_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc_ab = open_u8_pubsub(&node, &format!("bench/iox2_s1_{}_ab", tag), 1, 4)?;
+    let svc_ba = open_u8_pubsub(&node, &format!("bench/iox2_s1_{}_ba", tag), 1, 4)?;
 
     let pub_ab = svc_ab
         .publisher_builder()
@@ -474,17 +581,19 @@ fn run_s1_initiator(
         .to_string_lossy()
         .to_string();
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s1-worker",
-            &payload_bytes.to_string(),
-            tag,
-            &warmup.to_string(),
-            &iters.to_string(),
-            if send_copy { "1" } else { "0" },
-            &mpath,
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s1-worker",
+                &payload_bytes.to_string(),
+                tag,
+                &warmup.to_string(),
+                &iters.to_string(),
+                if send_copy { "1" } else { "0" },
+                &mpath,
+            ])
+            .spawn()?,
+    );
 
     for _ in 0..5000 {
         if svc_ab.dynamic_config().number_of_subscribers() > 0
@@ -525,11 +634,7 @@ fn run_s1_initiator(
             let mut sample = pub_ab.loan_slice_uninit(payload_bytes)?;
             let bytes = sample.payload_mut();
             if i <= warmup as u64 {
-                let mut off = 0usize;
-                while off < payload_bytes {
-                    bytes[off].write(tail);
-                    off += 4096;
-                }
+                touch_pages_uninit(bytes, tail);
             }
             for k in 0..8 {
                 bytes[k].write(seq_bytes[k]);
@@ -569,11 +674,8 @@ fn run_s1_initiator(
 
     let t_end_all = now_ns();
     let pub_ru = diff_rusage(ru_start, read_rusage());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("iceoryx2 S1 worker exited with {:?}", status).into());
-    }
-    let sub_ru = read_rusage_file(&mpath);
+    child.wait_success("iceoryx2 S1 worker")?;
+    let sub_ru = read_rusage_file(&mpath)?;
 
     emit_csv(CsvRow {
         scenario: "S1_PingPong_RTT",
@@ -590,7 +692,7 @@ fn run_s1_initiator(
         payload_bytes,
         subscribers: 1,
         samples: &mut samples,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -617,25 +719,8 @@ fn run_s1_worker(
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
 
-    let ab_name = ServiceName::new(&format!("bench/iox2_s1_{}_ab", tag))?;
-    let ba_name = ServiceName::new(&format!("bench/iox2_s1_{}_ba", tag))?;
-
-    let svc_ab = node
-        .service_builder(&ab_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
-    let svc_ba = node
-        .service_builder(&ba_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc_ab = open_u8_pubsub(&node, &format!("bench/iox2_s1_{}_ab", tag), 1, 4)?;
+    let svc_ba = open_u8_pubsub(&node, &format!("bench/iox2_s1_{}_ba", tag), 1, 4)?;
 
     let sub_ab = svc_ab.subscriber_builder().create()?;
     let pub_ba = svc_ba
@@ -673,11 +758,7 @@ fn run_s1_worker(
             let mut tx = pub_ba.loan_slice_uninit(payload_bytes)?;
             let bytes = tx.payload_mut();
             if i <= warmup as u64 {
-                let mut off = 0usize;
-                while off < payload_bytes {
-                    bytes[off].write(tail);
-                    off += 4096;
-                }
+                touch_pages_uninit(bytes, tail);
             }
             for k in 0..8 {
                 bytes[k].write(seq_bytes[k]);
@@ -721,29 +802,23 @@ fn run_s2_subscriber(
 
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
-    let svc_name = ServiceName::new(&format!("bench/iox2_s2_{}", tag))?;
-    let svc = node
-        .service_builder(&svc_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(8)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc = open_u8_pubsub(&node, &format!("bench/iox2_s2_{}", tag), 1, 8)?;
     let sub = svc.subscriber_builder().create()?;
 
     let mut samples = pre_touch_samples(iters);
 
-    let mut child = Command::new(exe)
-        .args([
-            "--s2-pub",
-            &payload_bytes.to_string(),
-            tag,
-            &freq_hz.to_string(),
-            &warmup.to_string(),
-            &iters.to_string(),
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s2-pub",
+                &payload_bytes.to_string(),
+                tag,
+                &freq_hz.to_string(),
+                &warmup.to_string(),
+                &iters.to_string(),
+            ])
+            .spawn()?,
+    );
 
     coord.get().ready_count.value.store(1, Ordering::Release);
 
@@ -752,9 +827,11 @@ fn run_s2_subscriber(
     let mut ru_start = RusageSnap::default();
     let mut ru_started = false;
     let mut missed = 0u64;
+    let mut drained_after_done = false;
 
     while last_seq < total {
         if let Some(s) = sub.receive()? {
+            drained_after_done = false;
             let recv_ns = now_ns();
             let p = s.payload();
             let mut sb = [0u8; 8];
@@ -764,13 +841,7 @@ fn run_s2_subscriber(
             tb.copy_from_slice(&p[8..16]);
             let send_ns = u64::from_ne_bytes(tb);
             if seq <= warmup as u64 {
-                let mut acc = 0u8;
-                let mut off = 0usize;
-                while off < payload_bytes {
-                    acc ^= p[off];
-                    off += 4096;
-                }
-                std::hint::black_box(acc);
+                touch_pages_read(p);
             }
             drop(s);
             if seq > last_seq + 1 {
@@ -784,28 +855,20 @@ fn run_s2_subscriber(
                 }
                 samples.push(recv_ns.saturating_sub(send_ns));
             }
+        } else if drained_after_done {
+            break;
         } else if coord.get().pub_done.value.load(Ordering::Acquire) != 0 {
-            if sub.receive()?.is_none() {
-                break;
-            }
+            drained_after_done = true;
         } else {
             std::hint::spin_loop();
         }
     }
 
     let sub_ru = diff_rusage(ru_start, read_rusage());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("iceoryx2 S2 pub exited with {:?}", status).into());
-    }
+    child.wait_success("iceoryx2 S2 pub")?;
 
     let c = coord.get();
-    let pub_ru = RusageSnap {
-        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
-        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
-        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
-        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
-    };
+    let pub_ru = load_pub_rusage(c);
     let mode = s2_mode_label(freq_hz, payload_bytes);
     emit_csv(CsvRow {
         scenario: "S2_Paced_OneWay",
@@ -842,15 +905,7 @@ fn run_s2_publisher(
 
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
-    let svc_name = ServiceName::new(&format!("bench/iox2_s2_{}", tag))?;
-    let svc = node
-        .service_builder(&svc_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(1)
-        .subscriber_max_buffer_size(8)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc = open_u8_pubsub(&node, &format!("bench/iox2_s2_{}", tag), 1, 8)?;
     let pub_ep = svc
         .publisher_builder()
         .initial_max_slice_len(payload_bytes)
@@ -875,11 +930,7 @@ fn run_s2_publisher(
         let bytes = sample.payload_mut();
         let tail = (i & 0xFF) as u8;
         if i <= warmup as u64 {
-            let mut off = 0usize;
-            while off < payload_bytes {
-                bytes[off].write(tail);
-                off += 4096;
-            }
+            touch_pages_uninit(bytes, tail);
         }
         let seq_bytes = i.to_ne_bytes();
         let send_bytes = now_ns().to_ne_bytes();
@@ -896,11 +947,10 @@ fn run_s2_publisher(
     let pub_ru = diff_rusage(ru_start, read_rusage());
     let c = coord.get();
     c.pub_missed_ticks.value.store(timer.missed_ticks, Ordering::Release);
-    c.pub_minflt.value.store(pub_ru.minflt as u64, Ordering::Release);
-    c.pub_majflt.value.store(pub_ru.majflt as u64, Ordering::Release);
-    c.pub_nvcsw.value.store(pub_ru.nvcsw as u64, Ordering::Release);
-    c.pub_nivcsw.value.store(pub_ru.nivcsw as u64, Ordering::Release);
-    c.pub_elapsed_ns.value.store(t_end - t_start, Ordering::Release);
+    store_pub_rusage(c, pub_ru);
+    c.pub_elapsed_ns
+        .value
+        .store(t_end.saturating_sub(t_start), Ordering::Release);
     thread::sleep(Duration::from_millis(20));
     c.pub_done.value.store(1, Ordering::Release);
     Ok(())
@@ -917,27 +967,22 @@ fn run_s3_coordinator(
     warmup: usize,
     iters: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if num_subs == 0 || num_subs > 16 {
+        return Err(format!("invalid S3 subscriber count: {num_subs}").into());
+    }
     pin_to_core(0);
     let coord_name = format!("/bench_iox2_s3_{}", tag);
     let coord = ShmCoordHandle::create(&coord_name)?;
 
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
-    let svc_name = ServiceName::new(&format!("bench/iox2_s3_{}", tag))?;
-    let svc = node
-        .service_builder(&svc_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(num_subs)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc = open_u8_pubsub(&node, &format!("bench/iox2_s3_{}", tag), num_subs, 4)?;
     let pub_ep = svc
         .publisher_builder()
         .initial_max_slice_len(payload_bytes)
         .create()?;
 
-    let mut children = Vec::with_capacity(num_subs);
+    let mut children = ScopedChildren::with_capacity(num_subs);
     for k in 0..num_subs {
         let ch = Command::new(exe)
             .args([
@@ -970,11 +1015,7 @@ fn run_s3_coordinator(
         let bytes = sample.payload_mut();
         let tail = (i & 0xFF) as u8;
         if i <= warmup as u64 {
-            let mut off = 0usize;
-            while off < payload_bytes {
-                bytes[off].write(tail);
-                off += 4096;
-            }
+            touch_pages_uninit(bytes, tail);
         }
         let seq_bytes = i.to_ne_bytes();
         let send_bytes = now_ns().to_ne_bytes();
@@ -996,20 +1037,15 @@ fn run_s3_coordinator(
     let t_end_all = now_ns();
     let pub_ru = diff_rusage(ru_start, read_rusage());
 
-    let (mut agg_pss_kb, mut agg_rss_kb) = read_process_mem(std::process::id());
-    for ch in &children {
-        let (p, r) = read_process_mem(ch.id());
+    let (mut agg_pss_kb, mut agg_rss_kb) = read_process_mem(std::process::id())?;
+    for pid in children.ids() {
+        let (p, r) = read_process_mem(pid)?;
         agg_pss_kb += p;
         agg_rss_kb += r;
     }
 
     coord.get().hold_phase.value.store(1, Ordering::Release);
-    for mut ch in children {
-        let st = ch.wait()?;
-        if !st.success() {
-            return Err(format!("iceoryx2 S3 sub exited with {:?}", st).into());
-        }
-    }
+    children.wait_all_success("iceoryx2 S3 sub")?;
 
     let mut sub_ru = RusageSnap::default();
     let mut frame_max = vec![0u64; iters];
@@ -1040,7 +1076,7 @@ fn run_s3_coordinator(
         payload_bytes,
         subscribers: num_subs,
         samples: &mut frame_max,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: Some(iters),
         dropped: 0,
         missed: 0,
@@ -1063,6 +1099,9 @@ fn run_s3_subscriber(
     warmup: usize,
     iters: usize,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    if sub_idx >= 16 || num_subs > 16 {
+        return Err(format!("invalid S3 subscriber index {sub_idx}/{num_subs}").into());
+    }
     let ncpus = num_cpus();
     let core = if ncpus > 1 {
         1 + (sub_idx % (ncpus - 1))
@@ -1076,15 +1115,7 @@ fn run_s3_subscriber(
 
     let config = build_iox2_config()?;
     let node = NodeBuilder::new().config(&config).create::<ipc::Service>()?;
-    let svc_name = ServiceName::new(&format!("bench/iox2_s3_{}", tag))?;
-    let svc = node
-        .service_builder(&svc_name)
-        .publish_subscribe::<[u8]>()
-        .max_publishers(1)
-        .max_subscribers(num_subs)
-        .subscriber_max_buffer_size(4)
-        .enable_safe_overflow(true)
-        .open_or_create()?;
+    let svc = open_u8_pubsub(&node, &format!("bench/iox2_s3_{}", tag), num_subs, 4)?;
     let sub = svc.subscriber_builder().create()?;
 
     let mut samples = pre_touch_samples(iters);
@@ -1108,13 +1139,7 @@ fn run_s3_subscriber(
         tb.copy_from_slice(&p[8..16]);
         let send_ns = u64::from_ne_bytes(tb);
         if i <= warmup as u64 {
-            let mut acc = 0u8;
-            let mut off = 0usize;
-            while off < payload_bytes {
-                acc ^= p[off];
-                off += 4096;
-            }
-            std::hint::black_box(acc);
+            touch_pages_read(p);
         }
         std::hint::black_box(p[payload_bytes - 1]);
         drop(s);
@@ -1135,9 +1160,9 @@ fn run_s3_subscriber(
         thread::sleep(Duration::from_micros(500));
     }
 
-    let fpath = scratch_dir()
-        .join("s3")
-        .join(format!("iox2_s3_{}_{}.bin", tag, sub_idx));
+    let s3_dir = scratch_dir().join("s3");
+    fs::create_dir_all(&s3_dir)?;
+    let fpath = s3_dir.join(format!("iox2_s3_{}_{}.bin", tag, sub_idx));
     let mut f = fs::File::create(&fpath)?;
     for v in &samples {
         f.write_all(&v.to_ne_bytes())?;
@@ -1149,7 +1174,9 @@ fn run_s3_subscriber(
 // S4: FlatBuffers Zero-Copy Publish-Subscribe (Nested4K, matching bench_nested.fbs)
 // ============================================================================
 fn write_bfbs_file() -> Result<FilePath, Box<dyn std::error::Error>> {
-    let p = scratch_dir().join("iox2_bench_nested.bfbs");
+    let dir = scratch_dir();
+    fs::create_dir_all(&dir)?;
+    let p = dir.join("iox2_bench_nested.bfbs");
     fs::write(&p, BFBS_BYTES)?;
     Ok(FilePath::new(p.to_string_lossy().as_bytes())?)
 }
@@ -1224,14 +1251,16 @@ fn run_s4_flatbuffer_subscriber(
     let sub = svc.subscriber_builder().create()?;
 
     let mut samples = pre_touch_samples(iters);
-    let mut child = Command::new(exe)
-        .args([
-            "--s4-pub",
-            tag,
-            &warmup.to_string(),
-            &iters.to_string(),
-        ])
-        .spawn()?;
+    let child = ScopedChild::new(
+        Command::new(exe)
+            .args([
+                "--s4-pub",
+                tag,
+                &warmup.to_string(),
+                &iters.to_string(),
+            ])
+            .spawn()?,
+    );
 
     coord.get().ready_count.value.store(1, Ordering::Release);
 
@@ -1271,19 +1300,11 @@ fn run_s4_flatbuffer_subscriber(
 
     let t_end_all = now_ns();
     let sub_ru = diff_rusage(ru_start, read_rusage());
-    let status = child.wait()?;
-    if !status.success() {
-        return Err(format!("iceoryx2 S4 pub exited with {:?}", status).into());
-    }
+    child.wait_success("iceoryx2 S4 pub")?;
 
     let c = coord.get();
     let wire_sz = c.wire_bytes.value.load(Ordering::Acquire) as usize;
-    let pub_ru = RusageSnap {
-        minflt: c.pub_minflt.value.load(Ordering::Acquire) as i64,
-        majflt: c.pub_majflt.value.load(Ordering::Acquire) as i64,
-        nvcsw: c.pub_nvcsw.value.load(Ordering::Acquire) as i64,
-        nivcsw: c.pub_nivcsw.value.load(Ordering::Acquire) as i64,
-    };
+    let pub_ru = load_pub_rusage(c);
 
     emit_csv(CsvRow {
         scenario: "S4_Serialized",
@@ -1292,7 +1313,7 @@ fn run_s4_flatbuffer_subscriber(
         payload_bytes: wire_sz,
         subscribers: 1,
         samples: &mut samples,
-        elapsed_ns: t_end_all - t_start_all,
+        elapsed_ns: t_end_all.saturating_sub(t_start_all),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -1345,7 +1366,7 @@ fn run_s4_flatbuffer_subscriber(
         payload_bytes: wire.len(),
         subscribers: 1,
         samples: &mut read_samples,
-        elapsed_ns: r_end - r_start,
+        elapsed_ns: r_end.saturating_sub(r_start),
         tp_count_override: None,
         dropped: 0,
         missed: 0,
@@ -1421,17 +1442,68 @@ fn run_s4_flatbuffer_publisher(
     }
 
     let ru = diff_rusage(ru_start, read_rusage());
-    let c = coord.get();
-    c.pub_minflt.value.store(ru.minflt as u64, Ordering::Release);
-    c.pub_majflt.value.store(ru.majflt as u64, Ordering::Release);
-    c.pub_nvcsw.value.store(ru.nvcsw as u64, Ordering::Release);
-    c.pub_nivcsw.value.store(ru.nivcsw as u64, Ordering::Release);
+    store_pub_rusage(coord.get(), ru);
     Ok(())
 }
 
 // ============================================================================
 // S5: Cross-Process Blackboard (iceoryx2 v0.11.0 Blackboard vs miniAWARCH)
 // ============================================================================
+fn run_timed_ops<F>(warmup: usize, iters: usize, mut op: F) -> (Vec<u64>, u64, RusageSnap)
+where
+    F: FnMut(usize) -> u64,
+{
+    let mut samples = pre_touch_samples(iters);
+    let mut sink = 0u64;
+    let mut t_start = 0u64;
+    let mut ru_start = RusageSnap::default();
+    for i in 0..(warmup + iters) {
+        if i == warmup {
+            ru_start = read_rusage();
+            t_start = now_ns();
+        }
+        let t0 = now_ns();
+        let val = op(i);
+        let t1 = now_ns();
+        sink = sink.wrapping_add(val);
+        if i >= warmup {
+            samples.push(t1.saturating_sub(t0));
+        }
+    }
+    let elapsed = now_ns().saturating_sub(t_start);
+    let ru = diff_rusage(ru_start, read_rusage());
+    std::hint::black_box(sink);
+    (samples, elapsed, ru)
+}
+
+fn emit_s5_row(
+    mode: &str,
+    samples: &mut Vec<u64>,
+    elapsed_ns: u64,
+    pub_ru: RusageSnap,
+    sub_ru: RusageSnap,
+    backend_note: &str,
+) {
+    emit_csv(CsvRow {
+        scenario: "S5_Blackboard",
+        transport: "iceoryx2_Blackboard",
+        mode,
+        payload_bytes: std::mem::size_of::<Pod64>(),
+        subscribers: 1,
+        samples,
+        elapsed_ns,
+        tp_count_override: None,
+        dropped: 0,
+        missed: 0,
+        missed_ticks: 0,
+        pub_ru,
+        sub_ru,
+        agg_pss_kb: 0,
+        agg_rss_kb: 0,
+        backend_note,
+    });
+}
+
 fn run_s5_suite(exe: &str, pid_str: &str) -> Result<(), Box<dyn std::error::Error>> {
     pin_to_core(0);
     const WARMUP: usize = 10_000;
@@ -1459,89 +1531,34 @@ fn run_s5_suite(exe: &str, pid_str: &str) -> Result<(), Box<dyn std::error::Erro
 
     // 1. Uncontended get()
     {
-        let mut samples = pre_touch_samples(ITERS);
-        let mut sink = 0u64;
-        let mut t_start = 0u64;
-        let mut ru_start = RusageSnap::default();
-        for i in 0..(WARMUP + ITERS) {
-            if i == WARMUP {
-                ru_start = read_rusage();
-                t_start = now_ns();
-            }
-            let t0 = now_ns();
-            let v = entry_read.get();
-            let t1 = now_ns();
-            sink = sink.wrapping_add(v.seq);
-            if i >= WARMUP {
-                samples.push(t1 - t0);
-            }
-        }
-        let elapsed = now_ns() - t_start;
-        let ru = diff_rusage(ru_start, read_rusage());
-        std::hint::black_box(sink);
-        emit_csv(CsvRow {
-            scenario: "S5_Blackboard",
-            transport: "iceoryx2_Blackboard",
-            mode: "get_uncontended",
-            payload_bytes: std::mem::size_of::<Pod64>(),
-            subscribers: 1,
-            samples: &mut samples,
-            elapsed_ns: elapsed,
-            tp_count_override: None,
-            dropped: 0,
-            missed: 0,
-            missed_ticks: 0,
-            pub_ru: RusageSnap::default(),
-            sub_ru: ru,
-            agg_pss_kb: 0,
-            agg_rss_kb: 0,
-            backend_note: "iceoryx2_v0.11.0_UnrestrictedAtomic",
-        });
+        let (mut samples, elapsed, ru) = run_timed_ops(WARMUP, ITERS, |_| entry_read.get().seq);
+        emit_s5_row(
+            "get_uncontended",
+            &mut samples,
+            elapsed,
+            RusageSnap::default(),
+            ru,
+            "iceoryx2_v0.11.0_UnrestrictedAtomic",
+        );
     }
 
     // 2. Uncontended is_up_to_date() check (skip copy when unchanged)
     {
-        let mut samples = pre_touch_samples(ITERS);
         let mut cached = entry_read.get();
-        let mut sink = 0u64;
-        let mut t_start = 0u64;
-        let mut ru_start = RusageSnap::default();
-        for i in 0..(WARMUP + ITERS) {
-            if i == WARMUP {
-                ru_start = read_rusage();
-                t_start = now_ns();
-            }
-            let t0 = now_ns();
+        let (mut samples, elapsed, ru) = run_timed_ops(WARMUP, ITERS, |_| {
             if !entry_read.is_up_to_date(&cached) {
                 cached = entry_read.get();
             }
-            let t1 = now_ns();
-            sink = sink.wrapping_add(cached.seq);
-            if i >= WARMUP {
-                samples.push(t1 - t0);
-            }
-        }
-        let elapsed = now_ns() - t_start;
-        let ru = diff_rusage(ru_start, read_rusage());
-        std::hint::black_box(sink);
-        emit_csv(CsvRow {
-            scenario: "S5_Blackboard",
-            transport: "iceoryx2_Blackboard",
-            mode: "get_is_up_to_date",
-            payload_bytes: std::mem::size_of::<Pod64>(),
-            subscribers: 1,
-            samples: &mut samples,
-            elapsed_ns: elapsed,
-            tp_count_override: None,
-            dropped: 0,
-            missed: 0,
-            missed_ticks: 0,
-            pub_ru: RusageSnap::default(),
-            sub_ru: ru,
-            agg_pss_kb: 0,
-            agg_rss_kb: 0,
-            backend_note: "iceoryx2_v0.11.0_generation_check",
+            cached.seq
         });
+        emit_s5_row(
+            "get_is_up_to_date",
+            &mut samples,
+            elapsed,
+            RusageSnap::default(),
+            ru,
+            "iceoryx2_v0.11.0_generation_check",
+        );
     }
 
     // 3. set_overwrite (update_with_copy) - drop writer before spawning external writer
@@ -1549,42 +1566,19 @@ fn run_s5_suite(exe: &str, pid_str: &str) -> Result<(), Box<dyn std::error::Erro
         let writer = svc.writer_builder().create()?;
         let entry_mut = writer.entry::<Pod64>(&KEY)?;
         let mut val = init_val;
-        let mut samples = pre_touch_samples(ITERS);
-        let mut t_start = 0u64;
-        let mut ru_start = RusageSnap::default();
-        for i in 0..(WARMUP + ITERS) {
-            if i == WARMUP {
-                ru_start = read_rusage();
-                t_start = now_ns();
-            }
+        let (mut samples, elapsed, ru) = run_timed_ops(WARMUP, ITERS, |i| {
             val.seq = i as u64;
-            let t0 = now_ns();
             entry_mut.update_with_copy(val);
-            let t1 = now_ns();
-            if i >= WARMUP {
-                samples.push(t1 - t0);
-            }
-        }
-        let elapsed = now_ns() - t_start;
-        let ru = diff_rusage(ru_start, read_rusage());
-        emit_csv(CsvRow {
-            scenario: "S5_Blackboard",
-            transport: "iceoryx2_Blackboard",
-            mode: "set_overwrite",
-            payload_bytes: std::mem::size_of::<Pod64>(),
-            subscribers: 1,
-            samples: &mut samples,
-            elapsed_ns: elapsed,
-            tp_count_override: None,
-            dropped: 0,
-            missed: 0,
-            missed_ticks: 0,
-            pub_ru: ru,
-            sub_ru: RusageSnap::default(),
-            agg_pss_kb: 0,
-            agg_rss_kb: 0,
-            backend_note: "iceoryx2_v0.11.0_single_writer_atomic",
+            0
         });
+        emit_s5_row(
+            "set_overwrite",
+            &mut samples,
+            elapsed,
+            ru,
+            RusageSnap::default(),
+            "iceoryx2_v0.11.0_single_writer_atomic",
+        );
     }
 
     // 4 & 5. Contended cross-process reads (10 kHz writer & busy writer)
@@ -1595,60 +1589,23 @@ fn run_s5_suite(exe: &str, pid_str: &str) -> Result<(), Box<dyn std::error::Erro
         let coord_name = format!("/bench_iox2_s5_{}_{}", pid_str, freq_str);
         let coord = ShmCoordHandle::create(&coord_name)?;
 
-        let mut writer_child = Command::new(exe)
-            .args(["--s5-writer", &svc_name_str, &coord_name, freq_str])
-            .spawn()?;
+        let writer_child = ScopedChild::new(
+            Command::new(exe)
+                .args(["--s5-writer", &svc_name_str, &coord_name, freq_str])
+                .spawn()?,
+        );
 
         while coord.get().ready_count.value.load(Ordering::Acquire) == 0 {
             thread::sleep(Duration::from_micros(500));
         }
 
-        let mut samples = pre_touch_samples(reads);
-        let mut sink = 0u64;
-        let mut t_start = 0u64;
-        let mut ru_start = RusageSnap::default();
-        for i in 0..(WARMUP + reads) {
-            if i == WARMUP {
-                ru_start = read_rusage();
-                t_start = now_ns();
-            }
-            let t0 = now_ns();
-            let v = entry_read.get();
-            let t1 = now_ns();
-            sink = sink.wrapping_add(v.seq);
-            if i >= WARMUP {
-                samples.push(t1 - t0);
-            }
-        }
-        let elapsed = now_ns() - t_start;
-        let ru = diff_rusage(ru_start, read_rusage());
-        std::hint::black_box(sink);
+        let (mut samples, elapsed, ru) = run_timed_ops(WARMUP, reads, |_| entry_read.get().seq);
 
         coord.get().hold_phase.value.store(1, Ordering::Release);
-        let st = writer_child.wait()?;
-        if !st.success() {
-            return Err(format!("iceoryx2 S5 writer exited with {:?}", st).into());
-        }
+        writer_child.wait_success("iceoryx2 S5 writer")?;
         let writes = coord.get().ack[0].value.load(Ordering::Acquire);
         let note = format!("writes={}", writes);
-        emit_csv(CsvRow {
-            scenario: "S5_Blackboard",
-            transport: "iceoryx2_Blackboard",
-            mode: label,
-            payload_bytes: std::mem::size_of::<Pod64>(),
-            subscribers: 1,
-            samples: &mut samples,
-            elapsed_ns: elapsed,
-            tp_count_override: None,
-            dropped: 0,
-            missed: 0,
-            missed_ticks: 0,
-            pub_ru: RusageSnap::default(),
-            sub_ru: ru,
-            agg_pss_kb: 0,
-            agg_rss_kb: 0,
-            backend_note: &note,
-        });
+        emit_s5_row(label, &mut samples, elapsed, RusageSnap::default(), ru, &note);
     }
 
     Ok(())
@@ -1708,48 +1665,67 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         match args[1].as_str() {
             "--s1-worker" => {
                 return run_s1_worker(
-                    args[2].parse()?,
-                    &args[3],
-                    args[4].parse()?,
-                    args[5].parse()?,
-                    args[6] == "1",
-                    &args[7],
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?.parse()?,
+                    req_arg(&args, 6)? == "1",
+                    req_arg(&args, 7)?,
                 );
             }
             "--s2-pub" => {
                 return run_s2_publisher(
-                    args[2].parse()?,
-                    &args[3],
-                    args[4].parse()?,
-                    args[5].parse()?,
-                    args[6].parse()?,
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?.parse()?,
+                    req_arg(&args, 6)?.parse()?,
                 );
             }
             "--s3-sub" => {
                 return run_s3_subscriber(
-                    args[2].parse()?,
-                    args[3].parse()?,
-                    args[4].parse()?,
-                    &args[5],
-                    args[6].parse()?,
-                    args[7].parse()?,
+                    req_arg(&args, 2)?.parse()?,
+                    req_arg(&args, 3)?.parse()?,
+                    req_arg(&args, 4)?.parse()?,
+                    req_arg(&args, 5)?,
+                    req_arg(&args, 6)?.parse()?,
+                    req_arg(&args, 7)?.parse()?,
                 );
             }
             "--s4-pub" => {
-                return run_s4_flatbuffer_publisher(&args[2], args[3].parse()?, args[4].parse()?);
+                return run_s4_flatbuffer_publisher(
+                    req_arg(&args, 2)?,
+                    req_arg(&args, 3)?.parse()?,
+                    req_arg(&args, 4)?.parse()?,
+                );
             }
             "--s5-writer" => {
-                return run_s5_writer(&args[2], &args[3], args[4].parse()?);
+                return run_s5_writer(
+                    req_arg(&args, 2)?,
+                    req_arg(&args, 3)?,
+                    req_arg(&args, 4)?.parse()?,
+                );
             }
+            "--mem-pubsub"
+            | "--mem-ring"
+            | "--mem-churn"
+            | "--mem-blackboard"
+            | "--mem-worker"
+            | "--mem-churn-worker" => return mem_bench::run(&args),
             _ => {}
         }
     }
 
     let mode = if args.len() >= 3 && args[1] == "--mode" {
         args[2].as_str()
-    } else {
+    } else if args.len() == 1 {
         "all"
+    } else {
+        return Err(format!("unknown arguments: {:?}", &args[1..]).into());
     };
+    if !matches!(mode, "all" | "s1" | "s2" | "s3" | "s4" | "s5") {
+        return Err(format!("unknown --mode value: {mode}").into());
+    }
 
     let exe = &args[0];
     let pid = std::process::id().to_string();

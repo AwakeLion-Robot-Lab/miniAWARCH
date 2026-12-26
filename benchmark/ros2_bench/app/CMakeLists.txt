@@ -8,7 +8,7 @@ find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(ros2_bench_msgs REQUIRED)
 
-add_executable(ros2_bench src/main.cpp)
+add_executable(ros2_bench src/main.cpp src/mem_bench.cpp)
 target_include_directories(ros2_bench PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/../../src")
 target_compile_options(ros2_bench PRIVATE -O3 -DNDEBUG -Wall -Wextra)
 ament_target_dependencies(ros2_bench rclcpp ros2_bench_msgs)

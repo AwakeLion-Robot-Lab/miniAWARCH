@@ -4,23 +4,32 @@
 #include <atomic>
 #include <cerrno>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <new>
 #include <numeric>
+#include <pthread.h>
 #include <sched.h>
+#include <signal.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <sys/mman.h>
 #include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
+#include <type_traits>
 #include <unistd.h>
+#include <utility>
 #include <vector>
 
 namespace bench {
@@ -121,26 +130,83 @@ inline RusageSnap diffRusage(RusageSnap start, RusageSnap end) noexcept
     };
 }
 
+inline void ensureDirectories(const std::string& dir)
+{
+    std::string current;
+    current.reserve(dir.size());
+    for (std::size_t i = 0U; i < dir.size(); ++i)
+    {
+        current.push_back(dir[i]);
+        if (dir[i] == '/' && current.size() > 1U)
+        {
+            if (::mkdir(current.c_str(), 0700) != 0 && errno != EEXIST)
+            {
+                throw std::runtime_error("mkdir(" + current + ") failed: " + std::strerror(errno));
+            }
+        }
+    }
+    if (!current.empty() && ::mkdir(current.c_str(), 0700) != 0 && errno != EEXIST)
+    {
+        throw std::runtime_error("mkdir(" + current + ") failed: " + std::strerror(errno));
+    }
+}
+
+inline void ensureParentDirectory(const std::string& file_path)
+{
+    const auto slash = file_path.find_last_of('/');
+    if (slash != std::string::npos && slash > 0U)
+    {
+        ensureDirectories(file_path.substr(0U, slash));
+    }
+}
+
 inline void writeRusageFile(const std::string& path, RusageSnap snap)
 {
+    ensureParentDirectory(path);
     std::ofstream ofs(path, std::ios::trunc);
     if (!ofs.is_open())
     {
         throw std::runtime_error("Failed to open rusage metrics file: " + path);
     }
     ofs << snap.minflt << " " << snap.majflt << " " << snap.nvcsw << " " << snap.nivcsw << "\n";
+    ofs.flush();
+    if (!ofs)
+    {
+        throw std::runtime_error("Failed to write rusage metrics file: " + path);
+    }
 }
 
 inline RusageSnap readRusageFile(const std::string& path)
 {
     RusageSnap snap {};
     std::ifstream ifs(path);
-    if (ifs.is_open())
-    {
-        ifs >> snap.minflt >> snap.majflt >> snap.nvcsw >> snap.nivcsw;
-    }
+    const bool opened = ifs.is_open();
+    const bool parsed = opened && static_cast<bool>(ifs >> snap.minflt >> snap.majflt >> snap.nvcsw >> snap.nivcsw);
+    ifs.close();
     ::unlink(path.c_str());
+    if (!opened)
+    {
+        throw std::runtime_error("Failed to open rusage metrics file: " + path);
+    }
+    if (!parsed)
+    {
+        throw std::runtime_error("Failed to parse rusage metrics file: " + path);
+    }
     return snap;
+}
+
+inline void preTouchBuffer(void* data, std::size_t bytes, std::uint8_t value = 0xA5U) noexcept
+{
+    if (data == nullptr || bytes == 0U)
+    {
+        return;
+    }
+    auto* p = static_cast<volatile std::uint8_t*>(data);
+    for (std::size_t off = 0U; off < bytes; off += 4096U)
+    {
+        p[off] = value;
+    }
+    p[bytes - 1U] = value;
 }
 
 inline void preTouchSamples(std::vector<std::uint64_t>& vec, std::size_t count)
@@ -149,7 +215,7 @@ inline void preTouchSamples(std::vector<std::uint64_t>& vec, std::size_t count)
     if (!vec.empty())
     {
         auto* p = vec.data();
-        for (std::size_t i = 0; i < count; i += 512U)
+        for (std::size_t i = 0U; i < count; i += 512U)
         {
             static_cast<volatile std::uint64_t&>(p[i]) = 1ULL;
         }
@@ -170,7 +236,7 @@ inline MemFootprint readProcessMem(pid_t pid)
     std::ifstream ifs(path);
     if (!ifs.is_open())
     {
-        return mf;
+        throw std::runtime_error("Failed to open " + path);
     }
     std::string line;
     while (std::getline(ifs, line))
@@ -324,10 +390,34 @@ inline pid_t spawnSelf(const std::string& exe_path, const std::vector<std::strin
     if (pid == 0)
     {
         ::execv(exe_path.c_str(), argv.data());
-        std::fprintf(stderr, "execv(%s) failed: %s\n", exe_path.c_str(), std::strerror(errno));
+        constexpr char kErrMsg[] = "execv failed\n";
+        const ssize_t ignored = ::write(STDERR_FILENO, kErrMsg, sizeof(kErrMsg) - 1U);
+        (void)ignored;
         ::_exit(127);
     }
     return pid;
+}
+
+inline pid_t waitPidRetry(pid_t pid, int& status) noexcept
+{
+    pid_t rc = -1;
+    do
+    {
+        rc = ::waitpid(pid, &status, 0);
+    }
+    while (rc < 0 && errno == EINTR);
+    return rc;
+}
+
+inline bool isChildAlive(pid_t pid) noexcept
+{
+    if (pid <= 0)
+    {
+        return false;
+    }
+    siginfo_t info {};
+    const int rc = ::waitid(P_PID, static_cast<id_t>(pid), &info, WEXITED | WNOHANG | WNOWAIT);
+    return rc == 0 && info.si_pid == 0;
 }
 
 inline void checkChildAlive(pid_t pid, const char* label)
@@ -365,12 +455,8 @@ inline void checkChildAlive(pid_t pid, const char* label)
 inline void waitChildOrThrow(pid_t pid, const char* label)
 {
     int status = 0;
-    while (::waitpid(pid, &status, 0) < 0)
+    if (waitPidRetry(pid, status) < 0)
     {
-        if (errno == EINTR)
-        {
-            continue;
-        }
         throw std::runtime_error(std::string(label) + ": waitpid failed");
     }
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
@@ -379,6 +465,362 @@ inline void waitChildOrThrow(pid_t pid, const char* label)
             std::string(label) + ": child exited abnormally (status=" + std::to_string(status)
             + ", exit=" + std::to_string(WIFEXITED(status) ? WEXITSTATUS(status) : -1) + ")"
         );
+    }
+}
+
+class ChildReaper {
+public:
+    explicit ChildReaper(std::atomic<std::uint64_t>* stop_flag = nullptr) noexcept
+        : stop_flag_(stop_flag)
+    {
+    }
+
+    ChildReaper(const ChildReaper&) = delete;
+    ChildReaper& operator=(const ChildReaper&) = delete;
+
+    ~ChildReaper()
+    {
+        killAndReapAll();
+    }
+
+    void add(pid_t pid)
+    {
+        pids_.push_back(pid);
+    }
+
+    void replace(pid_t old_pid, pid_t new_pid)
+    {
+        for (pid_t& entry: pids_)
+        {
+            if (entry == old_pid)
+            {
+                entry = new_pid;
+                return;
+            }
+        }
+        pids_.push_back(new_pid);
+    }
+
+    void remove(pid_t pid) noexcept
+    {
+        pids_.erase(std::remove(pids_.begin(), pids_.end(), pid), pids_.end());
+    }
+
+    const std::vector<pid_t>& pids() const noexcept
+    {
+        return pids_;
+    }
+
+    std::size_t countAlive() const noexcept
+    {
+        std::size_t live = 0U;
+        for (const pid_t pid: pids_)
+        {
+            if (isChildAlive(pid))
+            {
+                ++live;
+            }
+        }
+        return live;
+    }
+
+    void checkAllAlive(const char* label)
+    {
+        for (auto it = pids_.begin(); it != pids_.end(); ++it)
+        {
+            int status = 0;
+            const pid_t ret = ::waitpid(*it, &status, WNOHANG);
+            if (ret < 0)
+            {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
+                throw std::runtime_error(std::string(label) + ": waitpid(WNOHANG) failed");
+            }
+            if (ret == *it)
+            {
+                pids_.erase(it);
+                if (WIFEXITED(status))
+                {
+                    throw std::runtime_error(
+                        std::string(label) + ": child exited unexpectedly with code "
+                        + std::to_string(WEXITSTATUS(status))
+                    );
+                }
+                if (WIFSIGNALED(status))
+                {
+                    throw std::runtime_error(
+                        std::string(label) + ": child killed by signal "
+                        + std::to_string(WTERMSIG(status))
+                    );
+                }
+                throw std::runtime_error(std::string(label) + ": child terminated unexpectedly");
+            }
+        }
+    }
+
+    void waitAllOrThrow(const char* label)
+    {
+        while (!pids_.empty())
+        {
+            const pid_t pid = pids_.front();
+            pids_.erase(pids_.begin());
+            waitChildOrThrow(pid, label);
+        }
+    }
+
+    bool reapGraceful(std::uint64_t grace_ns = 1'000'000'000ULL) noexcept
+    {
+        if (stop_flag_ != nullptr)
+        {
+            stop_flag_->store(1U, std::memory_order_release);
+        }
+        bool all_ok = true;
+        const std::uint64_t deadline = nowNs() + grace_ns;
+        while (!pids_.empty() && nowNs() < deadline)
+        {
+            for (auto it = pids_.begin(); it != pids_.end();)
+            {
+                int status = 0;
+                const pid_t rc = ::waitpid(*it, &status, WNOHANG);
+                if (rc == *it)
+                {
+                    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+                    {
+                        all_ok = false;
+                    }
+                    it = pids_.erase(it);
+                }
+                else if (rc < 0 && errno == ECHILD)
+                {
+                    all_ok = false;
+                    it = pids_.erase(it);
+                }
+                else
+                {
+                    ++it;
+                }
+            }
+            if (!pids_.empty())
+            {
+                ::usleep(5000);
+            }
+        }
+        if (pids_.empty())
+        {
+            return all_ok;
+        }
+        killAndReapAll();
+        return false;
+    }
+
+    void killAndReapAll() noexcept
+    {
+        if (stop_flag_ != nullptr)
+        {
+            stop_flag_->store(1U, std::memory_order_release);
+        }
+        for (const pid_t pid: pids_)
+        {
+            if (pid > 0)
+            {
+                (void)::kill(pid, SIGKILL);
+            }
+        }
+        for (const pid_t pid: pids_)
+        {
+            if (pid > 0)
+            {
+                int status = 0;
+                (void)waitPidRetry(pid, status);
+            }
+        }
+        pids_.clear();
+    }
+
+private:
+    std::atomic<std::uint64_t>* stop_flag_ { nullptr };
+    std::vector<pid_t> pids_;
+};
+
+template<typename T>
+class PosixShmMapping {
+    static_assert(
+        std::is_trivially_destructible_v<T>,
+        "PosixShmMapping requires trivially destructible T"
+    );
+
+public:
+    PosixShmMapping() = default;
+    PosixShmMapping(const PosixShmMapping&) = delete;
+    PosixShmMapping& operator=(const PosixShmMapping&) = delete;
+
+    PosixShmMapping(PosixShmMapping&& other) noexcept
+        : ptr_(std::exchange(other.ptr_, nullptr)),
+          name_(std::move(other.name_)),
+          owner_(std::exchange(other.owner_, false))
+    {
+    }
+
+    PosixShmMapping& operator=(PosixShmMapping&& other) noexcept
+    {
+        if (this != &other)
+        {
+            reset();
+            ptr_ = std::exchange(other.ptr_, nullptr);
+            name_ = std::move(other.name_);
+            owner_ = std::exchange(other.owner_, false);
+        }
+        return *this;
+    }
+
+    ~PosixShmMapping()
+    {
+        reset();
+    }
+
+    static PosixShmMapping create(const std::string& name)
+    {
+        ::shm_unlink(name.c_str());
+        const int fd = ::shm_open(name.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd < 0)
+        {
+            throw std::runtime_error(
+                "shm_open create(" + name + ") failed: " + std::strerror(errno)
+            );
+        }
+        if (::ftruncate(fd, static_cast<off_t>(sizeof(T))) != 0)
+        {
+            const int err = errno;
+            ::close(fd);
+            ::shm_unlink(name.c_str());
+            throw std::runtime_error("shm ftruncate(" + name + ") failed: " + std::strerror(err));
+        }
+        void* addr = ::mmap(nullptr, sizeof(T), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        const int mmap_err = errno;
+        ::close(fd);
+        if (addr == MAP_FAILED)
+        {
+            ::shm_unlink(name.c_str());
+            throw std::runtime_error("shm mmap(" + name + ") failed: " + std::strerror(mmap_err));
+        }
+        std::memset(addr, 0, sizeof(T));
+        return PosixShmMapping(new (addr) T(), name, true);
+    }
+
+    static PosixShmMapping open(const std::string& name)
+    {
+        const int fd = ::shm_open(name.c_str(), O_RDWR, 0600);
+        if (fd < 0)
+        {
+            throw std::runtime_error("shm_open open(" + name + ") failed: " + std::strerror(errno));
+        }
+        struct stat st {};
+        if (::fstat(fd, &st) != 0)
+        {
+            const int err = errno;
+            ::close(fd);
+            throw std::runtime_error("shm fstat(" + name + ") failed: " + std::strerror(err));
+        }
+        if (st.st_size < static_cast<off_t>(sizeof(T)))
+        {
+            ::close(fd);
+            throw std::runtime_error("shm size too small for " + name);
+        }
+        void* addr = ::mmap(nullptr, sizeof(T), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        const int mmap_err = errno;
+        ::close(fd);
+        if (addr == MAP_FAILED)
+        {
+            throw std::runtime_error(
+                "shm attach mmap(" + name + ") failed: " + std::strerror(mmap_err)
+            );
+        }
+        return PosixShmMapping(static_cast<T*>(addr), name, false);
+    }
+
+    T* get() const noexcept
+    {
+        return ptr_;
+    }
+
+    T* operator->() const noexcept
+    {
+        return ptr_;
+    }
+
+    T& operator*() const noexcept
+    {
+        return *ptr_;
+    }
+
+    void reset() noexcept
+    {
+        if (ptr_ != nullptr)
+        {
+            ::munmap(ptr_, sizeof(T));
+            ptr_ = nullptr;
+        }
+        if (owner_ && !name_.empty())
+        {
+            ::shm_unlink(name_.c_str());
+            owner_ = false;
+        }
+    }
+
+private:
+    PosixShmMapping(T* ptr, std::string name, bool owner) noexcept
+        : ptr_(ptr), name_(std::move(name)), owner_(owner)
+    {
+    }
+
+    T* ptr_ { nullptr };
+    std::string name_;
+    bool owner_ { false };
+};
+
+inline void initProcessSharedRwLock(pthread_rwlock_t& lock)
+{
+    pthread_rwlockattr_t attr {};
+    if (::pthread_rwlockattr_init(&attr) != 0)
+    {
+        throw std::runtime_error("pthread_rwlockattr_init failed");
+    }
+    const int pshared_rc = ::pthread_rwlockattr_setpshared(&attr, PTHREAD_PROCESS_SHARED);
+    const int init_rc = (pshared_rc == 0) ? ::pthread_rwlock_init(&lock, &attr) : pshared_rc;
+    (void)::pthread_rwlockattr_destroy(&attr);
+    if (pshared_rc != 0)
+    {
+        throw std::runtime_error("pthread_rwlockattr_setpshared failed");
+    }
+    if (init_rc != 0)
+    {
+        throw std::runtime_error("pthread_rwlock_init failed");
+    }
+}
+
+inline void rwLockRead(pthread_rwlock_t& lock)
+{
+    if (::pthread_rwlock_rdlock(&lock) != 0)
+    {
+        throw std::runtime_error("pthread_rwlock_rdlock failed");
+    }
+}
+
+inline void rwLockWrite(pthread_rwlock_t& lock)
+{
+    if (::pthread_rwlock_wrlock(&lock) != 0)
+    {
+        throw std::runtime_error("pthread_rwlock_wrlock failed");
+    }
+}
+
+inline void rwUnlock(pthread_rwlock_t& lock)
+{
+    if (::pthread_rwlock_unlock(&lock) != 0)
+    {
+        throw std::runtime_error("pthread_rwlock_unlock failed");
     }
 }
 
