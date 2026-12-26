@@ -27,7 +27,7 @@
 #include <unordered_set>
 #include <vector>
 
-// Third-party libraries
+// FlatBuffers library
 #include <flatbuffers/reflection_generated.h>
 
 namespace {

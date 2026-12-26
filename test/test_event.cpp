@@ -34,7 +34,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Third-party libraries
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library

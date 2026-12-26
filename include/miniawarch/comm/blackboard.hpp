@@ -68,6 +68,34 @@ namespace comm {
      *          `fork()` without `exec()` because inherited descriptors share OFD locks.
      */
     class Blackboard {
+    private:
+        /***
+         * @brief internal alias for the shared-memory lifecycle state enum
+         */
+        using bb_state_t = BBState;
+
+        /***
+         * @brief discriminator stored in `entry_t::type`
+         */
+        enum class entry_type_t : std::uint32_t {
+            /***
+             * @brief local double-buffered data entry stored in `ctrl_slots[]` and `data_pool`
+             */
+            LocalData = 0U,
+
+            /***
+             * @brief immutable link redirecting a local key to a parent blackboard key
+             */
+            ParentLink = 1U,
+        };
+
+        struct alignas(utils::kCacheLineSize) header_t;
+        struct alignas(utils::kCacheLineSize) entry_t;
+        struct alignas(utils::kCacheLineSize) ctrl_slot_t;
+        struct staging_t;
+        struct storage_t;
+        struct scope_t;
+
     public:
         /***
          * @brief cache-line alignment unit in bytes
@@ -88,6 +116,175 @@ namespace comm {
          * @brief maximum supported parent-child nesting depth
          */
         static constexpr std::size_t kMaxHierarchyDepth = 16U;
+
+        /***
+         * @brief consistent value snapshot together with slot commit counter and TTL metadata
+         * @tparam T trivially copyable standard-layout payload type
+         */
+        template<typename T>
+            requires layout::RawPodMessageCpt<T>
+        struct SlotSnapshot {
+            /***
+             * @brief copied payload value
+             */
+            T value;
+
+            /***
+             * @brief monotonic slot commit counter observed during the read
+             */
+            std::uint64_t count { 0ULL };
+
+            /***
+             * @brief monotonic write timestamp of the observed buffer in nanoseconds
+             */
+            std::int64_t timestamp_ns { 0LL };
+
+            /***
+             * @brief expiration duration of the observed buffer in nanoseconds
+             */
+            std::int64_t expiration_ns { 0LL };
+        };
+
+        /***
+         * @brief pre-resolved direct handle to a frozen `LocalData` slot for zero-hash hot paths
+         * @tparam T trivially copyable standard-layout payload type (`const U` prunes writes)
+         * @details bound once via `Blackboard::resolve<T>(key)` after schema validation. Remains
+         *          valid across moves of the owning `Blackboard` (whose mapped `scope_t` resides
+         *          on the heap) and must not outlive that `Blackboard` instance.
+         */
+        template<typename T>
+            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        class SlotHandle {
+        public:
+            /***
+             * @brief unqualified payload value type
+             */
+            using ValueType = std::remove_const_t<T>;
+
+            /***
+             * @brief `true` when this handle is read-only (`T` is `const`-qualified)
+             */
+            static constexpr bool kIsConst = std::is_const_v<T>;
+
+            /***
+             * @brief construct an unbound invalid handle
+             */
+            constexpr SlotHandle() noexcept = default;
+            constexpr SlotHandle(const SlotHandle&) noexcept = default;
+            constexpr SlotHandle(SlotHandle&&) noexcept = default;
+            constexpr SlotHandle& operator=(const SlotHandle&) noexcept = default;
+            constexpr SlotHandle& operator=(SlotHandle&&) noexcept = default;
+
+            /***
+             * @brief implicitly convert a writable handle into a read-only handle
+             * @tparam U source non-const value type matching `ValueType`
+             * @param other writable handle targeting the same slot
+             */
+            template<typename U>
+                requires(kIsConst && std::same_as<U, ValueType>)
+            constexpr SlotHandle(const SlotHandle<U>& other) noexcept:
+                storage_(other.storage_),
+                entry_(other.entry_),
+                ctrl_(other.ctrl_),
+                base_buf_(other.base_buf_)
+            {}
+
+            /***
+             * @brief check whether this handle is bound to a valid slot
+             * @return `true` when bound; `false` for default-constructed handles
+             */
+            [[nodiscard]] constexpr bool isValid() const noexcept
+            {
+                return storage_ != nullptr && entry_ != nullptr && ctrl_ != nullptr
+                    && base_buf_ != nullptr;
+            }
+
+            /***
+             * @brief boolean conversion delegating to `isValid()`
+             */
+            [[nodiscard]] constexpr explicit operator bool() const noexcept { return isValid(); }
+
+            /***
+             * @brief read the monotonic commit count directly from `ctrl_slot_t`
+             * @return monotonic commit count (`>= 1` for initialized slots), or `0` when invalid
+             */
+            [[nodiscard]] std::uint64_t getCount() const noexcept;
+
+            /***
+             * @brief lock-free, heap-free direct slot read of a non-expired value snapshot
+             * @param now monotonic timestamp used for expiration checks
+             * @return copied value when valid, uncontended, and unexpired; `std::nullopt` otherwise
+             */
+            [[nodiscard]] std::optional<ValueType>
+            read(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) const noexcept;
+
+            /***
+             * @brief read a non-expired value snapshot together with commit count and TTL metadata
+             * @param now monotonic timestamp used for expiration checks
+             * @return snapshot with metadata when valid, uncontended, and unexpired;
+             *         `std::nullopt` otherwise
+             */
+            [[nodiscard]] std::optional<SlotSnapshot<ValueType>> readWithMeta(
+                osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
+            ) const noexcept;
+
+            /***
+             * @brief check whether this slot is invalid, unreadable, or expired at `now`
+             * @param now monotonic timestamp used for expiration checks
+             * @return `true` when invalid, expired, or unreadable; `false` when fresh
+             */
+            [[nodiscard]] bool
+            isExpired(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) const noexcept;
+
+            /***
+             * @brief atomically store a new payload and TTL into the inactive double buffer
+             * @param value payload value to publish
+             * @param expiration time-to-live duration from `now` (`Duration::max()` never expires)
+             * @param now monotonic write timestamp recorded alongside the payload
+             * @return new monotonic commit count after publication
+             * @throw std::logic_error called on an unbound handle
+             * @throw std::system_error per-slot OFD lock is held by another `Blackboard` instance
+             *                          (`EWOULDBLOCK`)
+             */
+            std::uint64_t write(
+                const ValueType& value,
+                osal::Duration expiration = osal::Duration::max(),
+                osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
+            )
+                requires(!kIsConst);
+
+            /***
+             * @brief voluntarily release this instance's per-slot OFD write lock
+             * @details no-op when unbound or when this instance does not hold the slot write lock
+             */
+            void releaseWrite() noexcept
+                requires(!kIsConst);
+
+        private:
+            using storage_ptr_t = std::conditional_t<kIsConst, const storage_t*, storage_t*>;
+
+            constexpr SlotHandle(
+                storage_ptr_t storage,
+                const entry_t* entry,
+                ctrl_slot_t* ctrl,
+                std::byte* base_buf
+            ) noexcept:
+                storage_(storage),
+                entry_(entry),
+                ctrl_(ctrl),
+                base_buf_(base_buf)
+            {}
+
+            storage_ptr_t storage_ { nullptr };
+            const entry_t* entry_ { nullptr };
+            ctrl_slot_t* ctrl_ { nullptr };
+            std::byte* base_buf_ { nullptr };
+
+            friend class Blackboard;
+            template<typename U>
+                requires layout::RawPodMessageCpt<std::remove_const_t<U>>
+            friend class SlotHandle;
+        };
 
         /***
          * @brief disable default construction
@@ -216,6 +413,35 @@ namespace comm {
         void create(osal::SHMOpenMode open_mode = osal::SHMOpenMode::CreateOrRecover);
 
         /***
+         * @brief resolve and type-check `key` once, returning a direct slot handle for hot paths
+         * @tparam T expected payload type (`const U` produces a read-only handle)
+         * @param key entry key or local alias
+         * @return bound `SlotHandle<T>` targeting the resolved `LocalData` slot
+         * @throw std::invalid_argument empty `key`
+         * @throw std::logic_error called before `create()` or on a moved-from `Blackboard`
+         * @throw std::out_of_range `key` does not exist in this blackboard or its ancestor chain
+         * @throw std::runtime_error slot metadata out of bounds or `T` mismatches frozen type
+         */
+        template<typename T>
+            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        [[nodiscard]] SlotHandle<T> resolve(std::string_view key);
+
+        /***
+         * @brief resolve and type-check `key` once on a `const Blackboard`, returning a read-only
+         *        direct slot handle
+         * @tparam T expected payload type
+         * @param key entry key or local alias
+         * @return bound `SlotHandle<const std::remove_const_t<T>>` targeting the resolved slot
+         * @throw std::invalid_argument empty `key`
+         * @throw std::logic_error called before `create()` or on a moved-from `Blackboard`
+         * @throw std::out_of_range `key` does not exist in this blackboard or its ancestor chain
+         * @throw std::runtime_error slot metadata out of bounds or `T` mismatches frozen type
+         */
+        template<typename T>
+            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        [[nodiscard]] SlotHandle<const std::remove_const_t<T>> resolve(std::string_view key) const;
+
+        /***
          * @brief atomically update an existing value slot via double-buffered `ctrl_slot_t`
          * @tparam T trivially copyable standard-layout payload type matching the frozen schema
          * @param key entry key or local alias
@@ -327,33 +553,6 @@ namespace comm {
 
     private:
         /***
-         * @brief internal alias for the shared-memory lifecycle state enum
-         */
-        using bb_state_t = BBState;
-
-        /***
-         * @brief discriminator stored in `entry_t::type`
-         */
-        enum class entry_type_t : std::uint32_t {
-            /***
-             * @brief local double-buffered data entry stored in `ctrl_slots[]` and `data_pool`
-             */
-            LocalData = 0U,
-
-            /***
-             * @brief immutable link redirecting a local key to a parent blackboard key
-             */
-            ParentLink = 1U,
-        };
-
-        struct alignas(kCacheLineSize) header_t;
-        struct alignas(kCacheLineSize) entry_t;
-        struct alignas(kCacheLineSize) ctrl_slot_t;
-        struct staging_t;
-        struct storage_t;
-        struct scope_t;
-
-        /***
          * @brief zero-allocation typed view binding an `entry_t`, `ctrl_slot_t`, and A/B buffers
          * @tparam T trivially copyable standard-layout payload type
          */
@@ -375,12 +574,19 @@ namespace comm {
             /***
              * @brief atomically store `value`, `now`, and `expiration` into the inactive buffer
              *        and advance `count`
+             * @return new monotonic commit count
              */
-            void write(
+            std::uint64_t write(
                 const T& value,
                 osal::Duration expiration,
                 osal::MonotonicTimePoint now
             ) noexcept;
+
+            /***
+             * @brief optimistically read a non-expired value snapshot with metadata
+             */
+            [[nodiscard]] std::optional<SlotSnapshot<T>>
+            readWithMeta(osal::MonotonicTimePoint now) const noexcept;
 
             /***
              * @brief optimistically read a non-expired value snapshot from the active buffer
@@ -394,6 +600,19 @@ namespace comm {
             ctrl_slot_t* ctrl_;
             std::byte* base_buf_;
         };
+
+        /***
+         * @brief validate and resolve `key` to its target `storage_t` and `entry_t`
+         */
+        template<typename SelfT>
+        [[nodiscard]] static auto resolveValidatedEntry(SelfT& self, std::string_view key);
+
+        /***
+         * @brief resolve and type-check `key` on a mutable or const `Blackboard`
+         */
+        template<typename T, typename SelfT>
+            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        [[nodiscard]] static SlotHandle<T> resolveSlot(SelfT& self, std::string_view key);
 
         /***
          * @brief attach to an existing named blackboard, waiting briefly for header magic

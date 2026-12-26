@@ -304,6 +304,7 @@ namespace osal {
             }
             /* post-call volatile write inhibits tail-call elimination so frames stay live */
             chunk[0] = std::byte { 1 };
+            (void)chunk[0];
         }
 
         [[gnu::noinline]] inline void prefaultStackLarge(std::size_t remaining) noexcept
@@ -323,6 +324,7 @@ namespace osal {
             prefaultStackLarge(remaining - kLargePrefaultChunkBytes);
             /* post-call volatile write inhibits tail-call elimination so frames stay live */
             chunk[0] = std::byte { 1 };
+            (void)chunk[0];
         }
 
         inline int checkAndPrefaultCurrentThread(

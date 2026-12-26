@@ -27,8 +27,10 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Third-party libraries
+// FlatBuffers library
 #include <flatbuffers/flatbuffers.h>
+
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library

@@ -17,7 +17,7 @@
 #include <limits>
 #include <stdexcept>
 
-// Third-party libraries
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library

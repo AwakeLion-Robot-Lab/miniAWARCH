@@ -138,7 +138,7 @@ namespace("fosu-awakelion")
             "include/(miniawarch/impl/hal/*.hpp)"
         )
 
-    -- lock-free primitives, logger, config parser, and math utilities
+    -- common utilities and building blocks
     target("miniawarch-utils")
         set_kind("headeronly")
         add_rules("miniawarch.install_export")

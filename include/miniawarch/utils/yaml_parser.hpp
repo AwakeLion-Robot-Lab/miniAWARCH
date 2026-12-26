@@ -21,7 +21,7 @@
 #include <string_view>
 #include <vector>
 
-// Third-party libraries
+// RapidYAML library
 #include <ryml.hpp>
 
 /***
@@ -30,7 +30,7 @@
  */
 namespace miniawarch {
 /***
- * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
+ * @brief common utilities and building blocks
  */
 namespace utils {
     /***

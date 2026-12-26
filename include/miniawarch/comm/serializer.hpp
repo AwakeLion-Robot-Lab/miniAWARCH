@@ -26,7 +26,7 @@
 #include <type_traits>
 #include <utility>
 
-// Third-party libraries
+// FlatBuffers library
 #include <flatbuffers/flatbuffers.h>
 
 // miniAWARCH library

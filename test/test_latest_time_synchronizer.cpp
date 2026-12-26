@@ -26,7 +26,7 @@
 #include <utility>
 #include <vector>
 
-// Third-party libraries
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library

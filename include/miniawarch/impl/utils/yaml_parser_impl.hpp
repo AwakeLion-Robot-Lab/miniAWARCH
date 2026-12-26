@@ -43,7 +43,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
-// Third-party libraries
+// RapidYAML library
 #include <c4/yml/std/string.hpp>
 
 // miniAWARCH library

@@ -31,7 +31,7 @@
  */
 namespace miniawarch {
 /***
- * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
+ * @brief common utilities and building blocks
  */
 namespace utils {
     /***

@@ -556,7 +556,7 @@ namespace comm {
             owned_slots[slot_index] = 1U;
         }
 
-        void releaseSlotWriteLock(std::uint32_t slot_index)
+        void releaseSlotWriteLock(std::uint32_t slot_index) noexcept
         {
             if (owned_slots[slot_index] == 0U)
             {
@@ -1035,7 +1035,7 @@ namespace comm {
 
     template<typename T>
         requires layout::RawPodMessageCpt<T>
-    inline void Blackboard::slot_view_t<T>::write(
+    inline std::uint64_t Blackboard::slot_view_t<T>::write(
         const T& value,
         osal::Duration expiration,
         osal::MonotonicTimePoint now
@@ -1056,14 +1056,16 @@ namespace comm {
         ctrl_->timestamp_ns[next_buf].store(now.nanoseconds(), std::memory_order_relaxed);
         ctrl_->expiration_ns[next_buf].store(expiration.nanoseconds(), std::memory_order_relaxed);
 
+        const std::uint64_t next_count = cur_count + 1ULL;
         ctrl_->slot_seq[next_buf].store(start_seq + 1ULL, std::memory_order_release);
-        ctrl_->count.store(cur_count + 1ULL, std::memory_order_release);
+        ctrl_->count.store(next_count, std::memory_order_release);
+        return next_count;
     }
 
     template<typename T>
         requires layout::RawPodMessageCpt<T>
-    inline std::optional<T>
-    Blackboard::slot_view_t<T>::read(osal::MonotonicTimePoint now) const noexcept
+    inline std::optional<Blackboard::SlotSnapshot<T>>
+    Blackboard::slot_view_t<T>::readWithMeta(osal::MonotonicTimePoint now) const noexcept
     {
         if (!check())
         {
@@ -1102,10 +1104,101 @@ namespace comm {
             std::atomic_thread_fence(std::memory_order_acquire);
             if (ctrl_->slot_seq[buf_idx].load(std::memory_order_relaxed) == s1)
             {
-                return std::bit_cast<T>(raw);
+                return SlotSnapshot<T> { std::bit_cast<T>(raw), cur_count, ts_ns, exp_ns };
             }
         }
         return std::nullopt;
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<T>
+    inline std::optional<T>
+    Blackboard::slot_view_t<T>::read(osal::MonotonicTimePoint now) const noexcept
+    {
+        auto snapshot = readWithMeta(now);
+        if (!snapshot.has_value())
+        {
+            return std::nullopt;
+        }
+        return snapshot->value;
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline std::uint64_t Blackboard::SlotHandle<T>::getCount() const noexcept
+    {
+        if (!isValid())
+        {
+            return 0ULL;
+        }
+        return ctrl_->count.load(std::memory_order_acquire);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline std::optional<std::remove_const_t<T>>
+    Blackboard::SlotHandle<T>::read(osal::MonotonicTimePoint now) const noexcept
+    {
+        if (!isValid())
+        {
+            return std::nullopt;
+        }
+        const slot_view_t<ValueType> view(entry_, ctrl_, base_buf_);
+        return view.read(now);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline std::optional<Blackboard::SlotSnapshot<std::remove_const_t<T>>>
+    Blackboard::SlotHandle<T>::readWithMeta(osal::MonotonicTimePoint now) const noexcept
+    {
+        if (!isValid())
+        {
+            return std::nullopt;
+        }
+        const slot_view_t<ValueType> view(entry_, ctrl_, base_buf_);
+        return view.readWithMeta(now);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline bool Blackboard::SlotHandle<T>::isExpired(osal::MonotonicTimePoint now) const noexcept
+    {
+        if (!isValid())
+        {
+            return true;
+        }
+        return storage_t::isSlotExpired(ctrl_, now);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline std::uint64_t Blackboard::SlotHandle<T>::write(
+        const ValueType& value,
+        osal::Duration expiration,
+        osal::MonotonicTimePoint now
+    )
+        requires(!kIsConst)
+    {
+        if (!isValid())
+        {
+            throw std::logic_error("Blackboard::SlotHandle: cannot write through an invalid handle");
+        }
+        storage_->ensureSlotWriteLock(entry_->slot_index);
+        slot_view_t<ValueType> view(entry_, ctrl_, base_buf_);
+        return view.write(value, expiration, now);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline void Blackboard::SlotHandle<T>::releaseWrite() noexcept
+        requires(!kIsConst)
+    {
+        if (!isValid())
+        {
+            return;
+        }
+        storage_->releaseSlotWriteLock(entry_->slot_index);
     }
 
     inline Blackboard::Blackboard(Blackboard&&) noexcept = default;
@@ -1253,50 +1346,13 @@ namespace comm {
         staging_.reset();
     }
 
-    template<typename T>
-        requires layout::RawPodMessageCpt<T>
-    inline void Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
+    template<typename SelfT>
+    inline auto Blackboard::resolveValidatedEntry(SelfT& self, std::string_view key)
     {
-        if (scope_ == nullptr)
-        {
-            throw std::logic_error("Blackboard: cannot write before create() or after move");
-        }
-        if (key.empty())
-        {
-            throw std::invalid_argument("Blackboard: key must not be empty");
-        }
-
-        const auto resolved = scope_->resolveValue(key);
-        if (resolved.entry == nullptr)
-        {
-            throw std::out_of_range("Blackboard: key does not exist in frozen schema");
-        }
-        auto& target_storage = resolved.scope->storage;
-        if (!target_storage.isSlotValid(resolved.entry))
-        {
-            throw std::runtime_error("Blackboard: entry slot metadata out of bounds");
-        }
-
-        slot_view_t<T> view(
-            resolved.entry,
-            &target_storage.ctrl_slots[resolved.entry->slot_index],
-            target_storage.data_pool + resolved.entry->value_offset
-        );
-        if (!view.check())
-        {
-            throw std::runtime_error("Blackboard: type mismatch for existing key");
-        }
-
-        target_storage.ensureSlotWriteLock(resolved.entry->slot_index);
-        view.write(value, expiration, osal::MonotonicTimePoint::now());
-    }
-
-    inline void Blackboard::releaseWrite(std::string_view key)
-    {
-        if (scope_ == nullptr)
+        if (self.scope_ == nullptr)
         {
             throw std::logic_error(
-                "Blackboard: cannot releaseWrite() before create() or after move"
+                "Blackboard: cannot access slot before create() or after move"
             );
         }
         if (key.empty())
@@ -1304,7 +1360,7 @@ namespace comm {
             throw std::invalid_argument("Blackboard: key must not be empty");
         }
 
-        const auto resolved = scope_->resolveValue(key);
+        const auto resolved = self.scope_->resolveValue(key);
         if (resolved.entry == nullptr)
         {
             throw std::out_of_range("Blackboard: key does not exist in frozen schema");
@@ -1314,7 +1370,54 @@ namespace comm {
         {
             throw std::runtime_error("Blackboard: entry slot metadata out of bounds");
         }
-        target_storage.releaseSlotWriteLock(resolved.entry->slot_index);
+        return std::pair { &target_storage, resolved.entry };
+    }
+
+    template<typename T, typename SelfT>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline Blackboard::SlotHandle<T>
+    Blackboard::resolveSlot(SelfT& self, std::string_view key)
+    {
+        const auto [target_storage, entry] = resolveValidatedEntry(self, key);
+
+        using ValueType = std::remove_const_t<T>;
+        ctrl_slot_t* ctrl = &target_storage->ctrl_slots[entry->slot_index];
+        std::byte* base_buf = target_storage->data_pool + entry->value_offset;
+        const slot_view_t<ValueType> view(entry, ctrl, base_buf);
+        if (!view.check())
+        {
+            throw std::runtime_error("Blackboard: type mismatch for existing key");
+        }
+
+        return SlotHandle<T>(target_storage, entry, ctrl, base_buf);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline Blackboard::SlotHandle<T> Blackboard::resolve(std::string_view key)
+    {
+        return resolveSlot<T>(*this, key);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+    inline Blackboard::SlotHandle<const std::remove_const_t<T>>
+    Blackboard::resolve(std::string_view key) const
+    {
+        return resolveSlot<const std::remove_const_t<T>>(*this, key);
+    }
+
+    template<typename T>
+        requires layout::RawPodMessageCpt<T>
+    inline void Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
+    {
+        (void)resolveSlot<T>(*this, key).write(value, expiration);
+    }
+
+    inline void Blackboard::releaseWrite(std::string_view key)
+    {
+        const auto [target_storage, entry] = resolveValidatedEntry(*this, key);
+        target_storage->releaseSlotWriteLock(entry->slot_index);
     }
 
     template<typename T>

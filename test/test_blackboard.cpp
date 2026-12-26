@@ -35,7 +35,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Third-party libraries
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library
@@ -971,6 +971,99 @@ TEST(BlackboardTest, DoubleBufferMidWriteSigkillPreservesOldSnapshotAndSelfHeals
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 67890ULL);
     EXPECT_EQ(bb.getCount("heal"), 2ULL);
     EXPECT_FALSE(bb.isExpired("heal"));
+}
+
+template<typename HandleT, typename ValueT>
+constexpr bool kCanHandleWrite =
+    requires(HandleT& h, const ValueT& v) { h.write(v); };
+
+template<typename HandleT>
+constexpr bool kCanHandleRelease = requires(HandleT& h) { h.releaseWrite(); };
+
+static_assert(kCanHandleWrite<Blackboard::SlotHandle<std::uint64_t>, std::uint64_t>);
+static_assert(kCanHandleRelease<Blackboard::SlotHandle<std::uint64_t>>);
+static_assert(!kCanHandleWrite<Blackboard::SlotHandle<const std::uint64_t>, std::uint64_t>);
+static_assert(!kCanHandleRelease<Blackboard::SlotHandle<const std::uint64_t>>);
+
+TEST(BlackboardTest, SlotHandleResolveReadWriteMetaMoveStabilityAndOfdLock)
+{
+    Blackboard::SlotHandle<std::uint64_t> empty_handle;
+    EXPECT_FALSE(empty_handle.isValid());
+    EXPECT_FALSE(static_cast<bool>(empty_handle));
+    EXPECT_EQ(empty_handle.getCount(), 0ULL);
+    EXPECT_EQ(empty_handle.read(), std::nullopt);
+    EXPECT_EQ(empty_handle.readWithMeta(), std::nullopt);
+    EXPECT_TRUE(empty_handle.isExpired());
+    EXPECT_THROW((void)empty_handle.write(1ULL), std::logic_error);
+    empty_handle.releaseWrite();
+
+    const std::string parent_name = "bb/" + uniqueTestName("slot_parent");
+    const std::string child_name = "bb/" + uniqueTestName("slot_child");
+
+    Blackboard parent(parent_name);
+    parent.add("seq", std::uint64_t { 10ULL }).add("nodef", NoDefaultPod(7, 2.5F));
+    EXPECT_THROW((void)parent.resolve<std::uint64_t>("seq"), std::logic_error);
+    parent.create();
+
+    EXPECT_THROW((void)parent.resolve<std::uint64_t>(""), std::invalid_argument);
+    EXPECT_THROW((void)parent.resolve<std::uint64_t>("missing"), std::out_of_range);
+    EXPECT_THROW((void)parent.resolve<std::int32_t>("seq"), std::runtime_error);
+
+    auto seq_handle = parent.resolve<std::uint64_t>("seq");
+    auto nodef_handle = parent.resolve<NoDefaultPod>("nodef");
+    ASSERT_TRUE(seq_handle.isValid());
+    ASSERT_TRUE(nodef_handle.isValid());
+
+    const Blackboard& const_parent = parent;
+    Blackboard::SlotHandle<const std::uint64_t> const_from_mut = seq_handle;
+    auto const_resolved = const_parent.resolve<std::uint64_t>("seq");
+    ASSERT_TRUE(const_from_mut.isValid());
+    ASSERT_TRUE(const_resolved.isValid());
+
+    const auto init_snap = seq_handle.readWithMeta();
+    ASSERT_TRUE(init_snap.has_value());
+    EXPECT_EQ(init_snap->value, 10ULL);
+    EXPECT_EQ(init_snap->count, 1ULL);
+    EXPECT_EQ(init_snap->expiration_ns, Duration::max().nanoseconds());
+
+    const auto nodef_snap = nodef_handle.readWithMeta();
+    ASSERT_TRUE(nodef_snap.has_value());
+    EXPECT_EQ(nodef_snap->value, NoDefaultPod(7, 2.5F));
+    EXPECT_EQ(nodef_snap->count, 1ULL);
+
+    Blackboard child(child_name, parent_name);
+    child.add("seq_alias", "seq").create();
+    auto alias_handle = child.resolve<std::uint64_t>("seq_alias");
+    ASSERT_TRUE(alias_handle.isValid());
+
+    const MonotonicTimePoint t0 = MonotonicTimePoint::now();
+    const Duration ttl = Duration::fromMilliseconds(50);
+    const std::uint64_t new_count = seq_handle.write(42ULL, ttl, t0);
+    EXPECT_EQ(new_count, 2ULL);
+    EXPECT_EQ(const_resolved.getCount(), 2ULL);
+
+    const auto fresh_snap = alias_handle.readWithMeta(t0 + Duration::fromMilliseconds(10));
+    ASSERT_TRUE(fresh_snap.has_value());
+    EXPECT_EQ(fresh_snap->value, 42ULL);
+    EXPECT_EQ(fresh_snap->count, 2ULL);
+    EXPECT_EQ(fresh_snap->timestamp_ns, t0.nanoseconds());
+    EXPECT_EQ(fresh_snap->expiration_ns, ttl.nanoseconds());
+    EXPECT_FALSE(alias_handle.isExpired(t0 + Duration::fromMilliseconds(10)));
+
+    EXPECT_EQ(alias_handle.read(t0 + Duration::fromMilliseconds(60)), std::nullopt);
+    EXPECT_TRUE(alias_handle.isExpired(t0 + Duration::fromMilliseconds(60)));
+
+    EXPECT_THROW((void)alias_handle.write(99ULL), std::system_error);
+    seq_handle.releaseWrite();
+    EXPECT_EQ(alias_handle.write(99ULL, Duration::max(), t0), 3ULL);
+    EXPECT_EQ(const_from_mut.read(t0), 99ULL);
+    alias_handle.releaseWrite();
+
+    Blackboard moved_parent = std::move(parent);
+    EXPECT_THROW((void)parent.resolve<std::uint64_t>("seq"), std::logic_error);
+    EXPECT_EQ(seq_handle.write(123ULL, Duration::max(), t0), 4ULL);
+    EXPECT_EQ(const_resolved.read(t0), 123ULL);
+    EXPECT_EQ(moved_parent.get<std::uint64_t>("seq", t0), 123ULL);
 }
 
 } // namespace

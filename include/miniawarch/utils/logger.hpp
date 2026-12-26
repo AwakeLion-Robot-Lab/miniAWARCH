@@ -108,7 +108,7 @@ static_assert(MINIAWARCH_LOG_PATH_MAX_LEN >= 32, "MINIAWARCH_LOG_PATH_MAX_LEN mu
  */
 namespace miniawarch {
 /***
- * @brief lock-free primitives, shared-memory pools, logging, configuration, and math utilities
+ * @brief common utilities and building blocks
  */
 namespace utils {
     /***

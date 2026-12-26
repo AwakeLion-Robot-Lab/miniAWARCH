@@ -36,7 +36,7 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-// Third-party libraries
+// GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library
@@ -103,6 +103,7 @@ struct ThrowingCopyArg {
         touchStackWindow(bytes - kStep);
     }
     buf[0] = std::byte { 0x33 };
+    (void)buf[0];
 }
 
 std::vector<std::size_t> getAllowedOnlineCpus()
