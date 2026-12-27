@@ -76,7 +76,7 @@ Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for re
 | Compiler | GCC or Clang (`gnu17`, `gnuxx20`) | Cross-compilation uses the `aarch64-linux-gnu` toolchain. |
 | Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](xmake.lua) under namespace `fosu-awakelion`. |
 | System libraries | `pthread`, `rt`, `m`, `dl` | Standard POSIX Linux runtime libraries. |
-| Pinned packages | `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched automatically from `awakelion-xmake-repo` and `xmake-repo`. |
+| Pinned packages | `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `tinyxml2 11.0.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched automatically from `awakelion-xmake-repo` and `xmake-repo`. |
 
 ## Quickstart
 
@@ -255,7 +255,7 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 | Scope | Status | Highlights |
 | --- | --- | --- |
 | OS abstraction (`miniawarch-al`) | Ready | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads. |
-| Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, hardware CRC, and compile-time coordinate transform trees. |
+| Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, URDF 1.0 parsing, hardware CRC, and compile-time coordinate transform trees. |
 | Local IPC and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel pub/sub, FlatBuffers schema generation, shared blackboards, shared-memory coordinate transforms, synchronizers, and built-in messages. |
 | Remote bridge, RT pub/sub, and `examples/` (`miniawarch-comm-web`) | Phase 1 | Zero-copy remote observation (`zenoh-pico`) for Foxglove, PlotJuggler, and `rqt`, real-time pub/sub, and runnable demos. |
 | `miniawarch-core` and ReadTheDocs | Phase 2 | Node lifecycle and executor runtime, atomic parameter updates, API reference, and cookbook. |
@@ -274,7 +274,7 @@ See [.todo](.todo) ([中文](docs/TODO.zh_CN.todo)) and [docs/PRD.md](docs/PRD.m
 | [Comm IPC Design](docs/design/comm-ipc.md) ([中文](docs/design/comm-ipc.zh_CN.md))                       | IPC users and contributors    | Design walkthrough, serializer benchmarks, wire layouts, sequential delivery, recovery, shared blackboards, and shared-memory transforms. |
 | [Synchronizer Design](docs/design/comm-synchronizer.md) ([中文](docs/design/comm-synchronizer.zh_CN.md)) | Multi-sensor pipeline authors | Bounded-disparity and latest-time synchronization, pool headroom, and trigger failover.     |
 | [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
-| [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, hardware CRC, and coordinate transform trees. |
+| [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, URDF 1.0 parser, hardware CRC, and coordinate transform trees. |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
@@ -304,6 +304,8 @@ Contributions, bug reports, design discussions, and pull requests are welcome. B
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | Loaned zero-copy publishing, hierarchical topics, static wait sets, and planned node/executor model.      |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | Build-time schema-to-traits code generation.                                                              |
 | [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause     | IEEE RTSS 2023 optimal bounded-disparity multi-channel synchronization ported to zero-allocation C++20.   |
+| [TinyXML-2](https://github.com/leethomason/tinyxml2)                        | zlib             | Lightweight C++ XML DOM parsing backing `utils/urdf_parser`.                                              |
+| [urdfdom](https://github.com/ros/urdfdom) / [urdfdomcpp](https://github.com/BenjaminNavarro/urdfdomcpp) | BSD-3-Clause     | URDF 1.0 DOM model and TinyXML-2 XML parser structure adapted into header-only `utils/urdf_parser`.       |
 
 ## License
 

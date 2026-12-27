@@ -26,6 +26,10 @@ rule("miniawarch.install_export")
                 find_args = "ryml CONFIG",
                 link = "ryml::ryml",
             },
+            tinyxml2 = {
+                find_args = "tinyxml2 CONFIG",
+                link = "tinyxml2::tinyxml2",
+            },
             flatbuffers = {
                 find_args = "flatbuffers CONFIG",
                 link = "$<IF:$<TARGET_EXISTS:flatbuffers::flatbuffers>,flatbuffers::flatbuffers,flatbuffers::flatbuffers_shared>",

@@ -18,7 +18,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 - **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
-- **Logging, YAML 1.2 config, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
+- **Logging, configuration, URDF 1.0, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
 - **Coordinate transforms**: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (compile-time contiguous POD coordinate trees and rigid-body transforms over `eigen 5.0.0` and `manif 0.0.5`, paired with shared-memory [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp) and built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`).
 
 ## Design thinking
@@ -55,6 +55,16 @@ Parsing text and writing files belong strictly to startup, tooling, and maintena
 
 Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YamlConfig`.
 
+### URDF 1.0 parser (`utils/urdf_parser`): single XML dependency, logger integration, and strict tree validation
+
+Importing standard robot descriptions on an embedded Linux board requires XML parsing without pulling in ROS runtime libraries, `console_bridge`, or dynamics solvers. Upstream `urdfdomcpp` removes ROS dependencies and targets `tinyxml2`, yet prints diagnostics directly to `std::cout`/`std::cerr`, leaves `parseLink`/`parseMaterial` boolean failures unchecked in `parseURDF`, and leaves `parseRay`/`parseModelState` returning `false` unconditionally.
+
+`utils/urdf_parser` adapts the shallow URDF 1.0 DOM from `ros/urdfdom` and `BenjaminNavarro/urdfdomcpp` (BSD-3-Clause) into a header-only `miniawarch::utils::urdf` namespace depending only on `tinyxml2 11.0.0` and `utils/logger.hpp` (keeping `utils::urdf::Link`, `Joint`, and `Rotation` isolated from `utils/tf_traits.hpp`):
+
+- **Structured diagnostics**: every warning, default notice, and parse error routes through a caller-supplied `utils::Logger*` (defaulting to `&utils::getLogger()`, tag `"urdf"`), and passing `nullptr` silences all output without touching `stdout` or `stderr`.
+- **Fail-fast parsing and topology checks**: `Model::fromString()` and `Model::fromFile()` reject embedded NUL bytes, trailing top-level closing tags via an end-of-document comment marker check, unsupported URDF versions, duplicate top-level names, conflicting inline `<visual><material>` definitions (while reusing identical repeated inline materials across links), undefined material or mimic references, self-mimic and cyclic mimic graphs, missing joint limits, multiple parents, multiple roots, and cyclic link graphs with `ParseError`.
+- **Cycle-free ownership**: `Model` owns `links_`, `joints_`, `materials_`, and `root_link_` through `std::shared_ptr`, while each `Link` stores its parent back-reference as a `std::weak_ptr<Link>` (`getParent()`/`setParent()`).
+
 ### `Crc`: portable runtime hardware dispatch with zero global ISA flags
 
 Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64; ARMv8 `+crc` on AArch64) run an order of magnitude faster than byte-by-byte loops, yet enabling them globally with `-mavx512f` or `-march=armv8-a+crc` breaks binaries on older boards.
@@ -69,10 +79,10 @@ Following ROS REP-0103 (right-handed SI units), ROS REP-0105 (single-parent tree
 
 ## Requirements and real-time boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-07`.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-08`.
 
 - **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors and conditional-`noexcept` mutators (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` (`noexcept` when `NDEBUG` or `MANIF_NO_DEBUG` is defined, verified with `Eigen::internal::set_is_malloc_allowed(false)` under `EIGEN_RUNTIME_NO_MALLOC`).
-- **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, and invalid capacity or alignment configurations throw typed exceptions immediately.
+- **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, `urdf::Model::fromFile()`/`fromString()` and `parseDouble()` (concurrent reads on a `const urdf::Model` are thread-safe once constructed), and invalid capacity or alignment configurations throw typed exceptions immediately.
 
 ## Use cases
 
@@ -138,6 +148,13 @@ const auto stats = logger.getStats();
 
 - `YamlConfig`: `fromFile()`, `fromString()`, `getRoot()`, `getFilePath()`, `getKeys()`, `has()`, `isNull()`, `empty()`, typed `get<T>()` / `set<T>()` (scalars, `.inf`/`-.inf`/`.nan`, `std::string`, `std::vector<T>`, `std::array<T, N>`, `std::optional<T>`, `std::nullopt_t`), `erase()`, `clear()`, `save()`, and `toString()`.
 
+### URDF 1.0 parser (`utils/urdf_parser`)
+
+Headers: [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp) and [urdf_parser_impl.hpp](../../include/miniawarch/impl/utils/urdf_parser_impl.hpp).
+
+- **Model and DOM types (`miniawarch::utils::urdf`)**: `ParseError`, `Version`, `Vector3`, `Rotation` (`x, y, z, w`, `getRPY()`/`setFromRPY()` with gimbal-lock handling, `getInverse()`, quaternion and vector multiplication), `Pose`, `Color`, `Twist`, `Geometry` (`Sphere`, `Box`, `Cylinder`, `Mesh`), `Material`, `Inertial`, `Visual`, `Collision`, `JointDynamics`, `JointLimits`, `JointSafety`, `JointCalibration`, `JointMimic`, `Joint` (`Revolute`, `Continuous`, `Prismatic`, `Floating`, `Planar`, `Fixed`), `Link`, `Model` (`fromString()`, `fromFile()`, `getName()`, `getFilePath()`, `getRoot()`, `getLink()`, `getLinks()`, `getJoint()`, `getJoints()`, `getMaterial()`, `getMaterials()`, `initTree()`, `initRoot()`, `clear()`), `VisualSensor` (`Camera`, `Ray`), `Sensor`, `Time`, `JointState`, and `ModelState`.
+- **Standalone helpers**: `parsePose()`, `parseTwist()`, `parseSensor()`, `parseModelState()` (logging errors through `Logger*` and leaving output unchanged on failure), and classic-locale `parseDouble()`.
+
 ### Hardware-accelerated CRC (`utils/crc`)
 
 - `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>` covering 8-, 16-, and 32-bit widths (`CrcWidthCpt`): presets `Crc8`, `Crc8Maxim`, `Crc16Ccitt`, `Crc16Modbus`, `Crc32`, `Crc32c`; x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` and AArch64 ARMv8 `+crc` runtime dispatch; `constexpr` `Slicing-by-8` fallback; `compute()`, streaming `init()`/`update()`/`finalize()`, and `combine()` (`crc32Combine()`, `crc32cCombine()`).
@@ -153,11 +170,12 @@ Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_t
 
 ## Verification
 
-Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
+Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
 
 - Alignment/overflow bounds, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
 - `PacketBuffer` cache-line layout, control-block metadata checks, concurrent overwrite retries, and drop accounting.
 - Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, and rotating file output.
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.
+- URDF 1.0 version and classic-locale whitespace-trimmed number checks, `Rotation` gimbal-lock RPY round-trips and non-finite/subnormal guards, full `Model::fromString()`/`fromFile()` link/joint/material/geometry/inertial/mimic wiring, repeated inline material deduplication and conflict rejection, weak parent back-link cleanup, fail-fast rejection of malformed XML, duplicates, undefined references, self/cyclic mimic chains, and cyclic link graphs, `parseSensor()`/`parseModelState()`, `Logger` `"urdf"` routing and `nullptr` silence, and concurrent `const Model` reads.
 - Exhaustive CRC backend cross-checks across all lengths and unaligned offsets against byte-by-byte references, `constexpr` vectors, asymmetric reflection, and `combine()`.
 - Contiguous POD layout and `RawPodMessageCpt` verification for `Translation`, `Rotation`, `Transform`, `StampedTransform`, `Joint`, and `TransformTree`; direct `Blackboard` POD round-trips; compile-time `LcaT` and empty-pack concept checks; POD quaternion-vector rotation/inversion/composition and overflow-safe `Rotation::normalized()`; `manif::SE3` and `Eigen::Isometry` round-trips; typed `Pose` `cast()`; mixed `float`/`double` precision promotion; `TransformTreeView` subset views; stateful and trackable joints; debug unit-quaternion assertions; and active `Eigen::internal::set_is_malloc_allowed(false)` checks under `EIGEN_RUNTIME_NO_MALLOC`.

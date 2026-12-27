@@ -68,7 +68,8 @@ end
 add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
 
 add_requires("eigen 5.0.0", {system = false})
-add_requires("manif 0.0.5", "rapidyaml 0.16.0", "flatbuffers v25.12.19", "zenoh-pico 1.10.2")
+add_requires("manif 0.0.5", "rapidyaml 0.16.0", "flatbuffers v25.12.19", "zenoh-pico 1.10.2",
+    "tinyxml2 11.0.0")
 if is_cross() then
     add_requires("flatbuffers v25.12.19", {host = true, alias = "flatbuffers_host"})
 end
@@ -151,7 +152,7 @@ namespace("fosu-awakelion")
         if is_mode("debug") then
             add_defines("EIGEN_RUNTIME_NO_MALLOC", {public = true})
         end
-        add_packages("eigen", "manif", "rapidyaml", {public = true})
+        add_packages("eigen", "manif", "rapidyaml", "tinyxml2", {public = true})
 
     for _, file in ipairs(os.files("test/*.cpp")) do
         local name = path.basename(file)
