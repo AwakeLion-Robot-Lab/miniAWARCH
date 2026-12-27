@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 820" width="1440" height="820" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Dual-Queue Async Logging Pipeline</title>
-  <desc id="desc">Pipeline of utils/logger: real-time producers construct fixed inline LogEvent entries after compile-time stripping, lock-free double-buffered filtering, and admission control, routing into priority critical_queue_ and normal_queue_ drained by a background worker to ConsoleAppender, FileAppender, and planned IpcLogAppender.</desc>
+  <desc id="desc">Pipeline of utils/logger: real-time producers construct fixed inline LogEvent entries after compile-time stripping, lock-free double-buffered filtering, and admission control, routing into priority critical_queue_ and normal_queue_ drained by a background worker to ConsoleAppender, FileAppender, and TCPAppender.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
@@ -26,13 +26,9 @@
     <marker id="arrow-emerald" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M 1 1.5 L 9 5 L 1 8.5 z" fill="#0F766E"/>
     </marker>
-    <pattern id="dot-grid" width="24" height="24" patternUnits="userSpaceOnUse">
-      <circle cx="12" cy="12" r="0.9" fill="#E2E8F0"/>
-    </pattern>
   </defs>
 
   <rect x="0" y="0" width="1440" height="820" rx="12" fill="#FFFFFF"/>
-  <rect x="0" y="0" width="1440" height="820" rx="12" fill="url(#dot-grid)" opacity="0.55"/>
 
   <!-- Header -->
   <text x="28" y="42" class="sans title">miniAWARCH Dual-Queue Async Logging Pipeline</text>
@@ -47,8 +43,8 @@
     <text x="149" y="27" class="sans legend-text">Critical priority</text>
     <line x1="250" y1="23" x2="272" y2="23" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>
     <text x="279" y="27" class="sans legend-text">Atomic wake / flush</text>
-    <rect x="404" y="16" width="20" height="14" rx="3" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.4" stroke-dasharray="4 2"/>
-    <text x="431" y="27" class="sans legend-text">Dashed: Phase 1 planned</text>
+    <line x1="406" y1="23" x2="428" y2="23" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
+    <text x="435" y="27" class="sans legend-text">Appender dispatch</text>
   </g>
 
   <!-- ==================== STAGE 1: PRODUCER HOT PATH ==================== -->
@@ -172,12 +168,12 @@
     <text x="1124" y="432" class="sans body">  to persist crash diagnostics to storage</text>
     <text x="1124" y="454" class="sans muted">• Sized by MINIAWARCH_LOG_FILE_BUF_SIZE</text>
 
-    <rect x="1114" y="486" width="288" height="132" rx="8" fill="#F0FDFA" stroke="#0D9488" stroke-width="1.5" stroke-dasharray="5 3"/>
-    <text x="1124" y="506" class="mono code" font-weight="700" fill="#115E59">IpcLogAppender · Phase 1 Planned</text>
-    <text x="1124" y="528" class="sans body">• BaseAppender subclass on unified dispatch</text>
-    <text x="1124" y="549" class="sans body">• Tags records with &lt;namespace&gt; / hostname</text>
-    <text x="1124" y="570" class="sans body">• Forwards log.fbs over zenoh-pico to</text>
-    <text x="1124" y="590" class="sans body">  PlotJuggler / Foxglove / awakelion-viewer</text>
+    <rect x="1114" y="486" width="288" height="132" rx="8" fill="#ECFEFF" stroke="#0F766E" stroke-width="1.5"/>
+    <text x="1124" y="506" class="mono code" font-weight="700" fill="#065F46">TCPAppender · Remote TCP Stream</text>
+    <text x="1124" y="528" class="sans body">• Non-blocking POSIX TCP + TCP_NODELAY</text>
+    <text x="1124" y="549" class="sans body">• JSONLine (NDJSON) or PlainText output</text>
+    <text x="1124" y="570" class="sans body">• Bounded timeouts with MSG_NOSIGNAL</text>
+    <text x="1124" y="591" class="sans body">• Rate-limited reconnect &amp; drop counters</text>
   </g>
 
   <!-- Connecting arrows -->
@@ -189,7 +185,7 @@
     <path d="M 742 540 L 774 540 L 774 260 L 800 260" stroke="#6D28D9" stroke-width="2" marker-end="url(#arrow-purple)"/>
     <path d="M 1054 360 L 1082 360 L 1082 200 L 1112 200" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
     <path d="M 1054 378 L 1112 378" stroke="#0F766E" stroke-width="2.2" marker-end="url(#arrow-emerald)"/>
-    <path d="M 1054 396 L 1082 396 L 1082 552 L 1112 552" stroke="#0D9488" stroke-width="1.8" stroke-dasharray="5 3" marker-end="url(#arrow-emerald)"/>
+    <path d="M 1054 396 L 1082 396 L 1082 552 L 1112 552" stroke="#0F766E" stroke-width="2" marker-end="url(#arrow-emerald)"/>
   </g>
 
   <!-- ==================== BOTTOM BAND: LOGEVENT CONTRACT ==================== -->
@@ -198,15 +194,15 @@
     <text x="42" y="679" class="sans zone-title">Fixed-Capacity Inline LogEvent Layout and Memory Constraints</text>
 
     <rect x="42" y="692" width="760" height="88" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.3"/>
-    <text x="54" y="712" class="mono code" font-weight="700" fill="#005A9E">Inline LogEvent Layout · Stored Inside MpmcQueue Cells with Zero Heap</text>
+    <text x="54" y="712" class="mono code" font-weight="700" fill="#005A9E">Inline LogEvent Layout · Stored Inside MPMCQueue Cells with Zero Heap</text>
     <text x="54" y="734" class="mono code">monotonic_us | realtime_us | cached_pid | cached_tid | seq | source_location</text>
     <text x="54" y="754" class="mono code">host_[64+1] | tag_[32+1] | msg_[256+1] | level | truncated_flag</text>
     <text x="54" y="772" class="sans muted">Compile-time static_assert enforces minimum capacities, default-constructible &amp; nothrow-assignable traits</text>
 
     <rect x="820" y="692" width="578" height="88" rx="8" fill="#EFF6FF" stroke="#60A5FA" stroke-width="1.3"/>
-    <text x="832" y="712" class="sans card-title" fill="#005A9E">Memory Footprint &amp; Phase 1 Follow-Ups</text>
+    <text x="832" y="712" class="sans card-title" fill="#005A9E">Memory Bounds &amp; Runtime Stats</text>
     <text x="832" y="733" class="sans body">• LoggerManager singleton owns root_logger_ + default stdout sink</text>
-    <text x="832" y="753" class="sans body">• Phase 1 bounds worker memory for mlockall &amp; skips ring allocation when async==false</text>
-    <text x="832" y="772" class="sans body">• Exposes normal_dropped_ and critical_dropped_ alongside comm diagnostics</text>
+    <text x="832" y="753" class="sans body">• Sync mode skips ring heap; async worker bounds stack for mlockall</text>
+    <text x="832" y="772" class="sans body">• Logger::Stats exposes normal/critical drop &amp; completion counts</text>
   </g>
 </svg>

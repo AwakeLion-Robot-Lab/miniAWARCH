@@ -29,9 +29,9 @@
 | 构建工具 | `xmake >= 2.9.8` | 构建规则位于 [xmake.lua](../xmake.lua)，命名空间为 `fosu-awakelion`。 |
 | 编译器 | 支持 `gnu17` 与 `gnuxx20` 的 GCC 或 Clang | 交叉编译使用 `aarch64-linux-gnu` 工具链。 |
 | 系统运行库 | `pthread`、`rt`、`m`、`dl` | 标准 POSIX Linux 运行库。 |
-| 固定版本依赖 | `eigen 5.0.0`、`manif 0.0.5`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2`、`gtest 1.17.0` | 由 `awakelion-xmake-repo` 与 `xmake-repo` 自动拉取。 |
+| 固定版本依赖 | `eigen 5.0.1`、`manif 0.0.5`、`rapidyaml 0.16.0`、`tinyxml2 11.0.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2`、`gtest 1.17.0` | 由 `awakelion-xmake-repo` 与 `xmake-repo` 自动拉取。 |
 | Schema 与特征工具 | `flatc` 与 [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) | `rule("miniawarch.flatbuffers")` 在主机生成 `*_generated.h` 与 `*_traits.hpp`。 |
-| 远程传输组件 | `miniawarch-comm-web`（基于 `zenoh-pico 1.10.2`，阶段一） | 以 C++ 类封装并复用本地共享内存话题名与借用切片。 |
+| 远程传输组件 | `miniawarch-comm-web`（基于 `zenoh-pico 1.10.2`） | 浅层 C++ 封装，复用本地共享内存话题名与借用载荷切片。 |
 
 ## 实时性与工程需求
 
@@ -72,10 +72,10 @@
 | `R-UTILS-01` | `align`、`mpmc_queue`、`spsc_queue`、`seqlock` | 已实现 | 提供带溢出检查的内存对齐辅助、单/多生产者无锁环形队列以及原子访问顺序锁。 |
 | `R-UTILS-02` | `utils/mempool` | 已实现 | 提供固定步长共享内存池，支持槽位代次校验、多订阅者引用位图与仅支持移动的任意字节切片读写句柄。 |
 | `R-UTILS-03` | `utils/packet_buffer` | 已实现 | 在共享内存池之上提供无锁预留、提交、丢弃及顺序/最新读取接口，并记录丢弃统计。 |
-| `R-UTILS-04` | `utils/logger` | 已实现 | 提供零堆分配双队列异步日志、关键日志隔离、无队列同步模式、受限工作线程内存、动态标签与关键字过滤、控制台与轮转文件输出、`hexdump()` 及断言钩子。 |
+| `R-UTILS-04` | `utils/logger` | 已实现 | 提供零堆分配双队列异步日志、关键日志隔离、无队列同步模式、受限工作线程内存、动态标签与关键字过滤、控制台、轮转文件与非阻塞 TCP 远程日志流输出、`hexdump()` 及断言钩子。 |
 | `R-UTILS-05` | `utils/yaml_parser` | 已实现 | 提供值语义 YAML 1.2 配置管理，支持多线程无锁并发只读、零堆分配点分路径访问、严格强类型读写、只读树遍历与防断电原子保存。 |
 | `R-UTILS-06` | `utils/crc` | 已实现 | 提供编译期与运行期硬件加速的 8/16/32 位 CRC 预设，支持流式更新与分段校验合并。 |
-| `R-UTILS-07` | `utils/tf_traits` | 已实现 | 基于 `eigen 5.0.0` 与 `manif 0.0.5` 提供编译期三维坐标变换树、强类型坐标系位姿转换与子树视图，遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定。 |
+| `R-UTILS-07` | `utils/tf_traits` | 已实现 | 基于 `eigen 5.0.1` 与 `manif 0.0.5` 提供编译期三维坐标变换树、强类型坐标系位姿转换与子树视图，遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定。 |
 | `R-UTILS-08` | `utils/urdf_parser` | 已实现 | 基于 `tinyxml2 11.0.0` 提供仅头文件 URDF 1.0 XML 解析器，支持快速失败树拓扑校验、弱引用父连杆回指、位姿/速度/传感器/模型状态辅助解析，并将诊断日志统一接入 `mar::Logger`。 |
 
 ### 通信层（`miniawarch-comm-ipc`、`miniawarch-comm-web` 与 `miniawarch-comm-msgs`）
@@ -89,10 +89,11 @@
 | `R-COMM-03` | `comm/ipc` | 已实现 | 提供共享统一静态接口的编译期三通道发布者与订阅者，支持 `Latest` 与 `Sequential` 策略、显式重连、异常退出订阅者清理与错误统计。 |
 | `R-COMM-04` | `comm/base_synchronizer`、`comm/ipc` 同步器 | 已实现 | 提供零堆内存分配的有界时间差（`SEAMSynchronizer`）与频率跟踪最新时间（`LatestTimeSynchronizer`）多通道同步器，支持池余量预留、枢轴通道故障切换与样本年龄上限。 |
 | `R-COMM-05` | `comm/msg` | 已实现 | 提供内置标准消息 Schema（`header`、`imu`、`servo`、`log`），构建期编译并随 CMake 与 `pkg-config` 元数据导出。 |
-| `R-COMM-06` | `comm/web`、`comm/ipc/rt_*` | 规划中（阶段一） | 提供 `miniawarch-comm-web`（`zenoh-pico`）C++ 封装、借用本地切片的日志转发以及实时发布订阅封装。 |
+| `R-COMM-06` | `comm/web` | 已实现 | 提供基于 `zenoh-pico` 的浅层 C++ 封装（`miniawarch-comm-web`），支持 FlatBuffers、定长与变长原始二进制帧、字节向量、UTF-8 文本、借用共享内存切片转发、拉取（`Latest` 与 `Sequential`）及通配符回调推送投递，并支持借出底层原生句柄。 |
 | `R-COMM-07` | `comm/amp` | 规划中（阶段四） | 提供异构多核间发布与订阅，包含无操作系统依赖的跨架构线格式、可插拔传输抽象（`rpmsg` 与共享内存单生产者单消费者环）、代次复位恢复与跨核时间戳同步钩子。 |
 | `R-COMM-08` | `comm/blackboard` | 已实现 | 提供层级共享内存键值黑板，支持无锁零堆分配读取、预解析直接槽位句柄、单调时钟按条过期、不可变父子别名转发以及进程异常退出恢复。 |
 | `R-COMM-09` | `comm/tf` | 已实现 | 基于 `comm/blackboard` 提供跨进程静态与动态坐标变换树，支持按边崩溃可恢复写权隔离、计数短路增量同步、按路径过期判定以及跨树联合查询。 |
+| `R-COMM-10` | `comm/ipc/rt_*`、`comm/ipc/bridge` | 规划中（阶段一） | 提供实时发布订阅封装与本地到远程零拷贝话题桥接。 |
 
 #### 进程故障与连续采样验收标准
 
@@ -108,7 +109,7 @@
 
 | 编号 | 模块 | 状态 | 功能需求 |
 | --- | --- | --- | --- |
-| `R-CORE-01` | `core` | 规划中（阶段二） | 组合 `osal`、`utils` 与 `comm` 实现 `Node`、`RtNode`、`Executor`、`Lifecycle`，以及启动时从 `YamlConfig` 灌入的双原子缓冲无锁参数分发通道。 |
+| `R-CORE-01` | `core` | 规划中（阶段二） | 组合 `osal`、`utils` 与 `comm` 实现 `Node`、`RtNode`、`Executor`、`Lifecycle`，以及启动时从 `YAMLConfig` 灌入的双原子缓冲无锁参数分发通道。 |
 
 ## 构建、分发与验证需求
 
@@ -122,7 +123,7 @@
 
 ## 发布路线图
 
-1. **阶段一（通信与基础设施完善）**：完成 `miniawarch-comm-web`（`zenoh-pico` C++ 封装）、`IpcLogAppender`、`rt_publisher`/`rt_subscriber`、共享内存零拷贝桥接与可运行 `examples/`。
+1. **阶段一（通信与基础设施完善）**：完成实时发布订阅封装（`rt_publisher`/`rt_subscriber`）、共享内存零拷贝话题桥接与可运行 `examples/`。
 2. **阶段二（上位机核心框架与 ReadTheDocs）**：实现 `miniawarch-core`（`Node`、`RtNode`、`Executor`、`Lifecycle`）、无锁参数更新通道与 ReadTheDocs 文档站。
 3. **阶段三（通用 Linux HAL 与开发板验证）**：实现 `hal`（`gpio`、`pwm`、`spi`、`uart`）并在 ARM64 Cortex-A 开发板（SG2002 LicheeRV Nano 与银河派）完成端到端实测。
 4. **阶段四（多架构扩展与多核间通信）**：扩展工具链与运行时验证至 32 位 ARM 与 RISC-V Linux 平台，并补充面向异构多核协处理器的通信支持（`osal/rpmsg` 与 `comm/amp`）。
@@ -134,4 +135,4 @@
 - [设计与架构总览](design/README.zh_CN.md)
 - [配置开发环境](DEV_SETUP.zh_CN.md)
 - [贡献指南](../CONTRIBUTING.md)
-- [更新日志](../CHANGELOG.md)
+- [更新日志](CHANGELOG.zh_CN.md)

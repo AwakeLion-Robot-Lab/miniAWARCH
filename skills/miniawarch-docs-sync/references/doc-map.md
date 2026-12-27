@@ -14,7 +14,7 @@ State capabilities, workflows, and real limits. Link to `docs/design/` for inter
 | `benchmark/README.md` | — | S1-S5 multi-framework benchmark reproduction commands and harness scope |
 | `skills/README.md` | — | Repository Agent Skills index and install instructions |
 | `CHANGELOG.md` | `docs/CHANGELOG.zh_CN.md` | `[Unreleased]` (`Added`, `Changed`, `Removed`, `Fixed`) in Keep a Changelog format |
-| `.todo` | `docs/TODO.zh_CN.todo` | Active engineering backlog and phase milestones in Todo+ syntax |
+| `.todo` | `docs/zh_CN.todo` | Active engineering backlog and phase milestones in Todo+ syntax |
 | `CONTRIBUTING.md` | — | Contribution workflow, coding conventions, CI commands |
 
 ## Tier 2: Design and architecture documents

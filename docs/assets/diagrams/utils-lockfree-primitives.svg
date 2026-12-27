@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH Lock-Free Queues and Seqlock</title>
-  <desc id="desc">Memory layout and synchronization workflows for miniawarch-utils lock-free data structures: bounded MpmcQueue, single-producer single-consumer SpscQueue, and single-writer multi-reader Seqlock helpers.</desc>
+  <desc id="desc">Memory layout and synchronization workflows for miniawarch-utils lock-free data structures: bounded MPMCQueue, single-producer single-consumer SPSCQueue, and single-writer multi-reader Seqlock helpers.</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, sans-serif; }
@@ -47,10 +47,10 @@
     <text x="264" y="26" class="sans legend-text">Red dashed: Retry on tear</text>
   </g>
 
-  <!-- ==================== BAND 1: MpmcQueue ==================== -->
+  <!-- ==================== BAND 1: MPMCQueue ==================== -->
   <g id="band-mpmc">
     <rect x="24" y="90" width="1392" height="224" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
-    <text x="42" y="114" class="sans zone-title" fill="#005A9E">1. MpmcQueue&lt;DataT, Allocator&gt; · Bounded Multi-Producer Multi-Consumer Ring</text>
+    <text x="42" y="114" class="sans zone-title" fill="#005A9E">1. MPMCQueue&lt;DataT, Allocator&gt; · Bounded Multi-Producer Multi-Consumer Ring</text>
 
     <rect x="42" y="128" width="348" height="170" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
     <text x="54" y="149" class="sans card-title" fill="#005A9E">64-Byte Cache-Line Isolated Control</text>
@@ -104,10 +104,10 @@
     <line x1="948" y1="213" x2="974" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
   </g>
 
-  <!-- ==================== BAND 2: SpscQueue ==================== -->
+  <!-- ==================== BAND 2: SPSCQueue ==================== -->
   <g id="band-spsc">
     <rect x="24" y="334" width="1392" height="176" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
-    <text x="42" y="358" class="sans zone-title" fill="#0F766E">2. SpscQueue&lt;DataT&gt; · Single-Producer Single-Consumer Ring</text>
+    <text x="42" y="358" class="sans zone-title" fill="#0F766E">2. SPSCQueue&lt;DataT&gt; · Single-Producer Single-Consumer Ring</text>
 
     <rect x="42" y="372" width="348" height="122" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>
     <text x="54" y="393" class="sans card-title" fill="#065F46">Single-Owner Cache-Line Cursors</text>

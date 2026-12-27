@@ -1,12 +1,13 @@
 日志与系统抽象层 / 通信层集成事项:
   ✔ 通过 `pthread_attr_setstacksize` 限制异步 `Logger` 工作线程内存大小（按页对齐，提供 `Option::worker_stack_size`、`kDefaultWorkerStackSize = 256 KiB` 与 `getMinWorkerStackSize()`），避免调用 `mlockall(MCL_CURRENT | MCL_FUTURE)` 的实时进程锁定 glibc 默认的 8 MB 预留空间。 @al @medium
-  ✔ 当 `Logger::Option::async == false` 时将异步队列、计数器与工作线程状态隔离在 `async_state_` 中，跳过 `MpmcQueue` 环形缓冲分配。 @utils @low
+  ✔ 当 `Logger::Option::async == false` 时将异步队列、计数器与工作线程状态隔离在 `async_state_` 中，跳过 `MPMCQueue` 环形缓冲分配。 @utils @low
   ✔ 将双缓冲 `config_slots_[2]` 移出内联存储并移除冗余的 `tag_level_entry_t::used`，把内联 `sizeof(Logger)` 收缩至 `<= 512` 字节，并通过 `getStats()` 暴露 `Logger::Stats`。 @utils @low
-  ✔ 实现纯头文件、硬件加速且支持 `constexpr` 的 `utils/crc`（`crc.hpp`、`crc_impl.hpp`，含运行期派发的 x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 `ARMv8 +crc` 路径、`Slicing-by-8`、`combine()` 及 `Crc8`/`Crc8Maxim`/`Crc16Ccitt`/`Crc16Modbus`/`Crc32`/`Crc32c`）、内置 `comm/msg/header.fbs` 与 `comm/msg/log.fbs`（`MLOG`），以及 `xmake install` 安装导出（`rule("miniawarch.install_export")` 与 `miniawarch.flatbuffers` `install_headers`）。 @utils @comm @high
-  ☐ 实现 `IpcLogAppender`（继承 `mar::BaseAppender`），通过共享内存 IPC 与 `zenoh-pico` 转发结构化 `mar::msg::Log` 记录，支持命名空间/`hostname` 话题前缀与日志 `Stats` 遥测暴露。 @comm @high
+  ✔ 实现纯头文件、硬件加速且支持 `constexpr` 的 `utils/crc`（`crc.hpp`、`crc_impl.hpp`，含运行期派发的 x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 `ARMv8 +crc` 路径、`Slicing-by-8`、`combine()` 及 `CRC8`/`CRC8Maxim`/`CRC16CCITT`/`CRC16Modbus`/`CRC32`/`CRC32C`）、内置 `comm/msg/header.fbs` 与 `comm/msg/log.fbs`（`MLOG`），以及 `xmake install` 安装导出（`rule("miniawarch.install_export")` 与 `miniawarch.flatbuffers` `install_headers`）。 @utils @comm @high
+  ✔ 基于非阻塞 Linux POSIX TCP 套接字实现 `TCPAppender`（`mar::utils::TCPAppender`，重导出至 `mar::TCPAppender`），支持 `TCP_NODELAY`、`MSG_NOSIGNAL`、有界连接与发送超时、限频自动重连以及 `TCPLogFormat::JSONLine` 零堆分配 NDJSON 与 `TCPLogFormat::PlainText` 输出，并通过 `test_logger.cpp` 验证。 @utils @high
+  ✔ 基于 `zenoh-pico 1.10.2` 实现 `miniawarch-comm-web`（`comm/web/zenoh_session.hpp`、`zenoh_publisher.hpp`、`zenoh_subscriber.hpp` 与 `impl/comm/web/*_impl.hpp`，并整合至 `include/miniawarch/miniawarch.hpp`），提供 `ZenohSession`、`ZenohPublisher<MsgT>`（统一 `publish()` 覆盖类型值、借用 `MemPool::ReadHandle` 切片、精确字节跨度、UTF-8 文本视图及可选附件）与 `ZenohSubscriber<MsgT>`（拉取 `Latest`/`Sequential` 与回调推送模式），并通过 `test_zenoh.cpp` 验证。 @comm @high
 
 实时参数分发事项:
-  ☐ 通过无锁双缓冲原子存储（`std::is_trivially_copyable_v<T>`）向实时控制环分发经校验的参数快照，启动时由 `YamlConfig` 载入初值，运行期通过 IPC 通道更新。 @utils @core @medium
+  ☐ 通过无锁双缓冲原子存储（`std::is_trivially_copyable_v<T>`）向实时控制环分发经校验的参数快照，启动时由 `YAMLConfig` 载入初值，运行期通过 IPC 通道更新。 @utils @core @medium
 
 MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 实现 64 字节对齐的 `MemPool`，具备轮转起始下标 `idx`、槽位代数、读取者归属位掩码以及 32 字节借用范围对象 `ReadHandle`。 @utils @high
@@ -15,14 +16,14 @@ MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 支持存活订阅者自动重连、在 OFD 文件锁保护下回收已终止订阅者，并在两套同步器中约束挂起句柄数与样本年龄上限。 @comm @high
   ✔ 实现 CRTP 基类 `comm::BasePublisher` 与 `comm::BaseSubscriber`（`base_publisher.hpp`、`base_subscriber.hpp`），将 `comm::ipc::Publisher` 与 `comm::ipc::Subscriber` 重构为编译期三通道派发（`Inline`、定长/变长 `RawPool` 与 FlatBuffers `SerializedPool`），统一 `(topic, capacity, depth)` 构造函数、编译期接口裁剪、错误计数器、布局校验与 O(1) 迟到加入。 @comm @al @high
   ✔ 加固 `osal/shm`：保证头文件自包含、引入 `SHMOpenMode`、为 `SHMType::Anonymous` 启用带大小封存的 `memfd_create`、支持基于发布者文件锁的残留段自动恢复，并暴露 `isOwner()`/`isCreated()`。 @al @medium
-  ✔ 实现 `osal/event`（`event.hpp`、`event_impl.hpp`），提供 RAII `Event`（`EventMode::Nonblock` 与 `EventMode::Semaphore`、显式模式 `adoptFd(fd, mode)`、`duplicate()`、附带 `EventTransferHeader` 的 `SCM_RIGHTS` `sendTo()`/`receiveFrom()`、保留 `errno` 的异步信号安全 `notify()`、`MonotonicTimePoint`/`Duration` 超时等待）与固定容量零堆分配 `ppoll(2)` 等待集 `WaitSet<MaxEntries>`，并通过 `test_event.cpp` 验证。 @al @high
-  ✔ 实现 `osal/thread`（`thread.hpp`、`thread_impl.hpp`），提供析构自动回收的 RAII `Thread`、`SchedPolicy`（`Other`、`Batch`、`Idle`、`Fifo`、`RR` 及 `SCHED_RESET_ON_FORK`）、`CPUSet`、`ThreadOption`、`PageFaultStats`、`this_thread` 辅助函数、`lockProcessMemory()`/`unlockProcessMemory()` 与零堆分配启动握手，并通过 `test_thread.cpp` 验证；全模块统一公开访问器与修改器为显式 `get*`/`set*`（保留 `osal/time.hpp` 的 `std::chrono` 风格接口）。 @al @utils @comm @high
+  ✔ 实现 `osal/event`（`event.hpp`、`event_impl.hpp`），提供 RAII `Event`（`EventMode::Nonblock` 与 `EventMode::Semaphore`、显式模式 `adoptFD(fd, mode)`、`duplicate()`、附带 `EventTransferHeader` 的 `SCM_RIGHTS` `sendTo()`/`receiveFrom()`、保留 `errno` 的异步信号安全 `notify()`、`MonotonicTimePoint`/`Duration` 超时等待）与固定容量零堆分配 `ppoll(2)` 等待集 `WaitSet<MaxEntries>`，并通过 `test_event.cpp` 验证。 @al @high
+  ✔ 实现 `osal/thread`（`thread.hpp`、`thread_impl.hpp`），提供析构自动回收的 RAII `Thread`、`SchedPolicy`（`Other`、`Batch`、`Idle`、`FIFO`、`RR` 及 `SCHED_RESET_ON_FORK`）、`CPUSet`、`ThreadOption`、`PageFaultStats`、`this_thread` 辅助函数、`lockProcessMemory()`/`unlockProcessMemory()` 与零堆分配启动握手，并通过 `test_thread.cpp` 验证；全模块统一公开访问器与修改器为显式 `get*`/`set*`（保留 `osal/time.hpp` 的 `std::chrono` 风格接口）。 @al @utils @comm @high
   ✔ 实现 CRTP `comm::BaseSynchronizer`（`base_synchronizer.hpp`），将 `comm::ipc::SEAMSynchronizer`（`seam_synchronizer.hpp`、`seam_synchronizer_impl.hpp`）重构至该基类，并新增 `comm::ipc::LatestTimeSynchronizer`（`latest_time_synchronizer.hpp`、`latest_time_synchronizer_impl.hpp`），将 ROS 2 `message_filters::LatestTime` 移植为零堆分配变参 C++20 实现。 @comm @high
   ✔ 实现基于 `/dev/shm` 的 `comm::Blackboard`（`comm/blackboard.hpp`、`impl/comm/blackboard_impl.hpp`），支持 64 字节对齐开放寻址哈希索引、单键 `Seqlock`（`entry_t`、`entry_view_t<T>`）、单调时钟 TTL 过期、命名父子层级、不可变 `local_key` 别名转发、OFD 字节锁存活探测与写入串行化，以及奇数 `seq` 崩溃自愈，并通过 `test_blackboard.cpp` 验证。 @comm @high
   ✔ 使用 GoogleTest 单元测试与基于 `fork()` 的多进程测试覆盖对齐、共享内存、池归属、订阅、FlatBuffers、黑板与多通道同步。 @comm @utils @high
 
 阶段二：宿主机框架、数学组件与 ReadTheDocs 文档站:
-  ✔ 基于 `eigen 5.0.0` 与 `manif 0.0.5` 实现编译期连续内存 POD 坐标变换树（`utils/tf_traits.hpp`、`impl/utils/tf_traits_impl.hpp`）、预解析 `Blackboard::SlotHandle` 与 `resolve()`，以及跨进程共享内存 `StaticTransform` 与 `DynamicTransform`（`comm/tf.hpp`、`impl/comm/tf_impl.hpp`），并通过 `test_tf_traits.cpp`、`test_tf.cpp` 与 `test_blackboard.cpp` 验证。 @utils @comm @high
+  ✔ 基于 `eigen 5.0.1` 与 `manif 0.0.5` 实现编译期连续内存 POD 坐标变换树（`utils/tf_traits.hpp`、`impl/utils/tf_traits_impl.hpp`）、预解析 `Blackboard::SlotHandle` 与 `resolve()`，以及跨进程共享内存 `StaticTransform` 与 `DynamicTransform`（`comm/tf.hpp`、`impl/comm/tf_impl.hpp`），并通过 `test_tf_traits.cpp`、`test_tf.cpp` 与 `test_blackboard.cpp` 验证。 @utils @comm @high
   ☐ 实现 `miniawarch-core`（`node.hpp`、`rt_node.hpp`、`executor.hpp`、`lifecycle.hpp`），组合 `osal`、`utils` 与 `comm`。 @core @high
   ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
 

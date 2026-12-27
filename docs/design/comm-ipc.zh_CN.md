@@ -106,11 +106,11 @@
 
 发布订阅话题适合持续流动的传感器数据与执行器指令，但运行中的机器人还要在多个进程之间共享另一类状态：坐标变换（TF）、PID 增益、限幅阈值与任务模式标志。这类数据有四个共同特征：几十个小型强类型键、按需随机读取最新值、不需要历史帧队列、读取端远多于写入端。
 
-把每个参数拆成独立的 `Publisher` / `Subscriber` 话题，会让 `/dev/shm` 映射、环形缓冲和文件描述符成倍膨胀；而把运行期热更新塞进 [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp) 会把磁盘 I/O 与文本解析带入 1 kHz 控制循环。将冷路径 YAML 解析与独立的共享内存键值段（`/dev/shm/aw_bb_<encoded_name>`，在 `layout::encodeTopicShmName()` 前拼接 `"bb_"` 前缀与话题隔离）拆开后，结合 `BehaviorTree.CPP` 的层级作用域与 `eclipse-iceoryx/iceoryx2` 的共享内存黑板模型，[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 围绕四个具体问题确立了当前机制：
+把每个参数拆成独立的 `Publisher` / `Subscriber` 话题，会让 `/dev/shm` 映射、环形缓冲和文件描述符成倍膨胀；而把运行期热更新塞进 [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp) 会把磁盘 I/O 与文本解析带入 1 kHz 控制循环。将冷路径 YAML 解析与独立的共享内存键值段（`/dev/shm/aw_bb_<encoded_name>`，在 `layout::encodeTopicSHMName()` 前拼接 `"bb_"` 前缀与话题隔离）拆开后，结合 `BehaviorTree.CPP` 的层级作用域与 `eclipse-iceoryx/iceoryx2` 的共享内存黑板模型，[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 围绕四个具体问题确立了当前机制：
 
 1. **为什么在创建期冻结键表并禁止运行期增删键或扩容？**
    - 第一直觉是像 `std::unordered_map` 一样允许随时增删键和动态扩容。顺着往下推会立刻撞上共享内存并发墙：运行期修改或迁移共享哈希表必须引入进程内表锁以及跨进程加锁或代次回收机制，直接破坏实时读取与写入路径的确定性。
-   - **最终方案**：创建端构造 `Blackboard(name)`（或 `Blackboard(name, parent_name)`），通过 `add()` 重载依次登记全部 `LocalData` 键与 `ParentLink` 别名后调用 `create()`。`create()` 自动计算 6 个按 64 字节边界对齐的分区大小，取 `bucket_count = roundUpPow2(entry_count * 2)` 将负载因子压在 `0.5` 及以下，将全部初始值写入缓冲区 `0`，最后以 `memory_order_release` 发布 `AWBB` 魔数并立即释放临时暂存内存。开业后 `buckets[]`（普通 `std::uint32_t` 数组）、`entries[]` 与 `key_pool` 永久只读，彻底去除表锁。读取端无原子开销查表，经 `slot_view_t<T>::check()` 核对冻结的 `type_id`（`layout::getTypeID<T>()`）、`sizeof(T)` 与 `alignof(T)`，再以 `std::bit_cast<T>` 还原对象（兼容无默认构造函数的 `RawPodMessageCpt<T>`）。
+   - **最终方案**：创建端构造 `Blackboard(name)`（或 `Blackboard(name, parent_name)`），通过 `add()` 重载依次登记全部 `LocalData` 键与 `ParentLink` 别名后调用 `create()`。`create()` 自动计算 6 个按 64 字节边界对齐的分区大小，取 `bucket_count = roundUpPow2(entry_count * 2)` 将负载因子压在 `0.5` 及以下，将全部初始值写入缓冲区 `0`，最后以 `memory_order_release` 发布 `AWBB` 魔数并立即释放临时暂存内存。开业后 `buckets[]`（普通 `std::uint32_t` 数组）、`entries[]` 与 `key_pool` 永久只读，彻底去除表锁。读取端无原子开销查表，经 `slot_view_t<T>::check()` 核对冻结的 `type_id`（`layout::getTypeID<T>()`）、`sizeof(T)` 与 `alignof(T)`，再以 `std::bit_cast<T>` 还原对象（兼容无默认构造函数的 `RawPODMessageCpt<T>`）。
 
 2. **写入端停止刷新或写中崩溃后，如何防止控制环读到过期、撕裂或断流数据？**
    - 位姿估计停摆或调参工具断开后，继续沿用过期增益会直接引发执行器异常动作；如果原地覆写单块缓冲区，写进程在复制中途被 `SIGKILL` 强制终止会让读取端失去可读快照。
@@ -135,7 +135,7 @@
      - **为什么过渡矩阵同时等于主动旋转矩阵**：对过渡矩阵 $P$ 做第一次转置得到 $P^T$，对应顺着 `Parent -> Child` 的被动坐标换算（向量不动，把父系坐标换成子系坐标：$v_c = P^T v_p$）；从被动换算切回主动旋转再做第二次转置回到 $(P^T)^T = P$。放到物理直觉里很好记：把固连在子刚体上的局部向量 $v_c$ 换算到父系，等价于先让子刚体与父系重合（此时它在父系里的坐标就是 $v_c$），再用主动旋转矩阵 $P$ 把刚体连同向量一起旋到当前子系姿态并加上平移 $t$。以一维平移为例，若 `World -> Base` 存 $t = (+1, 0, 0)$，目标在 `Base` 中为 $(2, 0, 0)$，左乘即得 `World` 中坐标 $(3, 0, 0)$；若 `Child` 由 `Parent` 逆时针旋转 $+90^\circ$，子系下的 $(1, 0)^T$ 左乘 $P = R(+90^\circ)$ 后正好落在父系的 $(0, 1)^T$。
 
 2. **为什么坚持用 `64 B` 紧凑 POD 存边，并拆分静态树、动态树与按边分槽？**
-   - `Blackboard` 槽位要求载荷满足 `RawPodMessageCpt`（标准布局、可平凡复制且无隐式填充）。把三维平移 `Translation`（`24 B`）、Hamilton 单位四元数 `Rotation`（`32 B`）与单调时间戳 `stamp_ns`（`8 B`）顺序排布为 `StampedTransform<double>`，恰好占满单条 `64 B` 缓存行（`float` 特化显式补 4 字节零初始化 `reserved` 字段占 `40 B`）。6 条边的机器人树在本地连续镜像只占 `336 B`，在 `/dev/shm` 中静动合计仅占 `2,048 B` 且零堆内存分配（对照支持运行期动态建帧与历史时间窗的 `tfl`，其 64 帧配置预分配 `8.79 MB`，默认 1024 帧 `140.6 MB`）。
+   - `Blackboard` 槽位要求载荷满足 `RawPODMessageCpt`（标准布局、可平凡复制且无隐式填充）。把三维平移 `Translation`（`24 B`）、Hamilton 单位四元数 `Rotation`（`32 B`）与单调时间戳 `stamp_ns`（`8 B`）顺序排布为 `StampedTransform<double>`，恰好占满单条 `64 B` 缓存行（`float` 特化显式补 4 字节零初始化 `reserved` 字段占 `40 B`）。6 条边的机器人树在本地连续镜像只占 `336 B`，在 `/dev/shm` 中静动合计仅占 `2,048 B` 且零堆内存分配（对照支持运行期动态建帧与历史时间窗的 `tfl`，其 64 帧配置预分配 `8.79 MB`，默认 1024 帧 `140.6 MB`）。
    - 外参标定值与实时关节角生命周期完全不同：`StaticTransform` 受 `FixedChildLinksCpt` 约束，在编译期裁剪全部写接口，附着端启动时一次性拉入本地连续 `tree_`，运行期零原子加载、零共享内存拷贝；`DynamicTransform` 按有向边 `"<ParentName>-><ChildName>"` 注册独立黑板槽位，每条边独享自己的 Linux OFD 字节锁 `63` 与独立单调时钟 TTL，里程计和云台进程可以并行写入各自负责的边，消费进程也能按需附着最小边子集。
    - 在 GCC 13.3（`-O3 -DNDEBUG -DEIGEN_DONT_PARALLELIZE`、Ryzen 9 7945HX）实测的 1 写 + 1 读并发场景中，`miniAWARCH comm` 跨进程实现 `0` 失败，10 kHz 与忙写下的 `p99.9` 为 `220 ns` 与 `471 ns`；进程内线程的 `ROS 2 tf2` 受 `std::mutex` 争用影响，`p99.9` 分别升至 `23.3 µs` 与 `57.8 µs`；`tfl` 受多边公共时间窗与 64 次顺序锁重试上限限制，分别出现 `119` 次与 `13.3%` 空查询。适用边界也由此清晰划定：运行期动态字符串建帧与历史时刻 SLERP 插值由 `tfl` 与 `ROS 2 tf2` 承担，`miniAWARCH` 专注编译期固定拓扑与跨进程最新态确定性同步。
 
@@ -176,7 +176,7 @@
 ## 接口与用法
 
 头文件：
-- [comm.hpp](../../include/miniawarch/comm.hpp)（通信层聚合门面）与 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)（顶层聚合门面）
+- [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)（统一聚合门面头文件）
 - [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)、[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)、[tf.hpp](../../include/miniawarch/comm/tf.hpp)
 - [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
 - [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp)、[subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
@@ -227,7 +227,7 @@ if (auto loan = log_sub.tryBorrow())
 
 ### 话题名称编码
 
-话题支持 `imu` 这类单段名称或 `robot/sensors/imu` 这类层级路径。`layout::encodeTopicShmName()` 逐段校验名称，将前 200 个字符内的 `/` 替换为 `_`，并在末尾附上完整名称的 16 位十六进制 FNV-1a 校验值。`SHMType::Normal` 在 `/dev/shm` 下加 `aw_` 前缀，使 `robot/imu` 与 `robot_imu` 映射到各自独立的共享内存对象。
+话题支持 `imu` 这类单段名称或 `robot/sensors/imu` 这类层级路径。`layout::encodeTopicSHMName()` 逐段校验名称，将前 200 个字符内的 `/` 替换为 `_`，并在末尾附上完整名称的 16 位十六进制 FNV-1a 校验值。`SHMType::Normal` 在 `/dev/shm` 下加 `aw_` 前缀，使 `robot/imu` 与 `robot_imu` 映射到各自独立的共享内存对象。
 
 ### 定长 POD 流水线（`Inline` 与定长 `RawPool`）
 
@@ -318,7 +318,7 @@ sequenceDiagram
 
 头文件：[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) 与 [blackboard_impl.hpp](../../include/miniawarch/impl/comm/blackboard_impl.hpp)。
 
-`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicShmName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard` 仅可移动并将建表、附着与读写统一封装于单一公开类：创建端构造 `Blackboard(name)` 或 `Blackboard(name, parent_name)`，通过重载 `add(key, initial_value, expiration)` 注册 `LocalData` 键、`add(local_key, parent_key)` 注册 `ParentLink` 别名，再调用 `create(open_mode)` 完成建段；附着端直接构造 `Blackboard(name, SHMOpenMode::OpenExisting)` 或 `Blackboard(name, parent_name, SHMOpenMode::OpenExisting)`。私有 `attach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）校验无环父链（最深 `kMaxHierarchyDepth = 16` 层），为父链中每层 `scope_t` 打开独立的 `SHM` 文件描述符。
+`Blackboard` 在 `/dev/shm/aw_bb_<encoded_name>` 上提供跨进程共享键值状态（在 `layout::encodeTopicSHMName()` 前加 `"bb_"` 前缀，与发布订阅话题隔离）。`Blackboard` 仅可移动并将建表、附着与读写统一封装于单一公开类：创建端构造 `Blackboard(name)` 或 `Blackboard(name, parent_name)`，通过重载 `add(key, initial_value, expiration)` 注册 `LocalData` 键、`add(local_key, parent_key)` 注册 `ParentLink` 别名，再调用 `create(open_mode)` 完成建段；附着端直接构造 `Blackboard(name, SHMOpenMode::OpenExisting)` 或 `Blackboard(name, parent_name, SHMOpenMode::OpenExisting)`。私有 `attach()` 通过定长 `visited_chain_t`（`std::array<SharedObjectIdentity, kMaxHierarchyDepth + 1>`）校验无环父链（最深 `kMaxHierarchyDepth = 16` 层），为父链中每层 `scope_t` 打开独立的 `SHM` 文件描述符。
 
 ![miniAWARCH 共享内存黑板流水线](../assets/diagrams/comm-blackboard-pipeline.zh_CN.svg)
 
@@ -348,17 +348,28 @@ sequenceDiagram
 - **`DynamicTransform` 计数短路同步与两阶段查询**：`setTransform()` 接受 `Transform`、`(Translation, Rotation)` 或 `manif::SE3`，经 `SlotHandle::write()` 发布并同步刷新 `tree_` 与 `edge_meta_`（记录当前旋转的 `valid` 标志）；`releaseWrite()` 主动释放单边 OFD 写锁以支持写入进程交接。`syncEdge(now)` 先以 `memory_order_acquire` 读取 `slot.getCount()`：计数未变时直接在本地核对 `meta.valid` 与缓存的 `(timestamp_ns, expiration_ns)` 且零载荷拷贝、零浮点校验；计数递增时调用 `slot.readWithMeta(now)` 并执行一次 `isUnitRotation()`，仅在合法时更新 `tree_`，同时刷新 `edge_meta_`（遇到损坏旋转时记录 `snap->count` 与 `valid = false`，避免同一损坏版本重复拷贝共享内存）。`tryLookupTransform(now)`、`tryLookupSE3(now)` 与 `tryCast(pose, now)` 均为 `noexcept`，拆分为两阶段执行：阶段一经 `syncValidateChain()` 仅同步并核验 `From -> LCA -> To` 路径涉及的边（动态边调 `syncEdge()`、静态边直读 `edge_meta_.valid`、纯本地 `TransformTree` 源调 `isUnitRotation()`）；阶段二经 `accumulateVerifiedTransform()` 对本地连续镜像执行无分支 POD 累乘并在末尾按 `details::kPathNeedsNormalize` 统一归一化一次，按需通过 `details::toSE3Unchecked()` 构造 `manif::SE3`；任一边过期、并发读取失败或携带非单位旋转时立即返回 `std::nullopt`。
 - **静态与动态跨树联合查询**：`noexcept` 自由函数 `mar::tf::tryLookupTransform()`、`mar::tf::tryLookupSE3()` 与 `mar::tf::tryCast()`（同时位于 `mar::comm::`）接受 `const StaticTransform&`、非 `const` `DynamicTransform&` 及纯本地 `mar::tf::TransformTree`/`TransformTreeView` 的任意组合，受 `SyncableTransformSourcesCpt` 约束（编译期校验路径上每条边归属唯一且动态树允许惰性同步）。
 
+### 远程通信封装（`comm/web`）
+
+头文件：[miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)、[zenoh_session.hpp](../../include/miniawarch/comm/web/zenoh_session.hpp)、[zenoh_publisher.hpp](../../include/miniawarch/comm/web/zenoh_publisher.hpp)、[zenoh_subscriber.hpp](../../include/miniawarch/comm/web/zenoh_subscriber.hpp) 及 `include/miniawarch/impl/comm/web/*_impl.hpp`。公共符号定义于 `mar::comm::web`，并一跳重导出至 `mar::`。
+
+`miniawarch-comm-web` 基于 `zenoh-pico 1.10.2`（开启 `Z_FRAG_MAX_SIZE = 4 MiB`、多线程执行器、单播对等模式、匹配探测、会话检查、自动重连与编码值优化）提供三个浅层 C++20 封装，同时保留 `loan()` / `loanMut()` 供直接调用底层 C 接口：
+
+- **`ZenohSession`**：不可复制且不可移动的 `z_owned_session_t` RAII 持有者，通过 `ZenohSession::Option` 配置 `ZenohMode::Peer`/`Client`、`connect` 连接地址、`listen` 监听地址、`multicast_scouting`、`scouting_timeout_ms`、`add_timestamp` 以及经 `z_open_options_t::executor_task_attributes` 透传的按页对齐工作线程内存上限 `worker_stack_size`。内部通过 `std::shared_ptr<details::zenoh_session_state_t>` 延长底层会话存储生命期，确保会话提前关闭或析构时已声明的发布者与订阅者仍保持内存安全；提供 `loan()`、`loanMut()`、`getZID()`、`isOpen()` 与幂等 `close()`。
+- **`ZenohPublisher<MsgT>`**：继承 `BasePublisher<ZenohPublisher<MsgT>, MsgT>`，编译期推导 `ZenohPayloadType`（`FlatBuffers`、`RawPOD`、`RawVariable`、`ByteVector`、`UTF8String`），拦截直接传入 FlatBuffers 只读视图类（`Foo`）。FlatBuffers 发布者在构造期预分配单个 64 字节对齐编码工作区（上限 `Z_FRAG_MAX_SIZE`）实现热路径零堆内存编码；默认编码分别为 `"application/octet-stream;flatbuffers;<schema>"`（FlatBuffers）、`"text/plain"`（`UTF8String`）与 `"application/octet-stream"`（二进制载荷），并经 `z_encoding_to_string()` 规范化，使 `getEncoding()` 与订阅端 `meta.encoding` 保持一致。统一 `publish()` 重载同时支持类型值（`const MsgT&`）、借用 `utils::MemPool::ReadHandle` 切片（零反序列化转发）、精确 `std::span<const std::byte>` / `std::span<std::byte>` 以及 UTF-8 `std::string_view`/字面量（`UTF8String`），每组均配双参数附件重载；提供 `hasMatchingSubscribers()`、`loan()`、`getEncoding()`、`getCapacity()` 与 `getSerializeErrorCount()`。
+- **`ZenohSubscriber<MsgT>`**：继承 `BaseSubscriber<ZenohSubscriber<MsgT>, MsgT>`，同时支持拉取模式（`ReceivePolicy::Latest` 从环形通道排空取最新样本，`ReceivePolicy::Sequential` 从先进先出通道按序读取，提供 `subscribe(out)`、填充 `ZenohSampleMeta` 的 `subscribe(out, meta)` 与 `subscribeBytes()`）和通配符回调推送模式（`RawCallback`）。析构严格按 `z_undeclare_subscriber()`（等待在途回调退出）→ 释放拉取通道句柄 → 释放回调状态 → 释放共享会话引用的顺序执行；提供 `loan()`、`getDeserializeErrorCount()` 与 `isCallbackMode()`。
+
 ### 内置标准消息、安装导出与规划扩展
 
 - **内置标准消息（`miniawarch-comm-msgs`，`namespace mar.msg;`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`），生成的 C++ 类型位于 `mar::msg` 命名空间。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
-- **规划扩展**：阶段一新增 `miniawarch-comm-web`（`zenoh-pico` C++ 封装）与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `comm/ipc/bridge.hpp`、`rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
+- **规划扩展**：阶段一补充 `comm/ipc/bridge.hpp`、`rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
 
 ## 验证方案
 
-由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp)、[test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp)、[test_blackboard.cpp](../../test/test_blackboard.cpp) 与 [test_tf.cpp](../../test/test_tf.cpp) 覆盖：
+由 [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp)、[test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp)、[test_blackboard.cpp](../../test/test_blackboard.cpp)、[test_tf.cpp](../../test/test_tf.cpp) 与 [test_zenoh.cpp](../../test/test_zenoh.cpp) 覆盖：
 
 - 编译期概念检查（`PublisherLikeCpt`、`SubscriberLikeCpt`）、三通道自动分派与误传只读视图类拦截。
 - `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端反射测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`），验证 `force_align: 16`、根表 `file_identifier` 及 `subscribe(out)` 字段清空。
 - 基于 `fork()` 的跨进程零拷贝传输、发布者反复 `SIGKILL` 重启且旧 `ReadHandle` 保持可读、`SIGKILL` 与 `SIGSTOP` 订阅者清理（含 8 槽池中 7 个终止订阅者各自占用不同槽位），以及顺序读取遗漏计数验证。
-- `Blackboard` 的 `RawPodMessageCpt` 与仅可移动编译期约束、无默认构造函数 POD 读写、创建期静态建表与 `OpenExisting` 附着、`resolve()` 与 `SlotHandle` 无哈希读写（`SlotSnapshot`、只读句柄转换、移动稳定性与 OFD 写锁交接）、纯别名子黑板、单调时钟过期、`getCount()` 单调性、16 层父子链、`add()` 重载别名转发、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 所有者恢复与非所有者写锁回收，以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈验证。
+- `Blackboard` 的 `RawPODMessageCpt` 与仅可移动编译期约束、无默认构造函数 POD 读写、创建期静态建表与 `OpenExisting` 附着、`resolve()` 与 `SlotHandle` 无哈希读写（`SlotSnapshot`、只读句柄转换、移动稳定性与 OFD 写锁交接）、纯别名子黑板、单调时钟过期、`getCount()` 单调性、16 层父子链、`add()` 重载别名转发、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发无撕裂压测、`fork()` 跨进程共享、`SIGKILL` 所有者恢复与非所有者写锁回收，以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈验证。
 - `StaticTransform` 与 `DynamicTransform` 的编译期写接口裁剪与 `noexcept` `try*` 契约、创建与全量/子集 `OpenExisting` 附着、父子层级绑定与空父名拦截、移动与自移动句柄稳定性（含被移走 `StaticTransform` 返回 `std::nullopt`）、按边 Linux OFD 写锁隔离与 `releaseWrite()` 交接、计数短路 `syncEdge()`、按路径 TTL 过期判定、动态/静态/本地混合源的前移单位四元数校验及恢复（含损坏版本快路径短路与保留旧镜像验证）、在 `Eigen::internal::set_is_malloc_allowed(false)` 下验证的跨树联合 `tryLookupTransform()`/`tryLookupSE3()`/`tryCast()`、先 `fork()` 后映射的多写者并发，以及写者与所有者 `SIGKILL` 强制终止恢复验证。
+- `miniawarch-comm-web` 的编译期 `ZenohPayloadType` 推导、`PublisherLikeCpt`/`SubscriberLikeCpt` 概念检查、精确 `std::span` 重载约束、`ZenohSession` 选项校验/`loan()`/`getZID()`/会话提前关闭安全、双会话回环 `RawPOD`、FlatBuffers `mar::msg::LogT`（工作区溢出、规范线编码、自定义编码覆盖与损坏字节拦截）、借用 `MemPool::ReadHandle` 零反序列化转发、`RawVariable`、分片 `ByteVector`、`UTF8String`、`Latest`/`Sequential` 拉取投递以及通配符回调推送验证。

@@ -22,7 +22,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 
 ## Pillar 3: Real-time hot path and shared-state discipline
 
-- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
+- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `CRC`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
 - **Shared-state serialization smell**: flag `std::mutex` or blocking `fcntl(F_OFD_SETLKW)` placed on a hot write/read path when single-writer ownership or a cold-path handle lock eliminates per-call locking.
 - **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::ctrl_slot_t` 64 B, and double-buffered `data_pool` slots) sit on distinct `alignas(64)` cache lines.
 - **Bounded memory**: background worker threads bound thread memory explicitly for `mar::osal::lockProcessMemory()` (`mar::lockProcessMemory()`, `mlockall`) compatibility.
@@ -34,14 +34,14 @@ Consult during Step 2 of `miniawarch-rt-review`.
 - **Overflow-checked sizing**: pool, ring, bucket, and offset math checks overflow before executing (`alignUp` and `roundUpPow2` returning `0`; `off <= max_off && len <= max_off - off`).
 - **32-bit ARM and narrowing**: cast `std::uint64_t` offsets to `std::size_t` only after verifying `mapped_size >= total_bytes`; check `size_t -> uint32_t` and `size_t -> off_t` bounds.
 - **Attach-time hardening**: bounds-check every untrusted offset loaded from `/dev/shm` (`key_offset`, `value_offset`, `parent_name_offset`, `bucket_slot`, `entry_idx`) against pool lengths before dereferencing.
-- **Non-default-constructible PODs**: value reads reconstruct `RawPodMessageCpt<T>` via `std::bit_cast<T>` so deleted default constructors compile cleanly.
+- **Non-default-constructible PODs**: value reads reconstruct `RawPODMessageCpt<T>` via `std::bit_cast<T>` so deleted default constructors compile cleanly.
 
 ## Pillar 5: Public interface, concepts, and build wiring
 
 - **Core boundary**: flag vendor SDK symbols, board pinouts, sensor part numbers, robot morphologies, or business state machines inside `include/miniawarch/`.
 - **Private access and standalone compile**: verify helpers touching private nested types stay inside nested member scope and every modified header includes everything it uses directly.
 - **`xmake.lua` target wiring**: verify new header directories appear in `add_headerfiles(...)` on the right target (`miniawarch-comm-ipc` vs `miniawarch-comm-web`), FlatBuffers tests wire `add_rules("miniawarch.flatbuffers")`, and global `option(...)` stays unchanged.
-- **Namespaces and facades**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`) with one-hop re-exports into `mar::` (and `mar::tf` for `comm/tf.hpp`), matching umbrella header includes (`miniawarch/{osal,utils,comm,miniawarch}.hpp`), and `namespace mar.msg;` in built-in `.fbs` schemas.
+- **Namespaces and facades**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`) with one-hop re-exports into `mar::` (and `mar::tf` for `comm/tf.hpp`), matching the unified umbrella facade header (`miniawarch/miniawarch.hpp`), and `namespace mar.msg;` in built-in `.fbs` schemas.
 - **FlatBuffers traits (`tools/fbs_traits_gen.cpp`)**: `(raw_variable)` on a `table` fails the build, `force_align > 64` fails the build, and `TopicContract` rejects wire-view `Foo`.
 
 ## Pillar 6: Test, benchmark, and documentation integrity

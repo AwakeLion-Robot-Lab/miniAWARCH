@@ -11,25 +11,28 @@
 ### 新增
 
 - 支持本地共享内存发布者与订阅者，覆盖小载荷内联传输、定长或变长共享内存帧，以及支持原地校验的 FlatBuffers 表格。
-- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`ctrl_slot_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、预解析直接槽位句柄（`resolve()` / `SlotHandle` / `SlotSnapshot`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
-- 基于 `eigen 5.0.0` 与 `manif 0.0.5` 新增编译期连续内存坐标变换树（`utils/tf_traits`），遵循 ROS REP-0103、REP-0105 与 Hamilton `(w, x, y, z)` 约定，提供 POD 原语（`Translation`、带 `inverse()`/`rotate()`/`operator*` 的 `Rotation`、带 `normalized()`/`inverse()`/`operator*` 的 `Transform` 以及无填充 `StampedTransform`）、CRTP `Link::Pose`、`FixedJoint` 与 `DynamicJoint`、`TransformTree`、`TransformTreeView`、编译期 `LcaT` 遍历、POD 多跳直接合成与按需 `manif::SE3` 构造、`float`/`double` 混合精度提升以及多树 `lookupTransform()` / `lookupSE3()` / `cast()`。
-- 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与 `noexcept` 混合源 `tryLookupTransform()` / `tryLookupSE3()` / `tryCast()`，支持全量与子集附着、父子层级绑定、按边 Linux OFD 写锁隔离、带前移单位四元数校验与两阶段无分支合成的计数短路增量同步、按路径过期判定及双语流水线架构图示（`docs/assets/diagrams/comm-tf-pipeline*.svg`）。
+- 新增基于 `zenoh-pico 1.10.2` 的浅层远程通信封装（`miniawarch-comm-web`，命名空间 `mar::comm::web` 并导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`）：提供 `ZenohSession`、`ZenohPublisher<MsgT>` 与 `ZenohSubscriber<MsgT>`，支持编译期 `ZenohPayloadType` 分派（`FlatBuffers`、`RawPOD`、`RawVariable`、`ByteVector`、`UTF8String`）、覆盖类型值、借用 `MemPool::ReadHandle` 零反序列化转发、精确字节跨度、UTF-8 文本视图及可选附件的统一 `publish()`，以及拉取（`Latest` / `Sequential`）与通配符回调推送模式（详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)）。
+- 在 `utils/logger` 中新增非阻塞 POSIX TCP 远程日志推送输出端（`TCPAppender` 与 `TCPLogFormat`，导出至 `mar::`），支持零堆内存分配 RFC 8259 NDJSON（`JSONLine`）与 `PlainText` 格式化、防对端断开中断进程的低延迟发送、构造期多地址预解析、有界连接与发送超时以及限频自动重连（底层套接字细节见[基础工具层设计](design/utils.zh_CN.md)）。
+- 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、崩溃可恢复的按槽写锁与 `releaseWrite()`、双缓冲按槽存储、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、预解析直接槽位句柄（`resolve()` / `SlotHandle` / `SlotSnapshot`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
+- 基于 `eigen 5.0.1` 与 `manif 0.0.5` 新增编译期连续内存坐标变换树（`utils/tf_traits`），遵循 ROS REP-0103、REP-0105 与 Hamilton `(w, x, y, z)` 约定，提供 POD 原语（`Translation`、带 `inverse()`/`rotate()`/`operator*` 的 `Rotation`、带 `normalized()`/`inverse()`/`operator*` 的 `Transform` 以及无填充 `StampedTransform`）、CRTP `Link::Pose`、`FixedJoint` 与 `DynamicJoint`、`TransformTree`、`TransformTreeView`、编译期 `LCAT` 遍历、POD 多跳直接合成与按需 `manif::SE3` 构造、`float`/`double` 混合精度提升以及多树 `lookupTransform()` / `lookupSE3()` / `cast()`。
+- 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与 `noexcept` 混合源 `tryLookupTransform()` / `tryLookupSE3()` / `tryCast()`，支持全量与子集附着、父子层级绑定、按边崩溃可恢复写权隔离、带前移单位四元数校验与两阶段无分支合成的计数短路增量同步、按路径过期判定及双语流水线架构图示（`docs/assets/diagrams/comm-tf-pipeline*.svg`）。
 - 新增按序消费保留样本的 `ReceivePolicy::Sequential`、报告序列号、跳过提交数与重连事件的 `ReceiveInfo`，以及单订阅者遗漏计数 `getMissedCount()`。
 - 新增多通道同步器：`SEAMSynchronizer`（通过 `setMaxBuffered()` 与 `setMaxPendingSpan()` 约束缓冲深度与时间差跨度）和 `LatestTimeSynchronizer`（通过 `setPivotTimeout()` 与 `setMaxAge()` 驱动高频枢轴通道同步）。
 - 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers` 与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`）。
 - 在 `osal/thread` 中新增析构自动回收的实时线程（`Thread`），支持零堆分配启动、Linux 调度策略、CPU 亲和性掩码（`CPUSet`）、缺页统计与进程内存锁定（`lockProcessMemory()` / `unlockProcessMemory()`）。
 - 在 `osal/event` 中新增事件通知（支持合并与信号量两种模式的 `Event`，提供跨进程传递、异步信号安全唤醒与单调时钟超时等待）以及固定容量零堆分配等待集（`WaitSet`）。
 - 在 `osal/time` 中新增单调时钟与墙上时钟时间类型、报告抖动与错过拍数的锁相周期定时器，以及秒表计时器。
-- 新增具备值语义的 YAML 1.2 配置模块（`YamlConfig`），提供严格类型点路径访问、`std::optional` 查询、只读根节点查看与防断电原子保存。
+- 新增具备值语义的 YAML 1.2 配置模块（`YAMLConfig`），提供严格类型点路径访问、`std::optional` 查询、只读根节点查看与防断电原子保存。
 - 新增基于 `tinyxml2 11.0.0` 的仅头文件 URDF 1.0 XML 解析器（`utils/urdf_parser`，命名空间 `mar::utils::urdf`，别名为 `mar::urdf`），提供 `Model::fromString()` 与 `Model::fromFile()`、快速失败树拓扑校验（重复名称、未定义引用、多根与环路）、弱引用父连杆回指、独立 `parsePose()`/`parseTwist()`/`parseSensor()`/`parseModelState()`/`parseDouble()` 辅助函数，以及接入 `mar::utils::Logger`（标签 `"urdf"`）的诊断输出。
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
 - 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 与 `M0`–`M5`）、可复现 Docker 脚本及汇总 SVG 图表。
-- 新增覆盖 OSAL、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
+- 新增覆盖 OSAL、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
 
 ### 变更
 
-- 将 C++ 根命名空间从 `miniawarch::` 迁移为 `mar::`、FlatBuffers 消息 Schema 命名空间从 `miniawarch.msg` 迁移为 `mar.msg`；将坐标变换置于 `mar::tf::`（`comm/tf` 同时导出到 `mar::comm::` 与 `mar::tf::`），为 `mar::utils::urdf` 提供 `mar::urdf` 别名，将各叶头文件公共符号直接导出至 `mar::`，并新增门面聚合头文件（`miniawarch/osal.hpp`、`miniawarch/utils.hpp`、`miniawarch/comm.hpp` 与 `miniawarch/miniawarch.hpp`）。
+- 将 C++ 根命名空间从 `miniawarch::` 迁移为 `mar::`、FlatBuffers 消息 Schema 命名空间从 `miniawarch.msg` 迁移为 `mar.msg`；将坐标变换置于 `mar::tf::`（`comm/tf` 同时导出到 `mar::comm::` 与 `mar::tf::`），为 `mar::utils::urdf` 提供 `mar::urdf` 别名，将各叶头文件公共符号直接导出至 `mar::`，并提供统一聚合门面头文件（`miniawarch/miniawarch.hpp`）。
+- 将固定版本依赖 `eigen` 升级至 `5.0.1`，并统一公共类型、概念、枚举值、常量与方法中的大写缩写命名（`CRC`、`CRC8`..`CRC32C`、`MPMCQueue`、`SPSCQueue`、`YAMLConfig`、`TCPLogFormat::JSONLine`、`LCAT`、`RawPODMessageCpt`、`ZenohPayloadType::RawPOD`/`UTF8String`、`SchedPolicy::FIFO`、`kMaxCPUs`、`getFD()`、`adoptFD()`、`addFD()`、`modifyFD()`、`removeFD()`、`getPID()`、`getTID()`、`getCurrentCPU()`、`getZID()` 及 `encodeTopicSHMName()`）。
 - 将 `SEAMSynchronizer` 与 `LatestTimeSynchronizer` 统一收敛至 `BaseSynchronizer`，支持生成时间戳访问器与直接轮询订阅者。
 - 将变长容量发布者构造函数统一为 `(topic, capacity, depth)`，并在附着阶段强制校验布局、类型、容量与序列化器契约。
 - 更新共享内存话题、`PacketBuffer` 与 `MemPool`，在附着时校验布局与类型元数据并支持最多 62 个并发池订阅者；布局变更后需同步重新编译并重启共享同一话题的全部进程。
@@ -44,19 +47,20 @@
 
 ### 移除
 
+- 移除按层拆分的聚合头文件 `include/miniawarch/osal.hpp`、`include/miniawarch/utils.hpp` 与 `include/miniawarch/comm.hpp`（已统一收拢至 `include/miniawarch/miniawarch.hpp`）。
 - 移除草案 `imu.proto` 与 `servo.proto` Schema（已由 [FlatBuffers Schema](../include/miniawarch/comm/msg/) 替代）。
 - 移除未使用的 `maths/pid.hpp` 与 `maths/rt_eigen.hpp` 草案头文件、过时硬件架构图以及 EasyLogger 设计草案。
 
 ### 修复
 
 - `SHM` 遇到非法 `SHMOpenMode` 时立刻抛出 `std::invalid_argument`，对被信号中断的共享内存打开与调整大小操作执行重试，并在 32 位与 64 位目标上防护文件大小转换溢出。
-- `osal/time` 的 `toTimespec()` 在 32 位目标上安全钳位时间戳；`YamlConfig::save()` 在文件写入无进展时立即报错失败。
+- `osal/time` 的 `toTimespec()` 在 32 位目标上安全钳位时间戳；`YAMLConfig::save()` 在文件写入无进展时立即报错失败。
 - `Subscriber::tryReconnect()` 可在发布者反复重启后重新附着存活订阅者，同时未释放的读句柄继续保持旧映射可读。
 - `Publisher::cleanupDeadSubscribers()` 可回收已终止订阅者遗留的槽位引用，同时不影响存活订阅者持有的帧。
 - 修复单路同步器输入停滞导致的池槽位耗尽问题：`SEAMSynchronizer` 为活跃写入者预留池余量，双槽位池在 `trySync()` 与 `syncAll()` 的每轮检查中释放未匹配句柄。
 - 修复按序读取遇到并发覆写时的处理逻辑，重试最旧保留样本并在保留帧暂时不可用时维持游标位置。
 - 修复 `LatestTimeSynchronizer` 在初始化或频率切换期间最快输入停滞时的枢轴通道切换问题，并对延迟到达样本严格执行最大样本年龄过期检查。
-- 修复 `Blackboard` 的 `readWithMeta()` 与 `isSlotExpired()` 在校验偶数 `slot_seq` 后的 `count` 复核，防止高并发双缓冲回绕时将新缓冲区内容绑定到旧提交计数。
-- 修复 `utils/tf_traits` 中 `TransformTree::forEach()` / `forEachModified()` 的类外约束匹配以及断开坐标系的 `lookup_scalar_t` SFINAE 替换，兼容 Clang 18 与 GCC 13 严格编译。
+- 修复 `Blackboard::readWithMeta()` 与 `isSlotExpired()` 在校验双缓冲一致性后的提交计数复核，防止高并发双缓冲回绕时将新缓冲区内容绑定到旧提交计数。
+- 修复 `utils/tf_traits` 中 `TransformTree::forEach()` / `forEachModified()` 的类外约束匹配以及断开坐标系查询的 SFINAE 替换，兼容 Clang 18 与 GCC 13 严格编译。
 
 [未发布]: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/commits/main

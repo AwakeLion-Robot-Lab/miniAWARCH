@@ -90,7 +90,7 @@
     <!-- Card 1 -->
     <rect x="40" y="124" width="468" height="90" rx="8" fill="#EFF6FF" stroke="#3B82F6" stroke-width="1.4"/>
     <text x="52" y="143" class="sans card-title" fill="#1D4ED8">1. 编译期拓扑与连续 POD 存储（utils/tf_traits）</text>
-    <text x="52" y="162" class="sans body">• Link&lt;T&gt; 与 Joint&lt;Child&gt; 在编译期固化单父树及最小公共祖先 LcaT。</text>
+    <text x="52" y="162" class="sans body">• Link&lt;T&gt; 与 Joint&lt;Child&gt; 在编译期固化单父树及最小公共祖先 LCAT。</text>
     <text x="52" y="181" class="sans body">• contiguous_pack_t 连续存放 Transform（56 B / 28 B），全程零堆分配。</text>
     <text x="52" y="200" class="sans muted">• Hamilton 四元数 (w,x,y,z)；POD 层完成多跳合成，末尾按需转 manif::SE3。</text>
 
@@ -241,7 +241,7 @@
     <rect x="1044" y="413" width="248" height="20" rx="4" fill="#D1FAE5" stroke="#0F766E" stroke-width="1.2"/>
     <text x="1168" y="427" text-anchor="middle" class="mono pill-teal">按路径惰性同步与 LCA 路由</text>
     <rect x="1320" y="413" width="152" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
-    <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LcaT = Base</text>
+    <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LCAT = Base</text>
     <text x="1046" y="450" class="mono code">路径: Imu -&gt; Base(静) -&gt; Yaw,Pitch(动) -&gt; Cam,Opt(静)</text>
     <text x="1046" y="470" class="sans body">• 阶段一：静态边直读缓存 valid 标志，零原子、零浮点校验。</text>
     <text x="1046" y="489" class="sans body">• 动态边调用 syncEdge(now)，以 acquire 序加载 slot.getCount()。</text>
@@ -321,7 +321,7 @@
     <!-- ===== LEFT COLUMN: POD FORMATS ===== -->
     <!-- Card 3A: StampedTransform<double> & <float> -->
     <rect x="44" y="990" width="560" height="196" rx="10" fill="#FFFFFF" stroke="#0F172A" stroke-width="1.8"/>
-    <text x="60" y="1012" class="sans card-title" fill="#0F172A">StampedTransform&lt;Scalar&gt; · 无隐式填充 RawPodMessageCpt</text>
+    <text x="60" y="1012" class="sans card-title" fill="#0F172A">StampedTransform&lt;Scalar&gt; · 无隐式填充 RawPODMessageCpt</text>
 
     <!-- double 64B strip -->
     <text x="60" y="1034" class="mono code" font-weight="700" fill="#1E3A8A">StampedTransform&lt;double&gt; · 64 B（单条缓存行，alignof = 8）</text>
@@ -495,8 +495,8 @@
 
     <!-- Step 1 -->
     <rect x="786" y="1532" width="204" height="68" rx="7" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
-    <text x="888" y="1551" text-anchor="middle" class="sans card-title" fill="#1E3A8A">1. 编译期 LcaT</text>
-    <text x="888" y="1570" text-anchor="middle" class="mono code">LcaT&lt;FromT, ToT&gt;</text>
+    <text x="888" y="1551" text-anchor="middle" class="sans card-title" fill="#1E3A8A">1. 编译期 LCAT</text>
+    <text x="888" y="1570" text-anchor="middle" class="mono code">LCAT&lt;FromT, ToT&gt;</text>
     <text x="888" y="1588" text-anchor="middle" class="sans muted">零运行期搜树 · 深度 &lt;= 64</text>
 
     <line x1="990" y1="1566" x2="1018" y2="1566" stroke="#6D28D9" stroke-width="2.2" marker-end="url(#arrow-purple)"/>

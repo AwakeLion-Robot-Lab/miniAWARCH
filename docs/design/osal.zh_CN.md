@@ -12,7 +12,7 @@
 
 ## 概览与问题背景
 
-`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块，声明于 `mar::osal` 并一跳导出至 `mar::`（`mar::this_thread` 为 `mar::osal::this_thread` 的别名）：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），由层门面头文件 [osal.hpp](../../include/miniawarch/osal.hpp) 统一聚合。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
+`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块，声明于 `mar::osal` 并一跳导出至 `mar::`（`mar::this_thread` 为 `mar::osal::this_thread` 的别名）：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），由统一聚合门面头文件 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 引入。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
 
 ## 设计思考
 
@@ -43,7 +43,7 @@
 
 机器人执行器往往既要响应内部唤醒（包含 POSIX 信号处理函数里的唤醒），又要监听原始 Linux 文件描述符（CAN 套接字、串口、`timerfd`），且等待热路径不能做堆内存分配。
 
-Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数器，天然支持 `ppoll(2)`。不过内核有一个容易踩坑的细节：`EFD_SEMAPHORE` 信号量语义在 `eventfd(2)` 创建时固定，事后无法通过 `fcntl(2)` 查询。如果盲目接管裸描述符，调用方就可能把合并计数和信号量语义混用。因此 `Event::adoptFd(fd, mode)` 要求显式传入 `EventMode` 并强制打开 `O_NONBLOCK` 与 `FD_CLOEXEC`，同进程复制通过 `duplicate()`（`F_DUPFD_CLOEXEC`）保留 `getMode()`，跨进程则通过 `sendTo()` / `receiveFrom()` 随 `SCM_RIGHTS` 附带校验过的 8 字节 `EventTransferHeader`（`"MWEV"`、`MSG_NOSIGNAL`、`MSG_CMSG_CLOEXEC`），模式不匹配立即失败。
+Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数器，天然支持 `ppoll(2)`。不过内核有一个容易踩坑的细节：`EFD_SEMAPHORE` 信号量语义在 `eventfd(2)` 创建时固定，事后无法通过 `fcntl(2)` 查询。如果盲目接管裸描述符，调用方就可能把合并计数和信号量语义混用。因此 `Event::adoptFD(fd, mode)` 要求显式传入 `EventMode` 并强制打开 `O_NONBLOCK` 与 `FD_CLOEXEC`，同进程复制通过 `duplicate()`（`F_DUPFD_CLOEXEC`）保留 `getMode()`，跨进程则通过 `sendTo()` / `receiveFrom()` 随 `SCM_RIGHTS` 附带校验过的 8 字节 `EventTransferHeader`（`"MWEV"`、`MSG_NOSIGNAL`、`MSG_CMSG_CLOEXEC`），模式不匹配立即失败。
 
 为了在信号处理函数中安全唤醒等待线程，`Event::notify()` 在 `EINTR` 时重试，并在 `write(2)` 前后保存并恢复 `errno`。多路复用器 `WaitSet<MaxEntries>` 用内联定长 `std::array` 保存 `pollfd`、调用方 `tag` 与独立的 `ReadyEvent` 快照数组，让调用方在遍历 `WaitResult::events` 期间可以安全增删或修改已注册描述符。
 
@@ -58,7 +58,7 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 `osal::Thread` 在构造函数返回前统一处理这三类问题：
 
 - `ThreadOption::validate()` 提前校验全部参数，创建前通过 `pthread_attr_setstacksize` 按页限定 `stack_size`（默认 `512 KiB`，对照 `Thread::getMinStackSize()` 校验）。
-- 实时策略（`SchedPolicy::Fifo`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`。
+- 实时策略（`SchedPolicy::FIFO`、`SchedPolicy::RR`）自动附加 `SCHED_RESET_ON_FORK`。
 - 零堆内存分配的启动握手等待子线程完成内核 `tid` 采集、`pthread_setname_np` 命名、调度策略与 nice 配置、`CPUSet` CPU 亲和性绑定以及可选 `prefault_bytes` 预触页后再返回，任何一步失败均通过异常传回构造端。
 
 析构可汇合 `Thread` 时自动调用 `join()`，自析构调用 `std::terminate()`。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 为 `main()` 主线程和外部线程提供一致的配置与 `getPageFaultsNum()` 缺页诊断能力。
@@ -67,8 +67,8 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-07`、`R-OSAL-01` 至 `R-OSAL-06`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTid()`/`getCurrentCpu()`/`getPageFaultsNum()`/`yield()` 以及非阻塞 `SHM` OFD 字节锁（`tryLockRange()`、`unlockRange()`、`isRangeLocked()`）。
-- **冷路径（出错即抛出异常）**：`SHM` 构造、`lockRange()` 与 `tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFd()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadOption::validate()`、`this_thread::setOption()`/`getOption()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTID()`/`getCurrentCPU()`/`getPageFaultsNum()`/`yield()` 以及非阻塞 `SHM` OFD 字节锁（`tryLockRange()`、`unlockRange()`、`isRangeLocked()`）。
+- **冷路径（出错即抛出异常）**：`SHM` 构造、`lockRange()` 与 `tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFD()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadOption::validate()`、`this_thread::setOption()`/`getOption()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
 
 ## 使用场景
 
@@ -80,14 +80,14 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 ## 接口与用法
 
 头文件：
-- [osal.hpp](../../include/miniawarch/osal.hpp)（OSAL 层聚合门面）
+- [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)（统一聚合门面头文件）
 - [shm.hpp](../../include/miniawarch/osal/shm.hpp) 与 [shm_impl.hpp](../../include/miniawarch/impl/osal/shm_impl.hpp)
 - [time.hpp](../../include/miniawarch/osal/time.hpp) 与 [time_impl.hpp](../../include/miniawarch/impl/osal/time_impl.hpp)
 - [event.hpp](../../include/miniawarch/osal/event.hpp) 与 [event_impl.hpp](../../include/miniawarch/impl/osal/event_impl.hpp)
 - [thread.hpp](../../include/miniawarch/osal/thread.hpp) 与 [thread_impl.hpp](../../include/miniawarch/impl/osal/thread_impl.hpp)
 
 ```cpp
-#include "miniawarch/osal.hpp"
+#include "miniawarch/miniawarch.hpp"
 
 mar::Event stop_event(mar::EventMode::Nonblock);
 mar::ThreadOption opt {};
@@ -116,7 +116,7 @@ worker.join();
 ### 共享内存（`osal/shm`）
 
 - `SHM<SHMType>` 覆盖 `Normal`、`Persistent` 与 `Anonymous`（`memfd_create` 加 `F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL`）。构造函数严格校验 `SHMOpenMode`（非法模式抛出 `std::invalid_argument`），对 `shm_open()`、`open()` 与 `ftruncate()` 自动重试 `EINTR`，并通过 `std::cmp_greater` 防护 `off_t` 与 `std::size_t` 跨位宽转换。
-- 查询方法：`getData()`、`getSize()`、`getName()`、`getFd()`、`getID()`、`isOwner()`、`isCreated()`、`isBackingUnlinked()`、`isBackingReplaced()`。
+- 查询方法：`getData()`、`getSize()`、`getName()`、`getFD()`、`getID()`、`isOwner()`、`isCreated()`、`isBackingUnlinked()`、`isBackingReplaced()`。
 - 非阻塞静态接口：`tryOpenExisting(name, min_size)`。
 - OFD 字节锁：`lockRange(offset, length)`（`F_OFD_SETLKW`）、`tryLockRange(offset, length)`（`F_OFD_SETLK`）、`unlockRange(offset, length)`、`isRangeLocked(offset, length)`。
 
@@ -130,15 +130,15 @@ worker.join();
 
 ### 事件通知与等待集（`osal/event`）
 
-- `Event`：支持 `EventMode::Nonblock`（合并计数）与 `EventMode::Semaphore`（`EFD_SEMAPHORE`），只允许移动的 RAII 句柄，提供 `getFd()`、`getMode()`、`valid()`、`duplicate()`、`adoptFd(fd, mode)`、`sendTo()`/`receiveFrom()`（8 字节 `EventTransferHeader`）、`notify()`、`tryWait()`、`wait()`、`waitFor()`、`waitUntil()` 与 `reset()`。
-- `WaitSet<MaxEntries = 32>`：内联保存 `pollfd`、`tags_` 与 16 字节 `ReadyEvent` 快照数组，提供 O(1) 尾部交换移除（`add()`、`addFd()`、`modifyFd()`、`remove()`、`removeFd()`、`clear()`、`getSize()`、`getCapacity()`），返回 `WaitResult { status, events, error_code }` 并原样保留内核 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 位。
+- `Event`：支持 `EventMode::Nonblock`（合并计数）与 `EventMode::Semaphore`（`EFD_SEMAPHORE`），只允许移动的 RAII 句柄，提供 `getFD()`、`getMode()`、`valid()`、`duplicate()`、`adoptFD(fd, mode)`、`sendTo()`/`receiveFrom()`（8 字节 `EventTransferHeader`）、`notify()`、`tryWait()`、`wait()`、`waitFor()`、`waitUntil()` 与 `reset()`。
+- `WaitSet<MaxEntries = 32>`：内联保存 `pollfd`、`tags_` 与 16 字节 `ReadyEvent` 快照数组，提供 O(1) 尾部交换移除（`add()`、`addFD()`、`modifyFD()`、`remove()`、`removeFD()`、`clear()`、`getSize()`、`getCapacity()`），返回 `WaitResult { status, events, error_code }` 并原样保留内核 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 位。
 
 ### 线程与实时调度（`osal/thread`）
 
-- `CPUSet`：零堆内存 `cpu_set_t` 封装（`kMaxCpus`、`single()`、`add()`、`contains()`、`getCount()`、`empty()`、`getNativeHandle()`）。
-- `ThreadOption`：`name`（最多 15 字节）、`policy`（`SchedPolicy::Other`、`Batch`、`Idle`、`Fifo`、`RR`）、`priority`、`std::optional<int> nice`、`std::optional<CPUSet> affinity`、`stack_size`（默认 `512 KiB`）、`prefault_bytes`（保留 `kPrefaultGuardMargin = 64 KiB` 余量）、`getMinPriority()`、`getMaxPriority()` 与 `validate()`。
-- `Thread`：支持变参 `Thread(fn, args..., [option])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTid()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
-- `this_thread` 与内存锁定：`setOption()`、`getOption()`、`getTid()`、`getCurrentCpu()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
+- `CPUSet`：零堆内存 `cpu_set_t` 封装（`kMaxCPUs`、`single()`、`add()`、`contains()`、`getCount()`、`empty()`、`getNativeHandle()`）。
+- `ThreadOption`：`name`（最多 15 字节）、`policy`（`SchedPolicy::Other`、`Batch`、`Idle`、`FIFO`、`RR`）、`priority`、`std::optional<int> nice`、`std::optional<CPUSet> affinity`、`stack_size`（默认 `512 KiB`）、`prefault_bytes`（保留 `kPrefaultGuardMargin = 64 KiB` 余量）、`getMinPriority()`、`getMaxPriority()` 与 `validate()`。
+- `Thread`：支持变参 `Thread(fn, args..., [option])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTID()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
+- `this_thread` 与内存锁定：`setOption()`、`getOption()`、`getTID()`、`getCurrentCPU()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
 
 ### 规划模块（阶段三与阶段四）
 
@@ -151,5 +151,5 @@ worker.join();
 
 - `SHM`：三种映射模式、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、阻塞与非阻塞 OFD 字节锁以及 `SIGKILL` 崩溃残留恢复与旧映射保活。
 - `Time`：饱和运算、浮点边界、编译期时钟域隔离、`timespec` 极值往返、`EINTR` 重试、`PeriodicTimer` 相位网格与超时跳过、`Stopwatch`。
-- `Event` 与 `WaitSet`：合并与信号量模式、`duplicate()`、`adoptFd()`、带 `EventTransferHeader` 校验的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待及遍历期安全修改注册表。
+- `Event` 与 `WaitSet`：合并与信号量模式、`duplicate()`、`adoptFD()`、带 `EventTransferHeader` 校验的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待及遍历期安全修改注册表。
 - `Thread`：`CPUSet`、`ThreadOption` 参数校验与优先级查询、零堆启动握手、移动交换与自动回收、变参转发与尾随 `ThreadOption`、调度策略与 `SCHED_RESET_ON_FORK`、CPU 亲和性、`this_thread` 查询与 `PageFaultStats` 以及 `lockProcessMemory()`/`unlockProcessMemory()`。

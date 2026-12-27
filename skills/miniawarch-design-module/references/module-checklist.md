@@ -7,7 +7,7 @@ Consult during Step 4 of `miniawarch-design-module`. Style, license headers, inc
 - [ ] Both `include/miniawarch/<layer>/<name>.hpp` and `include/miniawarch/impl/<layer>/<name>_impl.hpp` compile standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 - [ ] Every wire-protocol struct locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` via `static_assert`.
 - [ ] Helpers touching private nested types (`header_t`, `entry_t`, `storage_t`, `scope_t`) live inside nested member scope so no extra `friend` declarations are needed.
-- [ ] Public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`), re-export public leaf symbols one hop into `mar::` (and into `mar::tf` for `comm/tf`), and are added to the owning umbrella header (`miniawarch/osal.hpp`, `miniawarch/utils.hpp`, `miniawarch/comm.hpp`, `miniawarch/miniawarch.hpp`).
+- [ ] Public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`), re-export public leaf symbols one hop into `mar::` (and into `mar::tf` for `comm/tf`), and are added to the unified umbrella header `miniawarch/miniawarch.hpp`.
 - [ ] Public accessors and mutators follow `CONTRIBUTING.md` (`get*`/`set*`, `osal/time.hpp` `std::chrono`-style exceptions); `try*` is reserved for non-blocking, non-throwing probes returning `bool`, `std::optional<T>`, pointer, or status enum.
 
 ## 2. Build wiring (`xmake.lua`)
@@ -15,7 +15,7 @@ Consult during Step 4 of `miniawarch-design-module`. Style, license headers, inc
 - [ ] Verify the owning target (`miniawarch-al`, `miniawarch-utils`, `miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`, `miniawarch-core`) exports every new header glob in `add_headerfiles(...)` for `xmake install -o <prefix>`.
 - [ ] Keep global `option(...)` flags scoped to `--target_cpu`, `--sysroot`, and `--static_link`.
 - [ ] Built-in `.fbs` schemas go under `include/miniawarch/comm/msg/` using `namespace mar.msg;` (`miniawarch-comm-msgs` compiles `*_generated.h` and `*_traits.hpp` via `tools/fbs_traits_gen.cpp`).
-- [ ] Test `.fbs` schemas go under `test/fbs/` and require `add_rules("miniawarch.flatbuffers")` on that test target; `test_zenoh*.cpp` automatically links `miniawarch-comm-web`.
+- [ ] Test `.fbs` schemas go under `test/fbs/` and require `add_rules("miniawarch.flatbuffers")` on that test target; `test_zenoh*.cpp` automatically links `miniawarch-comm-web` and `miniawarch-comm-msgs`.
 
 ## 3. GoogleTest coverage (`test/test_<name>.cpp`)
 

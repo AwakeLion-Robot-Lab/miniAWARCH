@@ -66,7 +66,7 @@
 ## 接口与用法
 
 头文件：
-- [comm.hpp](../../include/miniawarch/comm.hpp)（通信层聚合门面）
+- [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)（统一聚合门面头文件）
 - [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)
 - [seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)
 - [latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)

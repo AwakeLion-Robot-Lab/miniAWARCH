@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 760" width="1440" height="760" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH 无锁队列与顺序锁同步机制</title>
-  <desc id="desc">展示 miniawarch-utils 层三种无锁并发机制的内存布局与同步流程：有界多生产者多消费者队列 MpmcQueue、单生产者单消费者队列 SpscQueue 与单写入端多读取端顺序锁同步机制 Seqlock。</desc>
+  <desc id="desc">展示 miniawarch-utils 层三种无锁并发机制的内存布局与同步流程：有界多生产者多消费者队列 MPMCQueue、单生产者单消费者队列 SPSCQueue 与单写入端多读取端顺序锁同步机制 Seqlock。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -47,10 +47,10 @@
     <text x="244" y="26" class="sans legend-text">红色虚线: 冲突重试或覆盖快进</text>
   </g>
 
-  <!-- ==================== BAND 1: MpmcQueue ==================== -->
+  <!-- ==================== BAND 1: MPMCQueue ==================== -->
   <g id="band-mpmc">
     <rect x="24" y="90" width="1392" height="224" rx="12" fill="#EFF6FF" stroke="#0078D4" stroke-width="2"/>
-    <text x="42" y="114" class="sans zone-title" fill="#005A9E">1. MpmcQueue&lt;DataT, Allocator&gt; · 多生产者多消费者有界无锁环形队列</text>
+    <text x="42" y="114" class="sans zone-title" fill="#005A9E">1. MPMCQueue&lt;DataT, Allocator&gt; · 多生产者多消费者有界无锁环形队列</text>
 
     <!-- Left: Cache-line isolated indices -->
     <rect x="42" y="128" width="348" height="170" rx="8" fill="#FFFFFF" stroke="#60A5FA" stroke-width="1.4"/>
@@ -107,10 +107,10 @@
     <line x1="948" y1="213" x2="974" y2="213" stroke="#0078D4" stroke-width="2.2" marker-end="url(#arrow-blue)"/>
   </g>
 
-  <!-- ==================== BAND 2: SpscQueue ==================== -->
+  <!-- ==================== BAND 2: SPSCQueue ==================== -->
   <g id="band-spsc">
     <rect x="24" y="334" width="1392" height="176" rx="12" fill="#F0FDF4" stroke="#0F766E" stroke-width="2"/>
-    <text x="42" y="358" class="sans zone-title" fill="#0F766E">2. SpscQueue&lt;DataT&gt; · 单生产者单消费者无锁环形队列</text>
+    <text x="42" y="358" class="sans zone-title" fill="#0F766E">2. SPSCQueue&lt;DataT&gt; · 单生产者单消费者无锁环形队列</text>
 
     <!-- Left -->
     <rect x="42" y="372" width="348" height="122" rx="8" fill="#FFFFFF" stroke="#34D399" stroke-width="1.4"/>

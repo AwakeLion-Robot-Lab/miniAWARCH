@@ -12,7 +12,7 @@ Read `AGENTS.md` and `CONTRIBUTING.md` first. Treat them as the authoritative ru
 
 1. Check `docs/PRD.md`, `.todo`, and `xmake.lua` to confirm the owning target along the acyclic chain:
    `miniawarch-al` -> `miniawarch-utils` -> `miniawarch-comm-ipc` -> `miniawarch-comm-web` / `miniawarch-comm-msgs` -> `miniawarch-core`.
-2. Inspect the closest existing module (public `.hpp`, `impl/*_impl.hpp`, and `test/test_<name>.cpp`) and reuse existing components directly (`SHM`, `Seqlock`, `MemPool`, `PacketBuffer`, `Event`, `WaitSet`, `BasePublisher`, `BaseSubscriber`, `BaseSynchronizer`, `layout::encodeTopicShmName`, `layout::getTypeID`).
+2. Inspect the closest existing module (public `.hpp`, `impl/*_impl.hpp`, and `test/test_<name>.cpp`) and reuse existing components directly (`SHM`, `Seqlock`, `MemPool`, `PacketBuffer`, `Event`, `WaitSet`, `BasePublisher`, `BaseSubscriber`, `BaseSynchronizer`, `layout::encodeTopicSHMName`, `layout::getTypeID`).
 3. Name the data shape before writing signatures:
    - What bytes live in `/dev/shm` vs process-local memory?
    - Who writes each field, and what happens if another thread or process writes concurrently?

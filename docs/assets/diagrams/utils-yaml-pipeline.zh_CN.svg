@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1440 740" width="1440" height="740" role="img" aria-labelledby="title desc">
   <title id="title">miniAWARCH YAML 1.2 配置流水线</title>
-  <desc id="desc">展示基于 rapidyaml 0.16.0 的值语义 YamlConfig 架构：启动加载与校验、const YamlConfig 无锁并发只读与零堆分配点分路径导航、原生只读 ryml::ConstNodeRef 根节点访问、内部自动内存区整理以及防断电原子保存 save()。</desc>
+  <desc id="desc">展示基于 rapidyaml 0.16.0 的值语义 YAMLConfig 架构：启动加载与校验、const YAMLConfig 无锁并发只读与零堆分配点分路径导航、原生只读 ryml::ConstNodeRef 根节点访问、内部自动内存区整理以及防断电原子保存 save()。</desc>
   <defs>
     <style>
       .sans { font-family: "Segoe UI", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif; }
@@ -33,7 +33,7 @@
 
   <!-- Header -->
   <text x="28" y="42" class="sans title">miniAWARCH YAML 1.2 配置流水线</text>
-  <text x="28" y="66" class="sans subtitle">基于 rapidyaml 0.16.0 · 值语义 YamlConfig · 原生 ryml::ConstNodeRef getRoot() · 防断电损坏原子保存 save()</text>
+  <text x="28" y="66" class="sans subtitle">基于 rapidyaml 0.16.0 · 值语义 YAMLConfig · 原生 ryml::ConstNodeRef getRoot() · 防断电损坏原子保存 save()</text>
 
   <!-- Legend -->
   <g transform="translate(946, 20)">
@@ -72,10 +72,10 @@
 
     <rect x="40" y="514" width="376" height="184" rx="8" fill="#DBEAFE" stroke="#0078D4" stroke-width="1.5"/>
     <text x="52" y="534" class="sans card-title" fill="#005A9E">值语义所有权模型</text>
-    <text x="52" y="557" class="sans body">• 支持深拷贝（YamlConfig(const YamlConfig&amp;)）</text>
-    <text x="52" y="579" class="sans body">• 支持无异常移动（YamlConfig(YamlConfig&amp;&amp;) noexcept）</text>
+    <text x="52" y="557" class="sans body">• 支持深拷贝（YAMLConfig(const YAMLConfig&amp;)）</text>
+    <text x="52" y="579" class="sans body">• 支持无异常移动（YAMLConfig(YAMLConfig&amp;&amp;) noexcept）</text>
     <text x="52" y="601" class="sans body">• 移出后实例保持空状态且可继续安全写入复用</text>
-    <text x="52" y="623" class="sans body">• const YamlConfig 支持多线程无锁并发只读</text>
+    <text x="52" y="623" class="sans body">• const YAMLConfig 支持多线程无锁并发只读</text>
     <text x="52" y="645" class="sans body">• 离线编辑与修改由调用方独占持有</text>
     <text x="52" y="675" class="sans muted">面向启动加载、离线配置工具与单元测试夹具</text>
   </g>
@@ -83,7 +83,7 @@
   <!-- ==================== COLUMN 2: VALUE-SEMANTIC CORE ==================== -->
   <g id="col-core">
     <rect x="468" y="92" width="492" height="624" rx="12" fill="#FFFBEB" stroke="#D97706" stroke-width="2"/>
-    <text x="484" y="117" class="sans zone-title" fill="#92400E">2. YamlConfig 核心与零分配路径引擎</text>
+    <text x="484" y="117" class="sans zone-title" fill="#92400E">2. YAMLConfig 核心与零分配路径引擎</text>
 
     <rect x="484" y="132" width="460" height="72" rx="8" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
     <text x="496" y="153" class="mono code" font-weight="700" fill="#78350F">ryml::Tree tree_ + std::filesystem::path file_path_</text>
@@ -91,7 +91,7 @@
     <text x="496" y="193" class="sans muted">单一公开类封装 16 个核心方法，直接依托 rapidyaml</text>
 
     <rect x="484" y="220" width="460" height="232" rx="8" fill="#FFFFFF" stroke="#F59E0B" stroke-width="1.5"/>
-    <text x="496" y="241" class="sans card-title" fill="#005A9E">无锁只读路径 · const YamlConfig</text>
+    <text x="496" y="241" class="sans card-title" fill="#005A9E">无锁只读路径 · const YAMLConfig</text>
     <text x="496" y="263" class="mono code">get&lt;T&gt;(path) | get&lt;T&gt;(path, default) | has() | isNull() | getKeys()</text>
     <text x="496" y="286" class="sans body">• 基于 std::string_view 切片的零堆分配点分路径导航：</text>
     <text x="496" y="305" class="mono code">  例如 "control.pid.kp" 或 "sensors.imu.0.rate_hz"</text>

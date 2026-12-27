@@ -29,9 +29,9 @@ Changes to `include/miniawarch/` driven by concrete application scenarios pass t
 | Build system | `xmake >= 2.9.8` | Configured in [xmake.lua](../xmake.lua) under namespace `fosu-awakelion`. |
 | Compiler | GCC or Clang (`gnu17`, `gnuxx20`) | Cross-compilation targets `aarch64-linux-gnu`. |
 | System libraries | `pthread`, `rt`, `m`, `dl` | Standard POSIX Linux runtime libraries. |
-| Pinned packages | `eigen 5.0.0`, `manif 0.0.5`, `rapidyaml 0.16.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched from `awakelion-xmake-repo` and `xmake-repo`. |
+| Pinned packages | `eigen 5.0.1`, `manif 0.0.5`, `rapidyaml 0.16.0`, `tinyxml2 11.0.0`, `flatbuffers v25.12.19`, `zenoh-pico 1.10.2`, `gtest 1.17.0` | Fetched from `awakelion-xmake-repo` and `xmake-repo`. |
 | Schema and traits tooling | `flatc` and [fbs_traits_gen.cpp](../tools/fbs_traits_gen.cpp) | `rule("miniawarch.flatbuffers")` generates `*_generated.h` and `*_traits.hpp` on the host. |
-| Remote transport | `miniawarch-comm-web` over `zenoh-pico 1.10.2` (Phase 1) | C++ wrappers reusing local shared-memory topic names and borrowed payload slices. |
+| Remote transport | `miniawarch-comm-web` over `zenoh-pico 1.10.2` | Shallow C++ wrappers reusing local shared-memory topic names and borrowed payload slices. |
 
 ## Real-time and engineering requirements
 
@@ -72,10 +72,10 @@ Design reference: [docs/design/utils.md](design/utils.md).
 | `R-UTILS-01` | `align`, `mpmc_queue`, `spsc_queue`, `seqlock` | Implemented | Provide overflow-checked alignment helpers, lock-free single- and multi-producer queues, and atomic-access sequence locks. |
 | `R-UTILS-02` | `utils/mempool` | Implemented | Provide fixed-stride shared memory pools with generation tracking, per-subscriber ownership masks, and move-only write/read handles covering arbitrary byte slices. |
 | `R-UTILS-03` | `utils/packet_buffer` | Implemented | Provide lock-free reserve/commit/discard and sequential or latest read acquisition on top of shared memory pools with drop accounting. |
-| `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with isolated critical traffic, synchronous zero-queue mode, bounded worker memory, live tag/keyword filtering, console and rotating file outputs, hex dumps, and assertion hooks. |
+| `R-UTILS-04` | `utils/logger` | Implemented | Provide zero-heap dual-queue async logging with isolated critical traffic, synchronous zero-queue mode, bounded worker memory, live tag/keyword filtering, console, rotating file, and non-blocking TCP remote streaming outputs, hex dumps, and assertion hooks. |
 | `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
 | `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
-| `R-UTILS-07` | `utils/tf_traits` | Implemented | Provide compile-time 3D coordinate transform trees, strongly-typed frame poses, and subset views over `eigen 5.0.0` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton quaternion conventions. |
+| `R-UTILS-07` | `utils/tf_traits` | Implemented | Provide compile-time 3D coordinate transform trees, strongly-typed frame poses, and subset views over `eigen 5.0.1` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton quaternion conventions. |
 | `R-UTILS-08` | `utils/urdf_parser` | Implemented | Provide a header-only URDF 1.0 XML parser over `tinyxml2 11.0.0` with fail-fast tree validation, weak parent back-links, standalone pose/twist/sensor/state helpers, and diagnostics routed through `mar::Logger`. |
 
 ### Communication (`miniawarch-comm-ipc`, `miniawarch-comm-web`, and `miniawarch-comm-msgs`)
@@ -89,10 +89,11 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-03` | `comm/ipc` | Implemented | Provide compile-time tri-channel publishers and subscribers sharing a unified static interface with `Latest` and `Sequential` policies, explicit reconnection, dead-subscriber slot reclamation, and error counters. |
 | `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | Provide heap-free bounded-disparity (`SEAMSynchronizer`) and rate-tracking latest-time (`LatestTimeSynchronizer`) multi-channel synchronization with pool headroom reservation, trigger failover, and sample-age limits. |
 | `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
-| `R-COMM-06` | `comm/web`, `comm/ipc/rt_*` | Planned (Phase 1) | Provide `miniawarch-comm-web` (`zenoh-pico`) C++ wrappers, IPC log forwarding over borrowed local slices, and real-time pub/sub wrappers. |
+| `R-COMM-06` | `comm/web` | Implemented | Provide shallow `zenoh-pico` C++ wrappers (`miniawarch-comm-web`) supporting FlatBuffers, fixed and variable raw binary frames, byte vectors, UTF-8 text, borrowed shared-memory slice forwarding, pull (`Latest` and `Sequential`) and wildcard push-callback delivery, and raw handle borrowing. |
 | `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
 | `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, pre-resolved direct slot handles, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
 | `R-COMM-09` | `comm/tf` | Implemented | Provide shared-memory static and dynamic coordinate transform trees over `comm/blackboard` with per-edge crash-recoverable write isolation, count-short-circuit synchronization, path-selective expiration checks, and cross-tree queries. |
+| `R-COMM-10` | `comm/ipc/rt_*`, `comm/ipc/bridge` | Planned (Phase 1) | Provide real-time pub/sub wrappers and zero-copy local-to-remote topic bridging. |
 
 #### Acceptance criteria for process failures and consecutive sampling
 
@@ -108,7 +109,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
-| `R-CORE-01` | `core` | Planned (Phase 2) | Compose `osal`, `utils`, and `comm` into `Node`, `RtNode`, `Executor`, `Lifecycle`, and a lock-free double-buffered atomic parameter distribution channel seeded from `YamlConfig`. |
+| `R-CORE-01` | `core` | Planned (Phase 2) | Compose `osal`, `utils`, and `comm` into `Node`, `RtNode`, `Executor`, `Lifecycle`, and a lock-free double-buffered atomic parameter distribution channel seeded from `YAMLConfig`. |
 
 ## Build, packaging, and verification requirements
 
@@ -122,7 +123,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 
 ## Release roadmap
 
-1. **Phase 1: Communication and infrastructure.** Complete `miniawarch-comm-web` (`zenoh-pico` C++ wrappers), `IpcLogAppender`, `rt_publisher`/`rt_subscriber`, zero-copy topic bridging, and runnable `examples/`.
+1. **Phase 1: Communication and infrastructure.** Complete real-time pub/sub wrappers (`rt_publisher`/`rt_subscriber`), zero-copy topic bridging, and runnable `examples/`.
 2. **Phase 2: Host framework and ReadTheDocs.** Implement `miniawarch-core` (`Node`, `RtNode`, `Executor`, `Lifecycle`), lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
 3. **Phase 3: Generic Linux HAL and board bring-up.** Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
 4. **Phase 4: Architecture expansion and inter-processor communication.** Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.

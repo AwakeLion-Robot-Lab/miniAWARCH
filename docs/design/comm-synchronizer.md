@@ -66,7 +66,7 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer ac
 ## Usage and public API
 
 Headers:
-- [comm.hpp](../../include/miniawarch/comm.hpp) (communication layer umbrella facade)
+- [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) (unified umbrella facade)
 - [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)
 - [seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)
 - [latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)

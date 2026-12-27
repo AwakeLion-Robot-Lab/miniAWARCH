@@ -10,16 +10,16 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 - **Double-Buffered Config**: Two configuration slots switched atomically under reference counting so real-time producers read active rules without locks while rare updates run under a mutex on the inactive slot.
 - **Slicing-by-8**: Software CRC algorithm processing 8 bytes per loop iteration using an `8 x 256` compile-time lookup table.
 - **Hamilton Quaternion**: Unit quaternion laid out scalar-first as `(w, x, y, z)` under Hamilton algebra (`i^2 = j^2 = k^2 = ijk = -1`) and ROS REP-0103 right-handed rotation rules.
-- **Lowest Common Ancestor (LCA)**: Deepest shared coordinate frame between two nodes in a single-parent ROS REP-0105 transform tree, resolved at compile time via `LcaT<FromT, ToT>`.
+- **Lowest Common Ancestor (LCA)**: Deepest shared coordinate frame between two nodes in a single-parent ROS REP-0105 transform tree, resolved at compile time via `LCAT<FromT, ToT>`.
 
 ## Overview
 
-`miniawarch-utils` supplies lock-free concurrency helpers, cross-process shared-memory storage, logging, configuration, URDF 1.0 parsing, checksum routines, and compile-time coordinate transforms used by `miniawarch-comm-ipc` and downstream robotics applications, aggregated by [utils.hpp](../../include/miniawarch/utils.hpp). General utilities live in `mar::utils` with one-hop re-exports into `mar::`, URDF 1.0 DOM types live in `mar::utils::urdf` (aliased as `mar::urdf`), and coordinate transforms in `utils/tf_traits.hpp` live directly in `mar::tf`:
+`miniawarch-utils` supplies lock-free concurrency helpers, cross-process shared-memory storage, logging, configuration, URDF 1.0 parsing, checksum routines, and compile-time coordinate transforms used by `miniawarch-comm-ipc` and downstream robotics applications, aggregated by [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp). General utilities live in `mar::utils` with one-hop re-exports into `mar::`, URDF 1.0 DOM types live in `mar::utils::urdf` (aliased as `mar::urdf`), and coordinate transforms in `utils/tf_traits.hpp` live directly in `mar::tf`:
 
 - **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
 - **Logging, configuration, URDF 1.0, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
-- **Coordinate transforms**: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (compile-time contiguous POD coordinate trees and rigid-body transforms over `eigen 5.0.0` and `manif 0.0.5`, paired with shared-memory [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp) and built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`).
+- **Coordinate transforms**: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (compile-time contiguous POD coordinate trees and rigid-body transforms over `eigen 5.0.1` and `manif 0.0.5`, paired with shared-memory [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp) and built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`).
 
 ## Design thinking
 
@@ -27,7 +27,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 Writing fast ring buffers and seqlocks for ARM64 and x86_64 runs into three classic traps: placing producer and consumer indices adjacent in memory triggers continuous cache-line ping-pong; rounding user capacities up to a power of two can overflow `std::size_t` near the upper bit; and calling plain `std::memcpy` inside a seqlock introduces C++20 data races flagged by ThreadSanitizer when a writer overwrites a slot concurrently.
 
-`utils/align.hpp` centralizes `kCacheLineSize = 64` and overflow-checked `isPow2()`, `isPow2Capacity()`, `alignUp()`, `roundUpPow2()`, and `isAligned()`. `SpscQueue` and `MpmcQueue` place producer and consumer indices on separate `alignas(64)` cache lines and enforce `is_always_lock_free` and `is_nothrow_assignable_v` with `static_assert`. `Seqlock` copies inline payload bytes using relaxed C++20 `std::atomic_ref` transfers and bounds reader retries to 16 attempts.
+`utils/align.hpp` centralizes `kCacheLineSize = 64` and overflow-checked `isPow2()`, `isPow2Capacity()`, `alignUp()`, `roundUpPow2()`, and `isAligned()`. `SPSCQueue` and `MPMCQueue` place producer and consumer indices on separate `alignas(64)` cache lines and enforce `is_always_lock_free` and `is_nothrow_assignable_v` with `static_assert`. `Seqlock` copies inline payload bytes using relaxed C++20 `std::atomic_ref` transfers and bounds reader retries to 16 attempts.
 
 ### `MemPool` and `PacketBuffer`: keeping storage protocol-agnostic and crash-safe
 
@@ -47,13 +47,13 @@ On an embedded board, logging directly to a serial console or SD/eMMC file insid
 - Fixed-capacity inline `LogEvent` records live inside queue cells with zero heap allocation.
 - `VERBOSE..WARN` route to `normal_queue` while `ERROR` and `FATAL` route to `critical_queue`, which the worker drains first on every batch.
 - All async queues, cache-line-isolated counters, and POSIX worker handles live in `async_state_`, allocated only when `Option::async == true`. Out-of-line double-buffered `config_slots_[2]` keep `sizeof(Logger) <= 512` bytes and let hot producers read filters without locks.
-- The worker launches via `pthread_create` with page-aligned `Option::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`). `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities.
+- The worker launches via `pthread_create` with page-aligned `Option::worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, checked against `getMinWorkerStackSize()`). `FileAppender` batches writes in a fixed buffer, rotates by size, and calls `fsync()` on `flush()` or critical severities. `TCPAppender` streams formatted lines or zero-heap RFC 8259 NDJSON (`TCPLogFormat::JSONLine` / `PlainText`) over non-blocking POSIX TCP sockets (`TCP_NODELAY`, `MSG_NOSIGNAL`) with pre-resolved multi-address endpoints, bounded connect and send timeouts, and rate-limited automatic reconnection so offline receivers never stall the logger worker.
 
-### `YamlConfig`: startup configuration clarity and power-loss-safe saves
+### `YAMLConfig`: startup configuration clarity and power-loss-safe saves
 
-Parsing text and writing files belong strictly to startup, tooling, and maintenance paths. `YamlConfig` wraps `rapidyaml 0.16.0` as a value-semantic document supporting copy, `noexcept` move, and lock-free concurrent reads through `const YamlConfig`. Dot-path traversal (`sensors.imu.0.rate_hz`) slices `std::string_view` with zero heap allocation and formats full error paths lazily along parent links. The API provides strict YAML 1.2 typed `get<T>()`/`set<T>()`, native read-only `getRoot()` (`ryml::ConstNodeRef`), and automatic internal arena compaction on `set()`/`erase()`.
+Parsing text and writing files belong strictly to startup, tooling, and maintenance paths. `YAMLConfig` wraps `rapidyaml 0.16.0` as a value-semantic document supporting copy, `noexcept` move, and lock-free concurrent reads through `const YAMLConfig`. Dot-path traversal (`sensors.imu.0.rate_hz`) slices `std::string_view` with zero heap allocation and formats full error paths lazily along parent links. The API provides strict YAML 1.2 typed `get<T>()`/`set<T>()`, native read-only `getRoot()` (`ryml::ConstNodeRef`), and automatic internal arena compaction on `set()`/`erase()`.
 
-Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YamlConfig`.
+Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YAMLConfig`.
 
 ### URDF 1.0 parser (`utils/urdf_parser`): single XML dependency, logger integration, and strict tree validation
 
@@ -65,7 +65,7 @@ Importing standard robot descriptions on an embedded Linux board requires XML pa
 - **Fail-fast parsing and topology checks**: `Model::fromString()` and `Model::fromFile()` reject embedded NUL bytes, trailing top-level closing tags via an end-of-document comment marker check, unsupported URDF versions, duplicate top-level names, conflicting inline `<visual><material>` definitions (while reusing identical repeated inline materials across links), undefined material or mimic references, self-mimic and cyclic mimic graphs, missing joint limits, multiple parents, multiple roots, and cyclic link graphs with `ParseError`.
 - **Cycle-free ownership**: `Model` owns `links_`, `joints_`, `materials_`, and `root_link_` through `std::shared_ptr`, while each `Link` stores its parent back-reference as a `std::weak_ptr<Link>` (`getParent()`/`setParent()`).
 
-### `Crc`: portable runtime hardware dispatch with zero global ISA flags
+### `CRC`: portable runtime hardware dispatch with zero global ISA flags
 
 Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64; ARMv8 `+crc` on AArch64) run an order of magnitude faster than byte-by-byte loops, yet enabling them globally with `-mavx512f` or `-march=armv8-a+crc` breaks binaries on older boards.
 
@@ -73,27 +73,27 @@ Hardware CRC instructions (`SSE4.2`, `PCLMULQDQ`, `AVX-512 VPCLMULQDQ` on x86_64
 
 ### Coordinate transforms (`utils/tf_traits`): contiguous POD storage and compile-time topology
 
-Robotics pipelines on embedded Linux boards require both fast in-process rigid-body math and direct shared-memory exchange across processes. Storing `Translation<Scalar>` (`x, y, z` in meters) and Hamilton `Rotation<Scalar>` (`w, x, y, z`) as plain fields inside `BaseJoint` and laying out unique edges inside composition-based `details::contiguous_pack_t` keeps `Transform<double>` (`56 B`), `Transform<float>` (`28 B`), `StampedTransform<double>` (`64 B`), `StampedTransform<float>` (`40 B` with explicit zero-initialized 4-byte `reserved`), `BaseJoint`, and `TransformTree<ChildTs...>` trivially copyable and standard-layout (`RawPodMessageCpt`). `ScalarCpt` restricts scalars to unqualified `float` and `double` so every stamped payload remains padding-free.
+Robotics pipelines on embedded Linux boards require both fast in-process rigid-body math and direct shared-memory exchange across processes. Storing `Translation<Scalar>` (`x, y, z` in meters) and Hamilton `Rotation<Scalar>` (`w, x, y, z`) as plain fields inside `BaseJoint` and laying out unique edges inside composition-based `details::contiguous_pack_t` keeps `Transform<double>` (`56 B`), `Transform<float>` (`28 B`), `StampedTransform<double>` (`64 B`), `StampedTransform<float>` (`40 B` with explicit zero-initialized 4-byte `reserved`), `BaseJoint`, and `TransformTree<ChildTs...>` trivially copyable and standard-layout (`RawPODMessageCpt`). `ScalarCpt` restricts scalars to unqualified `float` and `double` so every stamped payload remains padding-free.
 
-Following ROS REP-0103 (right-handed SI units), ROS REP-0105 (single-parent trees with canonical `Parent -> Child` edges mapping `p_parent = R * p_child + t`), and compile-time frame modeling inspired by [FastTF](https://github.com/qzhhhi/FastTF), each frame inherits CRTP `Link<Derived, Scalar>` and attaches to at most one parent by specializing `Joint<ChildT>` (`FixedJoint<Parent, Child>` or `DynamicJoint<Parent, Child>`, with `NullLink` marking roots). `LcaT<FromT, ToT>` computes the lowest common ancestor at compile time up to `details::kMaxTreeDepth` (`64`), eliminating runtime string hashing and graph search. Multi-hop `lookupTransform()`, `lookupSE3()`, and `cast()` compose edges directly in POD quaternion-vector arithmetic (`Rotation::rotate()`, `Rotation::operator*`, `Transform::inverse()`, `Transform::operator*`), widen mixed `float`/`double` edges via `details::promoteTransform()` with unit renormalization, normalize multi-hop outputs once under `details::kPathNeedsNormalize`, and materialize `manif::SE3<Scalar>` on demand via direct coefficient fills (`details::toSE3Unchecked()`). For the full frame-convention, POD-layout, and multi-hop performance rationale across `utils/tf_traits` and `comm/tf`, see [comm-ipc.md](comm-ipc.md#part-5-cross-process-coordinate-transforms-tf-frame-conventions-compact-pod-and-multi-hop-trade-offs).
+Following ROS REP-0103 (right-handed SI units), ROS REP-0105 (single-parent trees with canonical `Parent -> Child` edges mapping `p_parent = R * p_child + t`), and compile-time frame modeling inspired by [FastTF](https://github.com/qzhhhi/FastTF), each frame inherits CRTP `Link<Derived, Scalar>` and attaches to at most one parent by specializing `Joint<ChildT>` (`FixedJoint<Parent, Child>` or `DynamicJoint<Parent, Child>`, with `NullLink` marking roots). `LCAT<FromT, ToT>` computes the lowest common ancestor at compile time up to `details::kMaxTreeDepth` (`64`), eliminating runtime string hashing and graph search. Multi-hop `lookupTransform()`, `lookupSE3()`, and `cast()` compose edges directly in POD quaternion-vector arithmetic (`Rotation::rotate()`, `Rotation::operator*`, `Transform::inverse()`, `Transform::operator*`), widen mixed `float`/`double` edges via `details::promoteTransform()` with unit renormalization, normalize multi-hop outputs once under `details::kPathNeedsNormalize`, and materialize `manif::SE3<Scalar>` on demand via direct coefficient fills (`details::toSE3Unchecked()`). For the full frame-convention, POD-layout, and multi-hop performance rationale across `utils/tf_traits` and `comm/tf`, see [comm-ipc.md](comm-ipc.md#part-5-cross-process-coordinate-transforms-tf-frame-conventions-compact-pod-and-multi-hop-trade-offs).
 
 ## Requirements and real-time boundaries
 
 Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-08`.
 
-- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SpscQueue` and `MpmcQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YamlConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `Crc` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors and conditional-`noexcept` mutators (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` (`noexcept` when `NDEBUG` or `MANIF_NO_DEBUG` is defined, verified with `Eigen::internal::set_is_malloc_allowed(false)` under `EIGEN_RUNTIME_NO_MALLOC`).
-- **Cold path (fail-fast)**: Queue/pool/logger initialization, `YamlConfig::fromFile()`/`fromString()`/`set()`/`save()`, `urdf::Model::fromFile()`/`fromString()` and `parseDouble()` (concurrent reads on a `const urdf::Model` are thread-safe once constructed), and invalid capacity or alignment configurations throw typed exceptions immediately.
+- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SPSCQueue` and `MPMCQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YAMLConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `CRC` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors and conditional-`noexcept` mutators (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` (`noexcept` when `NDEBUG` or `MANIF_NO_DEBUG` is defined, verified with `Eigen::internal::set_is_malloc_allowed(false)` under `EIGEN_RUNTIME_NO_MALLOC`).
+- **Cold path (fail-fast)**: Queue/pool/logger initialization, `YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`, `urdf::Model::fromFile()`/`fromString()` and `parseDouble()` (concurrent reads on a `const urdf::Model` are thread-safe once constructed), and invalid capacity or alignment configurations throw typed exceptions immediately.
 
 ## Use cases
 
 | Scenario | Setup | Trigger | Expected behavior |
 | --- | --- | --- | --- |
 | Dual-queue async logging under `mlockall` | `Logger` configured with `Option::async = true`, `worker_stack_size = 256 KiB`, and a rotating `FileAppender` on a memory-locked board. | High-rate `INFO` traffic saturates `normal_queue` while a real-time thread emits `LOG_ERROR`. | `critical_queue` delivers and `fsync()`s the error record with zero heap allocation while `getStats()` reports exact normal-queue drops. |
-| Power-loss-safe calibration persistence | Calibration document opened via `YamlConfig::fromFile("calib.yaml")`. | Tool updates `sensors.imu.0.bias` via `set()` and calls `save()`. | Strict YAML 1.2 typing rejects invalid types at load time, and `save()` updates the target atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`. |
+| Power-loss-safe calibration persistence | Calibration document opened via `YAMLConfig::fromFile("calib.yaml")`. | Tool updates `sensors.imu.0.bias` via `set()` and calls `save()`. | Strict YAML 1.2 typing rejects invalid types at load time, and `save()` updates the target atomically through temp file, `fsync()`, `rename()`, and parent directory `fsync()`. |
 
 ## Usage and public API
 
-Include [utils.hpp](../../include/miniawarch/utils.hpp) for all utilities at once, or include individual leaf headers. General utility symbols are re-exported one hop into `mar::`; coordinate transforms live under `mar::tf::` and URDF 1.0 types live under `mar::urdf::` (`mar::utils::urdf`).
+Include [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) for all modules at once, or include individual leaf headers. General utility symbols are re-exported one hop into `mar::`; coordinate transforms live under `mar::tf::` and URDF 1.0 types live under `mar::urdf::` (`mar::utils::urdf`).
 
 ```cpp
 #include "miniawarch/utils/crc.hpp"
@@ -101,7 +101,7 @@ Include [utils.hpp](../../include/miniawarch/utils.hpp) for all utilities at onc
 #include "miniawarch/utils/yaml_parser.hpp"
 
 // 1. YAML 1.2 config load, strict typed read, and atomic save
-auto cfg = mar::YamlConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
+auto cfg = mar::YAMLConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
 const int rate = cfg.get<int>("sensors.imu.rate_hz");
 cfg.set("sensors.imu.rate_hz", 1000);
 
@@ -126,8 +126,8 @@ const auto stats = logger.getStats();
 ![miniAWARCH lock-free queues and seqlock synchronization](../assets/diagrams/utils-lockfree-primitives.svg)
 
 - **`utils/align`**: `kCacheLineSize` (64 B), `UnsignedIntegerCpt`-constrained `isPow2()` and `isPow2Capacity()`, overflow-checked `alignUp()` and `roundUpPow2()`, and `isAligned()`.
-- **`MpmcQueue<DataT, Allocator>`**: power-of-2 bounded ring with per-cell atomic sequence tags, cache-line-isolated read/write indices, `getSize()`, and monotonic `getWritePosition()` for flush barriers.
-- **`SpscQueue<DataT>`**: power-of-2 single-producer single-consumer ring with `std::launder`-guarded aligned storage and `getSize()`.
+- **`MPMCQueue<DataT, Allocator>`**: power-of-2 bounded ring with per-cell atomic sequence tags, cache-line-isolated read/write indices, `getSize()`, and monotonic `getWritePosition()` for flush barriers.
+- **`SPSCQueue<DataT>`**: power-of-2 single-producer single-consumer ring with `std::launder`-guarded aligned storage and `getSize()`.
 - **`Seqlock`**: `seqlockWrite()`, `seqlockReadSequential()`, and `seqlockReadLatest()` using `std::atomic_ref` payload copies and up to 16 retry attempts.
 
 ### Shared-memory pool (`utils/mempool`) and packet buffer (`utils/packet_buffer`)
@@ -140,13 +140,13 @@ const auto stats = logger.getStats();
 ![miniAWARCH dual-queue async logging pipeline](../assets/diagrams/utils-logger-pipeline.svg)
 
 - Fixed-capacity inline `LogEvent` (monotonic + wall microsecond timestamps, cached PID/TID, source location, sequence, inline `host_`/`tag_`/`msg_`, `isTruncated()`).
-- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, `hexdump()`, and `AssertHook`.
+- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, non-blocking POSIX `TCPAppender` (`Option`, `TCPLogFormat::JSONLine` / `PlainText`, pre-resolved multi-address connect, bounded timeouts, rate-limited reconnect, `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`), `hexdump()`, and `AssertHook`.
 
 ### YAML configuration (`utils/yaml_parser`)
 
 ![miniAWARCH YAML configuration pipeline](../assets/diagrams/utils-yaml-pipeline.svg)
 
-- `YamlConfig`: `fromFile()`, `fromString()`, `getRoot()`, `getFilePath()`, `getKeys()`, `has()`, `isNull()`, `empty()`, typed `get<T>()` / `set<T>()` (scalars, `.inf`/`-.inf`/`.nan`, `std::string`, `std::vector<T>`, `std::array<T, N>`, `std::optional<T>`, `std::nullopt_t`), `erase()`, `clear()`, `save()`, and `toString()`.
+- `YAMLConfig`: `fromFile()`, `fromString()`, `getRoot()`, `getFilePath()`, `getKeys()`, `has()`, `isNull()`, `empty()`, typed `get<T>()` / `set<T>()` (scalars, `.inf`/`-.inf`/`.nan`, `std::string`, `std::vector<T>`, `std::array<T, N>`, `std::optional<T>`, `std::nullopt_t`), `erase()`, `clear()`, `save()`, and `toString()`.
 
 ### URDF 1.0 parser (`utils/urdf_parser`)
 
@@ -157,7 +157,7 @@ Headers: [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp) and [
 
 ### Hardware-accelerated CRC (`utils/crc`)
 
-- `Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>` covering 8-, 16-, and 32-bit widths (`CrcWidthCpt`): presets `Crc8`, `Crc8Maxim`, `Crc16Ccitt`, `Crc16Modbus`, `Crc32`, `Crc32c`; x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` and AArch64 ARMv8 `+crc` runtime dispatch; `constexpr` `Slicing-by-8` fallback; `compute()`, streaming `init()`/`update()`/`finalize()`, and `combine()` (`crc32Combine()`, `crc32cCombine()`).
+- `CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>` covering 8-, 16-, and 32-bit widths (`CRCWidthCpt`): presets `CRC8`, `CRC8Maxim`, `CRC16CCITT`, `CRC16Modbus`, `CRC32`, `CRC32C`; x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` and AArch64 ARMv8 `+crc` runtime dispatch; `constexpr` `Slicing-by-8` fallback; `compute()`, streaming `init()`/`update()`/`finalize()`, and `combine()` (`crc32Combine()`, `crc32cCombine()`).
 
 ### Coordinate transforms (`utils/tf_traits`)
 
@@ -166,7 +166,7 @@ Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_t
 - **Primitives**: `ScalarCpt` (`float`, `double`), `Translation<Scalar>` (`24 B` / `12 B`), Hamilton `Rotation<Scalar>` (`32 B` / `16 B` with `norm()`, overflow-guarded `normalized()`, `inverse()`, `rotate()`, `operator*`, `fromEigen()`, `fromSO3()`, `toEigen()`, `toSO3()`), `Transform<Scalar>` (`56 B` / `28 B` with `normalized()`, `inverse()`, `operator*`, `fromSE3()`, `fromIsometry()`, `toSE3()`, `toSO3()`, `toIsometry()`), and padding-free `StampedTransform<Scalar>` (`64 B` for `double`, `40 B` with explicit `reserved` field for `float`), locked by `static_assert` for `std::is_trivially_copyable_v`, `std::is_standard_layout_v`, and exact `sizeof`.
 - **Links and typed poses**: `NullLink` root sentinel and CRTP `Link<LinkT, ScalarT>` providing nested frame-tagged `Pose` constrained by `LinkCpt` and `PoseCpt`.
 - **Joints**: `JointType` (`Fixed`, `Dynamic`), `BaseJoint<ParentT, ChildT, Type>` (compile-time write pruning via `requires(kIsDynamic)`), `FixedJoint<ParentT, ChildT>`, `DynamicJoint<ParentT, ChildT>`, primary `Joint<ChildT>` (defaulting `Parent` to `NullLink`), and concepts `RootLinkCpt`, `ChildLinkCpt`, `JointEdgeCpt`, `FixedJointCpt`, `DynamicJointCpt`, `WritableJointCpt`, `StatefulJointCpt`, and `TrackableJointCpt`.
-- **Trees, views, and operations**: `TransformTree<ChildTs...>` (backed by `details::contiguous_pack_t`, exposing `kJointCount`, `kIsContiguousPod`, `kContainsJoint`, `kJointIndex`, `getRawData()`, `getRawByteSize()`, `getJoint()`, `getTransform()`, `getSE3()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `forEach()`, `forEachModified()`, `clearModified()`, `lookupSE3()`, `lookupTransform()`, `cast()`, and `asView<SubTreeT>()`), non-owning `TransformTreeView<SourceTreeT, SubTreeT>`, and multi-tree free functions `getTransform()`, `getSE3()`, `lookupSE3()`, `lookupTransform()`, and `cast()` constrained by `ConnectedLinksCpt`, `TransformTreeCpt`, `TreeSubsetCpt`, `TreesContainUniqueEdgeCpt`, and `TreesContainPathCpt`.
+- **Trees, views, and operations**: `TransformTree<ChildTs...>` (backed by `details::contiguous_pack_t`, exposing `kJointCount`, `kIsContiguousPOD`, `kContainsJoint`, `kJointIndex`, `getRawData()`, `getRawByteSize()`, `getJoint()`, `getTransform()`, `getSE3()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `forEach()`, `forEachModified()`, `clearModified()`, `lookupSE3()`, `lookupTransform()`, `cast()`, and `asView<SubTreeT>()`), non-owning `TransformTreeView<SourceTreeT, SubTreeT>`, and multi-tree free functions `getTransform()`, `getSE3()`, `lookupSE3()`, `lookupTransform()`, and `cast()` constrained by `ConnectedLinksCpt`, `TransformTreeCpt`, `TreeSubsetCpt`, `TreesContainUniqueEdgeCpt`, and `TreesContainPathCpt`.
 
 ## Verification
 
@@ -174,8 +174,8 @@ Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../..
 
 - Alignment/overflow bounds, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
 - `PacketBuffer` cache-line layout, control-block metadata checks, concurrent overwrite retries, and drop accounting.
-- Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, and rotating file output.
+- Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, rotating file output, and loopback `TCPAppender` (`JSONLine` NDJSON escaping, `PlainText`, offline drop accounting, delayed server start and auto-reconnect, and async concurrent stress).
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.
 - URDF 1.0 version and classic-locale whitespace-trimmed number checks, `Rotation` gimbal-lock RPY round-trips and non-finite/subnormal guards, full `Model::fromString()`/`fromFile()` link/joint/material/geometry/inertial/mimic wiring, repeated inline material deduplication and conflict rejection, weak parent back-link cleanup, fail-fast rejection of malformed XML, duplicates, undefined references, self/cyclic mimic chains, and cyclic link graphs, `parseSensor()`/`parseModelState()`, `Logger` `"urdf"` routing and `nullptr` silence, and concurrent `const Model` reads.
 - Exhaustive CRC backend cross-checks across all lengths and unaligned offsets against byte-by-byte references, `constexpr` vectors, asymmetric reflection, and `combine()`.
-- Contiguous POD layout and `RawPodMessageCpt` verification for `Translation`, `Rotation`, `Transform`, `StampedTransform`, `Joint`, and `TransformTree`; direct `Blackboard` POD round-trips; compile-time `LcaT` and empty-pack concept checks; POD quaternion-vector rotation/inversion/composition and overflow-safe `Rotation::normalized()`; `manif::SE3` and `Eigen::Isometry` round-trips; typed `Pose` `cast()`; mixed `float`/`double` precision promotion; `TransformTreeView` subset views; stateful and trackable joints; debug unit-quaternion assertions; and active `Eigen::internal::set_is_malloc_allowed(false)` checks under `EIGEN_RUNTIME_NO_MALLOC`.
+- Contiguous POD layout and `RawPODMessageCpt` verification for `Translation`, `Rotation`, `Transform`, `StampedTransform`, `Joint`, and `TransformTree`; direct `Blackboard` POD round-trips; compile-time `LCAT` and empty-pack concept checks; POD quaternion-vector rotation/inversion/composition and overflow-safe `Rotation::normalized()`; `manif::SE3` and `Eigen::Isometry` round-trips; typed `Pose` `cast()`; mixed `float`/`double` precision promotion; `TransformTreeView` subset views; stateful and trackable joints; debug unit-quaternion assertions; and active `Eigen::internal::set_is_malloc_allowed(false)` checks under `EIGEN_RUNTIME_NO_MALLOC`.
