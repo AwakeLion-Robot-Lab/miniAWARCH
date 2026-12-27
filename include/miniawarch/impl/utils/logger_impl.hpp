@@ -31,7 +31,12 @@
 // POSIX headers
 #include <fcntl.h>
 #include <limits.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
 #include <pthread.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <unistd.h>
@@ -75,6 +80,35 @@ namespace utils {
                 return 0; // GCOVR_EXCL_LINE
             return static_cast<std::int64_t>(ts.tv_sec) * 1000000LL
                 + static_cast<std::int64_t>(ts.tv_nsec / 1000L);
+        }
+
+        inline std::uint64_t monotonicNs() noexcept
+        {
+            struct timespec ts {};
+            if (::clock_gettime(CLOCK_MONOTONIC, &ts) != 0) // GCOVR_EXCL_BR_LINE
+                return 0U; // GCOVR_EXCL_LINE
+            return static_cast<std::uint64_t>(ts.tv_sec) * 1000000000ULL
+                + static_cast<std::uint64_t>(ts.tv_nsec);
+        }
+
+        inline int remainingTimeoutMs(std::uint64_t deadline_ns) noexcept
+        {
+            const std::uint64_t now_ns = monotonicNs();
+            if (now_ns >= deadline_ns)
+                return 0;
+            const std::uint64_t rem_ms = (deadline_ns - now_ns + 999999ULL) / 1000000ULL;
+            constexpr auto kMaxInt = static_cast<std::uint64_t>(std::numeric_limits<int>::max());
+            return rem_ms > kMaxInt ? std::numeric_limits<int>::max() : static_cast<int>(rem_ms);
+        }
+
+        inline int pollWritable(int fd, int timeout_ms, short& revents) noexcept
+        {
+            pollfd pfd {};
+            pfd.fd = fd;
+            pfd.events = POLLOUT;
+            const int rc = ::poll(&pfd, 1U, timeout_ms);
+            revents = pfd.revents;
+            return rc;
         }
 
         inline std::uint32_t currentPid() noexcept
@@ -128,6 +162,84 @@ namespace utils {
                     value /= 10U;
                 } while (value != 0U);
                 appendView(std::string_view(digits.data() + pos, digits.size() - pos));
+            }
+
+            void appendInt(std::int64_t value) noexcept
+            {
+                if (value < 0)
+                {
+                    appendChar('-');
+                    /* negate via unsigned arithmetic to avoid INT64_MIN overflow */
+                    appendUint(static_cast<std::uint64_t>(-(value + 1)) + 1ULL);
+                    return;
+                }
+                appendUint(static_cast<std::uint64_t>(value));
+            }
+
+            void appendJSONString(
+                std::string_view view,
+                std::size_t max_escaped_bytes = std::numeric_limits<std::size_t>::max()
+            ) noexcept
+            {
+                static constexpr char kHex[] = "0123456789abcdef";
+                appendChar('"');
+                std::size_t written = 0U;
+                for (const char ch: view)
+                {
+                    const auto uch = static_cast<unsigned char>(ch);
+                    char esc = '\0';
+                    switch (uch)
+                    {
+                        case '"':
+                            esc = '"';
+                            break;
+                        case '\\':
+                            esc = '\\';
+                            break;
+                        case '\b':
+                            esc = 'b';
+                            break;
+                        case '\f':
+                            esc = 'f';
+                            break;
+                        case '\n':
+                            esc = 'n';
+                            break;
+                        case '\r':
+                            esc = 'r';
+                            break;
+                        case '\t':
+                            esc = 't';
+                            break;
+                        default:
+                            break;
+                    }
+
+                    const std::size_t need = esc != '\0' ? 2U : (uch < 0x20U ? 6U : 1U);
+                    if (written + need > max_escaped_bytes || size + need + 1U > capacity)
+                        break;
+
+                    if (need == 1U)
+                    {
+                        data[size++] = ch;
+                    }
+                    else if (need == 2U)
+                    {
+                        data[size++] = '\\';
+                        data[size++] = esc;
+                    }
+                    else
+                    {
+                        data[size++] = '\\';
+                        data[size++] = 'u';
+                        data[size++] = '0';
+                        data[size++] = '0';
+                        data[size++] = kHex[(uch >> 4U) & 0x0FU];
+                        data[size++] = kHex[uch & 0x0FU];
+                    }
+                    written += need;
+                }
+                appendChar('"');
             }
         };
 
@@ -406,12 +518,12 @@ namespace utils {
         return seq_;
     }
 
-    inline std::uint32_t LogEvent::getPid() const noexcept
+    inline std::uint32_t LogEvent::getPID() const noexcept
     {
         return pid_;
     }
 
-    inline std::uint32_t LogEvent::getTid() const noexcept
+    inline std::uint32_t LogEvent::getTID() const noexcept
     {
         return tid_;
     }
@@ -585,7 +697,7 @@ namespace utils {
                 if (need_space)
                     builder.appendChar(' ');
                 builder.appendChar('P');
-                builder.appendUint(event.getPid());
+                builder.appendUint(event.getPID());
                 need_space = true;
             }
 
@@ -594,7 +706,7 @@ namespace utils {
                 if (need_space)
                     builder.appendChar(' ');
                 builder.appendChar('T');
-                builder.appendUint(event.getTid());
+                builder.appendUint(event.getTID());
                 need_space = true;
             }
 
@@ -982,6 +1094,337 @@ namespace utils {
         file_size_.store(0U, std::memory_order_relaxed);
     }
 
+    inline TCPAppender::TCPAppender(std::string_view host, std::uint16_t port):
+        TCPAppender(host, port, Option {})
+    {}
+
+    inline TCPAppender::TCPAppender(
+        std::string_view host,
+        std::uint16_t port,
+        const Option& option
+    ):
+        BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, false),
+        options_(option),
+        port_(port)
+    {
+        if (host.empty() || host.size() > kHostCapacity)
+        {
+            throw std::invalid_argument("TCPAppender host must be non-empty and <= kHostCapacity");
+        }
+        if (port == 0U)
+            throw std::invalid_argument("TCPAppender port must be non-zero");
+        if (option.format != TCPLogFormat::JSONLine && option.format != TCPLogFormat::PlainText)
+            throw std::invalid_argument("TCPAppender format must be JSONLine or PlainText");
+
+        host_len_ = details::logger_detail::copyBounded(host_, host);
+
+        resolveEndpoint();
+
+        std::lock_guard<std::mutex> lk(tcp_mtx_);
+        (void)connectLocked(false);
+    }
+
+    inline TCPAppender::~TCPAppender()
+    {
+        std::lock_guard<std::mutex> lk(tcp_mtx_);
+        closeSocketLocked();
+    }
+
+    inline void TCPAppender::append(const LogEvent& event) noexcept
+    {
+        if (event.getLogLevel() < getThresholdLevel())
+            return;
+
+        constexpr std::size_t kBufSize =
+            kJSONBufferCapacity > kLineBufferCapacity ? kJSONBufferCapacity : kLineBufferCapacity;
+        std::array<char, kBufSize> buf {};
+        const std::size_t len = options_.format == TCPLogFormat::JSONLine
+            ? formatJSONLine(buf.data(), buf.size(), event)
+            : formatEvent(buf.data(), buf.size(), event);
+        if (len == 0U) // GCOVR_EXCL_BR_LINE
+            return; // GCOVR_EXCL_LINE
+
+        std::lock_guard<std::mutex> lk(tcp_mtx_);
+
+        if (fd_ >= 0 && !checkSocketHealthLocked())
+        {
+            closeSocketLocked();
+            write_errors_.fetch_add(1U, std::memory_order_relaxed);
+        }
+
+        if (fd_ < 0)
+        {
+            const std::uint64_t interval_ns =
+                static_cast<std::uint64_t>(options_.reconnect_interval_ms) * 1000000ULL;
+            const bool throttled = last_connect_attempt_ns_ != 0U && interval_ns > 0U
+                && details::logger_detail::monotonicNs() - last_connect_attempt_ns_ < interval_ns;
+            if (!options_.auto_reconnect || throttled || !connectLocked(true))
+            {
+                dropped_count_.fetch_add(1U, std::memory_order_relaxed);
+                return;
+            }
+        }
+
+        if (!sendAllLocked(buf.data(), len))
+        {
+            closeSocketLocked();
+            last_connect_attempt_ns_ = details::logger_detail::monotonicNs();
+            write_errors_.fetch_add(1U, std::memory_order_relaxed);
+            dropped_count_.fetch_add(1U, std::memory_order_relaxed);
+        }
+    }
+
+    inline void TCPAppender::flush() noexcept {}
+
+    inline bool TCPAppender::isConnected() const noexcept
+    {
+        return connected_.load(std::memory_order_acquire);
+    }
+
+    inline std::uint64_t TCPAppender::getWriteErrors() const noexcept
+    {
+        return write_errors_.load(std::memory_order_relaxed);
+    }
+
+    inline std::uint64_t TCPAppender::getDroppedCount() const noexcept
+    {
+        return dropped_count_.load(std::memory_order_relaxed);
+    }
+
+    inline std::uint64_t TCPAppender::getReconnectCount() const noexcept
+    {
+        return reconnect_count_.load(std::memory_order_relaxed);
+    }
+
+    inline TCPLogFormat TCPAppender::getFormat() const noexcept
+    {
+        return options_.format;
+    }
+
+    inline std::string_view TCPAppender::getHost() const noexcept
+    {
+        return std::string_view(host_.data(), host_len_);
+    }
+
+    inline std::uint16_t TCPAppender::getPort() const noexcept
+    {
+        return port_;
+    }
+
+    inline void TCPAppender::resolveEndpoint()
+    {
+        addr_count_ = 0U;
+
+        std::array<char, 8> port_str {};
+        (void)std::snprintf(port_str.data(), port_str.size(), "%u", static_cast<unsigned>(port_));
+
+        addrinfo hints {};
+        hints.ai_family = AF_UNSPEC;
+        hints.ai_socktype = SOCK_STREAM;
+        hints.ai_protocol = IPPROTO_TCP;
+
+        addrinfo* result = nullptr;
+        const int gai_rc = ::getaddrinfo(host_.data(), port_str.data(), &hints, &result);
+        if (gai_rc != 0 || result == nullptr)
+            throw std::invalid_argument("TCPAppender failed to resolve target host");
+
+        for (const addrinfo* cur = result; cur != nullptr && addr_count_ < kMaxResolvedAddrs;
+             cur = cur->ai_next)
+        {
+            if ((cur->ai_family == AF_INET || cur->ai_family == AF_INET6) && cur->ai_addr != nullptr
+                && cur->ai_addrlen <= sizeof(sockaddr_storage))
+            {
+                resolved_addr_t& dst = addrs_[addr_count_++];
+                std::memcpy(&dst.storage, cur->ai_addr, cur->ai_addrlen);
+                dst.len = static_cast<socklen_t>(cur->ai_addrlen);
+                dst.family = cur->ai_family;
+            }
+        }
+        ::freeaddrinfo(result);
+
+        if (addr_count_ == 0U) // GCOVR_EXCL_BR_LINE
+            throw std::invalid_argument(
+                "TCPAppender resolved no usable IPv4/IPv6 address"
+            ); // GCOVR_EXCL_LINE
+    }
+
+    inline void TCPAppender::closeSocketLocked() noexcept
+    {
+        if (fd_ >= 0)
+        {
+            (void)::close(fd_);
+            fd_ = -1;
+        }
+        connected_.store(false, std::memory_order_release);
+    }
+
+    inline bool TCPAppender::checkSocketHealthLocked() noexcept
+    {
+        char peek = 0;
+        const ssize_t rc = ::recv(fd_, &peek, 1U, MSG_PEEK | MSG_DONTWAIT);
+        if (rc == 0)
+            return false;
+        if (rc < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return false;
+        return true;
+    }
+
+    inline int TCPAppender::connectEndpoint(
+        const resolved_addr_t& endpoint,
+        std::uint64_t deadline_ns
+    ) noexcept
+    {
+        const int sock =
+            ::socket(endpoint.family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+        if (sock < 0) // GCOVR_EXCL_BR_LINE
+            return -1; // GCOVR_EXCL_LINE
+
+        const int one = 1;
+        (void)::setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &one, sizeof(one));
+
+        const int rc =
+            ::connect(sock, reinterpret_cast<const sockaddr*>(&endpoint.storage), endpoint.len);
+        if (rc == 0)
+            return sock;
+
+        if (errno != EINPROGRESS)
+        {
+            (void)::close(sock);
+            return -1;
+        }
+
+        bool ready = false;
+        while (true)
+        {
+            short revents = 0;
+            const int prc = details::logger_detail::pollWritable(
+                sock,
+                details::logger_detail::remainingTimeoutMs(deadline_ns),
+                revents
+            );
+            if (prc < 0) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
+                if (errno == EINTR)
+                    continue;
+                break;
+            } // GCOVR_EXCL_STOP
+            if (prc == 0)
+                break;
+
+            int so_err = 0;
+            socklen_t so_len = sizeof(so_err);
+            if (::getsockopt(sock, SOL_SOCKET, SO_ERROR, &so_err, &so_len) == 0 && so_err == 0
+                && (revents & (POLLERR | POLLHUP | POLLNVAL)) == 0)
+            {
+                ready = true;
+            }
+            break;
+        }
+
+        if (!ready)
+        {
+            (void)::close(sock);
+            return -1;
+        }
+        return sock;
+    }
+
+    inline bool TCPAppender::connectLocked(bool count_as_reconnect) noexcept
+    {
+        const std::uint64_t deadline_ns = details::logger_detail::monotonicNs()
+            + static_cast<std::uint64_t>(options_.connect_timeout_ms) * 1000000ULL;
+
+        int sock = -1;
+        for (std::size_t i = 0U; i < addr_count_; ++i)
+        {
+            sock = connectEndpoint(addrs_[i], deadline_ns);
+            if (sock >= 0)
+                break;
+        }
+
+        if (sock < 0)
+        {
+            last_connect_attempt_ns_ = details::logger_detail::monotonicNs();
+            connected_.store(false, std::memory_order_release);
+            return false;
+        }
+
+        fd_ = sock;
+        last_connect_attempt_ns_ = 0U;
+        connected_.store(true, std::memory_order_release);
+        if (count_as_reconnect)
+            reconnect_count_.fetch_add(1U, std::memory_order_relaxed);
+        return true;
+    }
+
+    inline bool TCPAppender::sendAllLocked(const char* data, std::size_t len) noexcept
+    {
+        const std::uint64_t deadline_ns = details::logger_detail::monotonicNs()
+            + static_cast<std::uint64_t>(options_.send_timeout_ms) * 1000000ULL;
+        std::size_t sent = 0U;
+        while (sent < len)
+        {
+            const ssize_t rc = ::send(fd_, data + sent, len - sent, MSG_NOSIGNAL | MSG_DONTWAIT);
+            if (rc > 0)
+            {
+                sent += static_cast<std::size_t>(rc);
+                continue;
+            }
+            if (rc < 0 && errno == EINTR) // GCOVR_EXCL_BR_LINE
+                continue; // GCOVR_EXCL_LINE
+            if (rc < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            {
+                const int timeout_ms = details::logger_detail::remainingTimeoutMs(deadline_ns);
+                if (timeout_ms == 0)
+                    return false;
+                short revents = 0;
+                const int prc = details::logger_detail::pollWritable(fd_, timeout_ms, revents);
+                if (prc < 0 && errno == EINTR) // GCOVR_EXCL_BR_LINE
+                    continue; // GCOVR_EXCL_LINE
+                if (prc <= 0 || (revents & (POLLERR | POLLHUP | POLLNVAL)) != 0)
+                    return false;
+                continue;
+            }
+            return false;
+        }
+        return true;
+    }
+
+    inline std::size_t
+    TCPAppender::formatJSONLine(char* out, std::size_t capacity, const LogEvent& event) noexcept
+    {
+        if (out == nullptr || capacity < 4U) // GCOVR_EXCL_BR_LINE
+            return 0U; // GCOVR_EXCL_LINE
+
+        /* reserve 3 bytes for closing "}\n" and trailing NUL */
+        details::logger_detail::line_builder_t builder { out, capacity - 3U, 0U };
+        builder.appendView("{\"kind\":\"log\",\"hostname\":");
+        builder.appendJSONString(event.getHostname());
+        builder.appendView(",\"timestamp\":");
+        builder.appendInt(event.getRealtimeUs());
+        builder.appendView(",\"level\":");
+        builder.appendJSONString(event.getLogLevelString());
+        builder.appendView(",\"tid\":");
+        builder.appendUint(event.getTID());
+        builder.appendView(",\"tag\":");
+        builder.appendJSONString(event.getTag());
+        builder.appendView(",\"file_name\":");
+        builder.appendJSONString(event.getFile(), 512U);
+        builder.appendView(",\"function_name\":");
+        builder.appendJSONString(event.getFunction(), 512U);
+        builder.appendView(",\"line\":");
+        builder.appendUint(event.getLine());
+        builder.appendView(",\"seq\":");
+        builder.appendUint(event.getSeq());
+        builder.appendView(",\"msg\":");
+        builder.appendJSONString(event.getMsg());
+
+        builder.capacity = capacity - 1U;
+        builder.appendView("}\n");
+        out[builder.size] = '\0';
+        return builder.size;
+    }
+
     inline std::size_t Logger::getMinWorkerStackSize() noexcept
     {
         const std::size_t page_size = details::logger_detail::pageSizeBytes();
@@ -1009,12 +1452,12 @@ namespace utils {
     {
         static_assert(
             std::is_default_constructible_v<LogEvent>,
-            "LogEvent must be default constructible for MpmcQueue storage"
+            "LogEvent must be default constructible for MPMCQueue storage"
         );
         static_assert(
             std::is_nothrow_move_assignable_v<LogEvent>
                 && std::is_nothrow_copy_assignable_v<LogEvent>,
-            "LogEvent must be nothrow assignable for lock-free MpmcQueue push/pop"
+            "LogEvent must be nothrow assignable for lock-free MPMCQueue push/pop"
         );
         static_assert(
             std::atomic<std::uint64_t>::is_always_lock_free,
@@ -1235,7 +1678,7 @@ namespace utils {
             auto& st = *async_state_;
             if (st.worker_active.load(std::memory_order_acquire))
             {
-                /* capture exact MpmcQueue write watermarks at flush entry */
+                /* capture exact MPMCQueue write watermarks at flush entry */
                 const std::uint64_t normal_target = st.normal_queue.getWritePosition();
                 const std::uint64_t critical_target = st.critical_queue.getWritePosition();
 

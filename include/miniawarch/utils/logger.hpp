@@ -32,6 +32,7 @@
 
 // POSIX headers
 #include <pthread.h>
+#include <sys/socket.h>
 
 // miniAWARCH library
 #include "miniawarch/utils/align.hpp"
@@ -202,7 +203,7 @@ namespace utils {
     /***
      * @brief fixed-capacity structured log event passed through lock-free queues
      * @details zero-heap, default-constructible, and nothrow assignable so instances
-     *          live directly inside `MpmcQueue<LogEvent>` without dynamic allocation
+     *          live directly inside `MPMCQueue<LogEvent>` without dynamic allocation
      */
     class LogEvent {
     public:
@@ -319,13 +320,13 @@ namespace utils {
          * @brief get captured POSIX process identifier
          * @return process id
          */
-        std::uint32_t getPid() const noexcept;
+        std::uint32_t getPID() const noexcept;
 
         /***
          * @brief get captured Linux thread identifier
          * @return thread id
          */
-        std::uint32_t getTid() const noexcept;
+        std::uint32_t getTID() const noexcept;
 
         /***
          * @brief get captured source file path
@@ -455,8 +456,8 @@ namespace utils {
      * @brief abstract output appender interface for structured log events
      * @details class naming follows
      *          [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger);
-     *          implementations include `ConsoleAppender`, `FileAppender`, and external
-     *          layer appenders (such as shared-memory IPC publishers)
+     *          built-in implementations include `ConsoleAppender`, `FileAppender`, and
+     *          `TCPAppender`
      */
     class BaseAppender {
     public:
@@ -826,8 +827,281 @@ namespace utils {
     };
 
     /***
+     * @brief wire encoding selected by `TCPAppender`
+     */
+    enum class TCPLogFormat : std::uint8_t {
+        /***
+         * @brief newline-delimited JSON carrying structured `LogEvent` fields
+         */
+        JSONLine = 0,
+
+        /***
+         * @brief formatted text line produced by `BaseAppender::formatEvent()`
+         */
+        PlainText = 1,
+    };
+
+    /***
+     * @brief non-blocking POSIX TCP log appender with bounded timeouts and rate-limited reconnect
+     * @details resolves the target endpoint once during construction and transmits formatted
+     *          `LogEvent` lines over a non-blocking `TCP_NODELAY` socket with `MSG_NOSIGNAL`
+     *          and zero heap allocation on the dispatch path
+     */
+    class TCPAppender final: public BaseAppender {
+    public:
+        /***
+         * @brief maximum target host byte length excluding NUL terminator
+         */
+        static constexpr std::size_t kHostCapacity = 128U;
+
+        /***
+         * @brief maximum pre-resolved socket endpoints retained for hostname failover
+         */
+        static constexpr std::size_t kMaxResolvedAddrs = 4U;
+
+        /***
+         * @brief fixed stack buffer capacity for escaped NDJSON log lines
+         */
+        static constexpr std::size_t kJSONBufferCapacity =
+            6U * (LogEvent::kMsgCapacity + LogEvent::kTagCapacity + LogEvent::kHostCapacity) + 1536U;
+
+        /***
+         * @brief format, timeout, and reconnection options for `TCPAppender`
+         */
+        struct Option {
+            /***
+             * @brief wire framing format (`JSONLine` or `PlainText`)
+             */
+            TCPLogFormat format { TCPLogFormat::JSONLine };
+
+            /***
+             * @brief non-blocking TCP connect timeout in milliseconds
+             */
+            std::uint32_t connect_timeout_ms { 50U };
+
+            /***
+             * @brief bounded per-event TCP send timeout in milliseconds
+             */
+            std::uint32_t send_timeout_ms { 20U };
+
+            /***
+             * @brief minimum interval in milliseconds between reconnect attempts while disconnected
+             */
+            std::uint32_t reconnect_interval_ms { 1000U };
+
+            /***
+             * @brief true to automatically attempt reconnection after disconnect or offline start
+             */
+            bool auto_reconnect { true };
+        };
+
+        /***
+         * @brief construct with default options (`JSONLine`, bounded timeouts, auto-reconnect)
+         * @param host target IPv4, IPv6, or hostname (non-empty and `<= kHostCapacity`)
+         * @param port target TCP port (`!= 0`)
+         * @throw std::invalid_argument when `host`, `port`, or address resolution fails
+         */
+        TCPAppender(std::string_view host, std::uint16_t port);
+
+        /***
+         * @brief construct with explicit framing, timeout, and reconnection options
+         * @param host target IPv4, IPv6, or hostname (non-empty and `<= kHostCapacity`)
+         * @param port target TCP port (`!= 0`)
+         * @param option framing, timeout, and reconnection configuration
+         * @throw std::invalid_argument when `host`, `port`, `option.format`, or resolution fails
+         */
+        TCPAppender(std::string_view host, std::uint16_t port, const Option& option);
+
+        /***
+         * @brief destructor closing the active TCP socket if open
+         */
+        ~TCPAppender() override;
+
+        /***
+         * @brief encode and transmit a structured log event over TCP without heap allocation
+         * @param event log event to emit
+         */
+        void append(const LogEvent& event) noexcept override;
+
+        /***
+         * @brief no-op flush (`append()` transmits directly with `TCP_NODELAY`)
+         */
+        void flush() noexcept override;
+
+        /***
+         * @brief check whether the TCP socket is currently connected
+         * @return true when a live socket descriptor is open
+         */
+        [[nodiscard]] bool isConnected() const noexcept;
+
+        /***
+         * @brief get cumulative failed socket send or broken-peer count
+         * @return total write error count
+         */
+        [[nodiscard]] std::uint64_t getWriteErrors() const noexcept;
+
+        /***
+         * @brief get cumulative events dropped because the peer was unreachable or timed out
+         * @return total dropped event count
+         */
+        [[nodiscard]] std::uint64_t getDroppedCount() const noexcept;
+
+        /***
+         * @brief get cumulative successful reconnect count after construction
+         * @return total reconnect count
+         */
+        [[nodiscard]] std::uint64_t getReconnectCount() const noexcept;
+
+        /***
+         * @brief get configured wire framing format
+         * @return `TCPLogFormat::JSONLine` or `TCPLogFormat::PlainText`
+         */
+        [[nodiscard]] TCPLogFormat getFormat() const noexcept;
+
+        /***
+         * @brief get configured target host string
+         * @return target host string view
+         */
+        [[nodiscard]] std::string_view getHost() const noexcept;
+
+        /***
+         * @brief get configured target TCP port
+         * @return target TCP port number
+         */
+        [[nodiscard]] std::uint16_t getPort() const noexcept;
+
+    private:
+        /***
+         * @brief mutex serializing socket connection, send, and teardown operations
+         */
+        mutable std::mutex tcp_mtx_;
+
+        /***
+         * @brief configured framing, timeout, and reconnection options
+         */
+        Option options_ {};
+
+        /***
+         * @brief target TCP port number
+         */
+        std::uint16_t port_ { 0U };
+
+        /***
+         * @brief active byte length stored in `host_`
+         */
+        std::size_t host_len_ { 0U };
+
+        /***
+         * @brief NUL-terminated target host string
+         */
+        std::array<char, kHostCapacity + 1> host_ {};
+
+        /***
+         * @brief pre-resolved remote socket address entry
+         */
+        struct resolved_addr_t {
+            sockaddr_storage storage {};
+            socklen_t len { 0 };
+            int family { AF_UNSPEC };
+        };
+
+        /***
+         * @brief pre-resolved remote socket endpoints reused across reconnect attempts
+         */
+        std::array<resolved_addr_t, kMaxResolvedAddrs> addrs_ {};
+
+        /***
+         * @brief number of valid entries populated in `addrs_`
+         */
+        std::size_t addr_count_ { 0U };
+
+        /***
+         * @brief active POSIX TCP socket file descriptor (`-1` when disconnected)
+         */
+        int fd_ { -1 };
+
+        /***
+         * @brief monotonic timestamp in nanoseconds of the most recent failed connect or drop
+         */
+        std::uint64_t last_connect_attempt_ns_ { 0U };
+
+        /***
+         * @brief atomic connection state flag
+         */
+        std::atomic<bool> connected_ { false };
+
+        /***
+         * @brief cumulative failed write or peer-disconnect count
+         */
+        std::atomic<std::uint64_t> write_errors_ { 0U };
+
+        /***
+         * @brief cumulative dropped event count
+         */
+        std::atomic<std::uint64_t> dropped_count_ { 0U };
+
+        /***
+         * @brief cumulative successful reconnect count
+         */
+        std::atomic<std::uint64_t> reconnect_count_ { 0U };
+
+        /***
+         * @brief pre-resolve `host_` and `port_` into `addrs_` during construction
+         * @throw std::invalid_argument when address resolution fails
+         */
+        void resolveEndpoint();
+
+        /***
+         * @brief close `fd_` and clear `connected_` while holding `tcp_mtx_`
+         */
+        void closeSocketLocked() noexcept;
+
+        /***
+         * @brief detect peer EOF or socket error on an open descriptor without blocking
+         * @return true if the socket appears healthy; false if peer closed or errored
+         */
+        bool checkSocketHealthLocked() noexcept;
+
+        /***
+         * @brief attempt a non-blocking TCP connect to one pre-resolved endpoint within `deadline_ns`
+         * @param endpoint pre-resolved socket address
+         * @param deadline_ns monotonic deadline in nanoseconds
+         * @return connected socket descriptor, or `-1` on failure or timeout
+         */
+        static int connectEndpoint(
+            const resolved_addr_t& endpoint,
+            std::uint64_t deadline_ns
+        ) noexcept;
+
+        /***
+         * @brief attempt a non-blocking TCP connect bounded by `options_.connect_timeout_ms`
+         * @param count_as_reconnect true to increment `reconnect_count_` on success
+         * @return true when connected; false on failure or timeout
+         */
+        bool connectLocked(bool count_as_reconnect) noexcept;
+
+        /***
+         * @brief transmit all bytes over `fd_` within `options_.send_timeout_ms`
+         * @param data source byte buffer
+         * @param len number of bytes to transmit
+         * @return true when all bytes were sent; false on socket error or timeout
+         */
+        bool sendAllLocked(const char* data, std::size_t len) noexcept;
+
+        /***
+         * @brief format a structured `LogEvent` as an escaped NDJSON line into `out`
+         * @param out destination byte buffer
+         * @param capacity byte capacity of `out`
+         * @param event log event to serialize
+         * @return number of bytes written (including trailing `'\n'`)
+         */
+        static std::size_t
+        formatJSONLine(char* out, std::size_t capacity, const LogEvent& event) noexcept;
+    };
+
+    /***
      * @brief lock-free asynchronous logger with dual MPMC queues and EasyLogger filtering
-     * @details producers enqueue fixed-size `LogEvent` instances into lock-free `MpmcQueue`
+     * @details producers enqueue fixed-size `LogEvent` instances into lock-free `MPMCQueue`
      *          rings without heap allocation or blocking; a background worker drains the
      *          critical (`ERROR`/`FATAL`) and normal rings to registered `BaseAppender`s
      */
@@ -1239,8 +1513,8 @@ namespace utils {
                 critical_queue(critical_cap)
             {}
 
-            MpmcQueue<LogEvent> normal_queue;
-            MpmcQueue<LogEvent> critical_queue;
+            MPMCQueue<LogEvent> normal_queue;
+            MPMCQueue<LogEvent> critical_queue;
             alignas(kCacheLineSize) std::atomic<std::uint64_t> normal_dropped { 0 };
             alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_dropped { 0 };
             alignas(kCacheLineSize) std::atomic<std::uint64_t> work_seq { 0 };
@@ -1590,6 +1864,8 @@ using utils::LogFormat;
 using utils::Logger;
 using utils::LoggerManager;
 using utils::LogLevel;
+using utils::TCPAppender;
+using utils::TCPLogFormat;
 } // namespace mar
 
 #include "miniawarch/impl/utils/logger_impl.hpp"

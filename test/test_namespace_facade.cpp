@@ -74,9 +74,8 @@ struct FacadePodMsg {
 };
 
 constexpr std::array<std::byte, 9U> kCrcCheckBytes = {
-    std::byte { '1' }, std::byte { '2' }, std::byte { '3' },
-    std::byte { '4' }, std::byte { '5' }, std::byte { '6' },
-    std::byte { '7' }, std::byte { '8' }, std::byte { '9' },
+    std::byte { '1' }, std::byte { '2' }, std::byte { '3' }, std::byte { '4' }, std::byte { '5' },
+    std::byte { '6' }, std::byte { '7' }, std::byte { '8' }, std::byte { '9' },
 };
 
 /* Direct mar:: one-hop exports match canonical OSAL types */
@@ -91,27 +90,31 @@ static_assert(
     std::is_same_v<mar::SHM<mar::SHMType::Normal>, mar::osal::SHM<mar::osal::SHMType::Normal>>
 );
 static_assert(
-    std::is_same_v<decltype(&mar::this_thread::getTid), decltype(&mar::osal::this_thread::getTid)>
+    std::is_same_v<decltype(&mar::this_thread::getTID), decltype(&mar::osal::this_thread::getTID)>
 );
 
 /* Direct mar:: one-hop exports match canonical utils types and values */
 static_assert(mar::kCacheLineSize == mar::utils::kCacheLineSize);
 static_assert(std::is_same_v<decltype(mar::kCacheLineSize), decltype(mar::utils::kCacheLineSize)>);
-static_assert(std::is_same_v<mar::SpscQueue<int>, mar::utils::SpscQueue<int>>);
-static_assert(std::is_same_v<mar::MpmcQueue<int>, mar::utils::MpmcQueue<int>>);
+static_assert(std::is_same_v<mar::SPSCQueue<int>, mar::utils::SPSCQueue<int>>);
+static_assert(std::is_same_v<mar::MPMCQueue<int>, mar::utils::MPMCQueue<int>>);
 static_assert(std::is_same_v<mar::MemPool, mar::utils::MemPool>);
 static_assert(std::is_same_v<mar::PacketBuffer, mar::utils::PacketBuffer>);
 static_assert(std::is_same_v<mar::Logger, mar::utils::Logger>);
+static_assert(std::is_same_v<mar::TCPAppender, mar::utils::TCPAppender>);
+static_assert(std::is_same_v<mar::TCPLogFormat, mar::utils::TCPLogFormat>);
 static_assert(std::is_same_v<decltype(&mar::getLogger), decltype(&mar::utils::getLogger)>);
-static_assert(std::is_same_v<mar::YamlConfig, mar::utils::YamlConfig>);
-static_assert(std::is_same_v<mar::Crc32c, mar::utils::Crc32c>);
+static_assert(std::is_same_v<mar::YAMLConfig, mar::utils::YAMLConfig>);
+static_assert(std::is_same_v<mar::CRC32C, mar::utils::CRC32C>);
 static_assert(mar::crc32c(kCrcCheckBytes) == mar::utils::crc32c(kCrcCheckBytes));
 static_assert(mar::crc32c(kCrcCheckBytes) == 0xE3069283U);
-static_assert(mar::Crc32c::compute(kCrcCheckBytes) == 0xE3069283U);
+static_assert(mar::CRC32C::compute(kCrcCheckBytes) == 0xE3069283U);
 
 /* Direct mar:: one-hop exports match canonical comm types and concepts */
 static_assert(std::is_same_v<mar::Blackboard, mar::comm::Blackboard>);
-static_assert(std::is_same_v<mar::Publisher<FacadePodMsg>, mar::comm::ipc::Publisher<FacadePodMsg>>);
+static_assert(
+    std::is_same_v<mar::Publisher<FacadePodMsg>, mar::comm::ipc::Publisher<FacadePodMsg>>
+);
 static_assert(
     std::is_same_v<mar::Subscriber<FacadePodMsg>, mar::comm::ipc::Subscriber<FacadePodMsg>>
 );
@@ -124,10 +127,10 @@ static_assert(std::is_same_v<
 static_assert(std::is_same_v<mar::ReceivePolicy, mar::comm::ReceivePolicy>);
 static_assert(std::is_same_v<mar::ChannelMode, mar::comm::layout::ChannelMode>);
 static_assert(
-    mar::RawPodMessageCpt<FacadePodMsg> == mar::comm::layout::RawPodMessageCpt<FacadePodMsg>
+    mar::RawPODMessageCpt<FacadePodMsg> == mar::comm::layout::RawPODMessageCpt<FacadePodMsg>
 );
-static_assert(mar::RawPodMessageCpt<FacadePodMsg>);
-static_assert(!mar::RawPodMessageCpt<std::string>);
+static_assert(mar::RawPODMessageCpt<FacadePodMsg>);
+static_assert(!mar::RawPODMessageCpt<std::string>);
 
 /* mar::tf:: unifies tf_traits and shared-memory comm::tf primitives */
 static_assert(std::is_same_v<
@@ -155,13 +158,13 @@ mar::tf::Rotation<double> rotZ(double rad) noexcept
 TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
 {
     /* OSAL exports */
-    EXPECT_EQ(&mar::this_thread::getTid, &mar::osal::this_thread::getTid);
-    const pid_t main_tid = mar::this_thread::getTid();
+    EXPECT_EQ(&mar::this_thread::getTID, &mar::osal::this_thread::getTID);
+    const pid_t main_tid = mar::this_thread::getTID();
     EXPECT_GT(main_tid, 0);
 
     std::atomic<pid_t> worker_tid { 0 };
     mar::Thread worker([&worker_tid]() {
-        worker_tid.store(mar::this_thread::getTid(), std::memory_order_release);
+        worker_tid.store(mar::this_thread::getTID(), std::memory_order_release);
     });
     worker.join();
     EXPECT_GT(worker_tid.load(std::memory_order_acquire), 0);
@@ -191,13 +194,13 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     mar::Logger& root_logger = mar::getLogger();
     EXPECT_EQ(&root_logger, &mar::utils::getLogger());
 
-    mar::SpscQueue<int> spsc(4U);
+    mar::SPSCQueue<int> spsc(4U);
     ASSERT_TRUE(spsc.push(11));
     int popped_spsc = 0;
     ASSERT_TRUE(spsc.pop(popped_spsc));
     EXPECT_EQ(popped_spsc, 11);
 
-    mar::MpmcQueue<int> mpmc(4U);
+    mar::MPMCQueue<int> mpmc(4U);
     ASSERT_TRUE(mpmc.push(22));
     int popped_mpmc = 0;
     ASSERT_TRUE(mpmc.pop(popped_mpmc));
@@ -213,12 +216,12 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     mar::PacketBuffer pkt(pkt_buf.data(), pkt_buf.size(), 4U, 64U, true);
     EXPECT_EQ(pkt.getSlotCount(), 4U);
 
-    const mar::YamlConfig cfg = mar::YamlConfig::fromString("control:\n  rate_hz: 250\n");
+    const mar::YAMLConfig cfg = mar::YAMLConfig::fromString("control:\n  rate_hz: 250\n");
     EXPECT_EQ(cfg.get<int>("control.rate_hz"), 250);
 
     const char* check_str = "123456789";
     EXPECT_EQ(mar::crc32c(check_str, 9U), 0xE3069283U);
-    EXPECT_EQ(mar::Crc32c::compute(kCrcCheckBytes), 0xE3069283U);
+    EXPECT_EQ(mar::CRC32C::compute(kCrcCheckBytes), 0xE3069283U);
 
     /* Comm exports */
     mar::Blackboard bb("facade_bb/" + mar::test::uniqueTestName("kv"));
@@ -302,12 +305,8 @@ TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)
     mar::tf::DynamicTransform<BaseLink> dynamic_tf(
         "facade_tf_dyn/" + mar::test::uniqueTestName("d")
     );
-    dynamic_tf.setTransform<WorldLink, BaseLink>(
-        t_world_base,
-        t0,
-        mar::Duration::fromSeconds(5),
-        t0
-    );
+    dynamic_tf
+        .setTransform<WorldLink, BaseLink>(t_world_base, t0, mar::Duration::fromSeconds(5), t0);
 
     const mar::MonotonicTimePoint t_query = t0 + mar::Duration::fromMilliseconds(1);
     const auto shm_tf =
@@ -324,8 +323,7 @@ TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)
     EXPECT_NEAR(shm_se3->y(), 2.0, 1e-12);
     EXPECT_NEAR(shm_se3->z(), 0.5, 1e-12);
 
-    const auto shm_pose =
-        mar::tf::tryCast<WorldLink>(sensor_pose, t_query, static_tf, dynamic_tf);
+    const auto shm_pose = mar::tf::tryCast<WorldLink>(sensor_pose, t_query, static_tf, dynamic_tf);
     ASSERT_TRUE(shm_pose.has_value());
     EXPECT_NEAR(shm_pose->value.translation.x, 2.0, 1e-12);
     EXPECT_NEAR(shm_pose->value.translation.y, 3.0, 1e-12);

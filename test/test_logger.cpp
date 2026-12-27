@@ -35,8 +35,12 @@
 #include <vector>
 
 // POSIX headers
+#include <arpa/inet.h>
 #include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
 #include <pthread.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 // GoogleTest library
@@ -407,8 +411,8 @@ TEST(LoggerEvent, ZeroHeapMetadataAndFormatting)
     EXPECT_EQ(ev.getLogLevelString(), "INFO");
     EXPECT_GT(ev.getMonotonicUs(), 0U);
     EXPECT_GT(ev.getRealtimeUs(), 0);
-    EXPECT_GT(ev.getPid(), 0U);
-    EXPECT_GT(ev.getTid(), 0U);
+    EXPECT_GT(ev.getPID(), 0U);
+    EXPECT_GT(ev.getTID(), 0U);
     EXPECT_EQ(ev.getTag(), "imu");
     EXPECT_EQ(ev.getHostname(), "galaxy-pi-01");
     EXPECT_FALSE(ev.getFile().empty());
@@ -1316,7 +1320,7 @@ TEST(LoggerOption, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
     /* compact inline object footprint suitable for bounded-stack threads and Node embedding */
     static_assert(sizeof(Logger) <= 512U);
 
-    /* zero queue capacities succeed in sync mode because MpmcQueue rings are never allocated */
+    /* zero queue capacities succeed in sync mode because MPMCQueue rings are never allocated */
     CaptureAppender cap;
     Logger sync_logger(
         "sync-lean",
@@ -1579,6 +1583,371 @@ TEST(LoggerAsync, ArbitrationStackDefaultsLifecycleAndCriticalOverflow)
         for (auto& th: readers)
             th.join();
     }
+}
+
+class LoopbackTCPServer final {
+public:
+    explicit LoopbackTCPServer(std::uint16_t bind_port = 0U)
+    {
+        listen_fd_ = ::socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        if (listen_fd_ < 0)
+            throw std::system_error(errno, std::generic_category(), "socket");
+
+        const auto fail = [this](const char* what) {
+            const int err = errno;
+            closeAll();
+            throw std::system_error(err, std::generic_category(), what);
+        };
+
+        const int one = 1;
+        (void)::setsockopt(listen_fd_, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+
+        sockaddr_in addr {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = htons(bind_port);
+
+        if (::bind(listen_fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0)
+            fail("bind");
+        if (::listen(listen_fd_, 8) != 0)
+            fail("listen");
+
+        sockaddr_in bound {};
+        socklen_t len = sizeof(bound);
+        if (::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&bound), &len) != 0)
+            fail("getsockname");
+        port_ = ntohs(bound.sin_port);
+    }
+
+    ~LoopbackTCPServer()
+    {
+        closeAll();
+    }
+
+    LoopbackTCPServer(const LoopbackTCPServer&) = delete;
+    LoopbackTCPServer& operator=(const LoopbackTCPServer&) = delete;
+
+    std::uint16_t port() const noexcept
+    {
+        return port_;
+    }
+
+    bool acceptClient(int timeout_ms = 2000) noexcept
+    {
+        if (listen_fd_ < 0)
+            return false;
+        pollfd pfd {};
+        pfd.fd = listen_fd_;
+        pfd.events = POLLIN;
+        const int rc = ::poll(&pfd, 1U, timeout_ms);
+        if (rc <= 0)
+            return false;
+        closeClient();
+        client_fd_ = ::accept(listen_fd_, nullptr, nullptr);
+        return client_fd_ >= 0;
+    }
+
+    std::vector<std::string> readLines(std::size_t expected, int timeout_ms = 2000)
+    {
+        std::vector<std::string> lines;
+        const auto deadline =
+            std::chrono::steady_clock::now() + std::chrono::milliseconds(timeout_ms);
+        while (lines.size() < expected && client_fd_ >= 0)
+        {
+            const auto now = std::chrono::steady_clock::now();
+            if (now >= deadline)
+                break;
+            const int rem_ms = static_cast<int>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count()
+            );
+            pollfd pfd {};
+            pfd.fd = client_fd_;
+            pfd.events = POLLIN;
+            const int prc = ::poll(&pfd, 1U, rem_ms > 0 ? rem_ms : 1);
+            if (prc <= 0)
+                continue;
+            char buf[4096] {};
+            const ssize_t n = ::recv(client_fd_, buf, sizeof(buf), 0);
+            if (n <= 0)
+                break;
+            pending_.append(buf, static_cast<std::size_t>(n));
+            std::size_t pos = 0U;
+            while ((pos = pending_.find('\n')) != std::string::npos)
+            {
+                lines.push_back(pending_.substr(0U, pos));
+                pending_.erase(0U, pos + 1U);
+            }
+        }
+        return lines;
+    }
+
+    void closeClient() noexcept
+    {
+        if (client_fd_ >= 0)
+        {
+            (void)::close(client_fd_);
+            client_fd_ = -1;
+        }
+        pending_.clear();
+    }
+
+    void closeAll() noexcept
+    {
+        closeClient();
+        if (listen_fd_ >= 0)
+        {
+            (void)::close(listen_fd_);
+            listen_fd_ = -1;
+        }
+    }
+
+private:
+    int listen_fd_ { -1 };
+    int client_fd_ { -1 };
+    std::uint16_t port_ { 0U };
+    std::string pending_;
+};
+
+TEST(TCPAppender, ValidationAndAccessors)
+{
+    EXPECT_THROW((void)TCPAppender("", 9000U), std::invalid_argument);
+    EXPECT_THROW(
+        (void)TCPAppender(std::string(TCPAppender::kHostCapacity + 1U, 'a'), 9000U),
+        std::invalid_argument
+    );
+    EXPECT_THROW((void)TCPAppender("127.0.0.1", 0U), std::invalid_argument);
+    EXPECT_THROW(
+        (void)TCPAppender(
+            "127.0.0.1",
+            9000U,
+            TCPAppender::Option { .format = static_cast<TCPLogFormat>(99U) }
+        ),
+        std::invalid_argument
+    );
+    EXPECT_THROW((void)TCPAppender("nonexistent.invalid.localdomain", 9000U), std::invalid_argument);
+
+    LoopbackTCPServer server;
+    TCPAppender app("localhost", server.port());
+    EXPECT_EQ(app.getHost(), "localhost");
+    EXPECT_EQ(app.getPort(), server.port());
+    EXPECT_EQ(app.getFormat(), TCPLogFormat::JSONLine);
+    EXPECT_TRUE(server.acceptClient());
+    EXPECT_TRUE(app.isConnected());
+    EXPECT_EQ(app.getReconnectCount(), 0U);
+    EXPECT_EQ(app.getWriteErrors(), 0U);
+    EXPECT_EQ(app.getDroppedCount(), 0U);
+}
+
+TEST(TCPAppender, JSONLineEscapingAndPlainTextOverLoopback)
+{
+    {
+        LoopbackTCPServer server;
+        TCPAppender app("127.0.0.1", server.port());
+        ASSERT_TRUE(server.acceptClient());
+        EXPECT_TRUE(app.isConnected());
+        app.setThresholdLevel(LogLevel::level::INFO);
+
+        Logger logger("tcp-json", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setHostname("robot-tcp");
+        logger.setAppender(&app);
+
+        LOG_DEBUG(logger, "net", "filtered by appender threshold");
+        LOG_INFO(logger, "net", "quote=\" slash=\\ nl=\n cr=\r tab=\t ctrl=\x01\b\f utf8=机器人");
+        logger.flush();
+
+        const auto lines = server.readLines(1U);
+        ASSERT_EQ(lines.size(), 1U);
+        const std::string& json = lines[0];
+        EXPECT_NE(json.find("\"kind\":\"log\""), std::string::npos);
+        EXPECT_NE(json.find("\"hostname\":\"robot-tcp\""), std::string::npos);
+        EXPECT_NE(json.find("\"timestamp\":"), std::string::npos);
+        EXPECT_NE(json.find("\"level\":\"INFO\""), std::string::npos);
+        EXPECT_NE(json.find("\"tid\":"), std::string::npos);
+        EXPECT_NE(json.find("\"tag\":\"net\""), std::string::npos);
+        EXPECT_NE(json.find("\"file_name\":\""), std::string::npos);
+        EXPECT_NE(json.find("\"function_name\":\""), std::string::npos);
+        EXPECT_NE(json.find("\"line\":"), std::string::npos);
+        EXPECT_NE(json.find("\"seq\":"), std::string::npos);
+        EXPECT_NE(
+            json.find(
+                "\"msg\":\"quote=\\\" slash=\\\\ nl=\\n cr=\\r tab=\\t ctrl=\\u0001\\b\\f "
+                "utf8=机器人\""
+            ),
+            std::string::npos
+        );
+        EXPECT_EQ(json.front(), '{');
+        EXPECT_EQ(json.back(), '}');
+        EXPECT_EQ(app.getWriteErrors(), 0U);
+        EXPECT_EQ(app.getDroppedCount(), 0U);
+    }
+
+    {
+        LoopbackTCPServer server;
+        TCPAppender app(
+            "127.0.0.1",
+            server.port(),
+            TCPAppender::Option { .format = TCPLogFormat::PlainText }
+        );
+        ASSERT_TRUE(server.acceptClient());
+        EXPECT_EQ(app.getFormat(), TCPLogFormat::PlainText);
+
+        Logger logger("tcp-plain", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setHostname("node-plain");
+        logger.setAppender(&app);
+
+        LOG_WARN(logger, "bus", "plain line check");
+        logger.flush();
+
+        const auto lines = server.readLines(1U);
+        ASSERT_EQ(lines.size(), 1U);
+        EXPECT_NE(lines[0].find("W/bus"), std::string::npos);
+        EXPECT_NE(lines[0].find("node-plain"), std::string::npos);
+        EXPECT_NE(lines[0].find("plain line check"), std::string::npos);
+        EXPECT_EQ(app.getWriteErrors(), 0U);
+        EXPECT_EQ(app.getDroppedCount(), 0U);
+    }
+}
+
+TEST(TCPAppender, OfflineDropDelayedStartAndAutoReconnect)
+{
+    std::uint16_t port = 0U;
+    {
+        LoopbackTCPServer probe;
+        port = probe.port();
+    }
+
+    {
+        TCPAppender app(
+            "127.0.0.1",
+            port,
+            TCPAppender::Option {
+                .connect_timeout_ms = 50U,
+                .send_timeout_ms = 20U,
+                .reconnect_interval_ms = 50U,
+                .auto_reconnect = false,
+            }
+        );
+        EXPECT_FALSE(app.isConnected());
+        Logger logger("tcp-norec", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        LOG_INFO(logger, "net", "drop-1");
+        LOG_INFO(logger, "net", "drop-2");
+        EXPECT_EQ(app.getDroppedCount(), 2U);
+        EXPECT_EQ(app.getReconnectCount(), 0U);
+    }
+
+    {
+        TCPAppender app(
+            "127.0.0.1",
+            port,
+            TCPAppender::Option {
+                .connect_timeout_ms = 100U,
+                .send_timeout_ms = 50U,
+                .reconnect_interval_ms = 60U,
+                .auto_reconnect = true,
+            }
+        );
+        EXPECT_FALSE(app.isConnected());
+
+        Logger logger("tcp-rec", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+
+        LOG_INFO(logger, "net", "offline-drop");
+        EXPECT_EQ(app.getDroppedCount(), 1U);
+        EXPECT_FALSE(app.isConnected());
+
+        {
+            LoopbackTCPServer server1(port);
+            std::this_thread::sleep_for(std::chrono::milliseconds(80));
+            LOG_INFO(logger, "net", "first-live-msg");
+            ASSERT_TRUE(server1.acceptClient());
+            EXPECT_TRUE(app.isConnected());
+            EXPECT_EQ(app.getReconnectCount(), 1U);
+
+            const auto lines1 = server1.readLines(1U);
+            ASSERT_EQ(lines1.size(), 1U);
+            EXPECT_NE(lines1[0].find("first-live-msg"), std::string::npos);
+
+            server1.closeAll();
+        }
+
+        std::this_thread::sleep_for(std::chrono::milliseconds(30));
+        LOG_INFO(logger, "net", "during-outage");
+        EXPECT_FALSE(app.isConnected());
+        EXPECT_GE(app.getWriteErrors(), 1U);
+        EXPECT_GE(app.getDroppedCount(), 2U);
+
+        LoopbackTCPServer server2(port);
+        std::this_thread::sleep_for(std::chrono::milliseconds(80));
+        LOG_INFO(logger, "net", "after-restart");
+        ASSERT_TRUE(server2.acceptClient());
+        EXPECT_TRUE(app.isConnected());
+        EXPECT_EQ(app.getReconnectCount(), 2U);
+
+        const auto lines2 = server2.readLines(1U);
+        ASSERT_EQ(lines2.size(), 1U);
+        EXPECT_NE(lines2[0].find("after-restart"), std::string::npos);
+    }
+}
+
+TEST(TCPAppender, AsyncLoggerConcurrentStressOverLoopback)
+{
+    LoopbackTCPServer server;
+    TCPAppender app("127.0.0.1", server.port());
+    ASSERT_TRUE(server.acceptClient());
+    EXPECT_TRUE(app.isConnected());
+
+    constexpr std::size_t kThreads = 4U;
+    constexpr std::size_t kPerThread = 100U;
+    constexpr std::size_t kTotal = kThreads * kPerThread;
+
+    std::vector<std::string> received;
+    std::thread reader([&]() { received = server.readLines(kTotal, 5000); });
+
+    Logger logger(
+        "tcp-async",
+        LogLevel::level::VERBOSE,
+        Logger::Option { .normal_capacity = 512U, .critical_capacity = 64U, .async = true }
+    );
+    logger.setAppender(&app);
+    logger.start();
+
+    std::vector<std::thread> producers;
+    for (std::size_t t = 0U; t < kThreads; ++t)
+    {
+        producers.emplace_back([&, t]() {
+            for (std::size_t i = 0U; i < kPerThread; ++i)
+            {
+                while (!logger.logPrintf(
+                    LogLevel::level::INFO,
+                    "stress",
+                    std::source_location::current(),
+                    "t=%zu i=%zu",
+                    t,
+                    i
+                ))
+                {
+                    std::this_thread::yield();
+                }
+            }
+        });
+    }
+    for (auto& th: producers)
+        th.join();
+
+    logger.flush();
+    logger.stop();
+    reader.join();
+
+    ASSERT_EQ(received.size(), kTotal);
+    for (const auto& line: received)
+    {
+        EXPECT_EQ(line.front(), '{');
+        EXPECT_EQ(line.back(), '}');
+        EXPECT_NE(line.find("\"tag\":\"stress\""), std::string::npos);
+    }
+    EXPECT_EQ(app.getWriteErrors(), 0U);
+    EXPECT_EQ(app.getDroppedCount(), 0U);
 }
 
 } // namespace
