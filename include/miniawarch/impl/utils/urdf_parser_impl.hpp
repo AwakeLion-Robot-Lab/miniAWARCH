@@ -62,7 +62,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/urdf_parser.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     namespace urdf {
         /*** @brief Numeric, XML and DOM construction helpers. */
@@ -1441,6 +1441,6 @@ namespace utils {
         }
     } // namespace urdf
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__URDF_PARSER_IMPL_HPP

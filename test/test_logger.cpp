@@ -14,17 +14,22 @@
 
 // C++ standard library
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdarg>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <mutex>
 #include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <thread>
 #include <type_traits>
 #include <vector>
@@ -43,12 +48,12 @@
 
 namespace {
 
-using namespace miniawarch::utils;
-using miniawarch::test::Latency;
-using miniawarch::test::readFileText;
-using miniawarch::test::ScopedTempDir;
-using miniawarch::test::StdoutRedirector;
-using miniawarch::test::TicToc;
+using namespace mar::utils;
+using mar::test::Latency;
+using mar::test::readFileText;
+using mar::test::ScopedTempDir;
+using mar::test::StdoutRedirector;
+using mar::test::TicToc;
 
 /***
  * @brief in-memory appender collecting dispatched `LogEvent` records for assertions
@@ -92,6 +97,11 @@ public:
         events_.clear();
     }
 
+    std::size_t formatForTest(char* out, std::size_t capacity, const LogEvent& event) const noexcept
+    {
+        return formatEvent(out, capacity, event);
+    }
+
 private:
     mutable std::mutex mtx_;
     std::vector<LogEvent> events_;
@@ -104,7 +114,7 @@ private:
  */
 class BlockingAppender final: public BaseAppender {
 public:
-    enum class CallbackAction { None, Flush, Stop };
+    enum class CallbackAction { None, Flush, Stop, Start };
 
     explicit BlockingAppender(
         Logger* target_logger = nullptr,
@@ -118,6 +128,7 @@ public:
     {
         std::unique_lock<std::mutex> lk(mtx_);
         messages_.emplace_back(event.getMsg());
+        levels_.push_back(event.getLogLevel());
 
         if (target_logger_ != nullptr)
         {
@@ -133,6 +144,16 @@ public:
                 } catch (const std::invalid_argument&)
                 {
                     stop_threw_.store(true, std::memory_order_release);
+                }
+            }
+            else if (action_ == CallbackAction::Start)
+            {
+                try
+                {
+                    target_logger_->start();
+                } catch (const std::invalid_argument&)
+                {
+                    start_threw_.store(true, std::memory_order_release);
                 }
             }
         }
@@ -173,9 +194,20 @@ public:
         return messages_;
     }
 
+    std::vector<LogLevel::level> levels() const
+    {
+        std::lock_guard<std::mutex> lk(mtx_);
+        return levels_;
+    }
+
     bool stopThrew() const noexcept
     {
         return stop_threw_.load(std::memory_order_acquire);
+    }
+
+    bool startThrew() const noexcept
+    {
+        return start_threw_.load(std::memory_order_acquire);
     }
 
 private:
@@ -185,9 +217,99 @@ private:
     std::condition_variable entered_cv_;
     std::condition_variable release_cv_;
     std::vector<std::string> messages_;
+    std::vector<LogLevel::level> levels_;
     bool entered_ { false };
     bool released_ { false };
     std::atomic<bool> stop_threw_ { false };
+    std::atomic<bool> start_threw_ { false };
+};
+
+void callFormatMsgV(LogEvent& ev, const char* fmt, ...) noexcept
+{
+    va_list args;
+    va_start(args, fmt);
+    ev.formatMsgV(fmt, args);
+    va_end(args);
+}
+
+class StderrPipeRedirector final {
+public:
+    StderrPipeRedirector()
+    {
+        std::fflush(stderr);
+        if (::pipe(pipe_fds_) != 0)
+            throw std::system_error(errno, std::generic_category(), "pipe(stderr)");
+
+        saved_stderr_ = ::dup(STDERR_FILENO);
+        if (saved_stderr_ < 0)
+        {
+            const int err = errno;
+            (void)::close(pipe_fds_[0]);
+            (void)::close(pipe_fds_[1]);
+            pipe_fds_[0] = -1;
+            pipe_fds_[1] = -1;
+            throw std::system_error(err, std::generic_category(), "dup(STDERR_FILENO)");
+        }
+
+        if (::dup2(pipe_fds_[1], STDERR_FILENO) < 0)
+        {
+            const int err = errno;
+            (void)::close(saved_stderr_);
+            (void)::close(pipe_fds_[0]);
+            (void)::close(pipe_fds_[1]);
+            saved_stderr_ = -1;
+            pipe_fds_[0] = -1;
+            pipe_fds_[1] = -1;
+            throw std::system_error(err, std::generic_category(), "dup2(STDERR_FILENO)");
+        }
+
+        (void)::close(pipe_fds_[1]);
+        pipe_fds_[1] = -1;
+    }
+
+    ~StderrPipeRedirector()
+    {
+        restore();
+        if (pipe_fds_[0] >= 0)
+            (void)::close(pipe_fds_[0]);
+        if (pipe_fds_[1] >= 0)
+            (void)::close(pipe_fds_[1]);
+    }
+
+    StderrPipeRedirector(const StderrPipeRedirector&) = delete;
+    StderrPipeRedirector& operator=(const StderrPipeRedirector&) = delete;
+
+    std::string finishAndRead()
+    {
+        restore();
+        std::string out;
+        char buf[512] {};
+        for (;;)
+        {
+            const ssize_t n = ::read(pipe_fds_[0], buf, sizeof(buf));
+            if (n <= 0)
+                break;
+            out.append(buf, static_cast<std::size_t>(n));
+        }
+        (void)::close(pipe_fds_[0]);
+        pipe_fds_[0] = -1;
+        return out;
+    }
+
+private:
+    void restore() noexcept
+    {
+        std::fflush(stderr);
+        if (saved_stderr_ >= 0)
+        {
+            (void)::dup2(saved_stderr_, STDERR_FILENO);
+            (void)::close(saved_stderr_);
+            saved_stderr_ = -1;
+        }
+    }
+
+    int pipe_fds_[2] { -1, -1 };
+    int saved_stderr_ { -1 };
 };
 
 /***
@@ -234,10 +356,14 @@ TEST(LoggerLevel, ConversionsAndColors)
 
     EXPECT_EQ(LogLevel::fromString("VERBOSE"), LogLevel::level::VERBOSE);
     EXPECT_EQ(LogLevel::fromString("DEBUG"), LogLevel::level::DEBUG);
+    EXPECT_EQ(LogLevel::fromString("INFO"), LogLevel::level::INFO);
     EXPECT_EQ(LogLevel::fromString("NOTICE"), LogLevel::level::NOTICE);
+    EXPECT_EQ(LogLevel::fromString("WARN"), LogLevel::level::WARN);
+    EXPECT_EQ(LogLevel::fromString("ERROR"), LogLevel::level::ERROR);
     EXPECT_EQ(LogLevel::fromString("FATAL"), LogLevel::level::FATAL);
     EXPECT_EQ(LogLevel::fromString("OFF"), LogLevel::level::OFF);
     EXPECT_EQ(LogLevel::fromString("BOGUS"), LogLevel::level::UNKNOWN);
+    EXPECT_EQ(LogLevel::fromString(""), LogLevel::level::UNKNOWN);
 
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::VERBOSE), 'V');
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::DEBUG), 'D');
@@ -246,10 +372,17 @@ TEST(LoggerLevel, ConversionsAndColors)
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::WARN), 'W');
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::ERROR), 'E');
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::FATAL), 'F');
+    EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::OFF), '?');
     EXPECT_EQ(LogLevel::toShortChar(LogLevel::level::UNKNOWN), '?');
 
+    EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::VERBOSE).empty());
+    EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::DEBUG).empty());
     EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::INFO).empty());
+    EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::NOTICE).empty());
+    EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::WARN).empty());
     EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::ERROR).empty());
+    EXPECT_FALSE(LogLevel::toAnsiColor(LogLevel::level::FATAL).empty());
+    EXPECT_TRUE(LogLevel::toAnsiColor(LogLevel::level::OFF).empty());
     EXPECT_TRUE(LogLevel::toAnsiColor(LogLevel::level::UNKNOWN).empty());
 }
 
@@ -260,12 +393,18 @@ TEST(LoggerEvent, ZeroHeapMetadataAndFormatting)
     static_assert(std::is_nothrow_move_assignable_v<LogEvent>);
 
     LogEvent ev;
+    EXPECT_EQ(ev.getLogLevelString(), "UNKNOWN");
+    EXPECT_TRUE(ev.getFile().empty());
+    EXPECT_TRUE(ev.getFunction().empty());
+    EXPECT_EQ(ev.getLine(), 0U);
+
     ev.captureRuntimeContext();
     ev.setLogLevel(LogLevel::level::INFO);
     ev.setTag("imu");
     ev.setHostname("galaxy-pi-01");
     ev.setSourceLocation(std::source_location::current());
 
+    EXPECT_EQ(ev.getLogLevelString(), "INFO");
     EXPECT_GT(ev.getMonotonicUs(), 0U);
     EXPECT_GT(ev.getRealtimeUs(), 0);
     EXPECT_GT(ev.getPid(), 0U);
@@ -273,18 +412,169 @@ TEST(LoggerEvent, ZeroHeapMetadataAndFormatting)
     EXPECT_EQ(ev.getTag(), "imu");
     EXPECT_EQ(ev.getHostname(), "galaxy-pi-01");
     EXPECT_FALSE(ev.getFile().empty());
+    EXPECT_FALSE(ev.getFunction().empty());
     EXPECT_GT(ev.getLine(), 0U);
+
+    /* empty and oversized inline fields */
+    ev.setMsg("");
+    EXPECT_FALSE(ev.isTruncated());
+    EXPECT_TRUE(ev.getMsg().empty());
 
     const std::string long_msg(LogEvent::kMsgCapacity + 40U, 'A');
     ev.setMsg(long_msg);
     EXPECT_TRUE(ev.isTruncated());
     EXPECT_EQ(ev.getMsg().size(), LogEvent::kMsgCapacity);
 
+    ev.setTag("");
+    EXPECT_TRUE(ev.getTag().empty());
+    ev.setTag(std::string(LogEvent::kTagCapacity + 12U, 'T'));
+    EXPECT_EQ(ev.getTag().size(), LogEvent::kTagCapacity);
+
+    ev.setHostname("");
+    EXPECT_TRUE(ev.getHostname().empty());
+    ev.setHostname(std::string(LogEvent::kHostCapacity + 12U, 'H'));
+    EXPECT_EQ(ev.getHostname().size(), LogEvent::kHostCapacity);
+
+    /* printf-style formatMsgV null format, normal, and oversized truncation */
+    callFormatMsgV(ev, nullptr);
+    EXPECT_TRUE(ev.getMsg().empty());
+    EXPECT_FALSE(ev.isTruncated());
+
+    callFormatMsgV(ev, "%s", long_msg.c_str());
+    EXPECT_TRUE(ev.isTruncated());
+    EXPECT_EQ(ev.getMsg().size(), LogEvent::kMsgCapacity);
+
+    callFormatMsgV(ev, "ok=%d", 9);
+    EXPECT_FALSE(ev.isTruncated());
+    EXPECT_EQ(ev.getMsg(), "ok=9");
+
 #if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
     ev.formatMsg("gyro=({:.2f},{:.2f})", 1.25, -0.5);
     EXPECT_FALSE(ev.isTruncated());
     EXPECT_EQ(ev.getMsg(), "gyro=(1.25,-0.50)");
+
+    ev.formatMsg("{}", long_msg);
+    EXPECT_TRUE(ev.isTruncated());
+    EXPECT_EQ(ev.getMsg().size(), LogEvent::kMsgCapacity);
 #endif
+}
+
+TEST(BaseAppenderFormat, CapacitiesMasksAndSourceLocationCombinations)
+{
+    CaptureAppender app;
+    app.setThresholdLevel(LogLevel::level::WARN);
+    EXPECT_EQ(app.getThresholdLevel(), LogLevel::level::WARN);
+    app.setFormatMask(LOG_FMT_NONE);
+    EXPECT_EQ(app.getFormatMask(), static_cast<std::uint32_t>(LOG_FMT_NONE));
+
+    LogEvent ev;
+    ev.captureRuntimeContext();
+    ev.setLogLevel(LogLevel::level::INFO);
+    ev.setSeq(42U);
+    ev.setTag("imu");
+    ev.setHostname("robot-01");
+    ev.setMsg("payload");
+
+    /* zero / tiny / null capacities return 0 */
+    char small[32] {};
+    EXPECT_EQ(app.formatForTest(nullptr, sizeof(small), ev), 0U);
+    EXPECT_EQ(app.formatForTest(small, 0U, ev), 0U);
+    EXPECT_EQ(app.formatForTest(small, 1U, ev), 0U);
+    app.setColorEnabled(false);
+    EXPECT_EQ(app.formatForTest(small, 2U, ev), 0U);
+    app.setColorEnabled(true);
+    EXPECT_EQ(app.formatForTest(small, LogLevel::kColorReset.size() + 2U, ev), 0U);
+
+    /* color enabled with UNKNOWN level skips ANSI escape sequences */
+    LogEvent unknown_ev;
+    unknown_ev.setLogLevel(LogLevel::level::UNKNOWN);
+    unknown_ev.setMsg("");
+    char line[512] {};
+    app.setFormatMask(LOG_FMT_NONE);
+    app.setColorEnabled(true);
+    const std::size_t empty_len = app.formatForTest(line, sizeof(line), unknown_ev);
+    EXPECT_EQ(std::string_view(line, empty_len), "\n");
+
+    /* tight buffer truncates mid-view and saturates subsequent appends */
+    app.setColorEnabled(false);
+    app.setFormatMask(kLogFmtAll);
+    ev.setSourceLocation(std::source_location::current());
+    const std::size_t trunc_len = app.formatForTest(small, 12U, ev);
+    ASSERT_GT(trunc_len, 0U);
+    EXPECT_LT(trunc_len, 12U);
+    EXPECT_EQ(small[trunc_len - 1U], '\n');
+
+    /* long tag skips right padding */
+    LogEvent long_tag_ev = ev;
+    long_tag_ev.setTag("abcdefghijklmnopqrst");
+    app.setFormatMask(LOG_FMT_TAG);
+    const std::size_t tag_len = app.formatForTest(line, sizeof(line), long_tag_ev);
+    EXPECT_EQ(std::string_view(line, tag_len), "abcdefghijklmnopqrst payload\n");
+
+    /* single bracket fields exercise need_space == false for each field */
+    app.setFormatMask(LOG_FMT_HOST);
+    EXPECT_EQ(
+        std::string_view(line, app.formatForTest(line, sizeof(line), ev)),
+        "[robot-01] payload\n"
+    );
+
+    LogEvent no_host_ev = ev;
+    no_host_ev.setHostname("");
+    EXPECT_EQ(
+        std::string_view(line, app.formatForTest(line, sizeof(line), no_host_ev)),
+        "[] payload\n"
+    );
+
+    app.setFormatMask(LOG_FMT_P_INFO);
+    EXPECT_NE(
+        std::string_view(line, app.formatForTest(line, sizeof(line), ev)).find("[P"),
+        std::string_view::npos
+    );
+    app.setFormatMask(LOG_FMT_T_INFO);
+    EXPECT_NE(
+        std::string_view(line, app.formatForTest(line, sizeof(line), ev)).find("[T"),
+        std::string_view::npos
+    );
+    app.setFormatMask(LOG_FMT_SEQ);
+    EXPECT_EQ(
+        std::string_view(line, app.formatForTest(line, sizeof(line), ev)),
+        "[#42] payload\n"
+    );
+
+    /* source location flag combinations */
+    LogEvent no_loc_ev;
+    no_loc_ev.setLogLevel(LogLevel::level::INFO);
+    no_loc_ev.setMsg("plain");
+    app.setFormatMask(LOG_FMT_DIR | LOG_FMT_LINE | LOG_FMT_FUNC);
+    EXPECT_EQ(
+        std::string_view(line, app.formatForTest(line, sizeof(line), no_loc_ev)),
+        "plain\n"
+    );
+
+    app.setFormatMask(LOG_FMT_DIR);
+    const std::string_view dir_only(line, app.formatForTest(line, sizeof(line), ev));
+    EXPECT_NE(dir_only.find(ev.getFile()), std::string_view::npos);
+    EXPECT_EQ(dir_only.find(ev.getFunction()), std::string_view::npos);
+
+    app.setFormatMask(LOG_FMT_LINE);
+    const std::string_view line_only(line, app.formatForTest(line, sizeof(line), ev));
+    EXPECT_NE(line_only.find('('), std::string_view::npos);
+    EXPECT_EQ(line_only.find(ev.getFile()), std::string_view::npos);
+
+    app.setFormatMask(LOG_FMT_FUNC);
+    const std::string_view func_only(line, app.formatForTest(line, sizeof(line), ev));
+    EXPECT_NE(func_only.find(ev.getFunction()), std::string_view::npos);
+    EXPECT_EQ(func_only.find(ev.getFile()), std::string_view::npos);
+
+    app.setFormatMask(LOG_FMT_DIR | LOG_FMT_FUNC);
+    const std::string_view dir_func(line, app.formatForTest(line, sizeof(line), ev));
+    EXPECT_NE(dir_func.find(ev.getFile()), std::string_view::npos);
+    EXPECT_NE(dir_func.find(ev.getFunction()), std::string_view::npos);
+
+    app.setFormatMask(LOG_FMT_LINE | LOG_FMT_FUNC);
+    const std::string_view line_func(line, app.formatForTest(line, sizeof(line), ev));
+    EXPECT_NE(line_func.find(ev.getFunction()), std::string_view::npos);
+    EXPECT_EQ(line_func.find(ev.getFile()), std::string_view::npos);
 }
 
 TEST(LoggerMacros, DispatchAcrossReferencePointerAndNull)
@@ -369,6 +659,30 @@ TEST(ConsoleAppender, PipeOutputColorAndErrorCounting)
     EXPECT_EQ(broken_console.getWriteErrors(), 1U);
 }
 
+TEST(ConsoleAppender, StderrRoutingThresholdAndEmptyEvent)
+{
+    StderrPipeRedirector redirect;
+    ConsoleAppender err_console("stderr");
+    err_console.setThresholdLevel(LogLevel::level::WARN);
+    err_console.setColorEnabled(false);
+
+    Logger logger("stderr-test", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+    logger.setAppender(&err_console);
+
+    LOG_INFO(logger, "err", "filtered below appender threshold");
+    LOG_WARN(logger, "err", "");
+    LOG_ERROR(logger, "err", "stderr error line");
+    LOG_FATAL(logger, "err", "stderr fatal line");
+    logger.flush();
+    EXPECT_EQ(err_console.getWriteErrors(), 0U);
+
+    const std::string captured = redirect.finishAndRead();
+    EXPECT_EQ(captured.find("filtered below appender threshold"), std::string::npos);
+    EXPECT_NE(captured.find("W/err"), std::string::npos);
+    EXPECT_NE(captured.find("stderr error line"), std::string::npos);
+    EXPECT_NE(captured.find("stderr fatal line"), std::string::npos);
+}
+
 TEST(FileAppender, DirectoryCreationRotationAndReopen)
 {
     EXPECT_THROW((void)FileAppender(""), std::invalid_argument);
@@ -422,6 +736,131 @@ TEST(FileAppender, DirectoryCreationRotationAndReopen)
         file_app.reopen(true);
         EXPECT_EQ(file_app.getFileSize(), 0U);
     }
+}
+
+TEST(FileAppender, ErrorsSettingsZeroRotationAndBrokenFd)
+{
+    ScopedTempDir tmp("test_logger_file_edge");
+
+    /* regular file blocking parent directory creation triggers mkdir ENOTDIR */
+    const std::filesystem::path blocker = tmp.path() / "blocker_file";
+    {
+        std::ofstream ofs(blocker, std::ios::binary);
+        ofs << "x";
+    }
+    EXPECT_THROW(
+        (void)FileAppender((blocker / "sub" / "app.log").string()),
+        std::system_error
+    );
+    /* opening an existing directory as log file triggers open EISDIR */
+    EXPECT_THROW((void)FileAppender(tmp.path().string()), std::system_error);
+
+    /* opening an empty existing file with is_trunc=false reports size 0 */
+    const std::filesystem::path empty_file = tmp.path() / "empty.log";
+    {
+        std::ofstream ofs(empty_file, std::ios::binary);
+    }
+    {
+        FileAppender app(empty_file.string(), 0U, 0U, false, LogLevel::level::FATAL);
+        EXPECT_EQ(app.getFileSize(), 0U);
+
+        /* threshold filtering on FileAppender */
+        app.setThresholdLevel(LogLevel::level::WARN);
+        Logger logger("file-zero", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        LOG_INFO(logger, "f", "filtered by appender threshold");
+        logger.flush();
+        EXPECT_EQ(app.getFileSize(), 0U);
+
+        /* max_file_size == 0 disables rotation even past kBufferCapacity */
+        app.setThresholdLevel(LogLevel::level::VERBOSE);
+        app.setFsyncEnabled(false);
+        app.setSyncLevel(LogLevel::level::FATAL);
+        const std::string chunk(96U, 'B');
+        for (int i = 0; i < 120; ++i)
+            LOG_INFO(logger, "bulk", chunk);
+        logger.flush();
+        EXPECT_GT(app.getFileSize(), FileAppender::kBufferCapacity);
+        EXPECT_FALSE(std::filesystem::exists(empty_file.string() + ".0"));
+
+        /* rotate with max_backup_num == 0 and fsync disabled */
+        app.setMaxBackupNum(0U);
+        app.setMaxFileSize(200U);
+        app.setSyncLevel(LogLevel::level::WARN);
+        LOG_WARN(logger, "rot", chunk);
+        EXPECT_FALSE(std::filesystem::exists(empty_file.string() + ".0"));
+        EXPECT_EQ(app.getWriteErrors(), 0U);
+    }
+
+    /* non-empty directory at <path>.0 triggers rename error during rotation */
+    const std::filesystem::path rename_err_path = tmp.path() / "rename_err.log";
+    const std::filesystem::path backup_dir = rename_err_path.string() + ".0";
+    std::filesystem::create_directories(backup_dir);
+    {
+        std::ofstream ofs(backup_dir / "keep", std::ios::binary);
+        ofs << "busy";
+    }
+    {
+        FileAppender app(rename_err_path.string(), 120U, 1U, true, LogLevel::level::ERROR);
+        Logger logger("rot-err", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        LOG_INFO(logger, "r", std::string(140U, 'R'));
+        logger.flush();
+        EXPECT_GE(app.getWriteErrors(), 1U);
+    }
+
+    /* removing parent directory before rotation leaves fd_ < 0 cleanly */
+    const std::filesystem::path vanish_dir = tmp.path() / "vanish";
+    const std::filesystem::path vanish_log = vanish_dir / "v.log";
+    {
+        FileAppender app(vanish_log.string(), 120U, 1U, true, LogLevel::level::ERROR);
+        Logger logger("vanish", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        std::filesystem::remove_all(vanish_dir);
+        LOG_INFO(logger, "v", std::string(140U, 'V'));
+        logger.flush();
+        const std::uint64_t errs_after_rot = app.getWriteErrors();
+        EXPECT_GE(errs_after_rot, 1U);
+        /* subsequent append sees fd_ < 0 and counts write error without crashing */
+        LOG_ERROR(logger, "v", "after failed rotate");
+        EXPECT_GT(app.getWriteErrors(), errs_after_rot);
+    }
+
+    /* /dev/full triggers write failure and fsync failure error accounting */
+    if (::access("/dev/full", W_OK) == 0)
+    {
+        FileAppender full_app("/dev/full", 0U, 0U, false, LogLevel::level::ERROR);
+        Logger logger("dev-full", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&full_app);
+        LOG_ERROR(logger, "full", "enospc expected");
+        EXPECT_GE(full_app.getWriteErrors(), 2U);
+    }
+}
+
+TEST(LoggerAppenderManagement, RegistrationErrorsAndMiddleRemoval)
+{
+    std::array<CaptureAppender, Logger::kMaxAppenders> table;
+    CaptureAppender extra;
+    Logger logger("app-mgmt", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+    EXPECT_THROW(logger.setAppender(nullptr), std::invalid_argument);
+    EXPECT_THROW(logger.removeAppender(&extra), std::invalid_argument);
+
+    for (auto& app: table)
+        logger.setAppender(&app);
+
+    EXPECT_THROW(logger.setAppender(&table[0]), std::invalid_argument);
+    EXPECT_THROW(logger.setAppender(&extra), std::invalid_argument);
+
+    /* remove middle entry and verify remaining entries shift intact */
+    logger.removeAppender(&table[1]);
+    EXPECT_THROW(logger.removeAppender(&table[1]), std::invalid_argument);
+
+    LOG_INFO(logger, "mgmt", "after-middle-remove");
+    EXPECT_EQ(table[0].count(), 1U);
+    EXPECT_EQ(table[1].count(), 0U);
+    EXPECT_EQ(table[2].count(), 1U);
+    EXPECT_EQ(table[Logger::kMaxAppenders - 1U].count(), 1U);
+    logger.clearAppenders();
 }
 
 TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
@@ -498,6 +937,132 @@ TEST(LoggerFilter, ThresholdsTagsKeywordsHexdumpAndAssert)
     ASSERT_EQ(assert_events.size(), 1U);
     EXPECT_EQ(assert_events[0].getLogLevel(), LogLevel::level::FATAL);
     EXPECT_NE(assert_events[0].getMsg().find("2 == 3"), std::string::npos);
+}
+
+TEST(LoggerFilter, EdgeCasesDirectCallsTagOverflowAndHexdumpBounds)
+{
+    CaptureAppender cap;
+    Logger logger("", LogLevel::level::INFO, Logger::Option { .async = false });
+    EXPECT_EQ(logger.getName(), "root");
+    EXPECT_EQ(logger.getDroppedCount(), 0U);
+    EXPECT_EQ(logger.getNormalDroppedCount(), 0U);
+    EXPECT_EQ(logger.getCriticalDroppedCount(), 0U);
+    logger.setAppender(&cap);
+
+    logger.setThresholdLevel(LogLevel::level::WARN);
+    EXPECT_EQ(logger.getThresholdLevel(), LogLevel::level::WARN);
+
+    /* direct calls exercise passesPreFilter guards bypassed by macros */
+    EXPECT_FALSE(logger.log(LogLevel::level::UNKNOWN, "t", "unknown"));
+    EXPECT_FALSE(logger.log(LogLevel::level::OFF, "t", "off"));
+    EXPECT_FALSE(logger.log(LogLevel::level::INFO, "t", "below threshold"));
+    logger.setOutputEnabled(false);
+    EXPECT_FALSE(logger.log(LogLevel::level::ERROR, "t", "disabled"));
+    logger.setOutputEnabled(true);
+
+    logger.setThresholdLevel(LogLevel::level::VERBOSE);
+
+    /* tag level lookup, updates, clipping, overflow, and clear */
+    EXPECT_EQ(logger.getTagLevel(""), LogLevel::level::VERBOSE);
+    EXPECT_EQ(logger.getTagLevel("missing"), LogLevel::level::VERBOSE);
+    EXPECT_FALSE(logger.setTagLevel("", LogLevel::level::WARN));
+    EXPECT_TRUE(logger.setTagLevel("never_set", LogLevel::level::VERBOSE));
+
+    const std::string long_tag(LogEvent::kTagCapacity + 8U, 'x');
+    EXPECT_TRUE(logger.setTagLevel(long_tag, LogLevel::level::WARN));
+    EXPECT_EQ(logger.getTagLevel(long_tag), LogLevel::level::WARN);
+    EXPECT_TRUE(logger.setTagLevel(long_tag, LogLevel::level::ERROR));
+    EXPECT_EQ(logger.getTagLevel(long_tag), LogLevel::level::ERROR);
+    EXPECT_EQ(logger.getTagLevel("unregistered"), LogLevel::level::VERBOSE);
+
+    /* empty tag + empty message while tag overrides are active */
+    EXPECT_TRUE(logger.log(LogLevel::level::INFO, "", ""));
+
+    for (std::size_t i = 1U; i < Logger::kTagLvlMaxNum; ++i)
+        EXPECT_TRUE(logger.setTagLevel("tag_" + std::to_string(i), LogLevel::level::WARN));
+    EXPECT_FALSE(logger.setTagLevel("overflow_tag", LogLevel::level::WARN));
+
+    logger.clearTagLevels();
+    EXPECT_EQ(logger.getTagLevel(long_tag), LogLevel::level::VERBOSE);
+    EXPECT_TRUE(logger.setTagLevel("after_clear", LogLevel::level::INFO));
+    logger.clearTagLevels();
+
+    /* hostname copy boundaries and empty hostname */
+    char host_buf[16] {};
+    EXPECT_EQ(logger.copyHostname(nullptr, sizeof(host_buf)), 0U);
+    EXPECT_EQ(logger.copyHostname(host_buf, 0U), 0U);
+    EXPECT_EQ(logger.copyHostname(host_buf, 1U), 0U);
+    logger.setHostname("robot-long-name");
+    EXPECT_EQ(logger.copyHostname(host_buf, 6U), 5U);
+    EXPECT_EQ(std::string_view(host_buf), "robot");
+    logger.setHostname("");
+    EXPECT_EQ(logger.copyHostname(host_buf, sizeof(host_buf)), 0U);
+
+    /* submit / logPrintf / logFormat pre-filter and keyword rejection paths */
+    logger.setFilterKeyword("MATCH");
+    LogEvent raw_ev;
+    raw_ev.setLogLevel(LogLevel::level::INFO);
+    raw_ev.setTag("sub");
+    raw_ev.setMsg("no_kw");
+    EXPECT_FALSE(logger.submit(raw_ev));
+
+    raw_ev.setLogLevel(LogLevel::level::UNKNOWN);
+    EXPECT_FALSE(logger.submit(raw_ev));
+
+    raw_ev.setLogLevel(LogLevel::level::INFO);
+    raw_ev.setMsg("has MATCH");
+    EXPECT_TRUE(logger.submit(raw_ev));
+
+    const char* volatile null_fmt = nullptr;
+    EXPECT_FALSE(
+        logger.logPrintf(LogLevel::level::INFO, "pf", std::source_location::current(), null_fmt, 0)
+    );
+    EXPECT_FALSE(
+        logger.logPrintf(LogLevel::level::OFF, "pf", std::source_location::current(), "MATCH %d", 1)
+    );
+    EXPECT_FALSE(
+        logger.logPrintf(LogLevel::level::INFO, "pf", std::source_location::current(), "drop %d", 1)
+    );
+    const std::string huge_msg = "MATCH_" + std::string(LogEvent::kMsgCapacity + 20U, 'M');
+    EXPECT_TRUE(
+        logger.logPrintf(
+            LogLevel::level::INFO,
+            "pf",
+            std::source_location::current(),
+            "%s",
+            huge_msg.c_str()
+        )
+    );
+
+#if defined(__cpp_lib_format) && __cpp_lib_format >= 201907L
+    EXPECT_FALSE(
+        logger.logFormat(LogLevel::level::OFF, "fm", std::source_location::current(), "MATCH {}", 1)
+    );
+    EXPECT_FALSE(
+        logger.logFormat(LogLevel::level::INFO, "fm", std::source_location::current(), "drop {}", 1)
+    );
+#endif
+    logger.setFilterKeyword("");
+
+    /* hexdump edge cases: null, zero size, filtered threshold, width 0 and > 32, long name */
+    cap.clear();
+    const std::uint8_t bytes[4] = { 0xDE, 0xAD, 0xBE, 0xEF };
+    logger.hexdump("hex", "buf", 16U, nullptr, sizeof(bytes));
+    logger.hexdump("hex", "buf", 16U, bytes, 0U);
+    logger.setThresholdLevel(LogLevel::level::WARN);
+    logger.hexdump("hex", "buf", 16U, bytes, sizeof(bytes));
+    EXPECT_EQ(cap.count(), 0U);
+
+    logger.setThresholdLevel(LogLevel::level::VERBOSE);
+    logger.hexdump("hex", "very_long_hexdump_label_exceeding_24_bytes", 0U, bytes, sizeof(bytes));
+    logger.hexdump("hex", "wide", 64U, bytes, sizeof(bytes));
+    EXPECT_EQ(cap.count(), 2U);
+
+    /* assertFailed clips long expressions */
+    cap.clear();
+    logger.assertFailed(std::string(220U, 'E'));
+    ASSERT_EQ(cap.count(), 1U);
+    EXPECT_EQ(cap.snapshot()[0].getLogLevel(), LogLevel::level::FATAL);
 }
 
 TEST(LoggerHostname, DefaultOverrideAndEventPreservation)
@@ -848,6 +1413,172 @@ TEST(LoggerOption, SyncSkipsAsyncQueuesBoundedStackAndDiagnostics)
     EXPECT_GE(probe.observedStack(), async_logger.getWorkerStackSize());
     EXPECT_LT(probe.observedStack(), 2U * 1024U * 1024U);
 #endif
+}
+
+TEST(LoggerAsync, ArbitrationStackDefaultsLifecycleAndCriticalOverflow)
+{
+    /* roundUpToMultiple unit <= 1, pow2, non-pow2, and overflow edges */
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(100U, 0U), 100U);
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(100U, 1U), 100U);
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(4096U, 4096U), 4096U);
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(4097U, 4096U), 8192U);
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(30U, 10U), 30U);
+    EXPECT_EQ(details::logger_detail::roundUpToMultiple(31U, 10U), 40U);
+    EXPECT_EQ(
+        details::logger_detail::roundUpToMultiple(std::numeric_limits<std::size_t>::max(), 10U),
+        0U
+    );
+
+    /* async logger with OS-default stack (worker_stack_size == 0), idempotent start/stop, post-stop reject */
+    {
+        CaptureAppender cap;
+        Logger logger(
+            "os-stack",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 8U, .critical_capacity = 8U, .async = true, .worker_stack_size = 0U }
+        );
+        EXPECT_EQ(logger.getWorkerStackSize(), 0U);
+        logger.setAppender(&cap);
+        logger.start();
+        logger.start();
+        EXPECT_TRUE(logger.log(LogLevel::level::INFO, "life", "running"));
+        logger.flush();
+        logger.stop();
+        logger.stop();
+        EXPECT_FALSE(logger.log(LogLevel::level::INFO, "life", "after-stop"));
+        EXPECT_EQ(cap.count(), 1U);
+    }
+
+    /* start() invoked inside appender callback must throw */
+    {
+        BlockingAppender cb_start;
+        Logger logger("start-cb", LogLevel::level::DEBUG, Logger::Option { .async = true });
+        cb_start.setCallback(&logger, BlockingAppender::CallbackAction::Start);
+        cb_start.release();
+        logger.setAppender(&cb_start);
+        logger.start();
+        LOG_INFO(logger, "cb", "callback start");
+        logger.flush();
+        logger.stop();
+        EXPECT_TRUE(cb_start.startThrew());
+    }
+
+    /* unstarted async logger drains on flush() and stop(), plus critical ring overflow */
+    {
+        CaptureAppender cap;
+        Logger logger(
+            "unstarted",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 4U, .critical_capacity = 2U, .async = true }
+        );
+        logger.setAppender(&cap);
+        LOG_INFO(logger, "u", "pre-flush");
+        logger.flush();
+        EXPECT_EQ(cap.count(), 1U);
+
+        for (int i = 0; i < 5; ++i)
+            LOG_PRINTF_ERROR(logger, "crit", "e=%d", i);
+        EXPECT_EQ(logger.getCriticalDroppedCount(), 3U);
+        EXPECT_EQ(logger.getDroppedCount(), 3U);
+        logger.stop();
+        EXPECT_EQ(cap.count(), 3U);
+    }
+
+    /* critical-only burst (> 8) exercises critical_budget replenishment fallback */
+    {
+        CaptureAppender cap;
+        Logger logger(
+            "crit-burst",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 16U, .critical_capacity = 32U, .async = true }
+        );
+        logger.setAppender(&cap);
+        for (int i = 0; i < 12; ++i)
+            LOG_PRINTF_ERROR(logger, "cb", "c=%d", i);
+        logger.start();
+        logger.flush();
+        logger.stop();
+        EXPECT_EQ(cap.count(), 12U);
+    }
+
+    /* simultaneous critical + normal burst while blocked exercises 8:1 arbitration */
+    {
+        BlockingAppender blocking;
+        Logger logger(
+            "arb",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 32U, .critical_capacity = 32U, .async = true }
+        );
+        logger.setAppender(&blocking);
+        logger.start();
+
+        LOG_INFO(logger, "arb", "gate");
+        ASSERT_TRUE(blocking.waitUntilEntered());
+
+        for (int i = 0; i < 10; ++i)
+            LOG_PRINTF_ERROR(logger, "arb", "c%d", i);
+        for (int i = 0; i < 4; ++i)
+            LOG_PRINTF_INFO(logger, "arb", "n%d", i);
+
+        blocking.release();
+        logger.flush();
+        logger.stop();
+
+        const auto lvls = blocking.levels();
+        ASSERT_EQ(lvls.size(), 15U);
+        EXPECT_EQ(lvls[0], LogLevel::level::INFO);
+        for (std::size_t i = 1U; i <= 8U; ++i)
+            EXPECT_EQ(lvls[i], LogLevel::level::ERROR);
+        EXPECT_EQ(lvls[9], LogLevel::level::INFO);
+        EXPECT_EQ(lvls[10], LogLevel::level::ERROR);
+        EXPECT_EQ(lvls[11], LogLevel::level::ERROR);
+    }
+
+    /* queued batch > 64 exercises multi-batch drainBatch loop exit */
+    {
+        CaptureAppender cap;
+        Logger logger(
+            "batch64",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 128U, .critical_capacity = 16U, .async = true }
+        );
+        logger.setAppender(&cap);
+        for (int i = 0; i < 72; ++i)
+            LOG_PRINTF_INFO(logger, "b", "m=%d", i);
+        logger.start();
+        logger.flush();
+        logger.stop();
+        EXPECT_EQ(cap.count(), 72U);
+    }
+
+    /* concurrent double-buffered config updates under active readers */
+    {
+        Logger logger("cfg-race", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        std::atomic<bool> done { false };
+        std::vector<std::thread> readers;
+        for (int r = 0; r < 2; ++r)
+        {
+            readers.emplace_back([&]() {
+                char buf[32] {};
+                while (!done.load(std::memory_order_acquire))
+                {
+                    (void)logger.copyHostname(buf, sizeof(buf));
+                    (void)logger.getTagLevel("motor");
+                }
+            });
+        }
+        for (int i = 0; i < 1000; ++i)
+        {
+            logger.setHostname((i % 2 == 0) ? "node-a" : "node-b");
+            logger.setTagLevel(
+                "motor",
+                (i % 2 == 0) ? LogLevel::level::WARN : LogLevel::level::INFO
+            );
+        }
+        done.store(true, std::memory_order_release);
+        for (auto& th: readers)
+            th.join();
+    }
 }
 
 } // namespace

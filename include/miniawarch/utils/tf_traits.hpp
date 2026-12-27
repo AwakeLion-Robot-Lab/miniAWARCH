@@ -34,11 +34,11 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
- * @brief common utilities and building blocks
+ * @brief compile-time 3D coordinate transform primitives and trees
  */
-namespace utils {
+namespace tf {
     /* ---------------------------------- Types: Primitives --------------------------------- */
 
     /***
@@ -236,12 +236,12 @@ namespace utils {
         /***
          * @brief 3D translation component type
          */
-        using Translation = utils::Translation<Scalar>;
+        using Translation = tf::Translation<Scalar>;
 
         /***
          * @brief Hamilton unit-quaternion rotation component type
          */
-        using Rotation = utils::Rotation<Scalar>;
+        using Rotation = tf::Rotation<Scalar>;
 
         /***
          * @brief paired `manif::SE3` Lie-group type
@@ -439,17 +439,17 @@ namespace utils {
         /***
          * @brief 3D Cartesian translation vector POD (`x, y, z`)
          */
-        using Translation = utils::Translation<Scalar>;
+        using Translation = tf::Translation<Scalar>;
 
         /***
          * @brief Hamilton unit-quaternion orientation POD (`w, x, y, z`)
          */
-        using Rotation = utils::Rotation<Scalar>;
+        using Rotation = tf::Rotation<Scalar>;
 
         /***
          * @brief rigid-body transform POD (`Translation` + Hamilton `Rotation`)
          */
-        using Transform = utils::Transform<Scalar>;
+        using Transform = tf::Transform<Scalar>;
 
         /***
          * @brief `manif::SE3` Lie-group transform type
@@ -1648,8 +1648,8 @@ namespace utils {
          */
         SourceTreeT* source_;
     };
-} // namespace utils
-} // namespace miniawarch
+} // namespace tf
+} // namespace mar
 
 #include "miniawarch/impl/utils/tf_traits_impl.hpp"
 

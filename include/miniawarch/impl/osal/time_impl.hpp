@@ -31,7 +31,7 @@
 // miniAWARCH library
 #include "miniawarch/osal/time.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace osal {
     namespace details {
         inline constexpr std::int64_t kNsPerUs = 1'000LL;
@@ -609,6 +609,6 @@ namespace osal {
     }
 
 } // namespace osal
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__OSAL__TIME_IMPL_HPP

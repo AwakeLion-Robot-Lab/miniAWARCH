@@ -147,7 +147,7 @@
    - 10 跳跨分支 V 树（`L5 -> R5`）中，`FastTF` 耗时 `72.0 ns`，`miniAWARCH utils` 耗时 `138 ns`，早期 `miniAWARCH comm` 耗时 `188–192 ns`。把差距拆开看，分属两类不同性质的成本：
      - **存储表示的固有权衡**：`FastTF` 每条边直接保存预展开的 `128 B` `Eigen::Isometry3d`（`4×4` 矩阵），面向单进程无并发读取且省略末尾正交化，以 `2.3×` 内存占用换取 SIMD 友好的固定尺寸矩阵乘；`miniAWARCH` 兼顾黑板单缓存行 `64 B` POD 传输与写入端零矩阵展开，保留 `56 B` 紧凑四元数并在多跳末尾做一次归一化。
      - **可以无损去掉的跨进程热路径冗余（校验前移 + 两阶段拆分）**：核对 `comm` 相对 `utils` 多出的 `54–70 ns` 发现，旧实现把 `tryPromoteTransform()` 放在每次查询的每一跳上，即使 `DynamicTransform::syncEdge()` 命中 `cur_count == meta.count` 快路径、或者边来自不可变的 `StaticTransform`，仍要逐边重算四元数平方范数与 `std::isfinite`，还把每跳的早退分支穿插在刚体乘法链中间妨碍编译器调度。
-     - **最终方案**：在 `BaseTransform::edge_meta_t`（每边 `40 B`）中增加 1 字节 `valid` 标志，将 `isUnitRotation()` 前移到数据进入本地镜像的三个边界完成：`StaticTransform` 构造与 `pullAllImmutableOnce()` 时逐边校验一次；`DynamicTransform::setTransform()` 写入镜像时记录合法性；`DynamicTransform::syncEdge()` 仅在 `cur_count != meta.count` 拉取新快照时校验一次并缓存 `valid`（若遇损坏数据则跳过覆写 `tree_`，但仍记录 `snap->count` 与 `valid = false`，避免同一损坏版本反复拷贝共享内存）。同时将 `comm::tryLookupTransform()` 拆成两个阶段：阶段一通过 `syncValidateChain()` 集中完成路径边同步与有效性判定（动态边走 `syncEdge()`、静态边直读 `edge_meta_.valid`、原始 `utils::TransformTree` 保留 `isUnitRotation()`）；阶段二通过 `accumulateVerifiedTransform()` 对已同步的本地连续镜像做无分支纯 POD 累乘。
+     - **最终方案**：在 `BaseTransform::edge_meta_t`（每边 `40 B`）中增加 1 字节 `valid` 标志，将 `isUnitRotation()` 前移到数据进入本地镜像的三个边界完成：`StaticTransform` 构造与 `pullAllImmutableOnce()` 时逐边校验一次；`DynamicTransform::setTransform()` 写入镜像时记录合法性；`DynamicTransform::syncEdge()` 仅在 `cur_count != meta.count` 拉取新快照时校验一次并缓存 `valid`（若遇损坏数据则跳过覆写 `tree_`，但仍记录 `snap->count` 与 `valid = false`，避免同一损坏版本反复拷贝共享内存）。同时将 `comm::tryLookupTransform()`（同时导出为 `mar::tf::tryLookupTransform()`）拆成两个阶段：阶段一通过 `syncValidateChain()` 集中完成路径边同步与有效性判定（动态边走 `syncEdge()`、静态边直读 `edge_meta_.valid`、原始 `mar::tf::TransformTree` 保留 `isUnitRotation()`）；阶段二通过 `accumulateVerifiedTransform()` 对已同步的本地连续镜像做无分支纯 POD 累乘。
      - **同屏障实测收益（GCC 13.3，`-O3 -DNDEBUG -DEIGEN_DONT_PARALLELIZE`，Ryzen 9 7945HX）**：5 跳向下 `comm::tryLookupSE3` 从 `102.5 ns` 降至 `84.2 ns`（`tryLookupTransform` `78.7 ns`），5 跳跨分支 LCA 从 `91.7 ns` 降至 `80.0 ns`（相对本地 `utils` 仅多 `9.1 ns`），10 跳全动态 V 树从 `187.8 ns` 降至 `154.9 ns`（`tryLookupTransform` `150.9 ns`，10 条跨进程动态边总附加开销压至 `17.0 ns`，折合单边 `1.7 ns`），单边写端保持 `6.4 ns`。
      - **明确不做进核心层的其他跳边权衡**：在本地镜像旁额外缓存 `3×4` 仿射矩阵会在高频写入场景增加每次更新的矩阵展开成本，输出 `Transform`/`manif::SE3` 时还需末尾反算四元数并把本地每边占用拉大到 `152 B`；在黑板头部维护共享全局版本号会让多进程并发写者在单条缓存行上产生严重争用，抬高写端尾延迟；以整树 `Root` 为原点做全局前缀缓存在千米级世界坐标下会因先加后减损失局部相对精度。
 
@@ -176,11 +176,12 @@
 ## 接口与用法
 
 头文件：
-- [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)、[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)
+- [comm.hpp](../../include/miniawarch/comm.hpp)（通信层聚合门面）与 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)（顶层聚合门面）
+- [layout.hpp](../../include/miniawarch/comm/layout.hpp)、[serializer.hpp](../../include/miniawarch/comm/serializer.hpp)、[blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)、[tf.hpp](../../include/miniawarch/comm/tf.hpp)
 - [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp)、[base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
 - [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp)、[subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
 
-定长消息使用 `Publisher<MsgT>(topic, depth)`（默认深度：`Inline` 为 64，池通道为 8）；变长 `RawPool` 与 `SerializedPool` 使用 `Publisher<MsgT>(topic, capacity, depth)`。订阅者通过 `Subscriber<MsgT>(topic, policy)` 连接并从 `TopicHeader` 读取配置。
+所有本地 IPC、黑板与序列化器公共类型均声明于 `mar::comm` / `mar::comm::ipc` 并一跳导出至 `mar::`；`comm/tf.hpp` 中的公共符号同时导出至 `mar::comm` 与 `mar::tf`。定长消息使用 `mar::Publisher<MsgT>(topic, depth)`（默认深度：`Inline` 为 64，池通道为 8）；变长 `RawPool` 与 `SerializedPool` 使用 `mar::Publisher<MsgT>(topic, capacity, depth)`。订阅者通过 `mar::Subscriber<MsgT>(topic, policy)` 连接并从 `TopicHeader` 读取配置。
 
 ```cpp
 #include "miniawarch/comm/ipc/publisher.hpp"
@@ -192,8 +193,8 @@ struct Frame {
 };
 
 // 超过 64 字节的定长 POD 自动分派至零拷贝 RawPool
-miniawarch::comm::ipc::Publisher<Frame> pub("camera/left", 8);
-miniawarch::comm::ipc::Subscriber<Frame> sub("camera/left", miniawarch::comm::ReceivePolicy::Sequential);
+mar::Publisher<Frame> pub("camera/left", 8);
+mar::Subscriber<Frame> sub("camera/left", mar::ReceivePolicy::Sequential);
 
 if (auto loan = pub.tryLoan())
 {
@@ -201,7 +202,7 @@ if (auto loan = pub.tryLoan())
     pub.publish(std::move(*loan));
 }
 
-miniawarch::comm::ReceiveInfo info {};
+mar::ReceiveInfo info {};
 if (auto frame = sub.tryBorrow(info))
 {
     const auto ts = frame->as<Frame>()->timestamp_ns;
@@ -209,12 +210,12 @@ if (auto frame = sub.tryBorrow(info))
 }
 ```
 
-对于 FlatBuffers 原生表对象（例如 `miniawarch-comm-msgs` 生成的 `miniawarch::msg::LogT`），订阅者借用句柄后直接原地校验访问：
+对于 FlatBuffers 原生表对象（例如 `miniawarch-comm-msgs` 生成的 `mar::msg::LogT`），订阅者借用句柄后直接原地校验访问：
 
 ```cpp
 if (auto loan = log_sub.tryBorrow())
 {
-    if (const auto* view = miniawarch::comm::Serializer<miniawarch::msg::LogT>::tryView(*loan))
+    if (const auto* view = mar::Serializer<mar::msg::LogT>::tryView(*loan))
     {
         // 读取 view 字段期间保持 loan 存活
         (void)view;
@@ -337,19 +338,19 @@ sequenceDiagram
 
 头文件：[tf.hpp](../../include/miniawarch/comm/tf.hpp) 与 [tf_impl.hpp](../../include/miniawarch/impl/comm/tf_impl.hpp)。
 
-`comm/tf` 组合 [utils/tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) 与 [comm/blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)，通过基类 `BaseTransform<ChildTs...>` 派生两个终态子类：`StaticTransform<ChildTs...>`（受 `FixedChildLinksCpt` 约束，编译期裁剪写接口）与 `DynamicTransform<ChildTs...>`（受 `DynamicChildLinksCpt` 约束）。
+`comm/tf` 组合 [utils/tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp)（`mar::tf` 命名空间）与 [comm/blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)，通过基类 `BaseTransform<ChildTs...>` 派生两个终态子类：`StaticTransform<ChildTs...>`（受 `FixedChildLinksCpt` 约束，编译期裁剪写接口）与 `DynamicTransform<ChildTs...>`（受 `DynamicChildLinksCpt` 约束）。`comm/tf.hpp` 中的公共类型、概念与跨树自由函数均定义在 `mar::comm` 中，并同步重导出至 `mar::tf`。
 
 ![miniAWARCH 共享内存坐标变换流水线](../assets/diagrams/comm-tf-pipeline.zh_CN.svg)
 
-- **按边分槽黑板协议**：每条有向边 `Parent -> Child` 在 `Blackboard` 中注册独立 `LocalData` 键 `"<ParentName>-><ChildName>"`（优先取 `LinkT::kName`，缺省时取 `layout::TypeTag<LinkT>::getName()`），槽位载荷为无隐式填充的 `utils::StampedTransform<Scalar>`（`double` 占 `64 B`，`float` 占 `40 B`）。按边分槽使多个进程可以并发写入不同动态关节且互不阻塞，支持独立配置每条边的单调时钟 TTL，并允许消费进程仅附着所需的边子集。
-- **连续句柄包与缓存局部元数据**：`BaseTransform` 按声明顺序依次持有 `blackboard_`、由 `utils::details::contiguous_pack_t` 存放的预解析句柄包 `SlotPack`（`Blackboard::SlotHandle<StampedTransform<Scalar>>`）、本地连续 `utils::TransformTree<ChildTs...>` 镜像 `tree_`，以及每边 40 字节的缓存局部元数据数组 `std::array<edge_meta_t, kJointCount>`（包含 `count`、`timestamp_ns`、`expiration_ns`、`stamp_ns` 与缓存单位四元数合法性标志 `valid`）。`BaseTransform` 将移动构造、移动赋值与析构限定在 `protected` 作用域，并通过 `clearMovedFrom()` 清空被移走对象的句柄与缓存元数据（同时将 `valid` 置为 `false`）。
-- **`StaticTransform` 热路径**：创建端以 `osal::Duration::max()` 一次性发布全部固定外参并直接从 `initial_tree` 初始化本地 `tree_` 与 `edge_meta_`（同时一次性执行 `utils::details::isUnitRotation()` 并将结果缓存到 `edge_meta_.valid`）；附着端在构造期间经 `pullAllImmutableOnce()` 拉取全部边、校验并缓存 `valid`，原地构造本地不可变 `tree_`。带父黑板名的构造重载经 `std::optional<std::string_view>` 透传至 `Blackboard`，传入空父名时立即抛出 `std::invalid_argument`。运行期坐标变换读取（`getTransform()`、`getSE3()`、`lookupSE3()`、`lookupTransform()` 与 `cast()`）全程仅访问本地连续内存，零原子操作、零共享内存拷贝（`getCount()` 直接查询共享内存）。
+- **按边分槽黑板协议**：每条有向边 `Parent -> Child` 在 `Blackboard` 中注册独立 `LocalData` 键 `"<ParentName>-><ChildName>"`（优先取 `LinkT::kName`，缺省时取 `layout::TypeTag<LinkT>::getName()`），槽位载荷为无隐式填充的 `mar::tf::StampedTransform<Scalar>`（`double` 占 `64 B`，`float` 占 `40 B`）。按边分槽使多个进程可以并发写入不同动态关节且互不阻塞，支持独立配置每条边的单调时钟 TTL，并允许消费进程仅附着所需的边子集。
+- **连续句柄包与缓存局部元数据**：`BaseTransform` 按声明顺序依次持有 `blackboard_`、由 `mar::tf::details::contiguous_pack_t` 存放的预解析句柄包 `SlotPack`（`Blackboard::SlotHandle<StampedTransform<Scalar>>`）、本地连续 `mar::tf::TransformTree<ChildTs...>` 镜像 `tree_`，以及每边 40 字节的缓存局部元数据数组 `std::array<edge_meta_t, kJointCount>`（包含 `count`、`timestamp_ns`、`expiration_ns`、`stamp_ns` 与缓存单位四元数合法性标志 `valid`）。`BaseTransform` 将移动构造、移动赋值与析构限定在 `protected` 作用域，并通过 `clearMovedFrom()` 清空被移走对象的句柄与缓存元数据（同时将 `valid` 置为 `false`）。
+- **`StaticTransform` 热路径**：创建端以 `osal::Duration::max()` 一次性发布全部固定外参并直接从 `initial_tree` 初始化本地 `tree_` 与 `edge_meta_`（同时一次性执行 `mar::tf::details::isUnitRotation()` 并将结果缓存到 `edge_meta_.valid`）；附着端在构造期间经 `pullAllImmutableOnce()` 拉取全部边、校验并缓存 `valid`，原地构造本地不可变 `tree_`。带父黑板名的构造重载经 `std::optional<std::string_view>` 透传至 `Blackboard`，传入空父名时立即抛出 `std::invalid_argument`。运行期坐标变换读取（`getTransform()`、`getSE3()`、`lookupSE3()`、`lookupTransform()` 与 `cast()`）全程仅访问本地连续内存，零原子操作、零共享内存拷贝（`getCount()` 直接查询共享内存）。
 - **`DynamicTransform` 计数短路同步与两阶段查询**：`setTransform()` 接受 `Transform`、`(Translation, Rotation)` 或 `manif::SE3`，经 `SlotHandle::write()` 发布并同步刷新 `tree_` 与 `edge_meta_`（记录当前旋转的 `valid` 标志）；`releaseWrite()` 主动释放单边 OFD 写锁以支持写入进程交接。`syncEdge(now)` 先以 `memory_order_acquire` 读取 `slot.getCount()`：计数未变时直接在本地核对 `meta.valid` 与缓存的 `(timestamp_ns, expiration_ns)` 且零载荷拷贝、零浮点校验；计数递增时调用 `slot.readWithMeta(now)` 并执行一次 `isUnitRotation()`，仅在合法时更新 `tree_`，同时刷新 `edge_meta_`（遇到损坏旋转时记录 `snap->count` 与 `valid = false`，避免同一损坏版本重复拷贝共享内存）。`tryLookupTransform(now)`、`tryLookupSE3(now)` 与 `tryCast(pose, now)` 均为 `noexcept`，拆分为两阶段执行：阶段一经 `syncValidateChain()` 仅同步并核验 `From -> LCA -> To` 路径涉及的边（动态边调 `syncEdge()`、静态边直读 `edge_meta_.valid`、纯本地 `TransformTree` 源调 `isUnitRotation()`）；阶段二经 `accumulateVerifiedTransform()` 对本地连续镜像执行无分支 POD 累乘并在末尾按 `details::kPathNeedsNormalize` 统一归一化一次，按需通过 `details::toSE3Unchecked()` 构造 `manif::SE3`；任一边过期、并发读取失败或携带非单位旋转时立即返回 `std::nullopt`。
-- **静态与动态跨树联合查询**：`noexcept` 自由函数 `comm::tryLookupTransform()`、`comm::tryLookupSE3()` 与 `comm::tryCast()` 接受 `const StaticTransform&`、非 `const` `DynamicTransform&` 及纯本地 `utils::TransformTree`/`TransformTreeView` 的任意组合，受 `SyncableTransformSourcesCpt` 约束（编译期校验路径上每条边归属唯一且动态树允许惰性同步）。
+- **静态与动态跨树联合查询**：`noexcept` 自由函数 `mar::tf::tryLookupTransform()`、`mar::tf::tryLookupSE3()` 与 `mar::tf::tryCast()`（同时位于 `mar::comm::`）接受 `const StaticTransform&`、非 `const` `DynamicTransform&` 及纯本地 `mar::tf::TransformTree`/`TransformTreeView` 的任意组合，受 `SyncableTransformSourcesCpt` 约束（编译期校验路径上每条边归属唯一且动态树允许惰性同步）。
 
 ### 内置标准消息、安装导出与规划扩展
 
-- **内置标准消息（`miniawarch-comm-msgs`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`）。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
+- **内置标准消息（`miniawarch-comm-msgs`，`namespace mar.msg;`）**：[header.fbs](../../include/miniawarch/comm/msg/header.fbs)（`Header`，16 字节，`Inline`）、[imu.fbs](../../include/miniawarch/comm/msg/imu.fbs)（`Imu`，40 字节，`Inline`）、[servo.fbs](../../include/miniawarch/comm/msg/servo.fbs)（`Servo`，32 字节，`Inline`）与 [log.fbs](../../include/miniawarch/comm/msg/log.fbs)（`Log`/`LogT`，`file_identifier "MLOG"`，`SerializedPool`），生成的 C++ 类型位于 `mar::msg` 命名空间。执行 `xmake install -o <prefix>` 会自动导出全部公共与生成头文件、`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake` 与 `.pc` 文件。
 - **规划扩展**：阶段一新增 `miniawarch-comm-web`（`zenoh-pico` C++ 封装）与 `IpcLogAppender`，复用本机话题名与借用切片对接 `PlotJuggler`、`Foxglove`、`rqt` 与 `awakelion-viewer`，并补充 `comm/ipc/bridge.hpp`、`rt_publisher.hpp` 与 `rt_subscriber.hpp`；阶段四补充面向异构多核间通信的 `comm/amp/`（`wire.hpp`、`transport.hpp`、`publisher.hpp`、`subscriber.hpp`）。
 
 ## 验证方案

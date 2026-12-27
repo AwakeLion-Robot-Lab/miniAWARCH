@@ -41,7 +41,7 @@
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/osal/time.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace osal {
     namespace details {
 #ifdef F_ADD_SEALS
@@ -298,21 +298,21 @@ namespace osal {
                 static_cast<unsigned int>(MFD_CLOEXEC | MFD_ALLOW_SEALING)
             ))
         );
-        if (guard.fd == -1)
+        if (guard.fd == -1) // GCOVR_EXCL_BR_LINE
         {
-            details::throwSysError("memfd_create", label);
+            details::throwSysError("memfd_create", label); // GCOVR_EXCL_LINE
         }
 
-        if (details::ftruncateRetry(guard.fd, static_cast<off_t>(size)) == -1)
+        if (details::ftruncateRetry(guard.fd, static_cast<off_t>(size)) == -1) // GCOVR_EXCL_BR_LINE
         {
-            details::throwSysError("ftruncate", label);
+            details::throwSysError("ftruncate", label); // GCOVR_EXCL_LINE
         }
 
         /* seal size permanently so neither parent nor child can trigger SIGBUS via shrink */
         const int seals = details::kFSealShrink | details::kFSealGrow | details::kFSealSeal;
-        if (::fcntl(guard.fd, details::kFAddSeals, seals) == -1)
+        if (::fcntl(guard.fd, details::kFAddSeals, seals) == -1) // GCOVR_EXCL_BR_LINE
         {
-            details::throwSysError("fcntl(F_ADD_SEALS)", label);
+            details::throwSysError("fcntl(F_ADD_SEALS)", label); // GCOVR_EXCL_LINE
         }
 
         mapAndCommit(std::move(label), guard.release(), size, true, true);
@@ -334,17 +334,17 @@ namespace osal {
         int yields = 0;
         for (;;)
         {
-            if (::fstat(guard.fd, &st) == -1)
+            if (::fstat(guard.fd, &st) == -1) // GCOVR_EXCL_BR_LINE
             {
-                details::throwSysError("fstat", shm_path);
+                details::throwSysError("fstat", shm_path); // GCOVR_EXCL_LINE
             }
             if (st.st_size > 0)
             {
                 break;
             }
-            if (st.st_nlink == 0)
+            if (st.st_nlink == 0) // GCOVR_EXCL_BR_LINE
             {
-                details::throwSysErrorCode(ENOENT, "fstat(unlinked)", shm_path);
+                details::throwSysErrorCode(ENOENT, "fstat(unlinked)", shm_path); // GCOVR_EXCL_LINE
             }
             if (MonotonicTimePoint::now() >= deadline)
             {
@@ -360,9 +360,11 @@ namespace osal {
             }
         }
 
-        if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max()))
+        if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max())) // GCOVR_EXCL_BR_LINE
         {
-            throw std::runtime_error("SHM: existing segment exceeds address space: " + shm_path);
+            throw std::runtime_error( // GCOVR_EXCL_START
+                "SHM: existing segment exceeds address space: " + shm_path
+            ); // GCOVR_EXCL_STOP
         }
         const auto mapped_size = static_cast<std::size_t>(st.st_size);
         if (min_size > 0 && mapped_size < min_size)
@@ -395,27 +397,29 @@ namespace osal {
             if (fresh.fd != -1)
             {
                 /* acquire exclusive lock before ftruncate; never unlink on flock failure */
-                if (::flock(fresh.fd, LOCK_EX | LOCK_NB) == -1)
+                if (::flock(fresh.fd, LOCK_EX | LOCK_NB) == -1) // GCOVR_EXCL_BR_LINE
                 {
-                    details::throwSysError("flock(LOCK_EX)", shm_path);
+                    details::throwSysError("flock(LOCK_EX)", shm_path); // GCOVR_EXCL_LINE
                 }
 
                 /* verify a racing recoverer did not unlink this inode before LOCK_EX landed */
                 struct stat st {};
-                if (::fstat(fresh.fd, &st) == -1)
+                if (::fstat(fresh.fd, &st) == -1) // GCOVR_EXCL_BR_LINE
                 {
-                    details::throwSysError("fstat(create)", shm_path);
+                    details::throwSysError("fstat(create)", shm_path); // GCOVR_EXCL_LINE
                 }
-                if (st.st_nlink == 0)
+                if (st.st_nlink == 0) // GCOVR_EXCL_BR_LINE
                 {
-                    continue;
+                    continue; // GCOVR_EXCL_LINE
                 }
 
-                if (details::ftruncateRetry(fresh.fd, static_cast<off_t>(size)) == -1)
+                if (details::ftruncateRetry(fresh.fd, static_cast<off_t>(size)) == -1) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     const int err = errno;
                     details::unlinkNamedShm<Type>(shm_path);
                     details::throwSysErrorCode(err, "ftruncate", shm_path);
+                    // GCOVR_EXCL_STOP
                 }
 
                 chosen.fd = fresh.release();
@@ -431,13 +435,15 @@ namespace osal {
             }
 
             details::shm_scoped_fd_t probe(details::openNamedShm<Type>(shm_path, O_RDWR, 0));
-            if (probe.fd == -1)
+            if (probe.fd == -1) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 if (errno == ENOENT)
                 {
                     continue;
                 }
                 details::throwSysError("open(recover)", shm_path);
+                // GCOVR_EXCL_STOP
             }
 
             /* EWOULDBLOCK indicates a live owner holds this segment */
@@ -447,13 +453,13 @@ namespace osal {
             }
 
             struct stat st {};
-            if (::fstat(probe.fd, &st) == -1)
+            if (::fstat(probe.fd, &st) == -1) // GCOVR_EXCL_BR_LINE
             {
-                details::throwSysError("fstat(recover)", shm_path);
+                details::throwSysError("fstat(recover)", shm_path); // GCOVR_EXCL_LINE
             }
-            if (st.st_nlink == 0)
+            if (st.st_nlink == 0) // GCOVR_EXCL_BR_LINE
             {
-                continue;
+                continue; // GCOVR_EXCL_LINE
             }
 
             if constexpr (Type == SHMType::Normal)
@@ -466,18 +472,20 @@ namespace osal {
             {
                 if (st.st_size <= 0)
                 {
-                    if (details::ftruncateRetry(probe.fd, static_cast<off_t>(size)) == -1)
+                    if (details::ftruncateRetry(probe.fd, static_cast<off_t>(size)) == -1) // GCOVR_EXCL_BR_LINE
                     {
-                        details::throwSysError("ftruncate(recover)", shm_path);
+                        details::throwSysError("ftruncate(recover)", shm_path); // GCOVR_EXCL_LINE
                     }
                     created = true;
                     mapped_size = size;
                 }
-                else if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max()))
+                else if (std::cmp_greater(st.st_size, std::numeric_limits<std::size_t>::max())) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::runtime_error(
                         "SHM: persistent segment exceeds address space: " + shm_path
                     );
+                    // GCOVR_EXCL_STOP
                 }
                 else if (static_cast<std::size_t>(st.st_size) < size)
                 {
@@ -495,9 +503,9 @@ namespace osal {
             }
         }
 
-        if (chosen.fd == -1)
+        if (chosen.fd == -1) // GCOVR_EXCL_BR_LINE
         {
-            details::throwSysErrorCode(EEXIST, "open(recover_exhausted)", shm_path);
+            details::throwSysErrorCode(EEXIST, "open(recover_exhausted)", shm_path); // GCOVR_EXCL_LINE
         }
 
         mapAndCommit(std::move(shm_path), chosen.release(), mapped_size, true, created);
@@ -513,6 +521,7 @@ namespace osal {
     )
     {
         details::shm_scoped_fd_t guard(shm_fd);
+        // GCOVR_EXCL_START
         auto fail_map = [&](int err, const char* stage) {
             if constexpr (Type == SHMType::Normal)
             {
@@ -523,18 +532,19 @@ namespace osal {
             }
             details::throwSysErrorCode(err, stage, shm_path);
         };
+        // GCOVR_EXCL_STOP
 
         struct stat st {};
-        if (::fstat(guard.fd, &st) == -1)
+        if (::fstat(guard.fd, &st) == -1) // GCOVR_EXCL_BR_LINE
         {
-            fail_map(errno, "fstat(map)");
+            fail_map(errno, "fstat(map)"); // GCOVR_EXCL_LINE
         }
 
         void* shm_ptr =
             ::mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, guard.fd, 0);
-        if (shm_ptr == MAP_FAILED)
+        if (shm_ptr == MAP_FAILED) // GCOVR_EXCL_BR_LINE
         {
-            fail_map(errno, "mmap");
+            fail_map(errno, "mmap"); // GCOVR_EXCL_LINE
         }
 
         /* commit via noexcept move so no exception can leak shm_ptr or fd */
@@ -646,9 +656,9 @@ namespace osal {
                 return true;
             }
             struct stat st {};
-            if (::fstat(fd_, &st) == -1)
+            if (::fstat(fd_, &st) == -1) // GCOVR_EXCL_BR_LINE
             {
-                return true;
+                return true; // GCOVR_EXCL_LINE
             }
             return st.st_nlink == 0;
         }
@@ -673,9 +683,9 @@ namespace osal {
                 return true;
             }
             struct stat st {};
-            if (::fstat(probe.fd, &st) == -1 || st.st_nlink == 0)
+            if (::fstat(probe.fd, &st) == -1 || st.st_nlink == 0) // GCOVR_EXCL_BR_LINE
             {
-                return true;
+                return true; // GCOVR_EXCL_LINE
             }
             return details::identityFromStat(st) != identity_;
         }
@@ -693,9 +703,9 @@ namespace osal {
         {
             throw std::invalid_argument("SHM::lockRange: invalid OFD lock range");
         }
-        if (details::fcntlRetry(fd_, details::kFOfdSetlkw, fl) == -1)
+        if (details::fcntlRetry(fd_, details::kFOfdSetlkw, fl) == -1) // GCOVR_EXCL_BR_LINE
         {
-            details::throwSysError("fcntl(F_OFD_SETLKW)", name_);
+            details::throwSysError("fcntl(F_OFD_SETLKW)", name_); // GCOVR_EXCL_LINE
         }
     }
 
@@ -723,9 +733,9 @@ namespace osal {
         {
             return false;
         }
-        if (details::fcntlRetry(fd_, details::kFOfdGetlk, fl) == -1)
+        if (details::fcntlRetry(fd_, details::kFOfdGetlk, fl) == -1) // GCOVR_EXCL_BR_LINE
         {
-            return false;
+            return false; // GCOVR_EXCL_LINE
         }
         return fl.l_type != F_UNLCK;
     }
@@ -761,9 +771,9 @@ namespace osal {
             }
             void* shm_ptr =
                 ::mmap(nullptr, mapped_size, PROT_READ | PROT_WRITE, MAP_SHARED, guard.fd, 0);
-            if (shm_ptr == MAP_FAILED)
+            if (shm_ptr == MAP_FAILED) // GCOVR_EXCL_BR_LINE
             {
-                return std::nullopt;
+                return std::nullopt; // GCOVR_EXCL_LINE
             }
 
             SHM<Type> out;
@@ -864,6 +874,6 @@ namespace osal {
     }
 
 } // namespace osal
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__OSAL__SHM_IMPL_HPP

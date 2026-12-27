@@ -60,6 +60,7 @@ Follow [.clang-format](.clang-format) (C++20, 4-space indentation, 100-column li
 - Document namespaces, classes, structs, type aliases, member functions, and private members with concise `/*** ... */` English Doxygen blocks (`@brief`, `@tparam`, `@param`, `@return`/`@retval`, `@throw`, `@details`).
 - Use `/* ... */` for invariants a reader needs to verify, such as which release store a load observes or when a slot can be reused. Omit comments that repeat an assignment, loop, or function name.
 - Enforce compile-time type requirements (`is_always_lock_free`, `is_trivially_copyable_v`, `is_nothrow_assignable_v`) with `static_assert`.
+- Place public declarations in the canonical layer namespace under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`), re-export public leaf symbols into `mar::` (and into `mar::tf` for `comm/tf.hpp`), and keep umbrella facade headers (`miniawarch/osal.hpp`, `miniawarch/utils.hpp`, `miniawarch/comm.hpp`, `miniawarch/miniawarch.hpp`) synchronized. Built-in FlatBuffers schemas declare `namespace mar.msg;`.
 - Follow the existing naming conventions: `PascalCase` public classes and structs, `PascalCaseCpt` C++20 concepts, `camelCase` methods and functions (explicit `get*`/`set*` prefixes on public accessors and mutators, with `osal/time.hpp` preserving `std::chrono`-style time APIs), `kPascalCase` constants, `snake_case_` private members, and `snake_case_t` internal types (private or `details` structs).
 
 ### Real-time and build constraints

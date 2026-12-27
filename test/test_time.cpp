@@ -36,12 +36,12 @@
 namespace {
 
 using namespace std::chrono_literals;
-using miniawarch::osal::Duration;
-using miniawarch::osal::MonotonicTimePoint;
-using miniawarch::osal::PeriodicTimer;
-using miniawarch::osal::RealtimeTimePoint;
-using miniawarch::osal::Stopwatch;
-using miniawarch::osal::TickInfo;
+using mar::osal::Duration;
+using mar::osal::MonotonicTimePoint;
+using mar::osal::PeriodicTimer;
+using mar::osal::RealtimeTimePoint;
+using mar::osal::Stopwatch;
+using mar::osal::TickInfo;
 
 template<typename A, typename B>
 concept CanSubtractCpt = requires(A a, B b) { a - b; };
@@ -180,19 +180,19 @@ TEST(TimePointTest, ArithmeticAndLiveClocks)
 TEST(TimeWaitTest, SleepAndSpinBounds)
 {
     const MonotonicTimePoint start = MonotonicTimePoint::now();
-    miniawarch::osal::sleepFor(Duration::zero());
-    miniawarch::osal::sleepFor(Duration::fromMilliseconds(-5));
-    miniawarch::osal::sleepUntil(start - 1ms);
-    miniawarch::osal::sleepUntil(MonotonicTimePoint::epoch());
+    mar::osal::sleepFor(Duration::zero());
+    mar::osal::sleepFor(Duration::fromMilliseconds(-5));
+    mar::osal::sleepUntil(start - 1ms);
+    mar::osal::sleepUntil(MonotonicTimePoint::epoch());
     EXPECT_LT((MonotonicTimePoint::now() - start).milliseconds(), 10.0);
 
     const MonotonicTimePoint before_sleep = MonotonicTimePoint::now();
-    miniawarch::osal::sleepFor(5ms);
+    mar::osal::sleepFor(5ms);
     const Duration slept = MonotonicTimePoint::now() - before_sleep;
     EXPECT_GE(slept, Duration(5ms));
 
     const MonotonicTimePoint spin_target = MonotonicTimePoint::now() + 500us;
-    miniawarch::osal::spinUntil(spin_target);
+    mar::osal::spinUntil(spin_target);
     EXPECT_GE(MonotonicTimePoint::now(), spin_target);
 }
 
@@ -210,13 +210,13 @@ TEST(TimeWaitTest, SleepUntilRetriesOnEintr)
     const MonotonicTimePoint target = MonotonicTimePoint::now() + 25ms;
 
     std::thread signaller([main_tid]() {
-        miniawarch::osal::sleepFor(5ms);
+        mar::osal::sleepFor(5ms);
         ::pthread_kill(main_tid, SIGUSR1);
-        miniawarch::osal::sleepFor(5ms);
+        mar::osal::sleepFor(5ms);
         ::pthread_kill(main_tid, SIGUSR1);
     });
 
-    miniawarch::osal::sleepUntil(target);
+    mar::osal::sleepUntil(target);
     const MonotonicTimePoint woke = MonotonicTimePoint::now();
     signaller.join();
 
@@ -252,7 +252,7 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
     EXPECT_EQ(timer.tickCount(), 2U);
 
     /* Force a multi-period overrun (> 2.5 periods) */
-    miniawarch::osal::sleepFor(11ms);
+    mar::osal::sleepFor(11ms);
     const TickInfo t3 = timer.wait();
     EXPECT_TRUE(t3.overrun());
     EXPECT_GE(t3.missed_ticks, 2U);
@@ -273,7 +273,7 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
     EXPECT_EQ(moved.missedTickCount(), t3.missed_ticks);
 
     /* Long pause followed by reset prevents spurious overrun */
-    miniawarch::osal::sleepFor(12ms);
+    mar::osal::sleepFor(12ms);
     moved.reset();
     const TickInfo t5 = moved.wait();
     EXPECT_FALSE(t5.overrun());
@@ -283,14 +283,14 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
 TEST(StopwatchTest, ElapsedResetAndLap)
 {
     Stopwatch sw;
-    miniawarch::osal::sleepFor(3ms);
+    mar::osal::sleepFor(3ms);
     const Duration e1 = sw.elapsed();
     EXPECT_GE(e1, Duration(3ms));
 
     const Duration lap1 = sw.lap();
     EXPECT_GE(lap1, e1);
 
-    miniawarch::osal::sleepFor(3ms);
+    mar::osal::sleepFor(3ms);
     const Duration lap2 = sw.lap();
     EXPECT_GE(lap2, Duration(3ms));
     EXPECT_LT(lap2, Duration(50ms));
@@ -327,6 +327,28 @@ TEST(TimeConcurrencyTest, ParallelClocksAndTimers)
         worker.join();
     }
     EXPECT_EQ(completed.load(std::memory_order_relaxed), kThreads);
+}
+
+TEST(TimeDurationTest, SaturatingArithmeticOverflowAndUnderflow)
+{
+    constexpr std::int64_t kMax = std::numeric_limits<std::int64_t>::max();
+    constexpr std::int64_t kMin = std::numeric_limits<std::int64_t>::min();
+
+    EXPECT_EQ(Duration::max() + Duration::fromNanoseconds(1), Duration::max());
+    EXPECT_EQ(Duration::min() + Duration::fromNanoseconds(-1), Duration::min());
+    EXPECT_EQ(Duration::max() - Duration::fromNanoseconds(-1), Duration::max());
+    EXPECT_EQ(Duration::min() - Duration::fromNanoseconds(1), Duration::min());
+
+    EXPECT_EQ(Duration::fromNanoseconds(0) * 5, Duration::zero());
+    EXPECT_EQ(Duration::fromNanoseconds(5) * 0, Duration::zero());
+    EXPECT_EQ(Duration::fromNanoseconds(2) * (kMax / 2 + 1), Duration::max());
+    EXPECT_EQ(Duration::fromNanoseconds(2) * (kMin / 2 - 1), Duration::min());
+    EXPECT_EQ(Duration::fromNanoseconds(2) * -3, Duration::fromNanoseconds(-6));
+    EXPECT_EQ(Duration::fromNanoseconds(-2) * (kMax / 2 + 1), Duration::min());
+    EXPECT_EQ(Duration::fromNanoseconds(-2) * 3, Duration::fromNanoseconds(-6));
+    EXPECT_EQ(Duration::fromNanoseconds(-2) * -3, Duration::fromNanoseconds(6));
+    EXPECT_EQ(Duration::fromNanoseconds(-2) * (kMin / 2 - 1), Duration::max());
+    EXPECT_EQ(Duration::fromNanoseconds(kMin) * -1, Duration::max());
 }
 
 } // namespace

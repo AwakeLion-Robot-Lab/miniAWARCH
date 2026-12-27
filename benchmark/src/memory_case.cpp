@@ -25,10 +25,10 @@
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/osal/thread.hpp"
 
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::comm::layout::RawVariable;
+using mar::comm::ReceivePolicy;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
+using mar::comm::layout::RawVariable;
 
 namespace {
 
@@ -637,7 +637,7 @@ int childMain(int argc, char** argv)
     const auto slow_us = bench::mem::argU64(argc, argv, "--sub-delay-ms", 0U) * 1000ULL;
     if (transport == "miniAWARCH_ipc_mlock")
     {
-        miniawarch::osal::lockProcessMemory();
+        mar::osal::lockProcessMemory();
     }
     const std::string default_policy =
         transport == "miniAWARCH_ipc_latest" ? "latest" : "sequential";
@@ -848,7 +848,7 @@ int churnChildMain(int argc, char** argv)
     }
     if (transport == "miniAWARCH_ipc_mlock")
     {
-        miniawarch::osal::lockProcessMemory();
+        mar::osal::lockProcessMemory();
     }
     const auto topic = bench::mem::argString(argc, argv, "--topic");
     const auto payload =

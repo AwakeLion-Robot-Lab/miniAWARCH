@@ -49,7 +49,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief shared GoogleTest timing, redirection, and filesystem helpers
  * @details timing and latency summary utilities follow
@@ -395,6 +395,6 @@ namespace test {
     }
 
 } // namespace test
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! TEST__UTILS_HPP

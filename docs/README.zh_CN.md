@@ -113,10 +113,8 @@ struct ImuSample {
 
 int main()
 {
-    using namespace miniawarch::comm;
-
-    ipc::Publisher<ImuSample> pub("sensors/imu");
-    ipc::Subscriber<ImuSample> sub("sensors/imu", ReceivePolicy::Sequential);
+    mar::Publisher<ImuSample> pub("sensors/imu");
+    mar::Subscriber<ImuSample> sub("sensors/imu", mar::ReceivePolicy::Sequential);
 
     const ImuSample sent { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
     if (!pub.publish(sent))
@@ -125,7 +123,7 @@ int main()
     }
 
     ImuSample received {};
-    ReceiveInfo info {};
+    mar::ReceiveInfo info {};
     if (!sub.subscribe(received, info) || received != sent)
     {
         return 2;
@@ -160,6 +158,8 @@ target_link_libraries(your_app PRIVATE miniAWARCH::miniawarch-comm-ipc miniAWARC
 ```
 
 也可以通过 `awakelion-xmake-repo`（`add_requires("miniawarch")`）、`xrepo-cmake` 或 `pkg-config` 直接接入。
+
+通过 CMake、`xmake` 或 `pkg-config` 接入工程后，可直接包含总入口头文件 `#include "miniawarch/miniawarch.hpp"`，或按层包含门面头文件（`miniawarch/osal.hpp`、`miniawarch/utils.hpp`、`miniawarch/comm.hpp`）。公共类型与函数直接导出在 `mar::` 命名空间下，坐标变换位于 `mar::tf::`，URDF 1.0 解析位于 `mar::urdf::`。
 
 ## 架构概览
 

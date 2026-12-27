@@ -28,7 +28,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief common utilities and building blocks
  */
@@ -223,7 +223,9 @@ namespace utils {
     };
 
 } // namespace utils
-} // namespace miniawarch
+
+using utils::YamlConfig;
+} // namespace mar
 
 #include "miniawarch/impl/utils/yaml_parser_impl.hpp"
 

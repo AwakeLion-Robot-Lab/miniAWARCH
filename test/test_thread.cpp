@@ -44,14 +44,14 @@
 
 namespace {
 
-using miniawarch::osal::CPUSet;
-using miniawarch::osal::lockProcessMemory;
-using miniawarch::osal::PageFaultStats;
-using miniawarch::osal::SchedPolicy;
-using miniawarch::osal::Thread;
-using miniawarch::osal::ThreadOption;
-using miniawarch::osal::unlockProcessMemory;
-namespace osal_this_thread = miniawarch::osal::this_thread;
+using mar::osal::CPUSet;
+using mar::osal::lockProcessMemory;
+using mar::osal::PageFaultStats;
+using mar::osal::SchedPolicy;
+using mar::osal::Thread;
+using mar::osal::ThreadOption;
+using mar::osal::unlockProcessMemory;
+namespace osal_this_thread = mar::osal::this_thread;
 
 static_assert(!std::is_copy_constructible_v<Thread>);
 static_assert(!std::is_copy_assignable_v<Thread>);
@@ -261,8 +261,35 @@ TEST(ThreadTest, OptionValidationAndPriorityBounds)
     eq_a.affinity = CPUSet::single(0U);
     ThreadOption eq_b = eq_a;
     EXPECT_EQ(eq_a, eq_b);
+    eq_b.name = "other";
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.policy = SchedPolicy::Batch;
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.priority = 1;
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.nice = std::nullopt;
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
     eq_b.nice = 4;
     EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.affinity = std::nullopt;
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.affinity = CPUSet::single(1U);
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.stack_size = 65536U;
+    EXPECT_NE(eq_a, eq_b);
+    eq_b = eq_a;
+    eq_b.prefault_bytes = 8192U;
+    EXPECT_NE(eq_a, eq_b);
+    ThreadOption eq_empty_a {};
+    ThreadOption eq_empty_b {};
+    EXPECT_EQ(eq_empty_a, eq_empty_b);
 }
 
 TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndOptionArg)
@@ -411,6 +438,9 @@ TEST(ThreadTest, LifecycleMoveSwapJoinErrorsAndSelfJoinDeadlock)
     EXPECT_TRUE(finished_first.load(std::memory_order_acquire));
     EXPECT_FALSE(t3.joinable());
     ASSERT_TRUE(receiver.joinable());
+    Thread& receiver_self = receiver;
+    receiver = std::move(receiver_self);
+    ASSERT_TRUE(receiver.joinable());
     receiver.join();
     EXPECT_FALSE(receiver.joinable());
     EXPECT_THROW(receiver.join(), std::logic_error);
@@ -453,6 +483,21 @@ TEST(ThreadTest, StartupFailureReapsChildAndPreservesStrongExceptionSafety)
     huge_prefault.stack_size = 0U;
     huge_prefault.prefault_bytes = std::numeric_limits<std::size_t>::max() / 2U;
     EXPECT_THROW((void)Thread([]() {}, huge_prefault), std::invalid_argument);
+
+    // 3. Unprivileged negative nice fails in child trampoline and throws std::system_error
+    //    (or succeeds when running with CAP_SYS_NICE)
+    ThreadOption neg_nice {};
+    neg_nice.name = "neg_nice";
+    neg_nice.policy = SchedPolicy::Other;
+    neg_nice.nice = -20;
+    try
+    {
+        Thread t_nice([]() {}, neg_nice);
+        t_nice.join();
+    } catch (const std::system_error& ex)
+    {
+        EXPECT_TRUE(ex.code().value() == EACCES || ex.code().value() == EPERM);
+    }
 }
 
 TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
@@ -526,10 +571,14 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
         next.policy = SchedPolicy::Batch;
         next.nice = 3;
         next.affinity = CPUSet::single(target_cpu);
-        next.prefault_bytes = 32U * 1024U;
+        next.prefault_bytes = 12U * 1024U;
         osal_this_thread::setOption(next);
         runtime_observed = osal_this_thread::getOption();
         runtime_cpu = osal_this_thread::getCurrentCpu();
+
+        ThreadOption bad_prefault {};
+        bad_prefault.prefault_bytes = std::numeric_limits<std::size_t>::max() / 2U;
+        EXPECT_THROW(osal_this_thread::setOption(bad_prefault), std::invalid_argument);
     });
     reconfig_thread.join();
 
@@ -674,7 +723,25 @@ TEST(ThreadTest, RealtimePoliciesAndMemoryLockBehavior)
         {
             EXPECT_EQ(ex.code().value(), EPERM);
         }
+
+        // Also exercise applyCurrentThreadSchedule RT path via this_thread::setOption()
+        Thread rt_probe([&rt_opt, rt_policy]() {
+            try
+            {
+                osal_this_thread::setOption(rt_opt);
+                const ThreadOption obs = osal_this_thread::getOption();
+                EXPECT_EQ(obs.policy, rt_policy);
+                EXPECT_EQ(obs.priority, rt_opt.priority);
+            } catch (const std::system_error& ex)
+            {
+                EXPECT_EQ(ex.code().value(), EPERM);
+            }
+        });
+        rt_probe.join();
     }
+
+    // Direct parent-process munlockall() is a safe no-op when no pages are locked
+    EXPECT_NO_THROW(unlockProcessMemory());
 
     // Run mlockall/munlockall inside a forked child to avoid altering test process RLIMIT state
     const pid_t pid = ::fork();

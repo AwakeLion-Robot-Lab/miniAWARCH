@@ -14,7 +14,7 @@
 
 ## 概览与问题背景
 
-`miniawarch-utils` 为 `miniawarch-comm-ipc` 及下游机器人应用提供核心无锁并发基础件、跨进程共享内存存储、异步日志、YAML 1.2 配置管理与硬件加速校验和：
+`miniawarch-utils` 为 `miniawarch-comm-ipc` 及下游机器人应用提供核心无锁并发基础件、跨进程共享内存存储、异步日志、YAML 1.2 配置管理、URDF 1.0 解析、硬件加速校验和与编译期坐标变换，由层门面头文件 [utils.hpp](../../include/miniawarch/utils.hpp) 统一聚合。通用工具声明于 `mar::utils` 并一跳导出至 `mar::`，URDF 1.0 数据结构位于 `mar::utils::urdf`（别名为 `mar::urdf`），`utils/tf_traits.hpp` 中的坐标变换直接声明于 `mar::tf`：
 
 - **对齐与无锁并发基础件**：[align.hpp](../../include/miniawarch/utils/align.hpp)、[spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp)、[mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp)、[seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp)。
 - **共享内存存储**：[mempool.hpp](../../include/miniawarch/utils/mempool.hpp)、[packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)。
@@ -59,9 +59,9 @@
 
 在嵌入式 Linux 开发板上加载标准机器人描述文件，需要在独立于 ROS 运行时、`console_bridge` 与动力学求解器的前提下完成 XML 解析。上游 `urdfdomcpp` 已剥离 ROS 依赖并迁移至 `tinyxml2`，但仍直接向 `std::cout`/`std::cerr` 输出诊断文本，且存在 `parseURDF` 忽略 `parseLink`/`parseMaterial` 布尔返回值以及 `parseRay`/`parseModelState` 恒返回 `false` 的缺陷。
 
-`utils/urdf_parser` 基于 `ros/urdfdom` 与 `BenjaminNavarro/urdfdomcpp`（BSD-3-Clause）适配为仅头文件实现，置于 `miniawarch::utils::urdf` 命名空间下（与 `utils/tf_traits.hpp` 的 `Link`、`Joint`、`Rotation` 隔离），仅依赖 `tinyxml2 11.0.0` 与 `utils/logger.hpp`：
+`utils/urdf_parser` 基于 `ros/urdfdom` 与 `BenjaminNavarro/urdfdomcpp`（BSD-3-Clause）适配为仅头文件实现，置于 `mar::utils::urdf` 命名空间下（别名为 `mar::urdf`，与 `utils/tf_traits.hpp` 中 `mar::tf` 命名空间的 `Link`、`Joint`、`Rotation` 隔离），仅依赖 `tinyxml2 11.0.0` 与 `utils/logger.hpp`：
 
-- **结构化日志复用**：全部告警、默认值提示与解析错误统一路由至调用方传入的 `utils::Logger*`（默认 `&utils::getLogger()`，标签 `"urdf"`）；传入 `nullptr` 时保持完全静默，不触碰 `stdout` 或 `stderr`。
+- **结构化日志复用**：全部告警、默认值提示与解析错误统一路由至调用方传入的 `mar::utils::Logger*`（默认 `&mar::utils::getLogger()`，标签 `"urdf"`）；传入 `nullptr` 时保持完全静默，不触碰 `stdout` 或 `stderr`。
 - **快速失败解析与拓扑校验**：`Model::fromString()` 与 `Model::fromFile()` 拦截内嵌空字节、通过尾部注释标记拦截 TinyXML2 顶层多余闭合标签提前截断问题，允许跨连杆重复出现内容一致的内联 `<visual><material>` 并共享同一材质实例，并对非法版本、顶层重复名称、同名冲突内联材质、未定义材质或联动关节、自联动与循环联动、缺失关节限位、多父节点、多根节点及环路连杆图抛出 `ParseError`。
 - **无环所有权管理**：`Model` 以 `std::shared_ptr` 持有 `links_`、`joints_`、`materials_` 与 `root_link_`，各 `Link` 通过 `std::weak_ptr<Link>` 保存父连杆回指（`getParent()`/`setParent()`），释放时无循环引用泄漏。
 
@@ -93,26 +93,26 @@
 
 ## 接口与用法
 
+包含层门面头文件 [utils.hpp](../../include/miniawarch/utils.hpp) 可一次性引入全部工具模块，也可按需包含单个叶头文件。通用工具符号已一跳导出至 `mar::`，坐标变换位于 `mar::tf::`，URDF 1.0 类型位于 `mar::urdf::`（`mar::utils::urdf`）。
+
 ```cpp
 #include "miniawarch/utils/crc.hpp"
 #include "miniawarch/utils/logger.hpp"
 #include "miniawarch/utils/yaml_parser.hpp"
 
-using namespace miniawarch::utils;
-
 // 1. YAML 1.2 配置加载、强类型读取与修改
-auto cfg = YamlConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
+auto cfg = mar::YamlConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
 const int rate = cfg.get<int>("sensors.imu.rate_hz");
 cfg.set("sensors.imu.rate_hz", 1000);
 
 // 2. 运行期硬件加速单次 CRC-32C 计算
 const char payload[] = "123456789";
-const auto sum = crc32c(payload, 9);
+const auto sum = mar::crc32c(payload, 9);
 
 // 3. 异步日志诊断计数读取
-Logger::Option opts {};
+mar::Logger::Option opts {};
 opts.async = true;
-Logger logger("app", LogLevel::level::INFO, opts);
+mar::Logger logger("app", mar::LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
 (void)rate;
 (void)sum;
@@ -152,7 +152,7 @@ const auto stats = logger.getStats();
 
 头文件：[urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp) 与 [urdf_parser_impl.hpp](../../include/miniawarch/impl/utils/urdf_parser_impl.hpp)。
 
-- **模型与数据结构（`miniawarch::utils::urdf`）**：`ParseError`、`Version`、`Vector3`、`Rotation`（`x, y, z, w`，带万向锁处理的 `getRPY()`/`setFromRPY()`、`getInverse()` 与四元数/向量乘法）、`Pose`、`Color`、`Twist`、`Geometry`（`Sphere`、`Box`、`Cylinder`、`Mesh`）、`Material`、`Inertial`、`Visual`、`Collision`、`JointDynamics`、`JointLimits`、`JointSafety`、`JointCalibration`、`JointMimic`、`Joint`（`Revolute`、`Continuous`、`Prismatic`、`Floating`、`Planar`、`Fixed`）、`Link`、`Model`（`fromString()`、`fromFile()`、`getName()`、`getFilePath()`、`getRoot()`、`getLink()`、`getLinks()`、`getJoint()`、`getJoints()`、`getMaterial()`、`getMaterials()`、`initTree()`、`initRoot()`、`clear()`）、`VisualSensor`（`Camera`、`Ray`）、`Sensor`、`Time`、`JointState` 与 `ModelState`。
+- **模型与数据结构（`mar::utils::urdf`，别名为 `mar::urdf`）**：`ParseError`、`Version`、`Vector3`、`Rotation`（`x, y, z, w`，带万向锁处理的 `getRPY()`/`setFromRPY()`、`getInverse()` 与四元数/向量乘法）、`Pose`、`Color`、`Twist`、`Geometry`（`Sphere`、`Box`、`Cylinder`、`Mesh`）、`Material`、`Inertial`、`Visual`、`Collision`、`JointDynamics`、`JointLimits`、`JointSafety`、`JointCalibration`、`JointMimic`、`Joint`（`Revolute`、`Continuous`、`Prismatic`、`Floating`、`Planar`、`Fixed`）、`Link`、`Model`（`fromString()`、`fromFile()`、`getName()`、`getFilePath()`、`getRoot()`、`getLink()`、`getLinks()`、`getJoint()`、`getJoints()`、`getMaterial()`、`getMaterials()`、`initTree()`、`initRoot()`、`clear()`）、`VisualSensor`（`Camera`、`Ray`）、`Sensor`、`Time`、`JointState` 与 `ModelState`。
 - **独立辅助解析**：`parsePose()`、`parseTwist()`、`parseSensor()`、`parseModelState()`（解析失败经 `Logger*` 记录错误并保持输出对象不变），以及经典区域设置 `parseDouble()`。
 
 ### 硬件加速 CRC（`utils/crc`）
@@ -161,7 +161,7 @@ const auto stats = logger.getStats();
 
 ### 坐标变换（`utils/tf_traits`）
 
-头文件：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) 与 [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp)。
+头文件：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) 与 [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp)。以下符号均直接定义在 `mar::tf` 命名空间下。
 
 - **基础原语**：`ScalarCpt`（`float`、`double`）、`Translation<Scalar>`（`24 B` / `12 B`）、Hamilton `Rotation<Scalar>`（`32 B` / `16 B`，提供 `norm()`、防溢出 `normalized()`、`inverse()`、`rotate()`、`operator*`、`fromEigen()`、`fromSO3()`、`toEigen()`、`toSO3()`）、`Transform<Scalar>`（`56 B` / `28 B`，提供 `normalized()`、`inverse()`、`operator*`、`fromSE3()`、`fromIsometry()`、`toSE3()`、`toSO3()`、`toIsometry()`）与无隐式填充的 `StampedTransform<Scalar>`（`double` 占 `64 B`，`float` 含显式 `reserved` 字段占 `40 B`），全部通过 `static_assert` 锁定 `std::is_trivially_copyable_v`、`std::is_standard_layout_v` 与精确字节尺寸。
 - **坐标系与强类型位姿**：根节点标记 `NullLink` 与 CRTP `Link<LinkT, ScalarT>`，内嵌携带所属坐标系类型的 `Pose`，受 `LinkCpt` 与 `PoseCpt` 约束。

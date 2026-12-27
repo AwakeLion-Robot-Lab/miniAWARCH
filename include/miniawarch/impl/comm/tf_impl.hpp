@@ -36,17 +36,17 @@
 #include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/tf_traits.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     /* ----------------------------------- BaseTransform ------------------------------------ */
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>::BaseTransform(Blackboard&& blackboard) noexcept:
         blackboard_(std::move(blackboard))
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline void BaseTransform<ChildTs...>::clearMovedFrom() noexcept
     {
@@ -54,7 +54,7 @@ namespace comm {
         edge_meta_.fill(edge_meta_t {});
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>::BaseTransform(BaseTransform&& other) noexcept:
         blackboard_(std::move(other.blackboard_)),
@@ -65,7 +65,7 @@ namespace comm {
         other.clearMovedFrom();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>&
     BaseTransform<ChildTs...>::operator=(BaseTransform&& other) noexcept
@@ -82,27 +82,27 @@ namespace comm {
         return *this;
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::ChildLinkCpt ChildT>
+    template<tf::ChildLinkCpt ChildT>
     inline auto& BaseTransform<ChildTs...>::getSlot() noexcept
         requires kContainsJoint<ChildT>
     {
-        return utils::details::getPackElement<kJointIndex<ChildT>>(slots_);
+        return tf::details::getPackElement<kJointIndex<ChildT>>(slots_);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::ChildLinkCpt ChildT>
+    template<tf::ChildLinkCpt ChildT>
     inline const auto& BaseTransform<ChildTs...>::getSlot() const noexcept
         requires kContainsJoint<ChildT>
     {
-        return utils::details::getPackElement<kJointIndex<ChildT>>(slots_);
+        return tf::details::getPackElement<kJointIndex<ChildT>>(slots_);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::ChildLinkCpt ChildT>
+    template<tf::ChildLinkCpt ChildT>
     inline void BaseTransform<ChildTs...>::recordEdgeMeta(
         std::uint64_t count,
         std::int64_t timestamp_ns,
@@ -116,18 +116,18 @@ namespace comm {
             edge_meta_t { count, timestamp_ns, expiration_ns, stamp_ns, valid };
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline void BaseTransform<ChildTs...>::resolveAllSlots()
     {
         Tree::forEach([this]<typename ParentT, typename ChildT>() {
-            using Record = utils::StampedTransform<typename ChildT::Scalar>;
+            using Record = tf::StampedTransform<typename ChildT::Scalar>;
             const std::string key = details::makeEdgeKey<ParentT, ChildT>();
             getSlot<ChildT>() = blackboard_.resolve<Record>(key);
         });
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline Blackboard BaseTransform<ChildTs...>::createBlackboard(
         std::string_view name,
@@ -143,7 +143,7 @@ namespace comm {
         Tree::forEach([&bb, &initial_tree, init_stamp, expiration]<
                           typename ParentT,
                           typename ChildT>() {
-            using Record = utils::StampedTransform<typename ChildT::Scalar>;
+            using Record = tf::StampedTransform<typename ChildT::Scalar>;
             Record record {};
             record.transform = initial_tree.template getTransform<ParentT, ChildT>();
             record.stamp_ns = init_stamp.nanoseconds();
@@ -153,7 +153,7 @@ namespace comm {
         return bb;
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline Blackboard BaseTransform<ChildTs...>::attachBlackboard(
         std::string_view name,
@@ -165,97 +165,97 @@ namespace comm {
                                        : Blackboard(name, open_mode);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline std::uint64_t BaseTransform<ChildTs...>::getCount() const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return getSlot<ChildT>().getCount();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline osal::MonotonicTimePoint BaseTransform<ChildTs...>::getStamp() const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return osal::MonotonicTimePoint::fromNanoseconds(edge_meta_[kJointIndex<ChildT>].stamp_ns);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline typename ChildT::Transform BaseTransform<ChildTs...>::getTransform() const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return tree_.template getTransform<ParentT, ChildT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline typename ChildT::SE3 BaseTransform<ChildTs...>::getSE3() const
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return tree_.template getSE3<ParentT, ChildT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline const typename ChildT::Translation&
     BaseTransform<ChildTs...>::getTranslation() const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return tree_.template getTranslation<ParentT, ChildT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline const typename ChildT::Rotation& BaseTransform<ChildTs...>::getRotation() const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return tree_.template getRotation<ParentT, ChildT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-        requires utils::ConnectedLinksCpt<FromT, ToT>
-    inline manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>
-    BaseTransform<ChildTs...>::lookupSE3() const noexcept(utils::details::kNoDebugUnitCheck)
-        requires utils::TreesContainPathCpt<FromT, ToT, Tree>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>
+    BaseTransform<ChildTs...>::lookupSE3() const noexcept(tf::details::kNoDebugUnitCheck)
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return tree_.template lookupSE3<FromT, ToT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-        requires utils::ConnectedLinksCpt<FromT, ToT>
-    inline utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>
-    BaseTransform<ChildTs...>::lookupTransform() const noexcept(utils::details::kNoDebugUnitCheck)
-        requires utils::TreesContainPathCpt<FromT, ToT, Tree>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>
+    BaseTransform<ChildTs...>::lookupTransform() const noexcept(tf::details::kNoDebugUnitCheck)
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return tree_.template lookupTransform<FromT, ToT>();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
     inline typename ToT::Pose
     BaseTransform<ChildTs...>::cast(const PoseT& pose) const
-        noexcept(utils::details::kNoDebugUnitCheck)
-        requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
+        noexcept(tf::details::kNoDebugUnitCheck)
+        requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
     {
         return tree_.template cast<ToT>(pose);
     }
 
     /* ---------------------------------- StaticTransform ----------------------------------- */
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         internal_tag_t,
@@ -280,12 +280,12 @@ namespace comm {
         const std::int64_t exp_ns = osal::Duration::max().nanoseconds();
         Tree::forEach([this, stamp_ns, exp_ns]<typename ParentT, typename ChildT>() {
             const bool valid =
-                utils::details::isUnitRotation(this->tree_.template getRotation<ParentT, ChildT>());
+                tf::details::isUnitRotation(this->tree_.template getRotation<ParentT, ChildT>());
             this->template recordEdgeMeta<ChildT>(1ULL, stamp_ns, exp_ns, stamp_ns, valid);
         });
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         internal_tag_t,
@@ -299,7 +299,7 @@ namespace comm {
         pullAllImmutableOnce();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         std::string_view name,
@@ -316,7 +316,7 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         std::string_view name,
@@ -334,7 +334,7 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         std::string_view name,
@@ -343,7 +343,7 @@ namespace comm {
         StaticTransform(internal_tag_t {}, name, std::optional<std::string_view> {}, open_mode)
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
         std::string_view name,
@@ -358,12 +358,12 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline void StaticTransform<ChildTs...>::pullAllImmutableOnce()
     {
         const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
-        auto pull_one = [this, now]<typename ChildT>() -> utils::Joint<ChildT> {
+        auto pull_one = [this, now]<typename ChildT>() -> tf::Joint<ChildT> {
             const auto snap = this->template getSlot<ChildT>().readWithMeta(now);
             if (!snap.has_value())
             {
@@ -371,7 +371,7 @@ namespace comm {
                     "StaticTransform: failed to read immutable edge from shared memory"
                 );
             }
-            const bool valid = utils::details::isUnitRotation(snap->value.transform.rotation);
+            const bool valid = tf::details::isUnitRotation(snap->value.transform.rotation);
             this->template recordEdgeMeta<ChildT>(
                 snap->count,
                 snap->timestamp_ns,
@@ -379,14 +379,14 @@ namespace comm {
                 snap->value.stamp_ns,
                 valid
             );
-            return utils::Joint<ChildT>(snap->value.transform);
+            return tf::Joint<ChildT>(snap->value.transform);
         };
         this->tree_ = Tree(pull_one.template operator()<ChildTs>()...);
     }
 
     /* ---------------------------------- DynamicTransform ---------------------------------- */
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         internal_tag_t,
@@ -409,7 +409,7 @@ namespace comm {
         (void)syncAll(osal::MonotonicTimePoint::now());
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         internal_tag_t,
@@ -423,7 +423,7 @@ namespace comm {
         (void)syncAll(osal::MonotonicTimePoint::now());
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
@@ -440,7 +440,7 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
@@ -458,7 +458,7 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
@@ -477,7 +477,7 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
@@ -486,7 +486,7 @@ namespace comm {
         DynamicTransform(internal_tag_t {}, name, std::optional<std::string_view> {}, open_mode)
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline DynamicTransform<ChildTs...>::DynamicTransform(
         std::string_view name,
@@ -501,18 +501,18 @@ namespace comm {
         )
     {}
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline void DynamicTransform<ChildTs...>::setTransform(
         const typename ChildT::Transform& transform,
         osal::MonotonicTimePoint stamp,
         osal::Duration expiration,
         osal::MonotonicTimePoint write_now
     )
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
-        using Record = utils::StampedTransform<typename ChildT::Scalar>;
+        using Record = tf::StampedTransform<typename ChildT::Scalar>;
         Record record {};
         record.transform = transform;
         record.stamp_ns = stamp.nanoseconds();
@@ -520,7 +520,7 @@ namespace comm {
         const std::uint64_t new_count =
             this->template getSlot<ChildT>().write(record, expiration, write_now);
 
-        const bool valid = utils::details::isUnitRotation(transform.rotation);
+        const bool valid = tf::details::isUnitRotation(transform.rotation);
         this->tree_.template setTransform<ParentT, ChildT>(transform);
         this->template recordEdgeMeta<ChildT>(
             new_count,
@@ -531,9 +531,9 @@ namespace comm {
         );
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline void DynamicTransform<ChildTs...>::setTransform(
         const typename ChildT::Translation& translation,
         const typename ChildT::Rotation& rotation,
@@ -541,7 +541,7 @@ namespace comm {
         osal::Duration expiration,
         osal::MonotonicTimePoint write_now
     )
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         setTransform<ParentT, ChildT>(
             typename ChildT::Transform { translation, rotation },
@@ -551,16 +551,16 @@ namespace comm {
         );
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline void DynamicTransform<ChildTs...>::setTransform(
         const typename ChildT::SE3& SE3,
         osal::MonotonicTimePoint stamp,
         osal::Duration expiration,
         osal::MonotonicTimePoint write_now
     )
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         setTransform<ParentT, ChildT>(
             ChildT::Transform::fromSE3(SE3),
@@ -570,20 +570,20 @@ namespace comm {
         );
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline void DynamicTransform<ChildTs...>::releaseWrite() noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         this->template getSlot<ChildT>().releaseWrite();
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline bool DynamicTransform<ChildTs...>::syncEdge(osal::MonotonicTimePoint now) noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         const auto& slot = this->template getSlot<ChildT>();
         const std::uint64_t cur_count = slot.getCount();
@@ -604,7 +604,7 @@ namespace comm {
         {
             return false;
         }
-        const bool valid = utils::details::isUnitRotation(snap->value.transform.rotation);
+        const bool valid = tf::details::isUnitRotation(snap->value.transform.rotation);
         if (valid) [[likely]]
         {
             this->tree_.template setTransform<ParentT, ChildT>(snap->value.transform);
@@ -619,7 +619,7 @@ namespace comm {
         return valid;
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline bool DynamicTransform<ChildTs...>::syncAll(osal::MonotonicTimePoint now) noexcept
     {
@@ -633,47 +633,47 @@ namespace comm {
         return all_ok;
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline bool
     DynamicTransform<ChildTs...>::isEdgeExpired(osal::MonotonicTimePoint now) const noexcept
-        requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return this->template getSlot<ChildT>().isExpired(now);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-        requires utils::ConnectedLinksCpt<FromT, ToT>
-    inline std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     DynamicTransform<ChildTs...>::tryLookupSE3(osal::MonotonicTimePoint now) noexcept
-        requires utils::TreesContainPathCpt<FromT, ToT, Tree>
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return comm::tryLookupSE3<FromT, ToT>(now, *this);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-        requires utils::ConnectedLinksCpt<FromT, ToT>
-    inline std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
     DynamicTransform<ChildTs...>::tryLookupTransform(osal::MonotonicTimePoint now) noexcept
-        requires utils::TreesContainPathCpt<FromT, ToT, Tree>
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return comm::tryLookupTransform<FromT, ToT>(now, *this);
     }
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
     inline std::optional<typename ToT::Pose>
     DynamicTransform<ChildTs...>::tryCast(
         const PoseT& pose,
         osal::MonotonicTimePoint now
     ) noexcept
-        requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
+        requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
     {
         return comm::tryCast<ToT>(pose, now, *this);
     }
@@ -682,7 +682,7 @@ namespace comm {
 
     namespace details {
         struct transform_access_t {
-            template<utils::ChildLinkCpt ChildT, utils::ChildLinkCpt... ChildTs>
+            template<tf::ChildLinkCpt ChildT, tf::ChildLinkCpt... ChildTs>
             [[nodiscard]] static bool isEdgeValid(const BaseTransform<ChildTs...>& source) noexcept
             {
                 return source.edge_meta_[BaseTransform<ChildTs...>::template kJointIndex<ChildT>]
@@ -691,8 +691,8 @@ namespace comm {
         };
 
         template<
-            utils::LinkCpt ParentT,
-            utils::ChildLinkCpt ChildT,
+            tf::LinkCpt ParentT,
+            tf::ChildLinkCpt ChildT,
             TransformSourceCpt HeadSourceT,
             TransformSourceCpt... TailSourceTs>
         [[nodiscard]] inline bool routeSyncValidateEdge(
@@ -713,7 +713,7 @@ namespace comm {
                 }
                 else
                 {
-                    return utils::details::isUnitRotation(
+                    return tf::details::isUnitRotation(
                         head.template getRotation<ParentT, ChildT>()
                     );
                 }
@@ -725,13 +725,13 @@ namespace comm {
         }
 
         template<
-            utils::LinkCpt AncestorT,
-            utils::LinkCpt TargetT,
+            tf::LinkCpt AncestorT,
+            tf::LinkCpt TargetT,
             TransformSourceCpt... SourceTs>
         [[nodiscard]] inline bool
         syncValidateChain(osal::MonotonicTimePoint now, SourceTs&... sources) noexcept
         {
-            using ParentT = typename utils::Joint<TargetT>::Parent;
+            using ParentT = typename tf::Joint<TargetT>::Parent;
             if (!routeSyncValidateEdge<ParentT, TargetT>(now, sources...)) [[unlikely]]
             {
                 return false;
@@ -747,8 +747,8 @@ namespace comm {
         }
 
         template<
-            utils::LinkCpt ParentT,
-            utils::ChildLinkCpt ChildT,
+            tf::LinkCpt ParentT,
+            tf::ChildLinkCpt ChildT,
             TransformSourceCpt HeadSourceT,
             TransformSourceCpt... TailSourceTs>
         [[nodiscard]] constexpr typename ChildT::Transform
@@ -764,9 +764,9 @@ namespace comm {
             }
         }
 
-        template<utils::ScalarCpt TargetScalarT, utils::ScalarCpt SrcScalarT>
-        [[nodiscard]] inline utils::Transform<TargetScalarT>
-        promoteVerifiedTransform(const utils::Transform<SrcScalarT>& tf) noexcept
+        template<tf::ScalarCpt TargetScalarT, tf::ScalarCpt SrcScalarT>
+        [[nodiscard]] inline tf::Transform<TargetScalarT>
+        promoteVerifiedTransform(const tf::Transform<SrcScalarT>& tf) noexcept
         {
             if constexpr (std::same_as<TargetScalarT, SrcScalarT>)
             {
@@ -779,15 +779,15 @@ namespace comm {
         }
 
         template<
-            utils::ScalarCpt CommonScalarT,
-            utils::LinkCpt AncestorT,
-            utils::LinkCpt TargetT,
+            tf::ScalarCpt CommonScalarT,
+            tf::LinkCpt AncestorT,
+            tf::LinkCpt TargetT,
             TransformSourceCpt... SourceTs>
-        [[nodiscard]] inline utils::Transform<CommonScalarT>
+        [[nodiscard]] inline tf::Transform<CommonScalarT>
         accumulateVerifiedTransform(const SourceTs&... sources) noexcept
         {
-            using ParentT = typename utils::Joint<TargetT>::Parent;
-            const utils::Transform<CommonScalarT> edge = promoteVerifiedTransform<CommonScalarT>(
+            using ParentT = typename tf::Joint<TargetT>::Parent;
+            const tf::Transform<CommonScalarT> edge = promoteVerifiedTransform<CommonScalarT>(
                 routeGetLocalTransform<ParentT, TargetT>(sources...)
             );
             if constexpr (std::same_as<ParentT, AncestorT>)
@@ -802,19 +802,19 @@ namespace comm {
         }
     } // namespace details
 
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] inline std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
+    [[nodiscard]] inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        using CommonScalar = utils::details::lookup_scalar_t<FromT, ToT>;
+        using CommonScalar = tf::details::lookup_scalar_t<FromT, ToT>;
         if constexpr (std::same_as<FromT, ToT>)
         {
-            return utils::Transform<CommonScalar>::identity();
+            return tf::Transform<CommonScalar>::identity();
         }
         else
         {
-            using Lca = utils::LcaT<FromT, ToT>;
+            using Lca = tf::LcaT<FromT, ToT>;
             if constexpr (!std::same_as<Lca, FromT>)
             {
                 if (!details::syncValidateChain<Lca, FromT>(now, sources...)) [[unlikely]]
@@ -830,7 +830,7 @@ namespace comm {
                 }
             }
 
-            utils::Transform<CommonScalar> result {};
+            tf::Transform<CommonScalar> result {};
             if constexpr (std::same_as<Lca, FromT>)
             {
                 result = details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
@@ -847,7 +847,7 @@ namespace comm {
                     * details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
             }
 
-            if constexpr (utils::details::kPathNeedsNormalize<FromT, ToT>)
+            if constexpr (tf::details::kPathNeedsNormalize<FromT, ToT>)
             {
                 return result.normalized();
             }
@@ -858,9 +858,9 @@ namespace comm {
         }
     }
 
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] inline std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
+    [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
         const auto tf_opt = tryLookupTransform<FromT, ToT>(now, sources...);
@@ -868,10 +868,10 @@ namespace comm {
         {
             return std::nullopt;
         }
-        return utils::details::toSE3Unchecked(*tf_opt);
+        return tf::details::toSE3Unchecked(*tf_opt);
     }
 
-    template<utils::LinkCpt ToT, utils::PoseCpt PoseT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] inline std::optional<typename ToT::Pose>
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
@@ -879,7 +879,7 @@ namespace comm {
         using FromT = typename PoseT::LinkType;
         if constexpr (std::same_as<FromT, ToT>)
         {
-            if (!utils::details::isUnitRotation(pose.value.rotation)) [[unlikely]]
+            if (!tf::details::isUnitRotation(pose.value.rotation)) [[unlikely]]
             {
                 return std::nullopt;
             }
@@ -887,9 +887,9 @@ namespace comm {
         }
         else
         {
-            using CommonScalar = utils::details::lookup_scalar_t<ToT, FromT>;
-            utils::Transform<CommonScalar> pose_from {};
-            if (!utils::details::tryPromoteTransform<CommonScalar>(pose.value, pose_from))
+            using CommonScalar = tf::details::lookup_scalar_t<ToT, FromT>;
+            tf::Transform<CommonScalar> pose_from {};
+            if (!tf::details::tryPromoteTransform<CommonScalar>(pose.value, pose_from))
                 [[unlikely]]
             {
                 return std::nullopt;
@@ -899,7 +899,7 @@ namespace comm {
             {
                 return std::nullopt;
             }
-            const utils::Transform<CommonScalar> pose_to = ((*t_opt) * pose_from).normalized();
+            const tf::Transform<CommonScalar> pose_to = ((*t_opt) * pose_from).normalized();
             if constexpr (std::same_as<CommonScalar, typename ToT::Scalar>)
             {
                 return typename ToT::Pose(pose_to);
@@ -911,6 +911,6 @@ namespace comm {
         }
     }
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__TF_IMPL_HPP

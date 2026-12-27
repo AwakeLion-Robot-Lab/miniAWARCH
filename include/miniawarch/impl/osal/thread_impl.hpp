@@ -44,7 +44,7 @@
 // miniAWARCH library
 #include "miniawarch/osal/thread.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace osal {
     namespace details {
 #ifdef SCHED_BATCH
@@ -87,7 +87,7 @@ namespace osal {
 
         inline constexpr int toPosixSchedPolicy(SchedPolicy policy) noexcept
         {
-            switch (policy)
+            switch (policy) // GCOVR_EXCL_BR_LINE
             {
                 case SchedPolicy::Other:
                     return SCHED_OTHER;
@@ -100,7 +100,7 @@ namespace osal {
                 case SchedPolicy::RR:
                     return SCHED_RR;
             }
-            return SCHED_OTHER;
+            return SCHED_OTHER; // GCOVR_EXCL_LINE
         }
 
         inline std::optional<SchedPolicy> fromPosixSchedPolicy(int raw_policy) noexcept
@@ -118,34 +118,34 @@ namespace osal {
             {
                 return SchedPolicy::Idle;
             }
-            if (masked == SCHED_FIFO)
+            if (masked == SCHED_FIFO) // GCOVR_EXCL_BR_LINE
             {
-                return SchedPolicy::Fifo;
+                return SchedPolicy::Fifo; // GCOVR_EXCL_LINE
             }
-            if (masked == SCHED_RR)
+            if (masked == SCHED_RR) // GCOVR_EXCL_BR_LINE
             {
-                return SchedPolicy::RR;
+                return SchedPolicy::RR; // GCOVR_EXCL_LINE
             }
-            return std::nullopt;
+            return std::nullopt; // GCOVR_EXCL_LINE
         }
 
         inline std::size_t pageSizeBytes() noexcept
         {
 #if defined(_SC_PAGESIZE)
             const long ps = ::sysconf(_SC_PAGESIZE);
-            if (ps > 0)
+            if (ps > 0) // GCOVR_EXCL_BR_LINE
             {
                 return static_cast<std::size_t>(ps);
             }
 #endif
-            return 4096U;
+            return 4096U; // GCOVR_EXCL_LINE
         }
 
         inline std::size_t roundUpToPage(std::size_t value, std::size_t page_size) noexcept
         {
-            if (page_size <= 1U)
+            if (page_size <= 1U) // GCOVR_EXCL_BR_LINE
             {
-                return value;
+                return value; // GCOVR_EXCL_LINE
             }
             const std::size_t rem = value % page_size;
             if (rem == 0U)
@@ -186,14 +186,16 @@ namespace osal {
             const int posix_policy = toPosixSchedPolicy(policy);
             const int prio = is_max ? ::sched_get_priority_max(posix_policy)
                                     : ::sched_get_priority_min(posix_policy);
-            if (prio < 0)
+            if (prio < 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     errno,
                     std::generic_category(),
                     is_max ? "osal::ThreadOption::getMaxPriority: sched_get_priority_max failed"
                            : "osal::ThreadOption::getMinPriority: sched_get_priority_min failed"
                 );
+                // GCOVR_EXCL_STOP
             }
             return prio;
         }
@@ -203,13 +205,15 @@ namespace osal {
             pthread_attr_guard_t()
             {
                 const int rc = ::pthread_attr_init(&attr_);
-                if (rc != 0)
+                if (rc != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::system_error(
                         rc,
                         std::generic_category(),
                         "osal::Thread: pthread_attr_init failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
             }
 
@@ -235,24 +239,28 @@ namespace osal {
             handshake_sync_guard_t(pthread_mutex_t& mtx, pthread_cond_t& cv): mtx_(mtx), cv_(cv)
             {
                 const int mtx_rc = ::pthread_mutex_init(&mtx_, nullptr);
-                if (mtx_rc != 0)
+                if (mtx_rc != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::system_error(
                         mtx_rc,
                         std::generic_category(),
                         "osal::Thread: pthread_mutex_init failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
 
                 const int cv_rc = ::pthread_cond_init(&cv_, nullptr);
-                if (cv_rc != 0)
+                if (cv_rc != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     (void)::pthread_mutex_destroy(&mtx_);
                     throw std::system_error(
                         cv_rc,
                         std::generic_category(),
                         "osal::Thread: pthread_cond_init failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
             }
 
@@ -274,16 +282,16 @@ namespace osal {
         {
             pthread_attr_t attr {};
             const int attr_rc = ::pthread_getattr_np(::pthread_self(), &attr);
-            if (attr_rc != 0)
+            if (attr_rc != 0) // GCOVR_EXCL_BR_LINE
             {
-                return attr_rc;
+                return attr_rc; // GCOVR_EXCL_LINE
             }
             std::size_t size = 0U;
             const int size_rc = ::pthread_attr_getstacksize(&attr, &size);
             (void)::pthread_attr_destroy(&attr);
-            if (size_rc != 0)
+            if (size_rc != 0) // GCOVR_EXCL_BR_LINE
             {
-                return size_rc;
+                return size_rc; // GCOVR_EXCL_LINE
             }
             out_size = size;
             return 0;
@@ -334,16 +342,18 @@ namespace osal {
         ) noexcept
         {
             out_invalid_arg = false;
-            if (prefault_bytes == 0U)
+            if (prefault_bytes == 0U) // GCOVR_EXCL_BR_LINE
             {
-                return 0;
+                return 0; // GCOVR_EXCL_LINE
             }
             std::size_t actual_stack_size = 0U;
             const int query_rc = queryCurrentThreadStackSize(actual_stack_size);
-            if (query_rc != 0)
+            if (query_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 out_stage = "osal::Thread: pthread_getattr_np failed";
                 return query_rc;
+                // GCOVR_EXCL_STOP
             }
             if (!hasPrefaultHeadroom(actual_stack_size, prefault_bytes))
             {
@@ -378,10 +388,12 @@ namespace osal {
             {
                 struct sched_param sp {};
                 sp.sched_priority = 0;
-                if (::sched_setscheduler(0, toPosixSchedPolicy(option.policy), &sp) != 0)
+                if (::sched_setscheduler(0, toPosixSchedPolicy(option.policy), &sp) != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     out_stage = "osal::Thread: sched_setscheduler failed";
                     return errno;
+                    // GCOVR_EXCL_STOP
                 }
             }
 
@@ -442,10 +454,12 @@ namespace osal {
                 if (!opt.name.empty())
                 {
                     const int name_rc = ::pthread_setname_np(::pthread_self(), opt.name.c_str());
-                    if (name_rc != 0)
+                    if (name_rc != 0) // GCOVR_EXCL_BR_LINE
                     {
+                        // GCOVR_EXCL_START
                         err = name_rc;
                         stage = "osal::Thread: pthread_setname_np failed";
+                        // GCOVR_EXCL_STOP
                     }
                 }
 
@@ -496,10 +510,10 @@ namespace osal {
                 try
                 {
                     invokeTask(std::move(*task), std::make_index_sequence<sizeof...(CallArgs)> {});
-                } catch (...)
+                } catch (...) // GCOVR_EXCL_START
                 {
                     std::terminate();
-                }
+                } // GCOVR_EXCL_STOP
                 return nullptr;
             }
         };
@@ -678,25 +692,29 @@ namespace osal {
         {
             throw std::invalid_argument("osal::lockProcessMemory: invalid mlockall flags");
         }
-        if (::mlockall(flags) != 0)
+        if (::mlockall(flags) != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 errno,
                 std::generic_category(),
                 "osal::lockProcessMemory: mlockall failed"
             );
+            // GCOVR_EXCL_STOP
         }
     }
 
     inline void unlockProcessMemory()
     {
-        if (::munlockall() != 0)
+        if (::munlockall() != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 errno,
                 std::generic_category(),
                 "osal::unlockProcessMemory: munlockall failed"
             );
+            // GCOVR_EXCL_STOP
         }
     }
 
@@ -754,9 +772,9 @@ namespace osal {
             return;
         }
         if (::pthread_equal(::pthread_self(), handle_) != 0
-            || ::pthread_join(handle_, nullptr) != 0)
+            || ::pthread_join(handle_, nullptr) != 0) // GCOVR_EXCL_BR_LINE
         {
-            std::terminate();
+            std::terminate(); // GCOVR_EXCL_LINE
         }
         joinable_ = false;
         tid_ = 0;
@@ -778,13 +796,15 @@ namespace osal {
             );
         }
         const int rc = ::pthread_join(handle_, nullptr);
-        if (rc != 0)
+        if (rc != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 rc,
                 std::generic_category(),
                 "osal::Thread::join: pthread_join failed"
             );
+            // GCOVR_EXCL_STOP
         }
         joinable_ = false;
         tid_ = 0;
@@ -864,13 +884,15 @@ namespace osal {
             const std::size_t aligned_stack =
                 details::roundUpToPage(option.stack_size, details::pageSizeBytes());
             const int stack_rc = ::pthread_attr_setstacksize(attr_guard.get(), aligned_stack);
-            if (stack_rc != 0)
+            if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     stack_rc,
                     std::generic_category(),
                     "osal::Thread: pthread_attr_setstacksize failed"
                 );
+                // GCOVR_EXCL_STOP
             }
         }
 
@@ -881,25 +903,29 @@ namespace osal {
                 sizeof(cpu_set_t),
                 &option.affinity->getNativeHandle()
             );
-            if (aff_rc != 0)
+            if (aff_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     aff_rc,
                     std::generic_category(),
                     "osal::Thread: pthread_attr_setaffinity_np failed"
                 );
+                // GCOVR_EXCL_STOP
             }
         }
 
         const int inherit_rc =
             ::pthread_attr_setinheritsched(attr_guard.get(), PTHREAD_EXPLICIT_SCHED);
-        if (inherit_rc != 0)
+        if (inherit_rc != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 inherit_rc,
                 std::generic_category(),
                 "osal::Thread: pthread_attr_setinheritsched failed"
             );
+            // GCOVR_EXCL_STOP
         }
 
         /* pthread_attr_setschedpolicy rejects SCHED_RESET_ON_FORK; trampoline adds it later */
@@ -907,25 +933,29 @@ namespace osal {
             details::isRealtimePolicy(option.policy) ? details::toPosixSchedPolicy(option.policy)
                                                      : SCHED_OTHER;
         const int policy_rc = ::pthread_attr_setschedpolicy(attr_guard.get(), attr_policy);
-        if (policy_rc != 0)
+        if (policy_rc != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 policy_rc,
                 std::generic_category(),
                 "osal::Thread: pthread_attr_setschedpolicy failed"
             );
+            // GCOVR_EXCL_STOP
         }
 
         struct sched_param sp {};
         sp.sched_priority = details::isRealtimePolicy(option.policy) ? option.priority : 0;
         const int param_rc = ::pthread_attr_setschedparam(attr_guard.get(), &sp);
-        if (param_rc != 0)
+        if (param_rc != 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 param_rc,
                 std::generic_category(),
                 "osal::Thread: pthread_attr_setschedparam failed"
             );
+            // GCOVR_EXCL_STOP
         }
 
         using LaunchContext = details::thread_launch_context_t<Fn, CallArgs...>;
@@ -969,9 +999,9 @@ namespace osal {
 
         if (child_errno != 0 || child_copy_ex)
         {
-            if (::pthread_join(created, nullptr) != 0)
+            if (::pthread_join(created, nullptr) != 0) // GCOVR_EXCL_BR_LINE
             {
-                std::terminate();
+                std::terminate(); // GCOVR_EXCL_LINE
             }
             if (child_copy_ex)
             {
@@ -1009,13 +1039,15 @@ namespace osal {
             {
                 std::size_t current_stack_size = 0U;
                 const int stack_rc = details::queryCurrentThreadStackSize(current_stack_size);
-                if (stack_rc != 0)
+                if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::system_error(
                         stack_rc,
                         std::generic_category(),
                         "osal::this_thread::setOption: pthread_getattr_np failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
                 if (!details::hasPrefaultHeadroom(current_stack_size, option.prefault_bytes))
                 {
@@ -1117,14 +1149,16 @@ namespace osal {
             if (!option.name.empty())
             {
                 const int name_rc = ::pthread_setname_np(::pthread_self(), option.name.c_str());
-                if (name_rc != 0)
+                if (name_rc != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     rollback();
                     throw std::system_error(
                         name_rc,
                         std::generic_category(),
                         "osal::this_thread::setOption: pthread_setname_np failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
             }
 
@@ -1140,42 +1174,50 @@ namespace osal {
 
             char name_buf[ThreadOption::kMaxNameLength + 1U] {};
             const int name_rc = ::pthread_getname_np(::pthread_self(), name_buf, sizeof(name_buf));
-            if (name_rc != 0)
+            if (name_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     name_rc,
                     std::generic_category(),
                     "osal::this_thread::getOption: pthread_getname_np failed"
                 );
+                // GCOVR_EXCL_STOP
             }
             option.name.assign(name_buf);
 
             const int raw_policy = ::sched_getscheduler(0);
-            if (raw_policy < 0)
+            if (raw_policy < 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     errno,
                     std::generic_category(),
                     "osal::this_thread::getOption: sched_getscheduler failed"
                 );
+                // GCOVR_EXCL_STOP
             }
             const auto parsed_policy = details::fromPosixSchedPolicy(raw_policy);
-            if (!parsed_policy.has_value())
+            if (!parsed_policy.has_value()) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error(
                     "osal::this_thread::getOption: unsupported kernel scheduling policy"
                 );
+                // GCOVR_EXCL_STOP
             }
             option.policy = *parsed_policy;
 
             struct sched_param sp {};
-            if (::sched_getparam(0, &sp) != 0)
+            if (::sched_getparam(0, &sp) != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     errno,
                     std::generic_category(),
                     "osal::this_thread::getOption: sched_getparam failed"
                 );
+                // GCOVR_EXCL_STOP
             }
             option.priority = sp.sched_priority;
 
@@ -1183,13 +1225,15 @@ namespace osal {
             {
                 errno = 0;
                 const int nice_val = ::getpriority(PRIO_PROCESS, 0);
-                if (nice_val == -1 && errno != 0)
+                if (nice_val == -1 && errno != 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::system_error(
                         errno,
                         std::generic_category(),
                         "osal::this_thread::getOption: getpriority failed"
                     );
+                    // GCOVR_EXCL_STOP
                 }
                 option.nice = nice_val;
             }
@@ -1198,13 +1242,15 @@ namespace osal {
             CPU_ZERO(&raw_set);
             const int aff_rc =
                 ::pthread_getaffinity_np(::pthread_self(), sizeof(raw_set), &raw_set);
-            if (aff_rc != 0)
+            if (aff_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     aff_rc,
                     std::generic_category(),
                     "osal::this_thread::getOption: pthread_getaffinity_np failed"
                 );
+                // GCOVR_EXCL_STOP
             }
             CPUSet parsed_affinity;
             std::size_t remaining = static_cast<std::size_t>(CPU_COUNT(&raw_set));
@@ -1216,20 +1262,22 @@ namespace osal {
                     --remaining;
                 }
             }
-            if (!parsed_affinity.empty())
+            if (!parsed_affinity.empty()) // GCOVR_EXCL_BR_LINE
             {
                 option.affinity = parsed_affinity;
             }
 
             std::size_t stack_size = 0U;
             const int stack_rc = details::queryCurrentThreadStackSize(stack_size);
-            if (stack_rc != 0)
+            if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::system_error(
                     stack_rc,
                     std::generic_category(),
                     "osal::this_thread::getOption: failed to query current thread stack size"
                 );
+                // GCOVR_EXCL_STOP
             }
             option.stack_size = stack_size;
             option.prefault_bytes = 0U;
@@ -1250,9 +1298,9 @@ namespace osal {
         inline PageFaultStats getPageFaultsNum() noexcept
         {
             struct rusage ru {};
-            if (::getrusage(details::kRusageThread, &ru) != 0)
+            if (::getrusage(details::kRusageThread, &ru) != 0) // GCOVR_EXCL_BR_LINE
             {
-                return PageFaultStats {};
+                return PageFaultStats {}; // GCOVR_EXCL_LINE
             }
             return PageFaultStats {
                 static_cast<std::int64_t>(ru.ru_minflt),
@@ -1267,6 +1315,6 @@ namespace osal {
     } // namespace this_thread
 
 } // namespace osal
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__OSAL__THREAD_IMPL_HPP

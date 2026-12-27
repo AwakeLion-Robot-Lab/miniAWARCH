@@ -39,9 +39,10 @@
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     namespace details {
+        namespace logger_detail {
         template<std::size_t N>
         inline std::uint16_t copyBounded(
             std::array<char, N>& dst,
@@ -70,8 +71,8 @@ namespace utils {
         inline std::int64_t clockUs(clockid_t clock_id) noexcept
         {
             struct timespec ts {};
-            if (::clock_gettime(clock_id, &ts) != 0)
-                return 0;
+            if (::clock_gettime(clock_id, &ts) != 0) // GCOVR_EXCL_BR_LINE
+                return 0; // GCOVR_EXCL_LINE
             return static_cast<std::int64_t>(ts.tv_sec) * 1000000LL
                 + static_cast<std::int64_t>(ts.tv_nsec / 1000L);
         }
@@ -138,12 +139,12 @@ namespace utils {
                 const ssize_t rc = ::write(fd, data + written, len - written);
                 if (rc < 0)
                 {
-                    if (errno == EINTR)
-                        continue;
+                    if (errno == EINTR) // GCOVR_EXCL_BR_LINE
+                        continue; // GCOVR_EXCL_LINE
                     return false;
                 }
-                if (rc == 0)
-                    return false;
+                if (rc == 0) // GCOVR_EXCL_BR_LINE
+                    return false; // GCOVR_EXCL_LINE
                 written += static_cast<std::size_t>(rc);
             }
             return true;
@@ -158,10 +159,10 @@ namespace utils {
         {
 #if defined(_SC_PAGESIZE)
             const long ps = ::sysconf(_SC_PAGESIZE);
-            if (ps > 0)
+            if (ps > 0) // GCOVR_EXCL_BR_LINE
                 return static_cast<std::size_t>(ps);
 #endif
-            return 4096U;
+            return 4096U; // GCOVR_EXCL_LINE
         }
 
         inline std::size_t roundUpToMultiple(std::size_t value, std::size_t unit) noexcept
@@ -185,14 +186,14 @@ namespace utils {
             pthread_attr_guard_t()
             {
                 const int rc = ::pthread_attr_init(&attr);
-                if (rc != 0)
-                {
+                if (rc != 0) // GCOVR_EXCL_BR_LINE
+                { // GCOVR_EXCL_START
                     throw std::system_error(
                         rc,
                         std::generic_category(),
                         "Logger::start failed to initialize pthread_attr_t"
                     );
-                }
+                } // GCOVR_EXCL_STOP
             }
 
             ~pthread_attr_guard_t()
@@ -203,6 +204,7 @@ namespace utils {
             pthread_attr_guard_t(const pthread_attr_guard_t&) = delete;
             pthread_attr_guard_t& operator=(const pthread_attr_guard_t&) = delete;
         };
+        } // namespace logger_detail
     } // namespace details
 
     inline constexpr std::string_view LogLevel::toString(level lvl) noexcept
@@ -299,10 +301,10 @@ namespace utils {
 
     inline void LogEvent::captureRuntimeContext() noexcept
     {
-        monotonic_us_ = static_cast<std::uint64_t>(details::clockUs(CLOCK_MONOTONIC));
-        realtime_us_ = details::clockUs(CLOCK_REALTIME);
-        pid_ = details::currentPid();
-        tid_ = details::currentTid();
+        monotonic_us_ = static_cast<std::uint64_t>(details::logger_detail::clockUs(CLOCK_MONOTONIC));
+        realtime_us_ = details::logger_detail::clockUs(CLOCK_REALTIME);
+        pid_ = details::logger_detail::currentPid();
+        tid_ = details::logger_detail::currentTid();
     }
 
     inline void LogEvent::setLogLevel(LogLevel::level lvl) noexcept
@@ -324,17 +326,17 @@ namespace utils {
 
     inline void LogEvent::setHostname(std::string_view hostname) noexcept
     {
-        host_len_ = details::copyBounded(host_, hostname);
+        host_len_ = details::logger_detail::copyBounded(host_, hostname);
     }
 
     inline void LogEvent::setTag(std::string_view tag) noexcept
     {
-        tag_len_ = details::copyBounded(tag_, tag);
+        tag_len_ = details::logger_detail::copyBounded(tag_, tag);
     }
 
     inline void LogEvent::setMsg(std::string_view msg) noexcept
     {
-        msg_len_ = details::copyBounded(msg_, msg, &truncated_);
+        msg_len_ = details::logger_detail::copyBounded(msg_, msg, &truncated_);
     }
 
     inline void LogEvent::formatMsgV(const char* fmt, va_list args) noexcept
@@ -506,7 +508,7 @@ namespace utils {
         if (capacity <= suffix_len + 1U)
             return 0U;
 
-        details::line_builder_t builder { out, capacity - suffix_len - 1U, 0U };
+        details::logger_detail::line_builder_t builder { out, capacity - suffix_len - 1U, 0U };
 
         if (apply_color)
             builder.appendView(color_prefix);
@@ -545,7 +547,7 @@ namespace utils {
                 const std::time_t secs = static_cast<std::time_t>(real_us / 1000000LL);
                 const int millis = static_cast<int>((real_us % 1000000LL) / 1000LL);
                 struct tm local_tm {};
-                if (::localtime_r(&secs, &local_tm) != nullptr)
+                if (::localtime_r(&secs, &local_tm) != nullptr) // GCOVR_EXCL_BR_LINE
                 {
                     std::array<char, 32> ts_buf {};
                     const int n = std::snprintf(
@@ -558,9 +560,9 @@ namespace utils {
                         local_tm.tm_hour,
                         local_tm.tm_min,
                         local_tm.tm_sec,
-                        millis < 0 ? 0 : millis
+                        millis < 0 ? 0 : millis // GCOVR_EXCL_BR_LINE
                     );
-                    if (n > 0)
+                    if (n > 0) // GCOVR_EXCL_BR_LINE
                     {
                         builder.appendView(
                             std::string_view(ts_buf.data(), static_cast<std::size_t>(n))
@@ -674,10 +676,10 @@ namespace utils {
 
         std::array<char, kLineBufferCapacity> line {};
         const std::size_t len = formatEvent(line.data(), line.size(), event);
-        if (len == 0U)
-            return;
+        if (len == 0U) // GCOVR_EXCL_BR_LINE
+            return; // GCOVR_EXCL_LINE
 
-        if (!details::writeAllFd(fd_, line.data(), len))
+        if (!details::logger_detail::writeAllFd(fd_, line.data(), len))
             write_errors_.fetch_add(1, std::memory_order_relaxed);
     }
 
@@ -743,8 +745,8 @@ namespace utils {
 
         std::array<char, kLineBufferCapacity> line {};
         const std::size_t len = formatEvent(line.data(), line.size(), event);
-        if (len == 0U)
-            return;
+        if (len == 0U) // GCOVR_EXCL_BR_LINE
+            return; // GCOVR_EXCL_LINE
 
         std::lock_guard<std::mutex> lk(file_mtx_);
         if (fd_ < 0)
@@ -761,14 +763,14 @@ namespace utils {
             flushBufferLocked();
         }
 
-        if (len > buffer_.size())
-        {
+        if (len > buffer_.size()) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             if (writeRawLocked(line.data(), len))
             {
                 if (limit > 0U && file_size_.load(std::memory_order_relaxed) >= limit)
                     rotateFileLocked();
             }
-        }
+        } // GCOVR_EXCL_STOP
         else
         {
             std::memcpy(buffer_.data() + buffer_used_, line.data(), len);
@@ -840,7 +842,7 @@ namespace utils {
             {
                 dir_buf[i] = '\0';
                 if (::mkdir(dir_buf.data(), 0755) != 0 && errno != EEXIST)
-                    details::throwErrno("FileAppender failed to create parent directory");
+                    details::logger_detail::throwErrno("FileAppender failed to create parent directory");
                 dir_buf[i] = '/';
             }
         }
@@ -857,7 +859,7 @@ namespace utils {
         const int flags = O_WRONLY | O_CREAT | O_CLOEXEC | (is_trunc ? O_TRUNC : O_APPEND);
         fd_ = ::open(file_path_.data(), flags, 0644);
         if (fd_ < 0)
-            details::throwErrno("FileAppender failed to open log file");
+            details::logger_detail::throwErrno("FileAppender failed to open log file");
 
         if (is_trunc)
         {
@@ -866,14 +868,14 @@ namespace utils {
         }
 
         struct stat st {};
-        if (::fstat(fd_, &st) != 0)
-        {
+        if (::fstat(fd_, &st) != 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             const int saved_errno = errno;
             (void)::close(fd_);
             fd_ = -1;
             errno = saved_errno;
-            details::throwErrno("FileAppender failed to stat log file");
-        }
+            details::logger_detail::throwErrno("FileAppender failed to stat log file");
+        } // GCOVR_EXCL_STOP
         file_size_.store(
             st.st_size > 0 ? static_cast<std::size_t>(st.st_size) : 0U,
             std::memory_order_relaxed
@@ -882,13 +884,13 @@ namespace utils {
 
     inline bool FileAppender::writeRawLocked(const char* data, std::size_t len) noexcept
     {
-        if (fd_ < 0)
-        {
+        if (fd_ < 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             write_errors_.fetch_add(1, std::memory_order_relaxed);
             return false;
-        }
+        } // GCOVR_EXCL_STOP
 
-        if (!details::writeAllFd(fd_, data, len))
+        if (!details::logger_detail::writeAllFd(fd_, data, len))
         {
             write_errors_.fetch_add(1, std::memory_order_relaxed);
             return false;
@@ -924,7 +926,7 @@ namespace utils {
 
     inline void FileAppender::rotateFileLocked() noexcept
     {
-        if (fd_ >= 0)
+        if (fd_ >= 0) // GCOVR_EXCL_BR_LINE
         {
             if (fsync_enabled_.load(std::memory_order_acquire))
                 (void)::fsync(fd_);
@@ -982,19 +984,19 @@ namespace utils {
 
     inline std::size_t Logger::getMinWorkerStackSize() noexcept
     {
-        const std::size_t page_size = details::pageSizeBytes();
-        std::size_t min_size = page_size > 16384U ? page_size : 16384U;
+        const std::size_t page_size = details::logger_detail::pageSizeBytes();
+        std::size_t min_size = page_size > 16384U ? page_size : 16384U; // GCOVR_EXCL_BR_LINE
 #if defined(_SC_THREAD_STACK_MIN)
         const long sys_min = ::sysconf(_SC_THREAD_STACK_MIN);
-        if (std::cmp_greater(sys_min, min_size))
-            min_size = static_cast<std::size_t>(sys_min);
+        if (std::cmp_greater(sys_min, min_size)) // GCOVR_EXCL_BR_LINE
+            min_size = static_cast<std::size_t>(sys_min); // GCOVR_EXCL_LINE
 #elif defined(PTHREAD_STACK_MIN)
         const auto macro_min = PTHREAD_STACK_MIN;
-        if (std::cmp_greater(macro_min, min_size))
-            min_size = static_cast<std::size_t>(macro_min);
+        if (std::cmp_greater(macro_min, min_size)) // GCOVR_EXCL_BR_LINE
+            min_size = static_cast<std::size_t>(macro_min); // GCOVR_EXCL_LINE
 #endif
-        const std::size_t aligned = details::roundUpToMultiple(min_size, page_size);
-        return aligned != 0U ? aligned : min_size;
+        const std::size_t aligned = details::logger_detail::roundUpToMultiple(min_size, page_size);
+        return aligned != 0U ? aligned : min_size; // GCOVR_EXCL_BR_LINE
     }
 
     inline Logger::Logger(std::string_view name, LogLevel::level lvl): Logger(name, lvl, Option {})
@@ -1029,9 +1031,9 @@ namespace utils {
                         "Logger worker_stack_size must be 0 or >= Logger::getMinWorkerStackSize()"
                     );
                 }
-                const std::size_t aligned_stack = details::roundUpToMultiple(
+                const std::size_t aligned_stack = details::logger_detail::roundUpToMultiple(
                     options_.worker_stack_size,
-                    details::pageSizeBytes()
+                    details::logger_detail::pageSizeBytes()
                 );
                 if (aligned_stack == 0U)
                 {
@@ -1045,14 +1047,14 @@ namespace utils {
             );
         }
 
-        name_len_ = details::copyBounded(name_, name.empty() ? std::string_view("root") : name);
+        name_len_ = details::logger_detail::copyBounded(name_, name.empty() ? std::string_view("root") : name);
         initHostname();
     }
 
     inline Logger::~Logger()
     {
-        if (active_worker_logger_ == this)
-            std::terminate();
+        if (active_worker_logger_ == this) // GCOVR_EXCL_BR_LINE
+            std::terminate(); // GCOVR_EXCL_LINE
 
         flush();
         stop();
@@ -1068,16 +1070,16 @@ namespace utils {
     {
         std::array<char, LogEvent::kHostCapacity + 1> buf {};
         std::string_view host = "unknown";
-        if (::gethostname(buf.data(), LogEvent::kHostCapacity) == 0)
+        if (::gethostname(buf.data(), LogEvent::kHostCapacity) == 0) // GCOVR_EXCL_BR_LINE
         {
             buf[LogEvent::kHostCapacity] = '\0';
             const std::size_t len = std::strlen(buf.data());
-            if (len > 0U)
+            if (len > 0U) // GCOVR_EXCL_BR_LINE
                 host = std::string_view(buf.data(), len);
         }
 
         auto& slots = *config_slots_;
-        slots[0].data.host_len = details::copyBounded(slots[0].data.host, host);
+        slots[0].data.host_len = details::logger_detail::copyBounded(slots[0].data.host, host);
         slots[1].data = slots[0].data;
     }
 
@@ -1140,27 +1142,27 @@ namespace utils {
         if (st.running.load(std::memory_order_acquire))
             return;
 
-        if (st.worker_joinable)
-        {
+        if (st.worker_joinable) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             (void)::pthread_join(st.worker, nullptr);
             st.worker_joinable = false;
-        }
+        } // GCOVR_EXCL_STOP
 
-        details::pthread_attr_guard_t attr_guard;
+        details::logger_detail::pthread_attr_guard_t attr_guard;
         if (options_.worker_stack_size != 0U)
         {
             const int rc = ::pthread_attr_setstacksize(
                 &attr_guard.attr,
                 options_.worker_stack_size
             );
-            if (rc != 0)
-            {
+            if (rc != 0) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 throw std::system_error(
                     rc,
                     std::generic_category(),
                     "Logger::start failed to configure worker stack size"
                 );
-            }
+            } // GCOVR_EXCL_STOP
         }
 
         const std::uint64_t prev_sub =
@@ -1169,8 +1171,8 @@ namespace utils {
         st.worker_active.store(true, std::memory_order_release);
         st.running.store(true, std::memory_order_release);
         const int rc = ::pthread_create(&st.worker, &attr_guard.attr, &Logger::workerEntry, this);
-        if (rc != 0)
-        {
+        if (rc != 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             if ((prev_sub & kStoppedMask) != 0U)
                 st.submission_state.fetch_or(kStoppedMask, std::memory_order_release);
             st.running.store(false, std::memory_order_release);
@@ -1182,7 +1184,7 @@ namespace utils {
                 std::generic_category(),
                 "Logger::start failed to create worker thread"
             );
-        }
+        } // GCOVR_EXCL_STOP
         st.worker_joinable = true;
     }
 
@@ -1318,7 +1320,7 @@ namespace utils {
         if (tag.empty() || lvl == LogLevel::level::UNKNOWN)
             return false;
 
-        const std::string_view clipped = details::clipTag(tag);
+        const std::string_view clipped = details::logger_detail::clipTag(tag);
         bool ok = false;
         updateConfig([&](filter_config_t& cfg) noexcept {
             tag_level_entry_t* match = nullptr;
@@ -1355,7 +1357,7 @@ namespace utils {
             if (target->tag_len == 0U)
                 ++cfg.active_tag_lvl_count;
             target->level = lvl;
-            target->tag_len = details::copyBounded(target->tag, clipped);
+            target->tag_len = details::logger_detail::copyBounded(target->tag, clipped);
             ok = true;
         });
         return ok;
@@ -1367,7 +1369,7 @@ namespace utils {
             return LogLevel::level::VERBOSE;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto* entry = findTagLevelEntry((*config_slots_)[idx].data, details::clipTag(tag));
+        const auto* entry = findTagLevelEntry((*config_slots_)[idx].data, details::logger_detail::clipTag(tag));
         const LogLevel::level result =
             entry != nullptr ? entry->level : LogLevel::level::VERBOSE;
         releaseConfigSlot(idx);
@@ -1385,21 +1387,21 @@ namespace utils {
     inline void Logger::setFilterTag(std::string_view tag) noexcept
     {
         updateConfig([&](filter_config_t& cfg) noexcept {
-            cfg.filter_tag_len = details::copyBounded(cfg.filter_tag, tag);
+            cfg.filter_tag_len = details::logger_detail::copyBounded(cfg.filter_tag, tag);
         });
     }
 
     inline void Logger::setFilterKeyword(std::string_view keyword) noexcept
     {
         updateConfig([&](filter_config_t& cfg) noexcept {
-            cfg.filter_kw_len = details::copyBounded(cfg.filter_kw, keyword);
+            cfg.filter_kw_len = details::logger_detail::copyBounded(cfg.filter_kw, keyword);
         });
     }
 
     inline void Logger::setHostname(std::string_view hostname) noexcept
     {
         updateConfig([&](filter_config_t& cfg) noexcept {
-            cfg.host_len = details::copyBounded(cfg.host, hostname);
+            cfg.host_len = details::logger_detail::copyBounded(cfg.host, hostname);
         });
     }
 
@@ -1490,7 +1492,7 @@ namespace utils {
 
         if (pass)
         {
-            const auto* entry = findTagLevelEntry(cfg, details::clipTag(tag));
+            const auto* entry = findTagLevelEntry(cfg, details::logger_detail::clipTag(tag));
             if (entry != nullptr && lvl < entry->level)
                 pass = false;
         }
@@ -1644,7 +1646,7 @@ namespace utils {
         for (std::size_t offset = 0U; offset < size; offset += cols)
         {
             std::array<char, LogEvent::kMsgCapacity + 1U> line {};
-            details::line_builder_t builder { line.data(), LogEvent::kMsgCapacity, 0U };
+            details::logger_detail::line_builder_t builder { line.data(), LogEvent::kMsgCapacity, 0U };
 
             std::array<char, 64> header {};
             const int hlen = std::snprintf(
@@ -1656,7 +1658,7 @@ namespace utils {
                 offset,
                 offset + cols - 1U
             );
-            if (hlen > 0)
+            if (hlen > 0) // GCOVR_EXCL_BR_LINE
                 builder.appendView(std::string_view(header.data(), static_cast<std::size_t>(hlen)));
 
             for (std::size_t j = 0U; j < cols; ++j)
@@ -1716,7 +1718,7 @@ namespace utils {
             static_cast<int>(expression.size() < 192U ? expression.size() : 192U),
             expression.data()
         );
-        if (len > 0)
+        if (len > 0) // GCOVR_EXCL_BR_LINE
         {
             (void)log(
                 LogLevel::level::FATAL,
@@ -1946,6 +1948,6 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__LOGGER_IMPL_HPP

@@ -38,7 +38,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief common utilities and building blocks
  */
@@ -389,7 +389,23 @@ namespace utils {
     crc32cCombine(std::uint32_t crc_a, std::uint32_t crc_b, std::uint64_t size_b) noexcept;
 
 } // namespace utils
-} // namespace miniawarch
+
+using utils::Crc;
+using utils::Crc16Ccitt;
+using utils::Crc16Modbus;
+using utils::Crc32;
+using utils::Crc32c;
+using utils::Crc8;
+using utils::Crc8Maxim;
+using utils::crc16Ccitt;
+using utils::crc16Modbus;
+using utils::crc32;
+using utils::crc32c;
+using utils::crc32cCombine;
+using utils::crc32Combine;
+using utils::crc8;
+using utils::crc8Maxim;
+} // namespace mar
 
 #include "miniawarch/impl/utils/crc_impl.hpp"
 

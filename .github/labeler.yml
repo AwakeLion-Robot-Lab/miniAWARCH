@@ -5,6 +5,7 @@
 area/osal:
   - changed-files:
       - any-glob-to-any-file:
+          - 'include/miniawarch/osal.hpp'
           - 'include/miniawarch/osal/**'
           - 'include/miniawarch/hal/**'
           - 'include/miniawarch/impl/osal/**'
@@ -17,6 +18,7 @@ area/osal:
 area/utils:
   - changed-files:
       - any-glob-to-any-file:
+          - 'include/miniawarch/utils.hpp'
           - 'include/miniawarch/utils/**'
           - 'include/miniawarch/impl/utils/**'
           - 'test/test_align.cpp'
@@ -34,6 +36,8 @@ area/utils:
 area/comm-ipc:
   - changed-files:
       - any-glob-to-any-file:
+          - 'include/miniawarch/comm.hpp'
+          - 'include/miniawarch/miniawarch.hpp'
           - 'include/miniawarch/comm/*.hpp'
           - 'include/miniawarch/comm/ipc/**'
           - 'include/miniawarch/impl/comm/*.hpp'

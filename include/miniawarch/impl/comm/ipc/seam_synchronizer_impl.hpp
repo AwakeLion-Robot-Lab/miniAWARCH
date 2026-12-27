@@ -30,7 +30,7 @@
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
 #include "miniawarch/osal/time.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     namespace ipc {
         template<std::size_t QueueCapacity, typename... MsgTs>
@@ -168,8 +168,8 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline void SEAMSynchronizer<QueueCapacity, MsgTs...>::setMaxBuffered(std::size_t limit)
+            requires(I < sizeof...(MsgTs))
         {
             if (limit == 0U || limit > QueueCapacity)
             {
@@ -188,9 +188,9 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline std::size_t
         SEAMSynchronizer<QueueCapacity, MsgTs...>::getMaxBuffered() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return std::get<I>(queues_).max_buffered;
         }
@@ -234,9 +234,9 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline std::uint64_t
         SEAMSynchronizer<QueueCapacity, MsgTs...>::getDiscardedCount() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return std::get<I>(queues_).discarded;
         }
@@ -428,6 +428,6 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__IPC__SEAM_SYNCHRONIZER_IMPL_HPP

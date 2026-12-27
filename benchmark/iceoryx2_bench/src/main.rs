@@ -20,7 +20,7 @@ mod bench_nested_fb {
     include!(concat!(env!("OUT_DIR"), "/bench_nested_generated.rs"));
 }
 
-use bench_nested_fb::miniawarch::bench::{
+use bench_nested_fb::mar::bench::{
     NestedFrame, NestedFrameArgs, SensorChunk, SensorChunkArgs, Vec3,
 };
 

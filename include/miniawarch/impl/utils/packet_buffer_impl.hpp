@@ -32,7 +32,7 @@
 #include "miniawarch/utils/packet_buffer.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     inline std::byte* PacketBuffer::prepareRegion(
         void* base,
@@ -431,6 +431,6 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__PACKET_BUFFER_IMPL_HPP

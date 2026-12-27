@@ -37,7 +37,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     /*** @brief URDF 1.0 model and XML parsing utilities. */
     namespace urdf {
@@ -647,7 +647,9 @@ namespace utils {
         [[nodiscard]] double parseDouble(std::string_view str);
     } // namespace urdf
 } // namespace utils
-} // namespace miniawarch
+
+namespace urdf = utils::urdf;
+} // namespace mar
 
 #include "miniawarch/impl/utils/urdf_parser_impl.hpp"
 

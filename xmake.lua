@@ -86,6 +86,8 @@ namespace("fosu-awakelion")
         add_deps("miniawarch-al", "miniawarch-utils")
         add_includedirs("include", {public = true})
         add_headerfiles(
+            "include/(miniawarch/comm.hpp)",
+            "include/(miniawarch/miniawarch.hpp)",
             "include/(miniawarch/comm/*.hpp)",
             "include/(miniawarch/comm/ipc/*.hpp)",
             "include/(miniawarch/impl/comm/*.hpp)",
@@ -133,6 +135,7 @@ namespace("fosu-awakelion")
         add_rules("miniawarch.install_export")
         add_includedirs("include", {public = true})
         add_headerfiles(
+            "include/(miniawarch/osal.hpp)",
             "include/(miniawarch/osal/*.hpp)",
             "include/(miniawarch/hal/*.hpp)",
             "include/(miniawarch/impl/osal/*.hpp)",
@@ -145,6 +148,7 @@ namespace("fosu-awakelion")
         add_rules("miniawarch.install_export")
         add_includedirs("include", {public = true})
         add_headerfiles(
+            "include/(miniawarch/utils.hpp)",
             "include/(miniawarch/utils/*.hpp)",
             "include/(miniawarch/impl/utils/*.hpp)"
         )

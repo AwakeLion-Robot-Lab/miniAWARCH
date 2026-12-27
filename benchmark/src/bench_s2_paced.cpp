@@ -16,11 +16,11 @@
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/osal/time.hpp"
 
-using miniawarch::comm::ReceiveInfo;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::osal::PeriodicTimer;
+using mar::comm::ReceiveInfo;
+using mar::comm::ReceivePolicy;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
+using mar::osal::PeriodicTimer;
 
 namespace {
 

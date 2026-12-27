@@ -27,7 +27,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief operating system abstraction layer for portable runtime primitives
  */
@@ -545,7 +545,18 @@ namespace osal {
     };
 
 } // namespace osal
-} // namespace miniawarch
+
+using osal::BaseTimePoint;
+using osal::Duration;
+using osal::MonotonicTimePoint;
+using osal::PeriodicTimer;
+using osal::RealtimeTimePoint;
+using osal::sleepFor;
+using osal::sleepUntil;
+using osal::spinUntil;
+using osal::Stopwatch;
+using osal::TickInfo;
+} // namespace mar
 
 #include "miniawarch/impl/osal/time_impl.hpp"
 

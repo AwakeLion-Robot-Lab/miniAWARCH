@@ -34,8 +34,8 @@
 
 namespace {
 
-using miniawarch::test::AlignedBuffer;
-using miniawarch::utils::MemPool;
+using mar::test::AlignedBuffer;
+using mar::utils::MemPool;
 
 struct FramePayload {
     std::uint64_t seq;
@@ -361,6 +361,52 @@ TEST(MemPoolTest, MultiThreadedAcquireReleaseStress)
         drain.push_back(std::move(*h));
     }
     EXPECT_FALSE(writer_view.tryAlloc().has_value());
+}
+
+TEST(MemPoolTest, OwnerIdBoundsCapacityExhaustionAndLayoutOverflow)
+{
+    constexpr std::uint32_t kSlots = 4U;
+    constexpr std::uint32_t kSlotSize = 64U;
+    const std::size_t bytes = MemPool::getTotalSize(kSlots, kSlotSize);
+    AlignedBuffer region(bytes);
+
+    /* sub_owner_id out of range and stride/size overflow */
+    EXPECT_EQ(MemPool::getTotalSize(kSlots, ~std::uint32_t { 0U }), 0U);
+    EXPECT_THROW(
+        MemPool(region.data(), bytes, kSlots, kSlotSize, true, MemPool::kMaxReaderOwners),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
+        MemPool(region.data(), bytes, kSlots, ~std::uint32_t { 0U }, true),
+        std::invalid_argument
+    );
+
+    MemPool owner(region.data(), bytes, kSlots, kSlotSize, true);
+    const auto cleared_oob = owner.clearOwner(MemPool::kMaxReaderOwners);
+    EXPECT_EQ(cleared_oob.cleared_pins, 0U);
+    EXPECT_FALSE(owner.tryAcquire(kSlots, 1U, 16U).has_value());
+    EXPECT_FALSE(owner.tryAcquire(0U, 1U, 0U).has_value());
+    EXPECT_FALSE(owner.tryAcquire(0U, 1U, kSlotSize + 1U).has_value());
+
+    /* Exhaust all 63 auto-allocated reader IDs */
+    std::vector<std::unique_ptr<MemPool>> readers;
+    readers.reserve(MemPool::kMaxReaderOwners);
+    for (std::uint32_t i = 0; i < MemPool::kMaxReaderOwners; ++i)
+    {
+        readers.push_back(std::make_unique<MemPool>(region.data(), bytes, kSlots, kSlotSize, false));
+    }
+    EXPECT_THROW(
+        MemPool(region.data(), bytes, kSlots, kSlotSize, false),
+        std::runtime_error
+    );
+
+    /* Owner has no reader ID yet; tryAcquire fails cleanly when all 63 reader IDs are occupied */
+    auto wh = owner.tryAlloc();
+    ASSERT_TRUE(wh.has_value());
+    const std::uint64_t slot = wh->getSlot();
+    const std::uint64_t gen = wh->getGeneration();
+    wh.reset();
+    EXPECT_FALSE(owner.tryAcquire(slot, gen, 16U).has_value());
 }
 
 } // namespace

@@ -42,7 +42,7 @@
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     namespace ipc {
         /***
@@ -562,6 +562,6 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__IPC__SUBSCRIBER_IMPL_HPP

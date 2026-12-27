@@ -35,7 +35,7 @@ Before editing or creating any header under `include/miniawarch/`:
 Pin every concrete contract in code before writing body logic:
 
 - **Hot path vs cold path**: hot-path reads, writes, and polls are lock-free, heap-free, and `noexcept`; cold-path initialization, attach, and protocol errors fail immediately with typed exceptions (`std::invalid_argument`, `std::logic_error`, `std::length_error`, `std::runtime_error`, `std::system_error`).
-- **Cache-line and wire layout**: align independently updated atomics and shared headers to `utils::kCacheLineSize` (64 B), store relative byte offsets in `/dev/shm`, and lock `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` with `static_assert`.
+- **Cache-line and wire layout**: align independently updated atomics and shared headers to `mar::utils::kCacheLineSize` (64 B, also exported as `mar::kCacheLineSize`), store relative byte offsets in `/dev/shm`, and lock `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` with `static_assert`.
 - **Cross-process crash recovery**: publish header magic last with `memory_order_release`, bounds-check every offset read from `/dev/shm` on attach, use Linux OFD byte locks (`F_OFD_SETLK` / `F_OFD_SETLKW`) for liveness and ownership, and specify behavior after `SIGKILL`.
 - **Standalone headers**: keep both `.hpp` and `impl/*_impl.hpp` self-contained under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 

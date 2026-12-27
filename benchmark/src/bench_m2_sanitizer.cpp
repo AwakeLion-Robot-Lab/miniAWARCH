@@ -19,12 +19,12 @@
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
 
-using miniawarch::bench::NestedFrameT;
-using miniawarch::comm::Blackboard;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::comm::layout::RawVariable;
+using mar::bench::NestedFrameT;
+using mar::comm::Blackboard;
+using mar::comm::ReceivePolicy;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
+using mar::comm::layout::RawVariable;
 
 namespace {
 
@@ -123,7 +123,7 @@ int runNestedChild(const std::string& name, SanitizerCoord* c)
     {
         if (auto rh = sub_view.tryBorrow(); rh.has_value())
         {
-            const auto* view = miniawarch::comm::Serializer<NestedFrameT>::tryView(*rh);
+            const auto* view = mar::comm::Serializer<NestedFrameT>::tryView(*rh);
             if (view != nullptr && view->seq() > 0U)
             {
                 saw_view = true;
@@ -154,7 +154,7 @@ int runNestedChild(const std::string& name, SanitizerCoord* c)
 
 int runBlackboardChild(const std::string& name, SanitizerCoord* c)
 {
-    Blackboard reader(name, miniawarch::osal::SHMOpenMode::OpenExisting);
+    Blackboard reader(name, mar::osal::SHMOpenMode::OpenExisting);
     c->ready.store(1U, std::memory_order_release);
     const auto deadline = bench::nowNs() + kChildTimeoutNs;
     while (bench::nowNs() < deadline && c->stop.load(std::memory_order_acquire) == 0U)

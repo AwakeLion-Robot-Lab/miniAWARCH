@@ -28,7 +28,7 @@
 
 namespace {
 
-using namespace miniawarch::utils;
+using namespace mar::utils;
 
 constexpr std::array<std::byte, 9U> kCheckBytes = {
     std::byte { '1' }, std::byte { '2' }, std::byte { '3' },

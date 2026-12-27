@@ -37,18 +37,18 @@
 
 namespace {
 
-using miniawarch::comm::BaseSynchronizer;
-using miniawarch::comm::HasTimestampTraitsCpt;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::SynchronizerLikeCpt;
-using miniawarch::comm::TrySyncSynchronizerLikeCpt;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SEAMSynchronizer;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::osal::Duration;
-using miniawarch::osal::MonotonicTimePoint;
-using miniawarch::osal::RealtimeTimePoint;
-using miniawarch::test::uniqueTestName;
+using mar::comm::BaseSynchronizer;
+using mar::comm::HasTimestampTraitsCpt;
+using mar::comm::ReceivePolicy;
+using mar::comm::SynchronizerLikeCpt;
+using mar::comm::TrySyncSynchronizerLikeCpt;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::SEAMSynchronizer;
+using mar::comm::ipc::Subscriber;
+using mar::osal::Duration;
+using mar::osal::MonotonicTimePoint;
+using mar::osal::RealtimeTimePoint;
+using mar::test::uniqueTestName;
 
 struct ImuMsg {
     std::uint64_t timestamp_us;
@@ -130,7 +130,7 @@ struct ThrowOnCopyMsg {
 
 } // namespace
 
-namespace miniawarch::comm {
+namespace mar::comm {
 template<>
 struct TimestampTraits<CustomStampMsg> {
     static constexpr std::int64_t nanoseconds(const CustomStampMsg& msg) noexcept
@@ -138,7 +138,7 @@ struct TimestampTraits<CustomStampMsg> {
         return msg.custom_ns;
     }
 };
-} // namespace miniawarch::comm
+} // namespace mar::comm
 
 namespace {
 
@@ -154,15 +154,15 @@ static_assert(!HasTimestampTraitsCpt<BoolStampMsg>);
 static_assert(!HasTimestampTraitsCpt<CharStampMsg>);
 
 static_assert(
-    miniawarch::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { -42, 1 })
+    mar::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { -42, 1 })
     == -42LL
 );
 static_assert(
-    miniawarch::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { 12345, 2 })
+    mar::comm::TimestampTraits<NarrowSignedMsg>::nanoseconds(NarrowSignedMsg { 12345, 2 })
     == 12345LL
 );
 static_assert(
-    miniawarch::comm::TimestampTraits<NarrowUnsignedMsg>::nanoseconds(
+    mar::comm::TimestampTraits<NarrowUnsignedMsg>::nanoseconds(
         NarrowUnsignedMsg { 4'000'000'000U, 3 }
     )
     == 4'000'000'000LL

@@ -25,7 +25,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/mpmc_queue.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     /***
      * @brief constructor
@@ -270,6 +270,6 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__MPMC_QUEUE_IMPL_HPP

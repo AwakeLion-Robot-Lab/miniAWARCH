@@ -124,7 +124,7 @@ xmake install -o /path/to/prefix
 共享内存通信可以在标准 Linux 内核上运行。部署到开发板时，检查以下设置：
 
 - 对使用实时 FIFO 或轮转调度的强实时任务，在预期负载下评估 `PREEMPT_RT`，并同步记录周期抖动、超时跳过数、缺页计数与消息使用时的样本年龄。
-- 启动阶段调用 `osal::lockProcessMemory()` 锁定进程内存，并为实时线程配置受限的线程内存空间与预触页，避免实时循环内触发缺页中断。线程与锁内存配置细节见[OSAL 设计](design/osal.zh_CN.md)。
+- 启动阶段调用 `mar::lockProcessMemory()` 锁定进程内存，并为实时线程配置受限的线程内存空间与预触页，避免实时循环内触发缺页中断。线程与锁内存配置细节见[OSAL 设计](design/osal.zh_CN.md)。
 - 确认 `/dev/shm` 已挂载为 `tmpfs` 且运行用户具备读取与写入权限。
 - 若以非 `root` 用户运行实时线程，在 `/etc/security/limits.conf` 中配置实时优先级与锁定内存上限：
 

@@ -41,7 +41,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -64,7 +64,7 @@ namespace comm {
          * @brief resolve the canonical frame name for `LinkT` (`LinkT::kName` or `TypeTag` name)
          * @tparam LinkT coordinate frame tag type
          */
-        template<utils::LinkCpt LinkT>
+        template<tf::LinkCpt LinkT>
         [[nodiscard]] constexpr std::string_view resolveLinkName() noexcept
         {
             if constexpr (HasLinkNameCpt<LinkT>)
@@ -82,7 +82,7 @@ namespace comm {
          * @tparam ParentT parent coordinate frame type
          * @tparam ChildT child coordinate frame type
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] inline std::string makeEdgeKey()
         {
             const std::string_view parent_name = resolveLinkName<ParentT>();
@@ -101,11 +101,11 @@ namespace comm {
          */
         template<typename... ChildTs>
         concept UniqueChildLinksCpt = (sizeof...(ChildTs) > 0U)
-            && (utils::ChildLinkCpt<ChildTs> && ...)
-            && utils::details::kAreTypesUnique<ChildTs...>
-            && (std::default_initializable<utils::Joint<ChildTs>> && ...)
-            && ((std::is_nothrow_move_constructible_v<utils::Joint<ChildTs>>
-                 && std::is_nothrow_move_assignable_v<utils::Joint<ChildTs>>)
+            && (tf::ChildLinkCpt<ChildTs> && ...)
+            && tf::details::kAreTypesUnique<ChildTs...>
+            && (std::default_initializable<tf::Joint<ChildTs>> && ...)
+            && ((std::is_nothrow_move_constructible_v<tf::Joint<ChildTs>>
+                 && std::is_nothrow_move_assignable_v<tf::Joint<ChildTs>>)
                 && ...);
 
         /***
@@ -114,8 +114,8 @@ namespace comm {
          */
         template<typename... ChildTs>
         concept FixedChildLinksCpt = UniqueChildLinksCpt<ChildTs...>
-            && (utils::FixedJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...)
-            && (std::constructible_from<utils::Joint<ChildTs>, const typename ChildTs::Transform&>
+            && (tf::FixedJointCpt<typename tf::Joint<ChildTs>::Parent, ChildTs> && ...)
+            && (std::constructible_from<tf::Joint<ChildTs>, const typename ChildTs::Transform&>
                 && ...);
 
         /***
@@ -124,9 +124,9 @@ namespace comm {
          */
         template<typename... ChildTs>
         concept DynamicChildLinksCpt = UniqueChildLinksCpt<ChildTs...>
-            && (utils::DynamicJointCpt<typename utils::Joint<ChildTs>::Parent, ChildTs> && ...)
-            && (utils::WritableJointCpt<
-                    typename utils::Joint<ChildTs>::Parent,
+            && (tf::DynamicJointCpt<typename tf::Joint<ChildTs>::Parent, ChildTs> && ...)
+            && (tf::WritableJointCpt<
+                    typename tf::Joint<ChildTs>::Parent,
                     ChildTs,
                     const typename ChildTs::Transform&>
                 && ...);
@@ -136,38 +136,38 @@ namespace comm {
 
     /* ------------------------------- Types: SharedTransform ------------------------------- */
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     class StaticTransform;
 
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     class DynamicTransform;
 
     /***
      * @brief base class managing shared-memory blackboard transport, contiguous pre-resolved slot
-     *        handles, and a local contiguous `utils::TransformTree` mirror
+     *        handles, and a local contiguous `tf::TransformTree` mirror
      * @tparam ChildTs distinct non-root child coordinate frame types managed by this instance
      * @details each directed edge `Parent -> Child` occupies its own `Blackboard` `LocalData` slot
-     *          holding a padding-free `utils::StampedTransform<Scalar>`, isolating per-edge Linux
+     *          holding a padding-free `tf::StampedTransform<Scalar>`, isolating per-edge Linux
      *          OFD write locks and TTL policies while supporting subset attachment across
      *          processes. Pre-resolved `Blackboard::SlotHandle` instances live in a contiguous
-     *          `utils::details::contiguous_pack_t` and remain valid across moves of this object.
+     *          `tf::details::contiguous_pack_t` and remain valid across moves of this object.
      */
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     class BaseTransform {
     public:
         /***
          * @brief underlying contiguous local transform tree type
          */
-        using Tree = utils::TransformTree<ChildTs...>;
+        using Tree = tf::TransformTree<ChildTs...>;
 
         /***
          * @brief contiguous pack of pre-resolved per-edge `Blackboard::SlotHandle` instances
          */
-        using SlotPack = utils::details::contiguous_pack_t<
-            Blackboard::SlotHandle<utils::StampedTransform<typename ChildTs::Scalar>>...>;
+        using SlotPack = tf::details::contiguous_pack_t<
+            Blackboard::SlotHandle<tf::StampedTransform<typename ChildTs::Scalar>>...>;
 
         /***
          * @brief total number of directed edges managed by this instance
@@ -177,13 +177,13 @@ namespace comm {
         /***
          * @brief `true` when this transform manages `Joint<ChildT>`
          */
-        template<utils::LinkCpt ChildT>
+        template<tf::LinkCpt ChildT>
         static constexpr bool kContainsJoint = Tree::template kContainsJoint<ChildT>;
 
         /***
          * @brief zero-based contiguous edge index of `ChildT`
          */
-        template<utils::LinkCpt ChildT>
+        template<tf::LinkCpt ChildT>
             requires kContainsJoint<ChildT>
         static constexpr std::size_t kJointIndex = Tree::template kJointIndex<ChildT>;
 
@@ -224,7 +224,7 @@ namespace comm {
         }
 
         /***
-         * @brief read-only view of the local contiguous `utils::TransformTree` mirror
+         * @brief read-only view of the local contiguous `tf::TransformTree` mirror
          */
         [[nodiscard]] const Tree& getTree() const noexcept
         {
@@ -235,70 +235,70 @@ namespace comm {
          * @brief read the live monotonic commit count for edge `ParentT -> ChildT` via its
          *        pre-resolved slot handle
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] std::uint64_t getCount() const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief read the cached monotonic sample timestamp (ns) of edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] osal::MonotonicTimePoint getStamp() const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief read the local mirrored POD `Transform` for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] typename ChildT::Transform getTransform() const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief materialize `manif::SE3` from the local mirror for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] typename ChildT::SE3 getSE3() const
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief read the local mirrored 3D translation POD for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] const typename ChildT::Translation& getTranslation() const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief read the local mirrored Hamilton quaternion POD for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] const typename ChildT::Rotation& getRotation() const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief compose `T_{From -> To}` as `manif::SE3` from the local contiguous mirror
          */
-        template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-            requires utils::ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>
-        lookupSE3() const noexcept(utils::details::kNoDebugUnitCheck)
-            requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>
+        lookupSE3() const noexcept(tf::details::kNoDebugUnitCheck)
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief compose `T_{From -> To}` as POD `Transform` from the local contiguous mirror
          */
-        template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-            requires utils::ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>
-        lookupTransform() const noexcept(utils::details::kNoDebugUnitCheck)
-            requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>
+        lookupTransform() const noexcept(tf::details::kNoDebugUnitCheck)
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` using the local mirror
          */
-        template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
+        template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
         [[nodiscard]] typename ToT::Pose
-        cast(const PoseT& pose) const noexcept(utils::details::kNoDebugUnitCheck)
-            requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
+        cast(const PoseT& pose) const noexcept(tf::details::kNoDebugUnitCheck)
+            requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
     protected:
         friend struct details::transform_access_t;
@@ -332,15 +332,15 @@ namespace comm {
          */
         ~BaseTransform() = default;
 
-        template<utils::ChildLinkCpt ChildT>
+        template<tf::ChildLinkCpt ChildT>
         [[nodiscard]] auto& getSlot() noexcept
             requires kContainsJoint<ChildT>;
 
-        template<utils::ChildLinkCpt ChildT>
+        template<tf::ChildLinkCpt ChildT>
         [[nodiscard]] const auto& getSlot() const noexcept
             requires kContainsJoint<ChildT>;
 
-        template<utils::ChildLinkCpt ChildT>
+        template<tf::ChildLinkCpt ChildT>
         void recordEdgeMeta(
             std::uint64_t count,
             std::int64_t timestamp_ns,
@@ -395,11 +395,11 @@ namespace comm {
      * @tparam ChildTs distinct non-root child links whose `Joint<ChildT>` satisfies `FixedJointCpt`
      * @details creator publishes all static extrinsics once with `Duration::max()` TTL; joiners
      *          pull all edges once during attachment into an immutable local contiguous
-     *          `utils::TransformTree`. All runtime transform reads execute strictly on local
+     *          `tf::TransformTree`. All runtime transform reads execute strictly on local
      *          contiguous memory with zero atomic loads and zero shared-memory copies (`getCount()`
      *          queries shared memory directly). Runtime mutators are pruned at compile time.
      */
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     class StaticTransform final: public BaseTransform<ChildTs...> {
     public:
@@ -498,7 +498,7 @@ namespace comm {
      *          TTL-checked queries (`tryLookupSE3`, `tryLookupTransform`, `tryCast`) that only
      *          synchronize dynamic edges actually traversed along `From -> LCA -> To`
      */
-    template<utils::ChildLinkCpt... ChildTs>
+    template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     class DynamicTransform final: public BaseTransform<ChildTs...> {
     public:
@@ -591,19 +591,19 @@ namespace comm {
          * @throw std::logic_error called on a moved-from instance
          * @throw std::system_error per-slot OFD lock held by another instance (`EWOULDBLOCK`)
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::Transform& transform,
             osal::MonotonicTimePoint stamp = osal::MonotonicTimePoint::now(),
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief publish a `(Translation, Rotation)` update for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::Translation& translation,
             const typename ChildT::Rotation& rotation,
@@ -611,26 +611,26 @@ namespace comm {
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief publish a `manif::SE3` update for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::SE3& SE3,
             osal::MonotonicTimePoint stamp = osal::MonotonicTimePoint::now(),
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief voluntarily release the per-slot Linux OFD write lock for edge `ParentT -> ChildT`
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void releaseWrite() noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief synchronize a single edge from shared memory using count-short-circuit caching and
@@ -639,11 +639,11 @@ namespace comm {
          * @return `true` when the local mirror holds a fresh, unit-normalized, unexpired edge;
          *         `false` when expired, non-unit, or unreadable under contention
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] bool syncEdge(
             osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
         ) noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief synchronize every managed edge from shared memory
@@ -657,45 +657,45 @@ namespace comm {
         /***
          * @brief check whether edge `ParentT -> ChildT` is currently expired in shared memory
          */
-        template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         [[nodiscard]] bool isEdgeExpired(
             osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
         ) const noexcept
-            requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
          * @brief lazily synchronize edges along `FromT -> LCA -> ToT` and compose `SE(3)`
          * @return composed `manif::SE3` when all path edges are fresh and valid; `std::nullopt`
          *         otherwise
          */
-        template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-            requires utils::ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
         tryLookupSE3(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
-            requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief lazily synchronize edges along `FromT -> LCA -> ToT` and compose POD `Transform`
          * @return composed POD `Transform` when all path edges are fresh and valid; `std::nullopt`
          *         otherwise
          */
-        template<utils::LinkCpt FromT, utils::LinkCpt ToT>
-            requires utils::ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
         tryLookupTransform(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
-            requires utils::TreesContainPathCpt<FromT, ToT, Tree>;
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
          * @brief lazily synchronize path edges and transform a strongly-typed 6-DoF `Pose`
          * @return transformed pose in `ToT` when all path edges and `pose` are fresh and valid;
          *         `std::nullopt` otherwise
          */
-        template<utils::LinkCpt ToT, utils::PoseCpt PoseT>
+        template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
         [[nodiscard]] std::optional<typename ToT::Pose> tryCast(
             const PoseT& pose,
             osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
         ) noexcept
-            requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
+            requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
     private:
         struct internal_tag_t {};
@@ -723,35 +723,35 @@ namespace comm {
         template<typename T>
         inline constexpr bool kIsStaticTransform = false;
 
-        template<utils::ChildLinkCpt... ChildTs>
+        template<tf::ChildLinkCpt... ChildTs>
         inline constexpr bool kIsStaticTransform<StaticTransform<ChildTs...>> = true;
 
         template<typename T>
         inline constexpr bool kIsDynamicTransform = false;
 
-        template<utils::ChildLinkCpt... ChildTs>
+        template<tf::ChildLinkCpt... ChildTs>
         inline constexpr bool kIsDynamicTransform<DynamicTransform<ChildTs...>> = true;
 
         template<typename T>
         inline constexpr bool kIsAnyTransformSource =
-            kIsStaticTransform<T> || kIsDynamicTransform<T> || utils::TransformTreeCpt<T>;
+            kIsStaticTransform<T> || kIsDynamicTransform<T> || tf::TransformTreeCpt<T>;
 
         template<typename SourceT, typename ChildT>
         inline constexpr bool kSourceContainsJoint = false;
 
-        template<typename SourceT, utils::ChildLinkCpt ChildT>
+        template<typename SourceT, tf::ChildLinkCpt ChildT>
             requires kIsAnyTransformSource<std::remove_cvref_t<SourceT>>
         inline constexpr bool kSourceContainsJoint<SourceT, ChildT> =
             std::remove_cvref_t<SourceT>::template kContainsJoint<ChildT>;
 
         template<typename ParentT, typename ChildT, typename... SourceTs>
-        concept SourcesContainUniqueEdgeCpt = utils::JointEdgeCpt<ParentT, ChildT>
+        concept SourcesContainUniqueEdgeCpt = tf::JointEdgeCpt<ParentT, ChildT>
             && (kIsAnyTransformSource<std::remove_cvref_t<SourceTs>> && ...)
             && ((0U + ... + (kSourceContainsJoint<SourceTs, ChildT> ? 1U : 0U)) == 1U);
 
         template<typename AncestorT, typename TargetT, typename... SourceTs>
         struct sources_contain_chain_t {
-            using parent_t = typename utils::Joint<TargetT>::Parent;
+            using parent_t = typename tf::Joint<TargetT>::Parent;
             static constexpr bool kValue =
                 SourcesContainUniqueEdgeCpt<parent_t, TargetT, SourceTs...>
                 && sources_contain_chain_t<AncestorT, parent_t, SourceTs...>::kValue;
@@ -793,9 +793,9 @@ namespace comm {
      */
     template<typename FromT, typename ToT, typename... SourceTs>
     concept TransformSourcesContainPathCpt =
-        utils::ConnectedLinksCpt<FromT, ToT> && (TransformSourceCpt<SourceTs> && ...)
-        && details::sources_contain_chain_t<utils::LcaT<FromT, ToT>, FromT, SourceTs...>::kValue
-        && details::sources_contain_chain_t<utils::LcaT<FromT, ToT>, ToT, SourceTs...>::kValue;
+        tf::ConnectedLinksCpt<FromT, ToT> && (TransformSourceCpt<SourceTs> && ...)
+        && details::sources_contain_chain_t<tf::LcaT<FromT, ToT>, FromT, SourceTs...>::kValue
+        && details::sources_contain_chain_t<tf::LcaT<FromT, ToT>, ToT, SourceTs...>::kValue;
 
     /***
      * @brief constraint satisfied when `TransformSourcesContainPathCpt` holds and every
@@ -812,7 +812,7 @@ namespace comm {
 
     /***
      * @brief compose `T_{From -> To}` as `manif::SE3` across any mix of `StaticTransform`,
-     *        `DynamicTransform`, and local `utils::TransformTree` sources
+     *        `DynamicTransform`, and local `tf::TransformTree` sources
      * @tparam FromT reference frame (`p_from = T_{from->to} * p_to`)
      * @tparam ToT target frame
      * @tparam SourceTs participating transform sources (`DynamicTransform` passed non-const so
@@ -822,17 +822,17 @@ namespace comm {
      * @return composed `manif::SE3` when every traversed edge is fresh and unit-normalized;
      *         `std::nullopt` otherwise
      */
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] std::optional<manif::SE3<utils::details::lookup_scalar_t<FromT, ToT>>>
+    [[nodiscard]] std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
-     * @brief compose `T_{From -> To}` as POD `utils::Transform` across mixed transform sources
+     * @brief compose `T_{From -> To}` as POD `tf::Transform` across mixed transform sources
      */
-    template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
-    [[nodiscard]] std::optional<utils::Transform<utils::details::lookup_scalar_t<FromT, ToT>>>
+    [[nodiscard]] std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
@@ -840,12 +840,27 @@ namespace comm {
      * @return transformed pose in `ToT` when every traversed dynamic edge and `pose` are fresh and
      *         valid; `std::nullopt` otherwise
      */
-    template<utils::LinkCpt ToT, utils::PoseCpt PoseT, TransformSourceCpt... SourceTs>
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] std::optional<typename ToT::Pose>
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 } // namespace comm
-} // namespace miniawarch
+
+namespace tf {
+    using comm::BaseTransform;
+    using comm::DynamicTransform;
+    using comm::DynamicTransformCpt;
+    using comm::SharedTransformCpt;
+    using comm::StaticTransform;
+    using comm::StaticTransformCpt;
+    using comm::SyncableTransformSourcesCpt;
+    using comm::TransformSourceCpt;
+    using comm::TransformSourcesContainPathCpt;
+    using comm::tryCast;
+    using comm::tryLookupSE3;
+    using comm::tryLookupTransform;
+} // namespace tf
+} // namespace mar
 
 #include "miniawarch/impl/comm/tf_impl.hpp"
 

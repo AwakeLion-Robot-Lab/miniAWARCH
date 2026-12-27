@@ -46,7 +46,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 | `R-RT-05` | Power-loss-safe persistence | Configuration saves replace target files atomically with full disk sync; error and fatal file logs flush durably to storage. |
 | `R-RT-06` | Drop and overrun visibility | Saturated pools, full log queues, and missed timer deadlines report losses explicitly via return values and monotonic counters. |
 | `R-RT-07` | Memory-lock compatibility | Real-time structures use fixed inline storage, and background or real-time threads bound memory reservations cleanly for processes locking memory into RAM. |
-| `R-RT-08` | API and code consistency | Public types, accessors, and compile-time layout invariants follow [CONTRIBUTING.md](../CONTRIBUTING.md) conventions across every header. |
+| `R-RT-08` | API and code consistency | Public types, namespaces (`mar::`, `mar::tf::`, `mar::urdf::`), accessors, and compile-time layout invariants follow [CONTRIBUTING.md](../CONTRIBUTING.md) conventions across every header. |
 
 ## Functional requirements by layer
 
@@ -76,7 +76,7 @@ Design reference: [docs/design/utils.md](design/utils.md).
 | `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
 | `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
 | `R-UTILS-07` | `utils/tf_traits` | Implemented | Provide compile-time 3D coordinate transform trees, strongly-typed frame poses, and subset views over `eigen 5.0.0` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton quaternion conventions. |
-| `R-UTILS-08` | `utils/urdf_parser` | Implemented | Provide a header-only URDF 1.0 XML parser over `tinyxml2 11.0.0` with fail-fast tree validation, weak parent back-links, standalone pose/twist/sensor/state helpers, and diagnostics routed through `utils::Logger`. |
+| `R-UTILS-08` | `utils/urdf_parser` | Implemented | Provide a header-only URDF 1.0 XML parser over `tinyxml2 11.0.0` with fail-fast tree validation, weak parent back-links, standalone pose/twist/sensor/state helpers, and diagnostics routed through `mar::Logger`. |
 
 ### Communication (`miniawarch-comm-ipc`, `miniawarch-comm-web`, and `miniawarch-comm-msgs`)
 

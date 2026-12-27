@@ -49,42 +49,42 @@
 
 namespace {
 
-using miniawarch::comm::HasSerializerTraitsCpt;
-using miniawarch::comm::HasTimestampTraitsCpt;
-using miniawarch::comm::HasZeroCopyViewTraitsCpt;
-using miniawarch::comm::ReceiveInfo;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::Serializer;
-using miniawarch::comm::TimestampTraits;
-using miniawarch::comm::details::IsFlatBuffersTableViewCpt;
-using miniawarch::comm::ipc::LatestTimeSynchronizer;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SEAMSynchronizer;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::comm::layout::ChannelMode;
-using miniawarch::comm::layout::getChannelMode;
-using miniawarch::comm::layout::is_raw_variable_v;
-using miniawarch::comm::layout::RawPodMessageCpt;
-using miniawarch::comm::layout::TypeTag;
-using miniawarch::msg::Header;
-using miniawarch::msg::Imu;
-using miniawarch::msg::Log;
-using miniawarch::msg::LogSeverity;
-using miniawarch::msg::LogT;
-using miniawarch::msg::Servo;
-using miniawarch::osal::Duration;
-using miniawarch::test::uniqueTestName;
-using miniawarch::test_fbs::AlignedBlock16;
-using miniawarch::test_fbs::DynamicEnvelope;
-using miniawarch::test_fbs::DynamicEnvelopeT;
-using miniawarch::test_fbs::LargeFixedFrame;
-using miniawarch::test_fbs::NestedAlignedPayload;
-using miniawarch::test_fbs::NestedAlignedPayloadT;
-using miniawarch::test_fbs::PlainRecord;
-using miniawarch::test_fbs::PlainRecordT;
-using miniawarch::test_fbs::SamplePoint;
-using miniawarch::test_fbs::SmallScalarFrame;
-using miniawarch::test_fbs::VariableHeader;
+using mar::comm::HasSerializerTraitsCpt;
+using mar::comm::HasTimestampTraitsCpt;
+using mar::comm::HasZeroCopyViewTraitsCpt;
+using mar::comm::ReceiveInfo;
+using mar::comm::ReceivePolicy;
+using mar::comm::Serializer;
+using mar::comm::TimestampTraits;
+using mar::comm::details::IsFlatBuffersTableViewCpt;
+using mar::comm::ipc::LatestTimeSynchronizer;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::SEAMSynchronizer;
+using mar::comm::ipc::Subscriber;
+using mar::comm::layout::ChannelMode;
+using mar::comm::layout::getChannelMode;
+using mar::comm::layout::is_raw_variable_v;
+using mar::comm::layout::RawPodMessageCpt;
+using mar::comm::layout::TypeTag;
+using mar::msg::Header;
+using mar::msg::Imu;
+using mar::msg::Log;
+using mar::msg::LogSeverity;
+using mar::msg::LogT;
+using mar::msg::Servo;
+using mar::osal::Duration;
+using mar::test::uniqueTestName;
+using mar::test_fbs::AlignedBlock16;
+using mar::test_fbs::DynamicEnvelope;
+using mar::test_fbs::DynamicEnvelopeT;
+using mar::test_fbs::LargeFixedFrame;
+using mar::test_fbs::NestedAlignedPayload;
+using mar::test_fbs::NestedAlignedPayloadT;
+using mar::test_fbs::PlainRecord;
+using mar::test_fbs::PlainRecordT;
+using mar::test_fbs::SamplePoint;
+using mar::test_fbs::SmallScalarFrame;
+using mar::test_fbs::VariableHeader;
 
 template<typename PubT, typename MsgT>
 concept HasValuePublishCpt = requires(PubT& p, const MsgT& m) { p.publish(m); };
@@ -107,27 +107,27 @@ static_assert(RawPodMessageCpt<Header>);
 static_assert(sizeof(Header) == 16U);
 static_assert(alignof(Header) == 8U);
 static_assert(getChannelMode<Header>() == ChannelMode::Inline);
-static_assert(TypeTag<Header>::getName() == "miniawarch.msg.Header");
+static_assert(TypeTag<Header>::getName() == "mar.msg.Header");
 static_assert(HasTimestampTraitsCpt<Header>);
 
 static_assert(RawPodMessageCpt<Imu>);
 static_assert(sizeof(Imu) == 40U);
 static_assert(alignof(Imu) == 8U);
 static_assert(getChannelMode<Imu>() == ChannelMode::Inline);
-static_assert(TypeTag<Imu>::getName() == "miniawarch.msg.Imu");
+static_assert(TypeTag<Imu>::getName() == "mar.msg.Imu");
 static_assert(HasTimestampTraitsCpt<Imu>);
 
 static_assert(RawPodMessageCpt<Servo>);
 static_assert(sizeof(Servo) == 32U);
 static_assert(alignof(Servo) == 8U);
 static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
-static_assert(TypeTag<Servo>::getName() == "miniawarch.msg.Servo");
+static_assert(TypeTag<Servo>::getName() == "mar.msg.Servo");
 static_assert(HasTimestampTraitsCpt<Servo>);
 
 static_assert(getChannelMode<LogT>() == ChannelMode::SerializedPool);
 static_assert(HasSerializerTraitsCpt<LogT>);
 static_assert(HasZeroCopyViewTraitsCpt<LogT>);
-static_assert(Serializer<LogT>::getSchema() == "miniawarch.msg.Log");
+static_assert(Serializer<LogT>::getSchema() == "mar.msg.Log");
 static_assert(Serializer<LogT>::getFileID() == "MLOG");
 static_assert(IsFlatBuffersTableViewCpt<Log>);
 
@@ -148,14 +148,14 @@ static_assert(getChannelMode<DynamicEnvelopeT>() == ChannelMode::SerializedPool)
 static_assert(getChannelMode<NestedAlignedPayloadT>() == ChannelMode::SerializedPool);
 static_assert(getChannelMode<PlainRecordT>() == ChannelMode::SerializedPool);
 
-static_assert(TypeTag<SamplePoint>::getName() == "miniawarch.test_fbs.SamplePoint");
-static_assert(TypeTag<SmallScalarFrame>::getName() == "miniawarch.test_fbs.SmallScalarFrame");
-static_assert(TypeTag<VariableHeader>::getName() == "miniawarch.test_fbs.VariableHeader");
-static_assert(TypeTag<DynamicEnvelopeT>::getName() == "miniawarch.test_fbs.DynamicEnvelopeT");
+static_assert(TypeTag<SamplePoint>::getName() == "mar.test_fbs.SamplePoint");
+static_assert(TypeTag<SmallScalarFrame>::getName() == "mar.test_fbs.SmallScalarFrame");
+static_assert(TypeTag<VariableHeader>::getName() == "mar.test_fbs.VariableHeader");
+static_assert(TypeTag<DynamicEnvelopeT>::getName() == "mar.test_fbs.DynamicEnvelopeT");
 
 static_assert(HasSerializerTraitsCpt<DynamicEnvelopeT>);
 static_assert(HasZeroCopyViewTraitsCpt<DynamicEnvelopeT>);
-static_assert(Serializer<DynamicEnvelopeT>::getSchema() == "miniawarch.test_fbs.DynamicEnvelope");
+static_assert(Serializer<DynamicEnvelopeT>::getSchema() == "mar.test_fbs.DynamicEnvelope");
 static_assert(Serializer<DynamicEnvelopeT>::getFileID() == "FENV");
 static_assert(Serializer<DynamicEnvelopeT>::kSlotAlignment == 16U);
 
@@ -194,9 +194,9 @@ struct MethodTimestampNsStub {
 };
 
 struct MethodTimestampPointStub {
-    miniawarch::osal::MonotonicTimePoint tp {};
+    mar::osal::MonotonicTimePoint tp {};
 
-    miniawarch::osal::MonotonicTimePoint timestamp() const noexcept
+    mar::osal::MonotonicTimePoint timestamp() const noexcept
     {
         return tp;
     }
@@ -297,7 +297,7 @@ TEST(FbsPubSubTest, VariableRawPoolHeaderWithTrailingPoints)
     }
 
     constexpr std::size_t kPointOffset =
-        miniawarch::utils::alignUp(sizeof(VariableHeader), alignof(SamplePoint));
+        mar::utils::alignUp(sizeof(VariableHeader), alignof(SamplePoint));
     constexpr std::uint32_t kCount = 3U;
     const std::size_t total_size = kPointOffset + kCount * sizeof(SamplePoint);
 
@@ -375,7 +375,7 @@ TEST(FbsPubSubTest, SerializedRootTableWithFileIDAndRecursiveAlign16)
         EXPECT_FLOAT_EQ(view->points()->Get(1)->z(), -6.25F);
         ASSERT_NE(view->nested(), nullptr);
         ASSERT_NE(view->nested()->block(), nullptr);
-        EXPECT_TRUE(miniawarch::utils::isAligned(view->nested()->block(), 16U));
+        EXPECT_TRUE(mar::utils::isAligned(view->nested()->block(), 16U));
         EXPECT_EQ(view->nested()->block()->lo(), 0x1122334455667788ULL);
         EXPECT_EQ(view->nested()->block()->hi(), 0x99AABBCCDDEEFF00ULL);
         ASSERT_NE(view->nested()->note(), nullptr);
@@ -479,7 +479,7 @@ TEST(FbsPubSubTest, SynchronizerAutoTimestampWithFbsStructAndTable)
 
     const MethodTimestampNsStub ts_ns_stub { 42'000ULL };
     const MethodTimestampPointStub ts_tp_stub {
-        miniawarch::osal::MonotonicTimePoint::fromNanoseconds(84'000LL)
+        mar::osal::MonotonicTimePoint::fromNanoseconds(84'000LL)
     };
     EXPECT_EQ(TimestampTraits<MethodTimestampNsStub>::nanoseconds(ts_ns_stub), 42'000LL);
     EXPECT_EQ(TimestampTraits<MethodTimestampPointStub>::nanoseconds(ts_tp_stub), 84'000LL);
@@ -583,7 +583,7 @@ TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
     tx_log.pid = 1001U;
     tx_log.tid = 1002U;
     tx_log.line = 88U;
-    tx_log.level = miniawarch::msg::LogSeverity_Error;
+    tx_log.level = mar::msg::LogSeverity_Error;
     tx_log.truncated = false;
     tx_log.hostname = "galaxy-pi-01";
     tx_log.tag = "comm";
@@ -605,7 +605,7 @@ TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
     EXPECT_EQ(view->pid(), 1001U);
     EXPECT_EQ(view->tid(), 1002U);
     EXPECT_EQ(view->line(), 88U);
-    EXPECT_EQ(view->level(), miniawarch::msg::LogSeverity_Error);
+    EXPECT_EQ(view->level(), mar::msg::LogSeverity_Error);
     EXPECT_FALSE(view->truncated());
     ASSERT_NE(view->hostname(), nullptr);
     EXPECT_EQ(view->hostname()->string_view(), "galaxy-pi-01");
@@ -621,14 +621,14 @@ TEST(FbsPubSubTest, BuiltInHeaderAndStructuredLogRoundTrip)
     /* publish a minimal second record and verify reused output object clears omitted strings */
     LogT tx_log2;
     tx_log2.seq = 10U;
-    tx_log2.level = miniawarch::msg::LogSeverity_Info;
+    tx_log2.level = mar::msg::LogSeverity_Info;
     tx_log2.message = "recovered";
     ASSERT_TRUE(log_pub.publish(tx_log2));
 
     LogT rx_log = tx_log;
     ASSERT_TRUE(log_sub.subscribe(rx_log));
     EXPECT_EQ(rx_log.seq, 10U);
-    EXPECT_EQ(rx_log.level, miniawarch::msg::LogSeverity_Info);
+    EXPECT_EQ(rx_log.level, mar::msg::LogSeverity_Info);
     EXPECT_TRUE(rx_log.hostname.empty());
     EXPECT_TRUE(rx_log.tag.empty());
     EXPECT_EQ(rx_log.message, "recovered");
@@ -672,7 +672,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     {
         LogT rec;
         rec.seq = i;
-        rec.level = miniawarch::msg::LogSeverity_Info;
+        rec.level = mar::msg::LogSeverity_Info;
         rec.message = "entry_" + std::to_string(i);
         ASSERT_TRUE(log_pub.publish(rec));
     }
@@ -692,7 +692,7 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     {
         LogT rec;
         rec.seq = i;
-        rec.level = miniawarch::msg::LogSeverity_Warn;
+        rec.level = mar::msg::LogSeverity_Warn;
         rec.message = "burst_" + std::to_string(i);
         ASSERT_TRUE(log_pub.publish(rec));
     }

@@ -38,7 +38,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -684,7 +684,7 @@ namespace comm {
             );
             static_assert(
                 !kSerializedMode || HasSerializerTraitsCpt<MsgT>,
-                "comm: non-POD MsgT must specialize miniawarch::comm::SerializerTraits<MsgT>"
+                "comm: non-POD MsgT must specialize mar::comm::SerializerTraits<MsgT>"
             );
 
             /***
@@ -785,6 +785,14 @@ namespace comm {
     } // namespace details
 
 } // namespace comm
-} // namespace miniawarch
+
+using comm::FixedSlotAllocator;
+using comm::FlatBuffersNativeTableCpt;
+using comm::FlatBuffersTableMeta;
+using comm::HasSerializerTraitsCpt;
+using comm::HasZeroCopyViewTraitsCpt;
+using comm::Serializer;
+using comm::SerializerTraits;
+} // namespace mar
 
 #endif //! COMM__SERIALIZER_HPP

@@ -43,15 +43,15 @@ flowchart TB
 
 ## 构建目标与源码地图
 
-公共声明放在 `include/miniawarch/<layer>/`，配对的模板与内联实现放在 `include/miniawarch/impl/<layer>/`，主机构建期代码生成工具放在 `tools/`。
+公共声明放在 `include/miniawarch/<layer>/`，按层与顶层聚合门面头文件（`miniawarch/osal.hpp`、`miniawarch/utils.hpp`、`miniawarch/comm.hpp`、`miniawarch/miniawarch.hpp`）直接位于 `include/miniawarch/`，配对的模板与内联实现放在 `include/miniawarch/impl/<layer>/`，主机构建期代码生成工具放在 `tools/`。
 
 | 构建目标 | 公共头文件 | 实现与生成工具 | 当前状态 | 设计文档 |
 | --- | --- | --- | --- | --- |
-| `miniawarch-al` | `osal/shm.hpp`、`osal/time.hpp`、`osal/event.hpp`、`osal/thread.hpp` | `impl/osal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
+| `miniawarch-al` | `osal.hpp`、`osal/shm.hpp`、`osal/time.hpp`、`osal/event.hpp`、`osal/thread.hpp` | `impl/osal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（HAL） | `hal/gpio.hpp`、`hal/pwm.hpp`、`hal/spi.hpp`、`hal/uart.hpp` | `impl/hal/*_impl.hpp` | 规划中（阶段三） | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（AMP） | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | 规划中（阶段四） | — |
-| `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
-| `miniawarch-comm-ipc` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/tf.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/tf_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
+| `miniawarch-utils` | `utils.hpp`、`utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
+| `miniawarch-comm-ipc` | `comm.hpp`、`miniawarch.hpp`、`comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/tf.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/tf_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
 | `miniawarch-comm-ipc`（实时与桥接） | `comm/ipc/bridge.hpp`、`comm/ipc/rt_publisher.hpp`、`comm/ipc/rt_subscriber.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
@@ -63,10 +63,10 @@ flowchart TB
 所有已实现模块共同遵守五条底层约束：
 
 - **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
-- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`utils::kCacheLineSize`）上，避免多核伪共享。
+- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`mar::utils::kCacheLineSize`）上，避免多核伪共享。
 - **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `ctrl_slot_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
 - **接入期严格布局校验**：`TopicHeader`、`Blackboard::header_t`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、布局偏移、类型标识、内存对齐与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一段的所有进程。
-- **统一的接口命名与头文件自包含**：公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
+- **统一的接口命名与头文件自包含**：公共声明位于根命名空间 `mar::`（`mar::osal`、`mar::utils`、`mar::comm`、`mar::comm::ipc`、`mar::tf` 以及别名为 `mar::urdf` 的 `mar::utils::urdf`），各叶头文件将公共符号一跳导出至 `mar::`（`comm/tf.hpp` 同时导出至 `mar::tf`），内置 FlatBuffers Schema 声明 `namespace mar.msg;`；公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
 
 ## 验证体系
 
@@ -92,6 +92,7 @@ flowchart TB
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`）：跨文件引用、`channel_mode_v`、`TypeTag`、`FlatBuffersTableMeta`、`force_align: 16`、解包清空旧字段、`TimestampTraits` 自动探测以及多进程往返验证。 |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |
 | [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | 只移动句柄条件裁剪 `trySync()`/`syncAll()`、多速率零阶保持上采样、降频与停发枢轴切换、`RateOption` 校验、显式枢轴超时、样本年龄边界与 `pruneExpired()`。 |
+| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | 聚合门面头文件（`miniawarch/miniawarch.hpp` 聚合 `osal.hpp`、`utils.hpp`、`comm.hpp`）、OSAL/utils/comm 在 `mar::` 下的编译期与运行期一跳导出、统一 `mar::tf::` 本地与共享内存坐标变换，以及 `mar::urdf::` 别名与 `mar::tf::`（`Link`、`Joint`、`Rotation`）无冲突共存。 |
 
 [GitHub Actions](../../.github/workflows/ci.yml) 在每次向 `main` 推送或提交 Pull Request 时，在 `ubuntu-22.04` 和 `ubuntu-24.04` 上运行 `release`、`debug` 与 AddressSanitizer + UndefinedBehaviorSanitizer 三组 `xmake build -g tests` 和 `xmake test -g tests -v`。并发模块变更还需在支持 ThreadSanitizer 的环境中单独验证。
 

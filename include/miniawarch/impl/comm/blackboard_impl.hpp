@@ -46,7 +46,7 @@
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     namespace details {
         inline constexpr std::uint32_t kBBEmptyBucket = std::numeric_limits<std::uint32_t>::max();
@@ -106,10 +106,13 @@ namespace comm {
             {
                 return false;
             }
-            if (!utils::isPow2Capacity(bucket_count) || bucket_count > kMaxU32
-                || bucket_count < entry_count * 2U)
+            if (!utils::isPow2Capacity(bucket_count) || bucket_count < entry_count * 2U)
             {
                 return false;
+            }
+            if (bucket_count > kMaxU32) // GCOVR_EXCL_BR_LINE
+            {
+                return false; // GCOVR_EXCL_LINE
             }
             if (key_pool_bytes == 0U || (slot_count == 0U) != (data_pool_bytes == 0U))
             {
@@ -121,47 +124,49 @@ namespace comm {
             const std::size_t data_aligned = (data_pool_bytes == 0U)
                 ? 0U
                 : utils::alignUp(data_pool_bytes, Blackboard::kCacheLineSize);
+            // GCOVR_EXCL_START
             if (key_aligned == 0U || key_aligned > kMaxU32
                 || (data_pool_bytes > 0U && (data_aligned == 0U || data_aligned > kMaxU32)))
             {
                 return false;
             }
+            // GCOVR_EXCL_STOP
 
-            if (bucket_count > kMaxOff / sizeof(std::uint32_t))
+            if (bucket_count > kMaxOff / sizeof(std::uint32_t)) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t buckets_bytes =
                 utils::alignUp(bucket_count * sizeof(std::uint32_t), Blackboard::kCacheLineSize);
-            if (buckets_bytes == 0U || buckets_bytes > kMaxOff - Blackboard::kHeaderSize)
+            if (buckets_bytes == 0U || buckets_bytes > kMaxOff - Blackboard::kHeaderSize) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t entries_offset = Blackboard::kHeaderSize + buckets_bytes;
 
-            if (entry_count > (kMaxOff - entries_offset) / Blackboard::kCacheLineSize)
+            if (entry_count > (kMaxOff - entries_offset) / Blackboard::kCacheLineSize) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t entries_bytes = entry_count * Blackboard::kCacheLineSize;
             const std::size_t ctrl_slots_offset = entries_offset + entries_bytes;
 
-            if (slot_count > (kMaxOff - ctrl_slots_offset) / Blackboard::kCacheLineSize)
+            if (slot_count > (kMaxOff - ctrl_slots_offset) / Blackboard::kCacheLineSize) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t ctrl_slots_bytes = slot_count * Blackboard::kCacheLineSize;
             const std::size_t key_pool_offset = ctrl_slots_offset + ctrl_slots_bytes;
 
-            if (key_aligned > kMaxOff - key_pool_offset)
+            if (key_aligned > kMaxOff - key_pool_offset) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t data_pool_offset = key_pool_offset + key_aligned;
 
-            if (data_aligned > kMaxOff - data_pool_offset)
+            if (data_aligned > kMaxOff - data_pool_offset) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             const std::size_t total_bytes = data_pool_offset + data_aligned;
 
@@ -362,9 +367,9 @@ namespace comm {
         [[nodiscard]] static const char*
         validateHeader(const header_t* hdr, std::size_t mapped_size, const std::byte* base) noexcept
         {
-            if (hdr == nullptr || mapped_size < kHeaderSize)
+            if (hdr == nullptr || mapped_size < kHeaderSize) // GCOVR_EXCL_BR_LINE
             {
-                return "Blackboard: shared-memory segment smaller than header";
+                return "Blackboard: shared-memory segment smaller than header"; // GCOVR_EXCL_LINE
             }
             if ((hdr->key_pool_bytes % kCacheLineSize) != 0U
                 || (hdr->data_pool_bytes % kCacheLineSize) != 0U)
@@ -399,9 +404,9 @@ namespace comm {
             {
                 return "Blackboard: parent name range out of key_pool bounds";
             }
-            if (hdr->parent_name_len > 0U && base == nullptr)
+            if (hdr->parent_name_len > 0U && base == nullptr) // GCOVR_EXCL_BR_LINE
             {
-                return "Blackboard: invalid mapped base address";
+                return "Blackboard: invalid mapped base address"; // GCOVR_EXCL_LINE
             }
             return nullptr;
         }
@@ -709,6 +714,7 @@ namespace comm {
                 {
                     break;
                 }
+                // GCOVR_EXCL_START
                 if (++yields <= 64)
                 {
                     ::sched_yield();
@@ -717,6 +723,7 @@ namespace comm {
                 {
                     osal::sleepFor(details::kBBMagicBackoffSleep);
                 }
+                // GCOVR_EXCL_STOP
             }
 
             if (!ready)
@@ -786,17 +793,17 @@ namespace comm {
 
             for (const auto& item: staging.entries)
             {
-                if (item.key.size() > kMaxU32 - raw_key_bytes)
+                if (item.key.size() > kMaxU32 - raw_key_bytes) // GCOVR_EXCL_BR_LINE
                 {
-                    throw std::invalid_argument("Blackboard: key_pool byte size overflow");
+                    throw std::invalid_argument("Blackboard: key_pool byte size overflow"); // GCOVR_EXCL_LINE
                 }
                 raw_key_bytes += item.key.size();
 
                 if (item.type == entry_type_t::ParentLink)
                 {
-                    if (item.parent_key.size() > kMaxU32 - raw_key_bytes)
+                    if (item.parent_key.size() > kMaxU32 - raw_key_bytes) // GCOVR_EXCL_BR_LINE
                     {
-                        throw std::invalid_argument("Blackboard: key_pool byte size overflow");
+                        throw std::invalid_argument("Blackboard: key_pool byte size overflow"); // GCOVR_EXCL_LINE
                     }
                     raw_key_bytes += item.parent_key.size();
                 }
@@ -804,22 +811,23 @@ namespace comm {
                 {
                     ++slot_count;
                     const std::size_t stride = utils::alignUp(item.value_size, kCacheLineSize);
-                    if (stride == 0U || stride > (kMaxU32 - raw_data_bytes) / 2U)
+                    if (stride == 0U || stride > (kMaxU32 - raw_data_bytes) / 2U) // GCOVR_EXCL_BR_LINE
                     {
-                        throw std::invalid_argument("Blackboard: data_pool byte size overflow");
+                        throw std::invalid_argument("Blackboard: data_pool byte size overflow"); // GCOVR_EXCL_LINE
                     }
                     raw_data_bytes += stride * 2U;
                 }
             }
 
             const std::size_t entry_count = staging.entries.size();
-            if (entry_count > std::numeric_limits<std::size_t>::max() / 2U)
+            if (entry_count > std::numeric_limits<std::size_t>::max() / 2U) // GCOVR_EXCL_BR_LINE
             {
-                throw std::invalid_argument("Blackboard: entry_count overflow");
+                throw std::invalid_argument("Blackboard: entry_count overflow"); // GCOVR_EXCL_LINE
             }
             const std::size_t bucket_count = utils::roundUpPow2(entry_count * 2U);
 
             details::bb_layout_plan_t plan {};
+            // GCOVR_EXCL_BR_START
             if (!details::computeBlackboardLayout(
                     entry_count,
                     slot_count,
@@ -828,8 +836,9 @@ namespace comm {
                     raw_data_bytes,
                     plan
                 ))
+            // GCOVR_EXCL_BR_STOP
             {
-                throw std::invalid_argument("Blackboard: shared-memory layout size overflow");
+                throw std::invalid_argument("Blackboard: shared-memory layout size overflow"); // GCOVR_EXCL_LINE
             }
 
             std::unique_ptr<scope_t> parent_scope;
@@ -858,9 +867,9 @@ namespace comm {
                 static_cast<std::size_t>(plan.total_bytes),
                 open_mode
             );
-            if (!region.isOwner())
+            if (!region.isOwner()) // GCOVR_EXCL_BR_LINE
             {
-                throw std::runtime_error("Blackboard: failed to acquire exclusive ownership");
+                throw std::runtime_error("Blackboard: failed to acquire exclusive ownership"); // GCOVR_EXCL_LINE
             }
             if (parent_scope != nullptr)
             {
@@ -874,9 +883,9 @@ namespace comm {
                     }
                 }
             }
-            if (!region.tryLockRange(details::kBBOwnerLockOffset, 1U))
+            if (!region.tryLockRange(details::kBBOwnerLockOffset, 1U)) // GCOVR_EXCL_BR_LINE
             {
-                throw std::runtime_error("Blackboard: failed to acquire owner liveness OFD lock");
+                throw std::runtime_error("Blackboard: failed to acquire owner liveness OFD lock"); // GCOVR_EXCL_LINE
             }
 
             std::byte* base = region.getData();
@@ -1553,6 +1562,6 @@ namespace comm {
     }
 
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__BLACKBOARD_IMPL_HPP

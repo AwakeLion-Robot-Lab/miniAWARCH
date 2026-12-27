@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-namespace miniawarch.msg;
+namespace mar.msg;
 
 /// 6-axis IMU sample for inline shared-memory IPC (40 bytes, 8-byte aligned).
 struct Imu {

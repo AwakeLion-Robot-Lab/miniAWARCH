@@ -43,15 +43,15 @@ flowchart TB
 
 ## Source map by target
 
-Public declarations live under `include/miniawarch/<layer>/`, paired inline and template implementations live under `include/miniawarch/impl/<layer>/`, and host-side code generators live in `tools/`.
+Public declarations live under `include/miniawarch/<layer>/`, layer and root umbrella facade headers (`miniawarch/osal.hpp`, `miniawarch/utils.hpp`, `miniawarch/comm.hpp`, `miniawarch/miniawarch.hpp`) live directly under `include/miniawarch/`, paired inline and template implementations live under `include/miniawarch/impl/<layer>/`, and host-side code generators live in `tools/`.
 
 | Target | Public headers | Implementation / generator files | Status | Design doc |
 | --- | --- | --- | --- | --- |
-| `miniawarch-al` | `osal/shm.hpp`, `osal/time.hpp`, `osal/event.hpp`, `osal/thread.hpp` | `impl/osal/*_impl.hpp` | Implemented | [osal.md](osal.md) |
+| `miniawarch-al` | `osal.hpp`, `osal/shm.hpp`, `osal/time.hpp`, `osal/event.hpp`, `osal/thread.hpp` | `impl/osal/*_impl.hpp` | Implemented | [osal.md](osal.md) |
 | `miniawarch-al` (HAL) | `hal/gpio.hpp`, `hal/pwm.hpp`, `hal/spi.hpp`, `hal/uart.hpp` | `impl/hal/*_impl.hpp` | Planned (Phase 3) | [osal.md](osal.md) |
 | `miniawarch-al` (AMP) | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | Planned (Phase 4) | — |
-| `miniawarch-utils` | `utils/align.hpp`, `utils/crc.hpp`, `utils/spsc_queue.hpp`, `utils/mpmc_queue.hpp`, `utils/seqlock.hpp`, `utils/mempool.hpp`, `utils/packet_buffer.hpp`, `utils/logger.hpp`, `utils/yaml_parser.hpp`, `utils/urdf_parser.hpp`, `utils/tf_traits.hpp` | `impl/utils/*_impl.hpp` | Implemented | [utils.md](utils.md) |
-| `miniawarch-comm-ipc` | `comm/layout.hpp`, `comm/serializer.hpp`, `comm/blackboard.hpp`, `comm/tf.hpp`, `comm/base_publisher.hpp`, `comm/base_subscriber.hpp`, `comm/base_synchronizer.hpp`, `comm/ipc/publisher.hpp`, `comm/ipc/subscriber.hpp`, `comm/ipc/seam_synchronizer.hpp`, `comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`, `impl/comm/tf_impl.hpp`, `impl/comm/ipc/*_impl.hpp`, `tools/fbs_traits_gen.cpp` | Implemented | [comm-ipc.md](comm-ipc.md), [comm-synchronizer.md](comm-synchronizer.md) |
+| `miniawarch-utils` | `utils.hpp`, `utils/align.hpp`, `utils/crc.hpp`, `utils/spsc_queue.hpp`, `utils/mpmc_queue.hpp`, `utils/seqlock.hpp`, `utils/mempool.hpp`, `utils/packet_buffer.hpp`, `utils/logger.hpp`, `utils/yaml_parser.hpp`, `utils/urdf_parser.hpp`, `utils/tf_traits.hpp` | `impl/utils/*_impl.hpp` | Implemented | [utils.md](utils.md) |
+| `miniawarch-comm-ipc` | `comm.hpp`, `miniawarch.hpp`, `comm/layout.hpp`, `comm/serializer.hpp`, `comm/blackboard.hpp`, `comm/tf.hpp`, `comm/base_publisher.hpp`, `comm/base_subscriber.hpp`, `comm/base_synchronizer.hpp`, `comm/ipc/publisher.hpp`, `comm/ipc/subscriber.hpp`, `comm/ipc/seam_synchronizer.hpp`, `comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`, `impl/comm/tf_impl.hpp`, `impl/comm/ipc/*_impl.hpp`, `tools/fbs_traits_gen.cpp` | Implemented | [comm-ipc.md](comm-ipc.md), [comm-synchronizer.md](comm-synchronizer.md) |
 | `miniawarch-comm-ipc` (RT & Bridge) | `comm/ipc/bridge.hpp`, `comm/ipc/rt_publisher.hpp`, `comm/ipc/rt_subscriber.hpp` | — | Planned (Phase 1) | [comm-ipc.md](comm-ipc.md) |
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`, `comm/web/zenoh_publisher.hpp`, `comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | Planned (Phase 1) | [comm-ipc.md](comm-ipc.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`, `comm/amp/transport.hpp`, `comm/amp/publisher.hpp`, `comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | Planned (Phase 4) | — |
@@ -63,10 +63,10 @@ Public declarations live under `include/miniawarch/<layer>/`, paired inline and 
 Every implemented module upholds five shared engineering contracts:
 
 - **Real-time hot paths stay lock-free, heap-free, and `noexcept`**: publishing, borrowing, log submission, `WaitSet` polling, CRC calculation, and timer waits perform zero heap allocations and zero mutex locks. Cold-path initialization, config parsing, and contract validation fail immediately with typed exceptions.
-- **64-byte cache-line isolation**: independently updated atomic counters (`head`, `tail`, `dropped`, `SlotMetaTable` entries, `Logger` counters) reside on dedicated `alignas(64)` cache lines (`utils::kCacheLineSize`) to prevent cross-core false sharing.
+- **64-byte cache-line isolation**: independently updated atomic counters (`head`, `tail`, `dropped`, `SlotMetaTable` entries, `Logger` counters) reside on dedicated `alignas(64)` cache lines (`mar::utils::kCacheLineSize`) to prevent cross-core false sharing.
 - **Kernel-backed crash boundaries**: `SHMType::Normal` topics and `Blackboard` segments use Linux Open File Description locks (`F_OFD_SETLK`) on dedicated header and `ctrl_slot_t` bytes so the kernel releases ownership automatically on `SIGKILL`. Always construct `Publisher`, `Subscriber`, and `Blackboard` handles after `fork()` or `exec()` so child processes do not inherit descriptors holding active OFD locks.
 - **Strict attach-time layout validation**: `TopicHeader`, `Blackboard::header_t`, `PacketBuffer`, and `MemPool` validate magic words, layout offsets, type identity, alignment, and region byte size when attaching. Rebuild and restart all processes sharing a segment together after layout changes.
-- **Consistent API and header contracts**: public accessors and mutators use explicit `get*` / `set*` prefixes (`osal/time.hpp` keeps `std::chrono`-style time APIs), C++20 `concept` constraints live next to the abstractions they govern, and every header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
+- **Consistent API and header contracts**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::tf`, and `mar::utils::urdf` aliased as `mar::urdf`) with one-hop leaf re-exports into `mar::` (and into `mar::tf` for `comm/tf.hpp`), built-in FlatBuffers schemas declare `namespace mar.msg;`, public accessors and mutators use explicit `get*` / `set*` prefixes (`osal/time.hpp` keeps `std::chrono`-style time APIs), C++20 `concept` constraints live next to the abstractions they govern, and every header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 
 ## Verification strategy
 
@@ -92,6 +92,7 @@ All implemented modules ship automated GoogleTest suites under `test/` sharing [
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | End-to-end `miniawarch.flatbuffers` rule and `fbs_traits_gen` reflection over `test/fbs/*.fbs` and `miniawarch-comm-msgs`: cross-file includes, `channel_mode_v`, `TypeTag`, `FlatBuffersTableMeta`, `force_align: 16`, empty-field reset on unpack, `TimestampTraits` detection, and multi-process round-trips. |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` concepts, custom `TimestampTraits`, exact and bounded sync, skew pruning, multi-rate matching, move-only handles, stalled inputs, pool headroom caps, two-slot release, and `pollAndSync()`. |
 | [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | Conditional `trySync()`/`syncAll()` for move-only handles, multi-rate upsampling, pivot failover after rate changes and stalls, `RateOption` validation, explicit pivot timeouts, age boundaries, and `pruneExpired()`. |
+| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | Umbrella facade headers (`miniawarch/miniawarch.hpp` aggregating `osal.hpp`, `utils.hpp`, `comm.hpp`), compile-time and runtime one-hop `mar::` re-exports across OSAL/utils/comm, unified `mar::tf::` local and shared-memory transforms, and `mar::urdf::` alias coexistence with `mar::tf::` (`Link`, `Joint`, `Rotation`). |
 
 [GitHub Actions](../../.github/workflows/ci.yml) runs `xmake build -g tests` and `xmake test -g tests -v` on `ubuntu-22.04` and `ubuntu-24.04` in `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer modes on every push and pull request to `main`. Run ThreadSanitizer locally in a supported environment for concurrent changes.
 

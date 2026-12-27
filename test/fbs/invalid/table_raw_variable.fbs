@@ -1,4 +1,4 @@
-namespace miniawarch.test_fbs.invalid;
+namespace mar.test_fbs.invalid;
 
 attribute "raw_variable";
 

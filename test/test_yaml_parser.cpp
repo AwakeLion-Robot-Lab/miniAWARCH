@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
+#include <fstream>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -36,9 +37,9 @@
 
 namespace {
 
-using miniawarch::test::readFileText;
-using miniawarch::test::ScopedTempDir;
-using miniawarch::utils::YamlConfig;
+using mar::test::readFileText;
+using mar::test::ScopedTempDir;
+using mar::utils::YamlConfig;
 
 static_assert(std::is_copy_constructible_v<YamlConfig>);
 static_assert(std::is_copy_assignable_v<YamlConfig>);
@@ -537,6 +538,349 @@ TEST(YamlParserValueSemanticsTest, CopyMoveAndConcurrentConstReads)
     {
         th.join();
     }
+}
+
+TEST(YamlParserSequencePathTest, SequenceWriteReadErrorsAndNodePathFormatting)
+{
+    const char* yaml = R"(
+sensors:
+  - name: imu0
+    rate_hz: 1000
+  - name: cam0
+    rate_hz: 60
+nums: [10, 20, 30]
+opt_nums: [10, ~, 30]
+scalar: 7
+)";
+    YamlConfig cfg = YamlConfig::fromString(yaml);
+
+    /* valid writes through sequence indices (nested map field, new map field, direct element) */
+    cfg.set("sensors.0.name", "imu_updated");
+    cfg.set("sensors.0.calibrated", true);
+    cfg.set("nums.1", 99);
+    cfg.set("nums.2", std::string_view("hello"));
+
+    EXPECT_EQ(cfg.get<std::string>("sensors.0.name"), "imu_updated");
+    EXPECT_TRUE(cfg.get<bool>("sensors.0.calibrated"));
+    EXPECT_EQ(cfg.get<int>("nums.0"), 10);
+    EXPECT_EQ(cfg.get<int>("nums.1"), 99);
+    EXPECT_EQ(cfg.get<std::string>("nums.2"), "hello");
+
+    /* non-integer, negative, and overflowing sequence indices fail cleanly on read and write */
+    EXPECT_FALSE(cfg.has("sensors.abc.name"));
+    EXPECT_FALSE(cfg.has("sensors.-1.name"));
+    EXPECT_FALSE(cfg.has("nums.99999999999999999999999999999"));
+    EXPECT_THROW(cfg.set("sensors.abc.name", "x"), std::runtime_error);
+    EXPECT_THROW(cfg.set("sensors.-1.name", "x"), std::runtime_error);
+    EXPECT_THROW(cfg.set("sensors.99999999999999999999999999999.name", "x"), std::runtime_error);
+    EXPECT_THROW(cfg.set("nums.abc", 1), std::runtime_error);
+    EXPECT_THROW(cfg.set("nums.-1", 1), std::runtime_error);
+    EXPECT_THROW(cfg.set("nums.99999999999999999999999999999", 1), std::runtime_error);
+    EXPECT_THROW(cfg.set("nums.18446744073709551615", 1), std::runtime_error);
+
+    /* out-of-range sequence index throws std::out_of_range */
+    EXPECT_THROW(cfg.set("sensors.99.name", "x"), std::out_of_range);
+    EXPECT_THROW(cfg.set("nums.99", 1), std::out_of_range);
+
+    /* traversing through a scalar sequence element or scalar mapping value fails fast */
+    EXPECT_THROW(cfg.set("nums.0.sub", 1), std::runtime_error);
+    EXPECT_THROW(cfg.set("scalar.sub", 1), std::runtime_error);
+    EXPECT_EQ(cfg.get<int>("nums.0"), 10);
+    EXPECT_EQ(cfg.get<int>("scalar"), 7);
+
+    /* sequence element erase */
+    EXPECT_TRUE(cfg.erase("nums.0"));
+    EXPECT_EQ(cfg.get<int>("nums.0"), 99);
+
+    /* formatNodePath formats sequence children in error messages and <root> on root/empty/NONE */
+    try
+    {
+        (void)cfg.get<int>("opt_nums.1");
+        FAIL() << "expected std::runtime_error";
+    } catch (const std::runtime_error& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("opt_nums.1"), std::string::npos);
+    }
+
+    try
+    {
+        (void)cfg.get<int>("sensors.0.name");
+        FAIL() << "expected std::runtime_error";
+    } catch (const std::runtime_error& e)
+    {
+        EXPECT_NE(std::string(e.what()).find("sensors.0.name"), std::string::npos);
+    }
+
+    namespace detail = mar::utils::details::yaml_parser;
+    const ryml::ConstNodeRef root = cfg.getRoot();
+    EXPECT_EQ(detail::formatNodePath(*root.tree(), root.id()), "<root>");
+    EXPECT_EQ(detail::formatNodePath(*root.tree(), ryml::NONE), "<root>");
+    ryml::Tree empty_tree;
+    EXPECT_EQ(detail::formatNodePath(empty_tree, ryml::NONE), "<root>");
+
+    ryml::id_type seq_idx = 0;
+    EXPECT_FALSE(detail::parseSeqIndex("", seq_idx));
+    int parsed_i = 0;
+    EXPECT_FALSE(detail::parseIntScalar("", parsed_i));
+    double parsed_d = 0.0;
+    EXPECT_FALSE(detail::parseFloatScalar("", parsed_d));
+    EXPECT_TRUE(detail::toStringView(ryml::csubstr {}).empty());
+}
+
+TEST(YamlParserNumericBoundaryTest, IntFloatBoolAndContainerMismatchBoundaries)
+{
+    const char* yaml = R"(
+i64_min: -9223372036854775808
+i64_max: 9223372036854775807
+u64_max: 18446744073709551615
+i64_over: 9223372036854775808
+i64_under: -9223372036854775809
+u64_over: 18446744073709551616
+neg_one: -1
+neg_hex_one: -0x1
+
+i8_hex_max: 0x7F
+i8_hex_over: 0x80
+i8_hex_min: -0x80
+i8_hex_under: -0x81
+i64_hex_max: 0x7FFFFFFFFFFFFFFF
+i64_hex_min: -0x8000000000000000
+i64_hex_over: 0x8000000000000000
+i64_hex_under: -0x8000000000000001
+u64_hex_max: 0xFFFFFFFFFFFFFFFF
+hex_huge: 0x10000000000000000
+upper_hex: 0X1A
+upper_oct: 0O77
+bare_hex: 0x
+bare_oct: 0o
+bad_hex: 0x1G
+bad_oct: 0o89
+plus_only: +
+plus_minus: +-5
+neg_plus: -+5
+double_plus: ++5
+alpha: abc
+
+f_inf1: .Inf
+f_inf2: .INF
+f_pinf1: +.inf
+f_pinf2: +.Inf
+f_pinf3: +.INF
+f_ninf1: -.Inf
+f_ninf2: -.INF
+f_nan1: .NaN
+f_nan2: .NAN
+f_dot_pos: .5
+f_dot_neg: -.5
+f_plus_plus: ++1.0
+f_plus_minus: +-1.0
+f_neg_neg: --1.0
+f_hex_upper: 0X1.0
+f_neg_hex: -0x1.0
+f_neg_hex_upper: -0X1.0
+f_bare_inf: inf
+f_bare_nan: nan
+f_bad_trail: 1.5abc
+f_overflow: 1e500
+
+seq_val: [1, 2]
+map_val:
+  k: 1
+null_val: ~
+)";
+    const YamlConfig cfg = YamlConfig::fromString(yaml);
+
+    /* signed/unsigned 64-bit decimal boundaries */
+    EXPECT_EQ(cfg.get<std::int64_t>("i64_min"), std::numeric_limits<std::int64_t>::min());
+    EXPECT_EQ(cfg.get<std::int64_t>("i64_max"), std::numeric_limits<std::int64_t>::max());
+    EXPECT_EQ(cfg.get<std::uint64_t>("u64_max"), std::numeric_limits<std::uint64_t>::max());
+    EXPECT_THROW((void)cfg.get<std::int64_t>("i64_over"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::int64_t>("i64_under"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::uint64_t>("u64_over"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::uint64_t>("neg_one"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::uint8_t>("neg_hex_one"), std::runtime_error);
+
+    /* hex/octal signed & unsigned boundaries and malformed forms */
+    EXPECT_EQ(cfg.get<std::int8_t>("i8_hex_max"), 127);
+    EXPECT_EQ(cfg.get<std::uint8_t>("i8_hex_over"), 128U);
+    EXPECT_THROW((void)cfg.get<std::int8_t>("i8_hex_over"), std::runtime_error);
+    EXPECT_EQ(cfg.get<std::int8_t>("i8_hex_min"), -128);
+    EXPECT_THROW((void)cfg.get<std::int8_t>("i8_hex_under"), std::runtime_error);
+
+    EXPECT_EQ(cfg.get<std::int64_t>("i64_hex_max"), std::numeric_limits<std::int64_t>::max());
+    EXPECT_EQ(cfg.get<std::int64_t>("i64_hex_min"), std::numeric_limits<std::int64_t>::min());
+    EXPECT_THROW((void)cfg.get<std::int64_t>("i64_hex_over"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::int64_t>("i64_hex_under"), std::runtime_error);
+    EXPECT_EQ(cfg.get<std::uint64_t>("u64_hex_max"), std::numeric_limits<std::uint64_t>::max());
+    EXPECT_THROW((void)cfg.get<std::uint64_t>("hex_huge"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::int64_t>("hex_huge"), std::runtime_error);
+
+    EXPECT_EQ(cfg.get<int>("upper_hex"), 0x1A);
+    EXPECT_EQ(cfg.get<int>("upper_oct"), 077);
+    EXPECT_THROW((void)cfg.get<int>("bare_hex"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("bare_oct"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("bad_hex"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("bad_oct"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("plus_only"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("plus_minus"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("neg_plus"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("double_plus"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("alpha"), std::runtime_error);
+
+    /* float spellings and malformed floats */
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_inf1")) && cfg.get<double>("f_inf1") > 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_inf2")) && cfg.get<double>("f_inf2") > 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_pinf1")) && cfg.get<double>("f_pinf1") > 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_pinf2")) && cfg.get<double>("f_pinf2") > 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_pinf3")) && cfg.get<double>("f_pinf3") > 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_ninf1")) && cfg.get<double>("f_ninf1") < 0.0);
+    EXPECT_TRUE(std::isinf(cfg.get<double>("f_ninf2")) && cfg.get<double>("f_ninf2") < 0.0);
+    EXPECT_TRUE(std::isnan(cfg.get<double>("f_nan1")));
+    EXPECT_TRUE(std::isnan(cfg.get<double>("f_nan2")));
+    EXPECT_DOUBLE_EQ(cfg.get<double>("f_dot_pos"), 0.5);
+    EXPECT_DOUBLE_EQ(cfg.get<double>("f_dot_neg"), -0.5);
+
+    EXPECT_THROW((void)cfg.get<double>("plus_only"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_plus_plus"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_plus_minus"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_neg_neg"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_hex_upper"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_neg_hex"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_neg_hex_upper"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_bare_inf"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_bare_nan"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_bad_trail"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("f_overflow"), std::runtime_error);
+
+    /* container and null type mismatches */
+    EXPECT_FALSE(cfg.isNull("seq_val"));
+    EXPECT_FALSE(cfg.isNull("map_val"));
+    EXPECT_FALSE(cfg.isNull("nonexistent"));
+    EXPECT_THROW((void)cfg.get<bool>("seq_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<bool>("null_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<int>("seq_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("seq_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<double>("null_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::string>("seq_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::string>("map_val"), std::runtime_error);
+    EXPECT_THROW((void)cfg.get<std::vector<int>>("map_val"), std::runtime_error);
+    EXPECT_THROW((void)(cfg.get<std::array<int, 2>>("neg_one")), std::runtime_error);
+}
+
+TEST(YamlParserStructuralEdgeTest, StreamsCompactionNilCloningQuotingAndSaveFailures)
+{
+    /* empty document markers and non-mapping root rejections in stream and plain forms */
+    EXPECT_TRUE(YamlConfig::fromString("---\n...\n").empty());
+    EXPECT_THROW((void)YamlConfig::fromString("\"\"\n"), std::runtime_error);
+    EXPECT_THROW((void)YamlConfig::fromString("---\n- 1\n- 2\n"), std::runtime_error);
+    EXPECT_THROW((void)YamlConfig::fromString("---\n42\n"), std::runtime_error);
+    EXPECT_THROW((void)YamlConfig::fromString("---\n\"\"\n"), std::runtime_error);
+
+    /* stream unwrapping and auto-compaction preserve quoted keys, sequences, and nil/null nodes */
+    const char* stream_yaml = R"(---
+"quoted.key": "quoted val"
+plain_key: 42
+nil_empty:
+nil_word: null
+nil_tilde: ~
+seq_items:
+  - 1
+  - ~
+  - "item"
+)";
+    YamlConfig stream_cfg = YamlConfig::fromString(stream_yaml);
+    EXPECT_EQ(stream_cfg.get<int>("plain_key"), 42);
+    EXPECT_TRUE(stream_cfg.isNull("nil_empty"));
+    EXPECT_TRUE(stream_cfg.isNull("nil_word"));
+    EXPECT_TRUE(stream_cfg.isNull("nil_tilde"));
+    EXPECT_EQ(stream_cfg.get<std::string>("seq_items.2"), "item");
+
+    /* trigger auto-compaction on stream_cfg to exercise cloneSubtree on nil/quoted/seq nodes */
+    const std::string churn_payload(512U, 'z');
+    for (int i = 0; i < 300; ++i)
+    {
+        stream_cfg.set("churn", churn_payload + std::to_string(i));
+    }
+    EXPECT_TRUE(stream_cfg.isNull("nil_empty"));
+    EXPECT_TRUE(stream_cfg.isNull("nil_word"));
+    EXPECT_TRUE(stream_cfg.isNull("nil_tilde"));
+    EXPECT_EQ(stream_cfg.get<int>("plain_key"), 42);
+    EXPECT_EQ(stream_cfg.get<std::string>("seq_items.2"), "item");
+    const ryml::ConstNodeRef quoted_node = stream_cfg.getRoot().find_child("quoted.key");
+    ASSERT_TRUE(quoted_node.readable());
+    EXPECT_TRUE(quoted_node.is_key_quoted());
+    EXPECT_TRUE(quoted_node.is_val_quoted());
+    EXPECT_EQ(std::string_view(quoted_node.val().str, quoted_node.val().len), "quoted val");
+
+    /* auto-compaction when all keys have been erased hits live == 0 and empty compactTree */
+    YamlConfig empty_compact;
+    empty_compact.set("big", std::string(70U * 1024U, 'a'));
+    EXPECT_TRUE(empty_compact.erase("big"));
+    EXPECT_TRUE(empty_compact.empty());
+    EXPECT_EQ(empty_compact.getRoot().tree()->arena_size(), 0U);
+
+    /* getKeys and erase on moved-from instance */
+    YamlConfig src = YamlConfig::fromString("a: 1\n");
+    YamlConfig dst(std::move(src));
+    EXPECT_THROW((void)src.getKeys("nonexistent"), std::out_of_range);
+    EXPECT_THROW((void)dst.getKeys(".bad"), std::invalid_argument);
+    EXPECT_FALSE(src.erase("a"));
+
+    /* stringNeedsQuoting edge characters, float writes, and std::optional<const char*> */
+    YamlConfig qcfg;
+    qcfg.set("s_lspace", " lead");
+    qcfg.set("s_rspace", "trail ");
+    qcfg.set("s_ltab", "\tlead");
+    qcfg.set("s_rtab", "trail\t");
+    qcfg.set("s_null_cap", "Null");
+    qcfg.set("s_null_up", "NULL");
+    qcfg.set("s_float", "3.14");
+    qcfg.set("s_inf", ".inf");
+    qcfg.set("s_newline", "line1\nline2");
+    const std::vector<std::string> specials {
+        "a#b", "a\"b", "a'b", "a[b", "a]b", "a{b", "a}b", "a,b", "a&b",
+        "a*b", "a!b",  "a|b", "a>b", "a%b", "a@b", "a`b", "a?b", "a\\b",
+    };
+    qcfg.set("s_specials", specials);
+    qcfg.set("f32_v", 2.25F);
+    qcfg.set("opt_cstr_ok", std::optional<const char*> { "opt_val" });
+    qcfg.set("opt_cstr_none", std::optional<const char*> { std::nullopt });
+    EXPECT_THROW(
+        qcfg.set("opt_cstr_null", std::optional<const char*> { nullptr }),
+        std::invalid_argument
+    );
+
+    const YamlConfig reparsed = YamlConfig::fromString(qcfg.toString());
+    EXPECT_EQ(reparsed.get<std::string>("s_lspace"), " lead");
+    EXPECT_EQ(reparsed.get<std::string>("s_rspace"), "trail ");
+    EXPECT_EQ(reparsed.get<std::string>("s_ltab"), "\tlead");
+    EXPECT_EQ(reparsed.get<std::string>("s_rtab"), "trail\t");
+    EXPECT_EQ(reparsed.get<std::string>("s_null_cap"), "Null");
+    EXPECT_EQ(reparsed.get<std::string>("s_null_up"), "NULL");
+    EXPECT_EQ(reparsed.get<std::string>("s_float"), "3.14");
+    EXPECT_EQ(reparsed.get<std::string>("s_inf"), ".inf");
+    EXPECT_EQ(reparsed.get<std::string>("s_newline"), "line1\nline2");
+    EXPECT_EQ(reparsed.get<std::vector<std::string>>("s_specials"), specials);
+    EXPECT_FLOAT_EQ(reparsed.get<float>("f32_v"), 2.25F);
+    EXPECT_EQ(reparsed.get<std::string>("opt_cstr_ok"), "opt_val");
+    EXPECT_TRUE(reparsed.isNull("opt_cstr_none"));
+
+    /* DEL (0x7F) hits quoting guard cleanly in-memory */
+    qcfg.set("s_del", std::string(1U, '\x7F'));
+    EXPECT_EQ(qcfg.get<std::string>("s_del"), std::string(1U, '\x7F'));
+
+    /* save() invalid filenames ('.', '..'), regular file as parent, and malformed file parse */
+    ScopedTempDir dir("miniawarch_yaml_edge_save");
+    EXPECT_THROW(qcfg.save(dir.path() / "."), std::invalid_argument);
+    EXPECT_THROW(qcfg.save(dir.path() / ".."), std::invalid_argument);
+
+    const std::filesystem::path blocker = dir.path() / "not_a_dir";
+    {
+        std::ofstream ofs(blocker, std::ios::binary);
+        ofs << "bad: [1, 2\n";
+    }
+    EXPECT_THROW(qcfg.save(blocker / "out.yaml"), std::runtime_error);
+    EXPECT_THROW((void)YamlConfig::fromFile(blocker), std::runtime_error);
 }
 
 } // namespace

@@ -14,9 +14,9 @@
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/ipc/subscriber.hpp"
 
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
+using mar::comm::ReceivePolicy;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
 
 namespace {
 

@@ -32,8 +32,8 @@
 // miniAWARCH library
 #include "miniawarch/utils/tf_traits.hpp"
 
-namespace miniawarch {
-namespace utils {
+namespace mar {
+namespace tf {
     /* ---------------------------------- Types: Primitives --------------------------------- */
 
     template<ScalarCpt ScalarT>
@@ -590,7 +590,7 @@ namespace utils {
     TransformTree<ChildTs...>::lookupSE3() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTree>
     {
-        return utils::lookupSE3<FromT, ToT>(*this);
+        return tf::lookupSE3<FromT, ToT>(*this);
     }
 
     template<ChildLinkCpt... ChildTs>
@@ -601,7 +601,7 @@ namespace utils {
     TransformTree<ChildTs...>::lookupTransform() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTree>
     {
-        return utils::lookupTransform<FromT, ToT>(*this);
+        return tf::lookupTransform<FromT, ToT>(*this);
     }
 
     template<ChildLinkCpt... ChildTs>
@@ -611,7 +611,7 @@ namespace utils {
     TransformTree<ChildTs...>::cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTree>
     {
-        return utils::cast<ToT>(pose, *this);
+        return tf::cast<ToT>(pose, *this);
     }
 
     template<ChildLinkCpt... ChildTs>
@@ -725,7 +725,7 @@ namespace utils {
     TransformTreeView<SourceTreeT, SubTreeT>::lookupSE3() const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTreeView>
     {
-        return utils::lookupSE3<FromT, ToT>(*this);
+        return tf::lookupSE3<FromT, ToT>(*this);
     }
 
     template<typename SourceTreeT, typename SubTreeT>
@@ -736,7 +736,7 @@ namespace utils {
         noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<FromT, ToT, TransformTreeView>
     {
-        return utils::lookupTransform<FromT, ToT>(*this);
+        return tf::lookupTransform<FromT, ToT>(*this);
     }
 
     template<typename SourceTreeT, typename SubTreeT>
@@ -746,9 +746,9 @@ namespace utils {
     ) const noexcept(details::kNoDebugUnitCheck)
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTreeView>
     {
-        return utils::cast<ToT>(pose, *this);
+        return tf::cast<ToT>(pose, *this);
     }
-} // namespace utils
-} // namespace miniawarch
+} // namespace tf
+} // namespace mar
 
 #endif //! IMPL__UTILS__TF_TRAITS_IMPL_HPP

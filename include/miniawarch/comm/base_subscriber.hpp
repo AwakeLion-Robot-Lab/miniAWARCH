@@ -29,7 +29,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -412,6 +412,13 @@ namespace comm {
     };
 
 } // namespace comm
-} // namespace miniawarch
+
+using comm::BaseSubscriber;
+using comm::ReceiveInfo;
+using comm::ReceivePolicy;
+using comm::ReconnectStatus;
+using comm::SubscriberLikeCpt;
+using comm::ZeroCopySubscriberLikeCpt;
+} // namespace mar
 
 #endif //! COMM__BASE_SUBSCRIBER_HPP

@@ -36,23 +36,23 @@
 #include "utils.hpp"
 
 namespace tf_test_links {
-namespace utils = miniawarch::utils;
+namespace tf = mar::tf;
 
-struct WorldLink: utils::Link<WorldLink, double> {};
-struct BaseLink: utils::Link<BaseLink, double> {};
-struct ImuLink: utils::Link<ImuLink, double> {};
-struct CameraLink: utils::Link<CameraLink, double> {};
-struct GimbalYawLink: utils::Link<GimbalYawLink, double> {};
-struct GimbalPitchLink: utils::Link<GimbalPitchLink, float> {};
-struct DisconnectedRootLink: utils::Link<DisconnectedRootLink, double> {};
-struct RevoluteArmLink: utils::Link<RevoluteArmLink, double> {};
+struct WorldLink: tf::Link<WorldLink, double> {};
+struct BaseLink: tf::Link<BaseLink, double> {};
+struct ImuLink: tf::Link<ImuLink, double> {};
+struct CameraLink: tf::Link<CameraLink, double> {};
+struct GimbalYawLink: tf::Link<GimbalYawLink, double> {};
+struct GimbalPitchLink: tf::Link<GimbalPitchLink, float> {};
+struct DisconnectedRootLink: tf::Link<DisconnectedRootLink, double> {};
+struct RevoluteArmLink: tf::Link<RevoluteArmLink, double> {};
 
 struct BadNotALink {};
-struct BadWrongCrtp: utils::Link<WorldLink, double> {};
+struct BadWrongCrtp: tf::Link<WorldLink, double> {};
 } // namespace tf_test_links
 
-namespace miniawarch {
-namespace utils {
+namespace mar {
+namespace tf {
     template<>
     struct Joint<tf_test_links::BaseLink>:
         DynamicJoint<tf_test_links::WorldLink, tf_test_links::BaseLink> {
@@ -87,9 +87,9 @@ namespace utils {
     struct Joint<tf_test_links::RevoluteArmLink> {
         using Parent = tf_test_links::BaseLink;
         using Child = tf_test_links::RevoluteArmLink;
-        using Transform = utils::Transform<double>;
-        using Translation = utils::Translation<double>;
-        using Rotation = utils::Rotation<double>;
+        using Transform = tf::Transform<double>;
+        using Translation = tf::Translation<double>;
+        using Rotation = tf::Rotation<double>;
 
         static constexpr JointType kType = JointType::Dynamic;
 
@@ -114,16 +114,16 @@ namespace utils {
         Rotation rotation_ {};
         bool modified_ { false };
     };
-} // namespace utils
-} // namespace miniawarch
+} // namespace tf
+} // namespace mar
 
 namespace {
 
-using namespace miniawarch::utils;
+using namespace mar::tf;
 using namespace tf_test_links;
-using miniawarch::comm::Blackboard;
-using miniawarch::comm::layout::RawPodMessageCpt;
-using miniawarch::test::uniqueTestName;
+using mar::comm::Blackboard;
+using mar::comm::layout::RawPodMessageCpt;
+using mar::test::uniqueTestName;
 
 constexpr double kPi = 3.14159265358979323846;
 

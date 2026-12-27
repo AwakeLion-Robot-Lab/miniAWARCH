@@ -21,7 +21,7 @@
 - 在 `osal/event` 中新增事件通知（支持合并与信号量两种模式的 `Event`，提供跨进程传递、异步信号安全唤醒与单调时钟超时等待）以及固定容量零堆分配等待集（`WaitSet`）。
 - 在 `osal/time` 中新增单调时钟与墙上时钟时间类型、报告抖动与错过拍数的锁相周期定时器，以及秒表计时器。
 - 新增具备值语义的 YAML 1.2 配置模块（`YamlConfig`），提供严格类型点路径访问、`std::optional` 查询、只读根节点查看与防断电原子保存。
-- 新增基于 `tinyxml2 11.0.0` 的仅头文件 URDF 1.0 XML 解析器（`utils/urdf_parser`，命名空间 `miniawarch::utils::urdf`），提供 `Model::fromString()` 与 `Model::fromFile()`、快速失败树拓扑校验（重复名称、未定义引用、多根与环路）、弱引用父连杆回指、独立 `parsePose()`/`parseTwist()`/`parseSensor()`/`parseModelState()`/`parseDouble()` 辅助函数，以及接入 `utils::Logger`（标签 `"urdf"`）的诊断输出。
+- 新增基于 `tinyxml2 11.0.0` 的仅头文件 URDF 1.0 XML 解析器（`utils/urdf_parser`，命名空间 `mar::utils::urdf`，别名为 `mar::urdf`），提供 `Model::fromString()` 与 `Model::fromFile()`、快速失败树拓扑校验（重复名称、未定义引用、多根与环路）、弱引用父连杆回指、独立 `parsePose()`/`parseTwist()`/`parseSensor()`/`parseModelState()`/`parseDouble()` 辅助函数，以及接入 `mar::utils::Logger`（标签 `"urdf"`）的诊断输出。
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
 - 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 与 `M0`–`M5`）、可复现 Docker 脚本及汇总 SVG 图表。
@@ -29,6 +29,7 @@
 
 ### 变更
 
+- 将 C++ 根命名空间从 `miniawarch::` 迁移为 `mar::`、FlatBuffers 消息 Schema 命名空间从 `miniawarch.msg` 迁移为 `mar.msg`；将坐标变换置于 `mar::tf::`（`comm/tf` 同时导出到 `mar::comm::` 与 `mar::tf::`），为 `mar::utils::urdf` 提供 `mar::urdf` 别名，将各叶头文件公共符号直接导出至 `mar::`，并新增门面聚合头文件（`miniawarch/osal.hpp`、`miniawarch/utils.hpp`、`miniawarch/comm.hpp` 与 `miniawarch/miniawarch.hpp`）。
 - 将 `SEAMSynchronizer` 与 `LatestTimeSynchronizer` 统一收敛至 `BaseSynchronizer`，支持生成时间戳访问器与直接轮询订阅者。
 - 将变长容量发布者构造函数统一为 `(topic, capacity, depth)`，并在附着阶段强制校验布局、类型、容量与序列化器契约。
 - 更新共享内存话题、`PacketBuffer` 与 `MemPool`，在附着时校验布局与类型元数据并支持最多 62 个并发池订阅者；布局变更后需同步重新编译并重启共享同一话题的全部进程。

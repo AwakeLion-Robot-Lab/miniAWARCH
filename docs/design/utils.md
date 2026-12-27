@@ -14,7 +14,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 ## Overview
 
-`miniawarch-utils` supplies lock-free concurrency helpers, cross-process shared-memory storage, logging, configuration, and checksum routines used by `miniawarch-comm-ipc` and downstream robotics applications:
+`miniawarch-utils` supplies lock-free concurrency helpers, cross-process shared-memory storage, logging, configuration, URDF 1.0 parsing, checksum routines, and compile-time coordinate transforms used by `miniawarch-comm-ipc` and downstream robotics applications, aggregated by [utils.hpp](../../include/miniawarch/utils.hpp). General utilities live in `mar::utils` with one-hop re-exports into `mar::`, URDF 1.0 DOM types live in `mar::utils::urdf` (aliased as `mar::urdf`), and coordinate transforms in `utils/tf_traits.hpp` live directly in `mar::tf`:
 
 - **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
@@ -59,9 +59,9 @@ Embedded boards also suffer sudden power cuts during config saves. Truncating a 
 
 Importing standard robot descriptions on an embedded Linux board requires XML parsing without pulling in ROS runtime libraries, `console_bridge`, or dynamics solvers. Upstream `urdfdomcpp` removes ROS dependencies and targets `tinyxml2`, yet prints diagnostics directly to `std::cout`/`std::cerr`, leaves `parseLink`/`parseMaterial` boolean failures unchecked in `parseURDF`, and leaves `parseRay`/`parseModelState` returning `false` unconditionally.
 
-`utils/urdf_parser` adapts the shallow URDF 1.0 DOM from `ros/urdfdom` and `BenjaminNavarro/urdfdomcpp` (BSD-3-Clause) into a header-only `miniawarch::utils::urdf` namespace depending only on `tinyxml2 11.0.0` and `utils/logger.hpp` (keeping `utils::urdf::Link`, `Joint`, and `Rotation` isolated from `utils/tf_traits.hpp`):
+`utils/urdf_parser` adapts the shallow URDF 1.0 DOM from `ros/urdfdom` and `BenjaminNavarro/urdfdomcpp` (BSD-3-Clause) into a header-only `mar::utils::urdf` namespace (aliased as `mar::urdf`) depending only on `tinyxml2 11.0.0` and `utils/logger.hpp`, keeping `mar::urdf::Link`, `Joint`, and `Rotation` isolated from `mar::tf` in `utils/tf_traits.hpp`:
 
-- **Structured diagnostics**: every warning, default notice, and parse error routes through a caller-supplied `utils::Logger*` (defaulting to `&utils::getLogger()`, tag `"urdf"`), and passing `nullptr` silences all output without touching `stdout` or `stderr`.
+- **Structured diagnostics**: every warning, default notice, and parse error routes through a caller-supplied `mar::utils::Logger*` (defaulting to `&mar::utils::getLogger()`, tag `"urdf"`), and passing `nullptr` silences all output without touching `stdout` or `stderr`.
 - **Fail-fast parsing and topology checks**: `Model::fromString()` and `Model::fromFile()` reject embedded NUL bytes, trailing top-level closing tags via an end-of-document comment marker check, unsupported URDF versions, duplicate top-level names, conflicting inline `<visual><material>` definitions (while reusing identical repeated inline materials across links), undefined material or mimic references, self-mimic and cyclic mimic graphs, missing joint limits, multiple parents, multiple roots, and cyclic link graphs with `ParseError`.
 - **Cycle-free ownership**: `Model` owns `links_`, `joints_`, `materials_`, and `root_link_` through `std::shared_ptr`, while each `Link` stores its parent back-reference as a `std::weak_ptr<Link>` (`getParent()`/`setParent()`).
 
@@ -93,26 +93,26 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UT
 
 ## Usage and public API
 
+Include [utils.hpp](../../include/miniawarch/utils.hpp) for all utilities at once, or include individual leaf headers. General utility symbols are re-exported one hop into `mar::`; coordinate transforms live under `mar::tf::` and URDF 1.0 types live under `mar::urdf::` (`mar::utils::urdf`).
+
 ```cpp
 #include "miniawarch/utils/crc.hpp"
 #include "miniawarch/utils/logger.hpp"
 #include "miniawarch/utils/yaml_parser.hpp"
 
-using namespace miniawarch::utils;
-
 // 1. YAML 1.2 config load, strict typed read, and atomic save
-auto cfg = YamlConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
+auto cfg = mar::YamlConfig::fromString("sensors:\n  imu:\n    rate_hz: 800\n");
 const int rate = cfg.get<int>("sensors.imu.rate_hz");
 cfg.set("sensors.imu.rate_hz", 1000);
 
 // 2. Hardware-accelerated one-shot and streaming CRC-32C
 const char payload[] = "123456789";
-const auto sum = crc32c(payload, 9);
+const auto sum = mar::crc32c(payload, 9);
 
 // 3. Async logger stats inspection
-Logger::Option opts {};
+mar::Logger::Option opts {};
 opts.async = true;
-Logger logger("app", LogLevel::level::INFO, opts);
+mar::Logger logger("app", mar::LogLevel::level::INFO, opts);
 const auto stats = logger.getStats();
 (void)rate;
 (void)sum;
@@ -152,7 +152,7 @@ const auto stats = logger.getStats();
 
 Headers: [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp) and [urdf_parser_impl.hpp](../../include/miniawarch/impl/utils/urdf_parser_impl.hpp).
 
-- **Model and DOM types (`miniawarch::utils::urdf`)**: `ParseError`, `Version`, `Vector3`, `Rotation` (`x, y, z, w`, `getRPY()`/`setFromRPY()` with gimbal-lock handling, `getInverse()`, quaternion and vector multiplication), `Pose`, `Color`, `Twist`, `Geometry` (`Sphere`, `Box`, `Cylinder`, `Mesh`), `Material`, `Inertial`, `Visual`, `Collision`, `JointDynamics`, `JointLimits`, `JointSafety`, `JointCalibration`, `JointMimic`, `Joint` (`Revolute`, `Continuous`, `Prismatic`, `Floating`, `Planar`, `Fixed`), `Link`, `Model` (`fromString()`, `fromFile()`, `getName()`, `getFilePath()`, `getRoot()`, `getLink()`, `getLinks()`, `getJoint()`, `getJoints()`, `getMaterial()`, `getMaterials()`, `initTree()`, `initRoot()`, `clear()`), `VisualSensor` (`Camera`, `Ray`), `Sensor`, `Time`, `JointState`, and `ModelState`.
+- **Model and DOM types (`mar::utils::urdf`, aliased as `mar::urdf`)**: `ParseError`, `Version`, `Vector3`, `Rotation` (`x, y, z, w`, `getRPY()`/`setFromRPY()` with gimbal-lock handling, `getInverse()`, quaternion and vector multiplication), `Pose`, `Color`, `Twist`, `Geometry` (`Sphere`, `Box`, `Cylinder`, `Mesh`), `Material`, `Inertial`, `Visual`, `Collision`, `JointDynamics`, `JointLimits`, `JointSafety`, `JointCalibration`, `JointMimic`, `Joint` (`Revolute`, `Continuous`, `Prismatic`, `Floating`, `Planar`, `Fixed`), `Link`, `Model` (`fromString()`, `fromFile()`, `getName()`, `getFilePath()`, `getRoot()`, `getLink()`, `getLinks()`, `getJoint()`, `getJoints()`, `getMaterial()`, `getMaterials()`, `initTree()`, `initRoot()`, `clear()`), `VisualSensor` (`Camera`, `Ray`), `Sensor`, `Time`, `JointState`, and `ModelState`.
 - **Standalone helpers**: `parsePose()`, `parseTwist()`, `parseSensor()`, `parseModelState()` (logging errors through `Logger*` and leaving output unchanged on failure), and classic-locale `parseDouble()`.
 
 ### Hardware-accelerated CRC (`utils/crc`)
@@ -161,7 +161,7 @@ Headers: [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp) and [
 
 ### Coordinate transforms (`utils/tf_traits`)
 
-Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp).
+Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_traits_impl.hpp](../../include/miniawarch/impl/utils/tf_traits_impl.hpp). All symbols below live directly in `namespace mar::tf`.
 
 - **Primitives**: `ScalarCpt` (`float`, `double`), `Translation<Scalar>` (`24 B` / `12 B`), Hamilton `Rotation<Scalar>` (`32 B` / `16 B` with `norm()`, overflow-guarded `normalized()`, `inverse()`, `rotate()`, `operator*`, `fromEigen()`, `fromSO3()`, `toEigen()`, `toSO3()`), `Transform<Scalar>` (`56 B` / `28 B` with `normalized()`, `inverse()`, `operator*`, `fromSE3()`, `fromIsometry()`, `toSE3()`, `toSO3()`, `toIsometry()`), and padding-free `StampedTransform<Scalar>` (`64 B` for `double`, `40 B` with explicit `reserved` field for `float`), locked by `static_assert` for `std::is_trivially_copyable_v`, `std::is_standard_layout_v`, and exact `sizeof`.
 - **Links and typed poses**: `NullLink` root sentinel and CRTP `Link<LinkT, ScalarT>` providing nested frame-tagged `Pose` constrained by `LinkCpt` and `PoseCpt`.

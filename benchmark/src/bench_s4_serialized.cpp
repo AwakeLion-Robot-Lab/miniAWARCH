@@ -16,17 +16,17 @@
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/msg/log_traits.hpp"
 
-using miniawarch::bench::NestedFrame;
-using miniawarch::bench::NestedFrameT;
-using miniawarch::bench::SensorChunkT;
-using miniawarch::bench::Vec3;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::Serializer;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::msg::Log;
-using miniawarch::msg::LogSeverity;
-using miniawarch::msg::LogT;
+using mar::bench::NestedFrame;
+using mar::bench::NestedFrameT;
+using mar::bench::SensorChunkT;
+using mar::bench::Vec3;
+using mar::comm::ReceivePolicy;
+using mar::comm::Serializer;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
+using mar::msg::Log;
+using mar::msg::LogSeverity;
+using mar::msg::LogT;
 
 namespace {
 
@@ -49,7 +49,7 @@ LogT makeLogTemplate()
     msg.pid = static_cast<std::uint32_t>(::getpid());
     msg.tid = static_cast<std::uint32_t>(::getpid());
     msg.line = 142U;
-    msg.level = miniawarch::msg::LogSeverity_Info;
+    msg.level = mar::msg::LogSeverity_Info;
     msg.truncated = false;
     msg.hostname = "awarch-bench-node01";
     msg.tag = "comm.ipc.bench";
@@ -133,7 +133,7 @@ void runSubReadOnlyMicrobench(
         const std::uint64_t r0 = bench::nowNs();
         if (use_try_view)
         {
-            const auto* view = miniawarch::comm::SerializerTraits<MsgT>::tryView(wire_slice);
+            const auto* view = mar::comm::SerializerTraits<MsgT>::tryView(wire_slice);
             if (view == nullptr)
             {
                 throw std::runtime_error("S4 tryView microbench failed");

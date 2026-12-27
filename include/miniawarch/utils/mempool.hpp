@@ -29,7 +29,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief common utilities and building blocks
  */
@@ -659,7 +659,9 @@ namespace utils {
     };
 
 } // namespace utils
-} // namespace miniawarch
+
+using utils::MemPool;
+} // namespace mar
 
 #include "miniawarch/impl/utils/mempool_impl.hpp"
 

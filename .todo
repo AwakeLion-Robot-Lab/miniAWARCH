@@ -3,7 +3,7 @@ Logger & AL / Comm Integration Notes:
   ✔ skip `MpmcQueue` ring allocation when `Logger::Option::async == false` by isolating async queues, counters, and worker state inside `async_state_`. @utils @low
   ✔ shrink inline `sizeof(Logger)` to `<= 512` bytes by moving double-buffered `config_slots_[2]` out of line and removing redundant `tag_level_entry_t::used`, and expose `Logger::Stats` via `getStats()`. @utils @low
   ✔ implement header-only hardware-accelerated and `constexpr` `utils/crc` (`crc.hpp`, `crc_impl.hpp` with runtime-dispatched x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` and AArch64 `ARMv8 +crc` lanes, `Slicing-by-8`, `combine()`, and `Crc8`/`Crc8Maxim`/`Crc16Ccitt`/`Crc16Modbus`/`Crc32`/`Crc32c`), built-in `comm/msg/header.fbs` and `comm/msg/log.fbs` (`MLOG`), and `xmake install` export (`rule("miniawarch.install_export")` + `miniawarch.flatbuffers` `install_headers`). @utils @comm @high
-  ☐ implement `IpcLogAppender` (`utils::BaseAppender`) forwarding structured `miniawarch::msg::Log` records over shared-memory IPC and `zenoh-pico` with namespace/`hostname` topic prefixing and logger `Stats` telemetry exposure. @comm @high
+  ☐ implement `IpcLogAppender` (`mar::BaseAppender`) forwarding structured `mar::msg::Log` records over shared-memory IPC and `zenoh-pico` with namespace/`hostname` topic prefixing and logger `Stats` telemetry exposure. @comm @high
 
 Real-Time Parameter Distribution Notes:
   ☐ distribute validated parameter snapshots to real-time control loops via lock-free double-buffered atomic storage (`std::is_trivially_copyable_v<T>`), seeded at startup from `YamlConfig` and updated over IPC channels. @utils @core @medium

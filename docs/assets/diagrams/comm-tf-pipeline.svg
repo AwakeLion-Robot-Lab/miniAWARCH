@@ -140,7 +140,7 @@
     <text x="398" y="427" text-anchor="middle" class="sans pill-slate">Move-Safe Lifetime</text>
     <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (constructed 1st, dtor last)</text>
     <text x="50" y="468" class="mono code">2. SlotPack slots_              (contiguous SlotHandle&lt;T&gt;)</text>
-    <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (contiguous POD mirror)</text>
+    <text x="50" y="486" class="mono code">3. tf::TransformTree tree_      (contiguous POD mirror)</text>
     <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (40 B/edge cache + valid)</text>
     <text x="50" y="526" class="sans body">• Protected move ctor/assign; clearMovedFrom() zeros old handles.</text>
     <text x="50" y="546" class="sans muted">• scope_t lives on heap so SlotHandle pointers stay stable across moves.</text>
@@ -362,7 +362,7 @@
     <text x="60" y="1222" class="sans card-title" fill="#312E81">Local Contiguous Mirror: TransformTree + edge_meta_t[]</text>
 
     <rect x="60" y="1234" width="528" height="58" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.3"/>
-    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">utils::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
+    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">tf::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
     <text x="72" y="1272" class="sans body">Declaration-order composition; standard_layout &amp; trivially_copyable = true (0 std::tuple).</text>
 
     <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>

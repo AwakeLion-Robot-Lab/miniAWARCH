@@ -41,39 +41,39 @@
 #include "utils.hpp"
 
 namespace tf_bb_test_links {
-namespace utils = miniawarch::utils;
+namespace tf = mar::tf;
 
-struct WorldLink: utils::Link<WorldLink, double> {
+struct WorldLink: tf::Link<WorldLink, double> {
     static constexpr std::string_view kName = "world";
 };
 
-struct BaseLink: utils::Link<BaseLink, double> {
+struct BaseLink: tf::Link<BaseLink, double> {
     static constexpr std::string_view kName = "base_link";
 };
 
-struct ImuLink: utils::Link<ImuLink, double> {
+struct ImuLink: tf::Link<ImuLink, double> {
     static constexpr std::string_view kName = "imu_link";
 };
 
-struct CameraLink: utils::Link<CameraLink, double> {
+struct CameraLink: tf::Link<CameraLink, double> {
     static constexpr std::string_view kName = "camera_link";
 };
 
-struct GimbalLink: utils::Link<GimbalLink, double> {
+struct GimbalLink: tf::Link<GimbalLink, double> {
     static constexpr std::string_view kName = "gimbal_link";
 };
 
-struct OpticalLink: utils::Link<OpticalLink, float> {
+struct OpticalLink: tf::Link<OpticalLink, float> {
     static constexpr std::string_view kName = "optical_link";
 };
 
-struct DetachedLink: utils::Link<DetachedLink, double> {
+struct DetachedLink: tf::Link<DetachedLink, double> {
     static constexpr std::string_view kName = "detached_link";
 };
 } // namespace tf_bb_test_links
 
-namespace miniawarch {
-namespace utils {
+namespace mar {
+namespace tf {
     template<>
     struct Joint<tf_bb_test_links::BaseLink>:
         DynamicJoint<tf_bb_test_links::WorldLink, tf_bb_test_links::BaseLink> {
@@ -103,18 +103,18 @@ namespace utils {
         FixedJoint<tf_bb_test_links::CameraLink, tf_bb_test_links::OpticalLink> {
         using FixedJoint::FixedJoint;
     };
-} // namespace utils
-} // namespace miniawarch
+} // namespace tf
+} // namespace mar
 
 namespace {
 
-using namespace miniawarch::comm;
-using namespace miniawarch::utils;
+using namespace mar::comm;
+using namespace mar::tf;
 using namespace tf_bb_test_links;
-using miniawarch::osal::Duration;
-using miniawarch::osal::MonotonicTimePoint;
-using miniawarch::osal::SHMOpenMode;
-using miniawarch::test::uniqueTestName;
+using mar::osal::Duration;
+using mar::osal::MonotonicTimePoint;
+using mar::osal::SHMOpenMode;
+using mar::test::uniqueTestName;
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -730,6 +730,18 @@ TEST(TfTest, CrossProcessOwnerSigkillRecovery)
     FullDynamicTf recovered(recover_name, Duration::max(), SHMOpenMode::CreateOrRecover);
     EXPECT_TRUE(recovered.isOwner());
     EXPECT_TRUE(recovered.isSessionOk());
+
+    /* Exercise BaseTransform move assignment (non-self and self) */
+    FullDynamicTf moved_target("tf_ipc_rec/" + uniqueTestName("move_target"));
+    EXPECT_TRUE(moved_target.isSessionOk());
+    moved_target = std::move(recovered);
+    EXPECT_TRUE(moved_target.isOwner());
+    EXPECT_TRUE(moved_target.isSessionOk());
+    EXPECT_FALSE(recovered.isSessionOk());
+
+    FullDynamicTf& self_ref = moved_target;
+    moved_target = std::move(self_ref);
+    EXPECT_TRUE(moved_target.isSessionOk());
 }
 
 } // namespace

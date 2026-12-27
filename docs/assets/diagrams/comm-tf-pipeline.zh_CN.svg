@@ -140,7 +140,7 @@
     <text x="398" y="427" text-anchor="middle" class="sans pill-slate">移动后指针稳定</text>
     <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (最先构造, 最后析构)</text>
     <text x="50" y="468" class="mono code">2. SlotPack slots_              (连续 SlotHandle&lt;T&gt;)</text>
-    <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (本地连续 POD 镜像)</text>
+    <text x="50" y="486" class="mono code">3. tf::TransformTree tree_      (本地连续 POD 镜像)</text>
     <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (每边 40 B 缓存+有效标志)</text>
     <text x="50" y="526" class="sans body">• 移动构造与析构限定 protected；clearMovedFrom() 清理旧句柄。</text>
     <text x="50" y="546" class="sans muted">• scope_t 托管于堆内存，移动对象不改变底层映射地址。</text>
@@ -362,7 +362,7 @@
     <text x="60" y="1222" class="sans card-title" fill="#312E81">本地连续镜像：TransformTree 与 edge_meta_t[]</text>
 
     <rect x="60" y="1234" width="528" height="58" rx="7" fill="#FFFFFF" stroke="#4338CA" stroke-width="1.3"/>
-    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">utils::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
+    <text x="72" y="1253" class="mono code" font-weight="700" fill="#312E81">tf::TransformTree&lt;ChildTs...&gt; · contiguous_pack_t (N × 56 B)</text>
     <text x="72" y="1272" class="sans body">按声明顺序组合展开；同时满足标准布局与可平凡复制（无 std::tuple）。</text>
 
     <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>

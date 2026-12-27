@@ -34,7 +34,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -808,6 +808,13 @@ namespace comm {
     };
 
 } // namespace comm
-} // namespace miniawarch
+
+using comm::BaseSynchronizer;
+using comm::HasTimestampTraitsCpt;
+using comm::SyncCallbackCpt;
+using comm::SynchronizerLikeCpt;
+using comm::TimestampTraits;
+using comm::TrySyncSynchronizerLikeCpt;
+} // namespace mar
 
 #endif //! COMM__BASE_SYNCHRONIZER_HPP

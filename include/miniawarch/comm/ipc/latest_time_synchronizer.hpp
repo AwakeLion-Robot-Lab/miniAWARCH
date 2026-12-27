@@ -34,7 +34,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -221,8 +221,8 @@ namespace comm {
              * @throw std::invalid_argument when `option` is invalid
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            void setRateOption(const RateOption& option);
+            void setRateOption(const RateOption& option)
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief apply validated per-channel `RateOption` entries atomically
@@ -237,8 +237,8 @@ namespace comm {
              * @return reference to channel `I`'s rate options
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] const RateOption& getRateOption() const noexcept;
+            [[nodiscard]] const RateOption& getRateOption() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief set hard late-pivot timeout for every channel
@@ -254,8 +254,8 @@ namespace comm {
              * @throw std::invalid_argument when `timeout <= Duration::zero()`
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            void setPivotTimeout(osal::Duration timeout);
+            void setPivotTimeout(osal::Duration timeout)
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get configured hard late-pivot timeout for channel `I`
@@ -263,8 +263,8 @@ namespace comm {
              * @return configured pivot timeout
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] osal::Duration getPivotTimeout() const noexcept;
+            [[nodiscard]] osal::Duration getPivotTimeout() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief set maximum cached message age for every channel
@@ -280,8 +280,8 @@ namespace comm {
              * @throw std::invalid_argument when `max_age < Duration::zero()`
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            void setMaxAge(osal::Duration max_age);
+            void setMaxAge(osal::Duration max_age)
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get configured maximum cached message age for channel `I`
@@ -289,8 +289,8 @@ namespace comm {
              * @return configured age limit
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] osal::Duration getMaxAge() const noexcept;
+            [[nodiscard]] osal::Duration getMaxAge() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get count of cached or arriving messages expired by `max_age` on channel `I`
@@ -298,8 +298,8 @@ namespace comm {
              * @return monotonic expired message count
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::uint64_t getExpiredCount() const noexcept;
+            [[nodiscard]] std::uint64_t getExpiredCount() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief advance the age reference and evict samples older than `getMaxAge<I>()`
@@ -329,8 +329,8 @@ namespace comm {
              * @return estimated rate in Hz, or `0.0` before channel `I`'s second arrival
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] double getEstimatedRateHz() const noexcept;
+            [[nodiscard]] double getEstimatedRateHz() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get current smoothed rate error estimate in Hz for channel `I`
@@ -338,8 +338,8 @@ namespace comm {
              * @return estimated mean absolute rate error in Hz
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] double getRateErrorHz() const noexcept;
+            [[nodiscard]] double getRateErrorHz() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get the most recently selected fastest active pivot channel index
@@ -444,17 +444,17 @@ namespace comm {
              * @brief CRTP zero-copy callback dispatch for `BaseSynchronizer::syncAll()`
              */
             template<typename Callback>
-                requires(
-                    std::invocable<Callback&, const MsgTs&...>
-                    || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
-                        && (std::copy_constructible<MsgTs> && ...))
-                )
             bool dispatchNextImpl(Callback& on_sync) noexcept(
                 std::invocable<Callback&, const MsgTs&...>
                     ? std::is_nothrow_invocable_v<Callback&, const MsgTs&...>
                     : ((std::is_nothrow_copy_constructible_v<MsgTs> && ...)
                        && std::is_nothrow_invocable_v<Callback&, std::tuple<MsgTs...>&&>)
-            );
+            )
+                requires(
+                    std::invocable<Callback&, const MsgTs&...>
+                    || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
+                        && (std::copy_constructible<MsgTs> && ...))
+                );
 
             /***
              * @brief CRTP state reset implementation (preserves `rate_options_`)
@@ -557,7 +557,9 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+
+using comm::ipc::LatestTimeSynchronizer;
+} // namespace mar
 
 #include "miniawarch/impl/comm/ipc/latest_time_synchronizer_impl.hpp"
 

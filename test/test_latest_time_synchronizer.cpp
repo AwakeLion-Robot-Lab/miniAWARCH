@@ -38,15 +38,15 @@
 
 namespace {
 
-using miniawarch::comm::BaseSynchronizer;
-using miniawarch::comm::SynchronizerLikeCpt;
-using miniawarch::comm::TrySyncSynchronizerLikeCpt;
-using miniawarch::comm::ipc::LatestTimeSynchronizer;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::osal::Duration;
-using miniawarch::osal::sleepFor;
-using miniawarch::test::uniqueTestName;
+using mar::comm::BaseSynchronizer;
+using mar::comm::SynchronizerLikeCpt;
+using mar::comm::TrySyncSynchronizerLikeCpt;
+using mar::comm::ipc::LatestTimeSynchronizer;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::Subscriber;
+using mar::osal::Duration;
+using mar::osal::sleepFor;
+using mar::test::uniqueTestName;
 
 struct SeqMsg {
     std::size_t data { 0 };
@@ -105,7 +105,7 @@ struct ThrowOnCopyMsg {
 
 } // namespace
 
-namespace miniawarch::comm {
+namespace mar::comm {
 template<>
 struct TimestampTraits<CustomStampMsg> {
     static constexpr std::int64_t nanoseconds(const CustomStampMsg& msg) noexcept
@@ -113,7 +113,7 @@ struct TimestampTraits<CustomStampMsg> {
         return msg.stamp_ns;
     }
 };
-} // namespace miniawarch::comm
+} // namespace mar::comm
 
 namespace {
 

@@ -24,7 +24,7 @@ The latency and serialization protocol adopts practices established across five 
 | **S2: Fixed-Rate Paced One-Way** | Same-host `CLOCK_MONOTONIC` `t_recv - t_send` under `clock_nanosleep(TIMER_ABSTIME)` | `1 kHz × 64 B` (10k), `100 Hz × 1 MiB` (1k), `30 Hz × 4 MiB` (300) | `miniAWARCH`, `iceoryx2 v0.11.0`, `HORUS v0.4.1`, `ROS 2 Jazzy`, `AF_UNIX` |
 | **S3: 1-to-N Fan-Out & Memory Sharing** | Per-frame worst-subscriber latency plus aggregate `PSS` and `RSS` (`smaps_rollup`) | `64 B` & `1 MiB`, `N ∈ {1, 2, 4, 5, 8}` clamped to `nproc - 1` (1 process per core) | `miniAWARCH`, `iceoryx2 v0.11.0`, `HORUS v0.4.1`, `ROS 2 Jazzy` |
 | **S4: Cross-Process Structured Serialization** | E2E one-way latency and symmetric `SubReadOnly` decode cost on identical `Nested4K` schema | `NestedFrame` (~4 KiB: 4 chunks × 32 `Vec3` + 2 KiB blob) & `LogT` | `miniAWARCH` (FlatBuffers `tryView`/`subscribe`), `iceoryx2 v0.11.0` (FlatBuffers `loan_flatbuffer`), `HORUS v0.4.1` (Serde/Bincode), `ROS 2 Jazzy` (CDR) |
-| **S5: Cross-Process `Blackboard`** | Uncontended, cached-time/generation-check, overwrite `set`, 4-level alias, and contended reads (`10 kHz` & busy writer) | `64 B` POD state struct | `miniAWARCH::comm::Blackboard`, `iceoryx2 v0.11.0` `Blackboard`, `pthread_rwlock_shm` |
+| **S5: Cross-Process `Blackboard`** | Uncontended, cached-time/generation-check, overwrite `set`, 4-level alias, and contended reads (`10 kHz` & busy writer) | `64 B` POD state struct | `mar::comm::Blackboard`, `iceoryx2 v0.11.0` `Blackboard`, `pthread_rwlock_shm` |
 
 ### Reproducing Locally (`S1–S5`)
 
@@ -68,7 +68,7 @@ The memory and stress suite (`M0`–`M5`) targets memory-constrained embedded Li
 | **M2: Sustained Soak & Sanitizer Gate** | `M2a` `15 s` warmup + `75 s` soak sampled at `1 Hz` with OLS slope oracle (`m2_oracle.json`, `m2_timeseries_1hz.csv`); `M2b` `ASan + LSan + UBSan` gate | `64 B @ 1000 Hz`, `1 MiB @ 100 Hz` (`M2a`); `64 B` inline, `1 MiB` pool, `Nested4K` FlatBuffers, `Blackboard` (`M2b`) | All 6 transports (`M2a`); `miniAWARCH` (`M2b`) |
 | **M3: Churn & `SIGKILL` Crash Recovery** | `M3a` graceful subscriber churn (`30×`), `M3b` mid-borrow `sub_kill` (`20×`), `M3c` `pub_kill` restart (`15×`): reclaim %, reconnect time, starvation, `/dev/shm` residual | `1 MiB @ 100 Hz` | `miniAWARCH`, `iceoryx2 v0.11.0`, `HORUS v0.4.1`, `ROS 2 Jazzy` |
 | **M4: Backpressure & Memory Pressure** | `M4a` slow subscriber (`100 ms` delay) peak footprint; `M4b` concurrent `mem_stressor` (`~660 MiB`) `p50`/`p99`/`p99.9`/`max`, `ru_majflt`, `Locked` | `64 B` & `1 MiB` (`M4a`); `64 B @ 1000 Hz` & `1 MiB @ 100 Hz` (`M4b`) | All 6 transports + `miniAWARCH_ipc_mlock` |
-| **M5: Cross-Process `Blackboard` Scaling & Recovery** | `M5a` aggregate `PSS`, `/dev/shm`, `open_fds`, hot-path `uordblks` delta, read `p50`/`p99`; `M5b` `20×` `SIGKILL` writer OFD lock recovery | `16`, `128`, `1024` keys × `2`, `8`, `16` independent processes | `miniAWARCH::comm::Blackboard`, `iceoryx2 v0.11.0` `Blackboard`, `pthread_rwlock_shm` |
+| **M5: Cross-Process `Blackboard` Scaling & Recovery** | `M5a` aggregate `PSS`, `/dev/shm`, `open_fds`, hot-path `uordblks` delta, read `p50`/`p99`; `M5b` `20×` `SIGKILL` writer OFD lock recovery | `16`, `128`, `1024` keys × `2`, `8`, `16` independent processes | `mar::comm::Blackboard`, `iceoryx2 v0.11.0` `Blackboard`, `pthread_rwlock_shm` |
 
 ### Reproducing Locally (`M0–M5`)
 

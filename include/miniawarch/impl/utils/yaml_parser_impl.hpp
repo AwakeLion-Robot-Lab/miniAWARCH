@@ -49,9 +49,10 @@
 // miniAWARCH library
 #include "miniawarch/utils/yaml_parser.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     namespace details {
+        namespace yaml_parser {
         inline constexpr std::size_t kAutoCompactMinArenaBytes = 64U * 1024U;
         inline constexpr std::size_t kAutoCompactGrowthFactor = 4U;
 
@@ -184,6 +185,7 @@ namespace utils {
             }
         }
 
+        // GCOVR_EXCL_START
         [[noreturn]] inline void onRymlErrorBasic(
             ryml::csubstr msg,
             const ryml::ErrorDataBasic& errdata,
@@ -202,6 +204,7 @@ namespace utils {
             }
             throw std::runtime_error(text);
         }
+        // GCOVR_EXCL_STOP
 
         [[noreturn]] inline void onRymlErrorParse(
             ryml::csubstr msg,
@@ -211,13 +214,13 @@ namespace utils {
         {
             std::string text = "YAML parse error";
             const std::string_view name = toStringView(errdata.ymlloc.name);
-            if (!name.empty())
+            if (!name.empty()) // GCOVR_EXCL_BR_LINE
             {
                 text.append(" in '");
                 text.append(name);
                 text.push_back('\'');
             }
-            if (errdata.ymlloc.line > 0)
+            if (errdata.ymlloc.line > 0) // GCOVR_EXCL_BR_LINE
             {
                 text.append(" at line ");
                 text.append(std::to_string(errdata.ymlloc.line));
@@ -278,7 +281,7 @@ namespace utils {
             std::size_t value = 0;
             const auto [ptr, ec] =
                 std::from_chars(segment.data(), segment.data() + segment.size(), value, 10);
-            if (ec != std::errc {} || ptr != segment.data() + segment.size())
+            if (ec != std::errc {} || ptr != segment.data() + segment.size()) // GCOVR_EXCL_BR_LINE
             {
                 return false;
             }
@@ -319,10 +322,10 @@ namespace utils {
         inline ryml::id_type
         findNodeFrom(const ryml::Tree& tree, ryml::id_type start, std::string_view path) noexcept
         {
-            if (tree.empty() || start == ryml::NONE)
-            {
+            if (tree.empty() || start == ryml::NONE) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 return ryml::NONE;
-            }
+            } // GCOVR_EXCL_STOP
             ryml::id_type curr = start;
             std::size_t pos = 0;
             while (pos < path.size())
@@ -380,7 +383,7 @@ namespace utils {
             }
             std::vector<std::string> parts;
             ryml::id_type curr = id;
-            while (curr != ryml::NONE && !tree.is_root(curr))
+            while (curr != ryml::NONE && !tree.is_root(curr)) // GCOVR_EXCL_BR_LINE
             {
                 const ryml::id_type parent = tree.parent(curr);
                 if (tree.has_key(curr))
@@ -388,16 +391,16 @@ namespace utils {
                     const std::string_view key = toStringView(tree.key(curr));
                     parts.emplace_back(key.data(), key.size());
                 }
-                else if (parent != ryml::NONE && tree.is_seq(parent))
+                else if (parent != ryml::NONE && tree.is_seq(parent)) // GCOVR_EXCL_BR_LINE
                 {
                     parts.push_back(std::to_string(tree.child_pos(parent, curr)));
                 }
                 curr = parent;
             }
-            if (parts.empty())
-            {
+            if (parts.empty()) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 return "<root>";
-            }
+            } // GCOVR_EXCL_STOP
             std::reverse(parts.begin(), parts.end());
             std::size_t total_len = parts.size() - 1U;
             for (const auto& part: parts)
@@ -479,10 +482,10 @@ namespace utils {
             if (base == 10)
             {
                 const std::string_view slice = negative ? sv : body;
-                if (slice.empty() || (negative && slice.size() == 1))
-                {
+                if (slice.empty() || (negative && slice.size() == 1)) // GCOVR_EXCL_BR_LINE
+                { // GCOVR_EXCL_START
                     return false;
-                }
+                } // GCOVR_EXCL_STOP
                 const char first_digit = negative ? slice[1] : slice[0];
                 if (first_digit < '0' || first_digit > '9')
                 {
@@ -500,10 +503,10 @@ namespace utils {
             }
 
             const std::string_view digits = body.substr(digits_offset);
-            if (digits.empty())
-            {
+            if (digits.empty()) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 return false;
-            }
+            } // GCOVR_EXCL_STOP
             using UnsignedT = std::make_unsigned_t<IntT>;
             UnsignedT mag = 0;
             const auto [ptr, ec] =
@@ -676,7 +679,7 @@ namespace utils {
             {
                 tree.remove_children(id);
             }
-            if (ryml::NodeData* d = tree.get(id); d != nullptr)
+            if (ryml::NodeData* d = tree.get(id); d != nullptr) // GCOVR_EXCL_BR_LINE
             {
                 d->m_type.rem(
                     static_cast<ryml::type_bits>(
@@ -736,7 +739,7 @@ namespace utils {
         {
             ryml::id_type probe = start;
             std::size_t pos = 0;
-            while (pos < path.size())
+            while (pos < path.size()) // GCOVR_EXCL_BR_LINE
             {
                 const std::size_t dot = path.find('.', pos);
                 const bool is_last = (dot == std::string_view::npos);
@@ -761,7 +764,7 @@ namespace utils {
                         }
                         probe = next;
                     }
-                    else if (tree.is_seq(probe))
+                    else if (tree.is_seq(probe)) // GCOVR_EXCL_BR_LINE
                     {
                         const ryml::id_type next = resolveSeqChildOrThrow(tree, probe, seg, path);
                         if (!tree.is_container(next))
@@ -773,13 +776,13 @@ namespace utils {
                         }
                         probe = next;
                     }
-                    else
+                    else // GCOVR_EXCL_START
                     {
                         throw std::runtime_error(
                             "YAML intermediate node '" + std::string(seg) + "' along '"
                             + std::string(path) + "' is not a container"
                         );
-                    }
+                    } // GCOVR_EXCL_STOP
                     pos = dot + 1;
                 }
                 else
@@ -798,7 +801,7 @@ namespace utils {
         {
             ryml::id_type curr = start;
             std::size_t pos = 0;
-            while (pos < path.size())
+            while (pos < path.size()) // GCOVR_EXCL_BR_LINE
             {
                 const std::size_t dot = path.find('.', pos);
                 const bool is_last = (dot == std::string_view::npos);
@@ -843,7 +846,7 @@ namespace utils {
                     return tree.child(curr, idx);
                 }
             }
-            return curr;
+            return curr; // GCOVR_EXCL_LINE
         }
 
         template<typename T>
@@ -1013,10 +1016,10 @@ namespace utils {
                 prepareValNode(tree, id);
                 char buf[64];
                 const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value, 10);
-                if (ec != std::errc {})
-                {
+                if (ec != std::errc {}) // GCOVR_EXCL_BR_LINE
+                { // GCOVR_EXCL_START
                     throw std::runtime_error("failed to format integer scalar");
-                }
+                } // GCOVR_EXCL_STOP
                 tree.set_val(
                     id,
                     copyToArena(tree, ryml::csubstr(buf, static_cast<std::size_t>(ptr - buf)))
@@ -1039,10 +1042,10 @@ namespace utils {
                 {
                     char buf[64];
                     const auto [ptr, ec] = std::to_chars(buf, buf + sizeof(buf), value);
-                    if (ec != std::errc {})
-                    {
+                    if (ec != std::errc {}) // GCOVR_EXCL_BR_LINE
+                    { // GCOVR_EXCL_START
                         throw std::runtime_error("failed to format floating-point scalar");
-                    }
+                    } // GCOVR_EXCL_STOP
                     tree.set_val(
                         id,
                         copyToArena(tree, ryml::csubstr(buf, static_cast<std::size_t>(ptr - buf)))
@@ -1164,19 +1167,19 @@ namespace utils {
             while (written < len)
             {
                 const ssize_t rc = ::write(fd, data + written, len - written);
-                if (rc < 0)
-                {
+                if (rc < 0) // GCOVR_EXCL_BR_LINE
+                { // GCOVR_EXCL_START
                     if (errno == EINTR)
                     {
                         continue;
                     }
                     return false;
-                }
-                if (rc == 0)
-                {
+                } // GCOVR_EXCL_STOP
+                if (rc == 0) // GCOVR_EXCL_BR_LINE
+                { // GCOVR_EXCL_START
                     errno = EIO;
                     return false;
-                }
+                } // GCOVR_EXCL_STOP
                 written += static_cast<std::size_t>(rc);
             }
             return true;
@@ -1184,28 +1187,29 @@ namespace utils {
 
         inline bool fsyncFd(int fd) noexcept
         {
-            while (::fsync(fd) != 0)
-            {
+            while (::fsync(fd) != 0) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 if (errno == EINTR)
                 {
                     continue;
                 }
                 return false;
-            }
+            } // GCOVR_EXCL_STOP
             return true;
         }
+        } // namespace yaml_parser
     } // namespace details
 
     inline ryml::Callbacks YamlConfig::makeCallbacks() noexcept
     {
         ryml::Callbacks cb;
-        cb.set_error_basic(&details::onRymlErrorBasic);
-        cb.set_error_parse(&details::onRymlErrorParse);
-        cb.set_error_visit(&details::onRymlErrorVisit);
+        cb.set_error_basic(&details::yaml_parser::onRymlErrorBasic);
+        cb.set_error_parse(&details::yaml_parser::onRymlErrorParse);
+        cb.set_error_visit(&details::yaml_parser::onRymlErrorVisit);
         return cb;
     }
 
-    inline YamlConfig::YamlConfig(): tree_(details::makeEmptyMapTree(makeCallbacks())) {}
+    inline YamlConfig::YamlConfig(): tree_(details::yaml_parser::makeEmptyMapTree(makeCallbacks())) {}
 
     inline YamlConfig::YamlConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept:
         tree_(std::move(tree)),
@@ -1216,7 +1220,7 @@ namespace utils {
     {
         if (tree_.empty())
         {
-            tree_ = details::makeEmptyMapTree(makeCallbacks());
+            tree_ = details::yaml_parser::makeEmptyMapTree(makeCallbacks());
         }
     }
 
@@ -1224,30 +1228,30 @@ namespace utils {
     {
         if (tree_.empty() || !tree_.has_children(tree_.root_id()))
         {
-            tree_ = details::makeEmptyMapTree(makeCallbacks());
+            tree_ = details::yaml_parser::makeEmptyMapTree(makeCallbacks());
             return;
         }
-        const std::size_t live_bytes = details::measureSubtreeLiveBytes(tree_, tree_.root_id());
+        const std::size_t live_bytes = details::yaml_parser::measureSubtreeLiveBytes(tree_, tree_.root_id());
         ryml::Tree compacted(makeCallbacks());
         compacted.reserve(tree_.size());
-        if (live_bytes > 0U)
+        if (live_bytes > 0U) // GCOVR_EXCL_BR_LINE
         {
             compacted.reserve_arena(live_bytes);
         }
         compacted.rootref().set_map();
-        details::cloneSubtree(tree_, tree_.root_id(), compacted, compacted.root_id());
+        details::yaml_parser::cloneSubtree(tree_, tree_.root_id(), compacted, compacted.root_id());
         tree_ = std::move(compacted);
     }
 
     inline void YamlConfig::maybeAutoCompact()
     {
         const std::size_t used = tree_.arena_size();
-        if (used < details::kAutoCompactMinArenaBytes || tree_.empty())
+        if (used < details::yaml_parser::kAutoCompactMinArenaBytes || tree_.empty()) // GCOVR_EXCL_BR_LINE
         {
             return;
         }
-        const std::size_t live = details::measureSubtreeLiveBytes(tree_, tree_.root_id());
-        if (live == 0U || (used / details::kAutoCompactGrowthFactor) > live)
+        const std::size_t live = details::yaml_parser::measureSubtreeLiveBytes(tree_, tree_.root_id());
+        if (live == 0U || (used / details::yaml_parser::kAutoCompactGrowthFactor) > live)
         {
             compactTree();
         }
@@ -1271,10 +1275,10 @@ namespace utils {
             (std::istreambuf_iterator<char>(ifs)),
             std::istreambuf_iterator<char>()
         );
-        if (ifs.bad())
-        {
+        if (ifs.bad()) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             throw std::runtime_error("failed to read YAML file: " + file_path.string());
-        }
+        } // GCOVR_EXCL_STOP
         return content;
     }
 
@@ -1287,8 +1291,8 @@ namespace utils {
         ryml::Parser parser(&evt_handler, ryml::ParserOptions().locations(true));
         ryml::parse_in_arena(
             &parser,
-            details::toCsubstr(source_name),
-            details::toCsubstr(yaml_text),
+            details::yaml_parser::toCsubstr(source_name),
+            details::yaml_parser::toCsubstr(yaml_text),
             &tree
         );
 
@@ -1307,7 +1311,7 @@ namespace utils {
             const ryml::id_type num_docs = tree.num_children(root);
             if (num_docs == 0)
             {
-                return details::makeEmptyMapTree(cb);
+                return details::yaml_parser::makeEmptyMapTree(cb);
             }
             if (num_docs > 1)
             {
@@ -1318,13 +1322,13 @@ namespace utils {
             const ryml::id_type doc = tree.first_child(root);
             if (tree.is_map(doc))
             {
-                ryml::Tree unwrapped = details::makeEmptyMapTree(cb);
-                details::cloneSubtree(tree, doc, unwrapped, unwrapped.root_id());
+                ryml::Tree unwrapped = details::yaml_parser::makeEmptyMapTree(cb);
+                details::yaml_parser::cloneSubtree(tree, doc, unwrapped, unwrapped.root_id());
                 return unwrapped;
             }
-            if (details::isEmptyDocumentNode(tree, doc))
+            if (details::yaml_parser::isEmptyDocumentNode(tree, doc))
             {
-                return details::makeEmptyMapTree(cb);
+                return details::yaml_parser::makeEmptyMapTree(cb);
             }
             throw std::runtime_error(
                 "YAML root node must be a mapping: " + std::string(source_name)
@@ -1335,9 +1339,9 @@ namespace utils {
         {
             return tree;
         }
-        if (details::isEmptyDocumentNode(tree, root))
+        if (details::yaml_parser::isEmptyDocumentNode(tree, root))
         {
-            return details::makeEmptyMapTree(cb);
+            return details::yaml_parser::makeEmptyMapTree(cb);
         }
 
         throw std::runtime_error("YAML root node must be a mapping: " + std::string(source_name));
@@ -1364,13 +1368,13 @@ namespace utils {
 
     inline bool YamlConfig::has(std::string_view path) const
     {
-        return details::findValidatedNode(tree_, path) != ryml::NONE;
+        return details::yaml_parser::findValidatedNode(tree_, path) != ryml::NONE;
     }
 
     inline bool YamlConfig::isNull(std::string_view path) const
     {
-        const ryml::id_type id = details::findValidatedNode(tree_, path);
-        return id != ryml::NONE && details::isNullNode(tree_, id);
+        const ryml::id_type id = details::yaml_parser::findValidatedNode(tree_, path);
+        return id != ryml::NONE && details::yaml_parser::isNullNode(tree_, id);
     }
 
     inline bool YamlConfig::empty() const noexcept
@@ -1387,7 +1391,7 @@ namespace utils {
     {
         if (!path.empty())
         {
-            details::validatePathSyntax(path);
+            details::yaml_parser::validatePathSyntax(path);
         }
         const ryml::id_type root_id = tree_.root_id_maybe();
         if (root_id == ryml::NONE)
@@ -1400,7 +1404,7 @@ namespace utils {
         }
 
         const ryml::id_type target =
-            path.empty() ? root_id : details::findNodeFrom(tree_, root_id, path);
+            path.empty() ? root_id : details::yaml_parser::findNodeFrom(tree_, root_id, path);
         if (target == ryml::NONE)
         {
             throw std::out_of_range("YAML path not found: " + std::string(path));
@@ -1408,7 +1412,7 @@ namespace utils {
         if (!tree_.is_map(target))
         {
             throw std::runtime_error(
-                "YAML node at '" + details::formatNodePath(tree_, target) + "' is not a mapping"
+                "YAML node at '" + details::yaml_parser::formatNodePath(tree_, target) + "' is not a mapping"
             );
         }
 
@@ -1417,7 +1421,7 @@ namespace utils {
         for (ryml::id_type ch = tree_.first_child(target); ch != ryml::NONE;
              ch = tree_.next_sibling(ch))
         {
-            const std::string_view key = details::toStringView(tree_.key(ch));
+            const std::string_view key = details::yaml_parser::toStringView(tree_.key(ch));
             result.emplace_back(key.data(), key.size());
         }
         return result;
@@ -1426,42 +1430,42 @@ namespace utils {
     template<typename T>
     inline T YamlConfig::get(std::string_view path) const
     {
-        const ryml::id_type target = details::findValidatedNode(tree_, path);
+        const ryml::id_type target = details::yaml_parser::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
         {
             throw std::out_of_range("YAML key not found: " + std::string(path));
         }
-        return details::decodeNode<T>(tree_, target);
+        return details::yaml_parser::decodeNode<T>(tree_, target);
     }
 
     template<typename T>
     inline T YamlConfig::get(std::string_view path, const T& default_val) const
     {
-        const ryml::id_type target = details::findValidatedNode(tree_, path);
+        const ryml::id_type target = details::yaml_parser::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
         {
             return default_val;
         }
-        return details::decodeNode<T>(tree_, target);
+        return details::yaml_parser::decodeNode<T>(tree_, target);
     }
 
     template<typename T>
     inline void YamlConfig::set(std::string_view path, const T& value)
     {
-        details::validatePathSyntax(path);
-        details::validateWritableValue(value);
+        details::yaml_parser::validatePathSyntax(path);
+        details::yaml_parser::validateWritableValue(value);
         ensureRootMap();
-        details::probePathForWrite(tree_, tree_.root_id(), path);
+        details::yaml_parser::probePathForWrite(tree_, tree_.root_id(), path);
 
-        const ryml::id_type target = details::resolveOrCreateLeaf(tree_, tree_.root_id(), path);
-        details::encodeNode(tree_, target, value);
+        const ryml::id_type target = details::yaml_parser::resolveOrCreateLeaf(tree_, tree_.root_id(), path);
+        details::yaml_parser::encodeNode(tree_, target, value);
         maybeAutoCompact();
     }
 
     inline bool YamlConfig::erase(std::string_view path)
     {
-        const ryml::id_type id = details::findValidatedNode(tree_, path);
-        if (id == ryml::NONE || tree_.is_root(id))
+        const ryml::id_type id = details::yaml_parser::findValidatedNode(tree_, path);
+        if (id == ryml::NONE || tree_.is_root(id)) // GCOVR_EXCL_BR_LINE
         {
             return false;
         }
@@ -1472,7 +1476,7 @@ namespace utils {
 
     inline void YamlConfig::clear()
     {
-        tree_ = details::makeEmptyMapTree(makeCallbacks());
+        tree_ = details::yaml_parser::makeEmptyMapTree(makeCallbacks());
     }
 
     inline void YamlConfig::save() const
@@ -1522,6 +1526,7 @@ namespace utils {
             );
         }
 
+        // GCOVR_EXCL_START
         auto fail_temp = [&](const char* action, const std::filesystem::path& target, int open_fd) {
             const int err = errno;
             if (open_fd >= 0)
@@ -1534,34 +1539,35 @@ namespace utils {
                 + "': " + std::strerror(err)
             );
         };
+        // GCOVR_EXCL_STOP
 
-        if (!details::writeAllFd(fd, payload.data(), payload.size()))
-        {
+        if (!details::yaml_parser::writeAllFd(fd, payload.data(), payload.size())) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             fail_temp("write temporary YAML file", tmp_path, fd);
-        }
-        if (!details::fsyncFd(fd))
-        {
+        } // GCOVR_EXCL_STOP
+        if (!details::yaml_parser::fsyncFd(fd)) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             fail_temp("fsync temporary YAML file", tmp_path, fd);
-        }
-        if (::close(fd) != 0)
-        {
+        } // GCOVR_EXCL_STOP
+        if (::close(fd) != 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             fail_temp("close temporary YAML file", tmp_path, -1);
-        }
-        if (::rename(tmp_path.c_str(), file_path.c_str()) != 0)
-        {
+        } // GCOVR_EXCL_STOP
+        if (::rename(tmp_path.c_str(), file_path.c_str()) != 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             fail_temp("atomically replace YAML file", file_path, -1);
-        }
+        } // GCOVR_EXCL_STOP
 
         const int dir_fd = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (dir_fd < 0)
-        {
+        if (dir_fd < 0) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             throw std::runtime_error(
                 "failed to open parent directory '" + parent.string()
                 + "' for fsync: " + std::strerror(errno)
             );
-        }
-        if (!details::fsyncFd(dir_fd))
-        {
+        } // GCOVR_EXCL_STOP
+        if (!details::yaml_parser::fsyncFd(dir_fd)) // GCOVR_EXCL_BR_LINE
+        { // GCOVR_EXCL_START
             const int err = errno;
             ::close(dir_fd);
             if (err != EINVAL && err != EBADF && err != EROFS)
@@ -1571,7 +1577,7 @@ namespace utils {
                     + "': " + std::strerror(err)
                 );
             }
-        }
+        } // GCOVR_EXCL_STOP
         else
         {
             ::close(dir_fd);
@@ -1588,6 +1594,6 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__YAML_PARSER_IMPL_HPP

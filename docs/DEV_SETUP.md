@@ -124,7 +124,7 @@ The installation includes public headers, generated message headers under `minia
 Shared-memory IPC runs on a standard Linux kernel. Check these settings on the target board:
 
 - For real-time FIFO or round-robin control threads, evaluate `PREEMPT_RT` under the expected board load and monitor timer jitter, missed ticks, page faults, and sample age together.
-- Lock process memory during startup via `osal::lockProcessMemory()` and set bounded thread memory reservations and prefaulting so periodic loops stay free of page faults. See [OSAL Design](design/osal.md) for threading and memory-locking details.
+- Lock process memory during startup via `mar::lockProcessMemory()` and set bounded thread memory reservations and prefaulting so periodic loops stay free of page faults. See [OSAL Design](design/osal.md) for threading and memory-locking details.
 - Verify that `/dev/shm` is mounted as `tmpfs` and writable by the runtime user.
 - Grant real-time priority and memory-lock limits in `/etc/security/limits.conf` if running without root privileges:
 

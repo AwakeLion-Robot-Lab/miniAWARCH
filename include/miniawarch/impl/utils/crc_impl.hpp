@@ -68,7 +68,7 @@
 // miniAWARCH library
 #include "miniawarch/utils/crc.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     namespace details {
         inline constexpr std::uint32_t kCrc32NormalPoly = 0x04C11DB7U;
@@ -1344,7 +1344,7 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #undef MINIAWARCH_CRC_X86_SIMD
 #undef MINIAWARCH_CRC_ARM64_HW

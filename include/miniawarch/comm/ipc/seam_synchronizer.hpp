@@ -33,7 +33,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief inter-process and remote communication layer
  */
@@ -155,8 +155,8 @@ namespace comm {
              * @throw std::invalid_argument when `limit == 0` or `limit > QueueCapacity`
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            void setMaxBuffered(std::size_t limit);
+            void setMaxBuffered(std::size_t limit)
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief get configured application occupancy cap for channel `I`
@@ -164,8 +164,8 @@ namespace comm {
              * @return occupancy cap in `[1, QueueCapacity]`
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::size_t getMaxBuffered() const noexcept;
+            [[nodiscard]] std::size_t getMaxBuffered() const noexcept
+                requires(I < sizeof...(MsgTs));
 
             /***
              * @brief prune buffered fronts across all channels older than
@@ -196,8 +196,8 @@ namespace comm {
              * @return unmatched messages removed by disparity, age, or two-slot pool limits
              */
             template<std::size_t I>
-                requires(I < sizeof...(MsgTs))
-            [[nodiscard]] std::uint64_t getDiscardedCount() const noexcept;
+            [[nodiscard]] std::uint64_t getDiscardedCount() const noexcept
+                requires(I < sizeof...(MsgTs));
 
         private:
             friend class BaseSynchronizer<SEAMSynchronizer<QueueCapacity, MsgTs...>, MsgTs...>;
@@ -358,7 +358,9 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+
+using comm::ipc::SEAMSynchronizer;
+} // namespace mar
 
 #include "miniawarch/impl/comm/ipc/seam_synchronizer_impl.hpp"
 

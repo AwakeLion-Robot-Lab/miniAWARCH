@@ -18,9 +18,9 @@
 #include "miniawarch/comm/blackboard.hpp"
 #include "miniawarch/osal/time.hpp"
 
-using miniawarch::comm::Blackboard;
-using miniawarch::osal::MonotonicTimePoint;
-using miniawarch::osal::PeriodicTimer;
+using mar::comm::Blackboard;
+using mar::osal::MonotonicTimePoint;
+using mar::osal::PeriodicTimer;
 
 namespace {
 
@@ -166,7 +166,7 @@ void runWriterLoop(const std::string& ctrl_name, double freq_hz, WriteFn&& write
 void runBbWriterWorker(const std::string& bb_name, const std::string& ctrl_name, double freq_hz)
 {
     bench::pinToCore(1);
-    Blackboard bb(bb_name, miniawarch::osal::SHMOpenMode::OpenExisting);
+    Blackboard bb(bb_name, mar::osal::SHMOpenMode::OpenExisting);
     runWriterLoop(ctrl_name, freq_hz, [&](const Pod64& val) { bb.set<Pod64>("state/pose", val); });
 }
 

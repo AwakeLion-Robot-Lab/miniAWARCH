@@ -106,7 +106,7 @@ static_assert(MINIAWARCH_LOG_PATH_MAX_LEN >= 32, "MINIAWARCH_LOG_PATH_MAX_LEN mu
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief common utilities and building blocks
  */
@@ -1567,7 +1567,30 @@ namespace utils {
     } // namespace details
 
 } // namespace utils
-} // namespace miniawarch
+
+using utils::BaseAppender;
+using utils::ConsoleAppender;
+using utils::FileAppender;
+using utils::getLogger;
+using utils::kLogFmtAll;
+using utils::kLogFmtDefault;
+using utils::LOG_FMT_DIR;
+using utils::LOG_FMT_FUNC;
+using utils::LOG_FMT_HOST;
+using utils::LOG_FMT_LINE;
+using utils::LOG_FMT_LVL;
+using utils::LOG_FMT_NONE;
+using utils::LOG_FMT_P_INFO;
+using utils::LOG_FMT_SEQ;
+using utils::LOG_FMT_T_INFO;
+using utils::LOG_FMT_TAG;
+using utils::LOG_FMT_TIME;
+using utils::LogEvent;
+using utils::LogFormat;
+using utils::Logger;
+using utils::LoggerManager;
+using utils::LogLevel;
+} // namespace mar
 
 #include "miniawarch/impl/utils/logger_impl.hpp"
 
@@ -1576,7 +1599,7 @@ namespace utils {
     #define LOG_BASE(logger, lvl, tag, msg) \
         do \
         { \
-            if (auto* miniawarch_log_ptr_ = ::miniawarch::utils::details::toLoggerPtr(logger); \
+            if (auto* miniawarch_log_ptr_ = ::mar::utils::details::toLoggerPtr(logger); \
                 miniawarch_log_ptr_ != nullptr && miniawarch_log_ptr_->isOutputEnabled() \
                 && (lvl) >= miniawarch_log_ptr_->getThresholdLevel()) \
             { \
@@ -1587,7 +1610,7 @@ namespace utils {
     #define LOG_PRINTF_BASE(logger, lvl, tag, fmt, ...) \
         do \
         { \
-            if (auto* miniawarch_log_ptr_ = ::miniawarch::utils::details::toLoggerPtr(logger); \
+            if (auto* miniawarch_log_ptr_ = ::mar::utils::details::toLoggerPtr(logger); \
                 miniawarch_log_ptr_ != nullptr && miniawarch_log_ptr_->isOutputEnabled() \
                 && (lvl) >= miniawarch_log_ptr_->getThresholdLevel()) \
             { \
@@ -1604,7 +1627,7 @@ namespace utils {
         #define LOG_FMT_BASE(logger, lvl, tag, fmt, ...) \
             do \
             { \
-                if (auto* miniawarch_log_ptr_ = ::miniawarch::utils::details::toLoggerPtr(logger); \
+                if (auto* miniawarch_log_ptr_ = ::mar::utils::details::toLoggerPtr(logger); \
                     miniawarch_log_ptr_ != nullptr && miniawarch_log_ptr_->isOutputEnabled() \
                     && (lvl) >= miniawarch_log_ptr_->getThresholdLevel()) \
                 { \
@@ -1631,18 +1654,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_VERBOSE
     #define LOG_VERBOSE(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::VERBOSE, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::VERBOSE, tag, msg)
     #define LOG_PRINTF_VERBOSE(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::VERBOSE, \
+            ::mar::utils::LogLevel::level::VERBOSE, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_VERBOSE(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::VERBOSE, \
+            ::mar::utils::LogLevel::level::VERBOSE, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1654,18 +1677,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_DEBUG
     #define LOG_DEBUG(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::DEBUG, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::DEBUG, tag, msg)
     #define LOG_PRINTF_DEBUG(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::DEBUG, \
+            ::mar::utils::LogLevel::level::DEBUG, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_DEBUG(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::DEBUG, \
+            ::mar::utils::LogLevel::level::DEBUG, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1677,18 +1700,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_INFO
     #define LOG_INFO(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::INFO, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::INFO, tag, msg)
     #define LOG_PRINTF_INFO(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::INFO, \
+            ::mar::utils::LogLevel::level::INFO, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_INFO(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::INFO, \
+            ::mar::utils::LogLevel::level::INFO, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1700,18 +1723,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_NOTICE
     #define LOG_NOTICE(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::NOTICE, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::NOTICE, tag, msg)
     #define LOG_PRINTF_NOTICE(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::NOTICE, \
+            ::mar::utils::LogLevel::level::NOTICE, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_NOTICE(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::NOTICE, \
+            ::mar::utils::LogLevel::level::NOTICE, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1723,18 +1746,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_WARN
     #define LOG_WARN(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::WARN, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::WARN, tag, msg)
     #define LOG_PRINTF_WARN(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::WARN, \
+            ::mar::utils::LogLevel::level::WARN, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_WARN(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::WARN, \
+            ::mar::utils::LogLevel::level::WARN, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1746,18 +1769,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_ERROR
     #define LOG_ERROR(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::ERROR, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::ERROR, tag, msg)
     #define LOG_PRINTF_ERROR(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::ERROR, \
+            ::mar::utils::LogLevel::level::ERROR, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_ERROR(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::ERROR, \
+            ::mar::utils::LogLevel::level::ERROR, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1769,18 +1792,18 @@ namespace utils {
 
 #if MINIAWARCH_LOG_COMPILE_LEVEL <= MINIAWARCH_LOG_LVL_FATAL
     #define LOG_FATAL(logger, tag, msg) \
-        LOG_BASE(logger, ::miniawarch::utils::LogLevel::level::FATAL, tag, msg)
+        LOG_BASE(logger, ::mar::utils::LogLevel::level::FATAL, tag, msg)
     #define LOG_PRINTF_FATAL(logger, tag, fmt, ...) \
         LOG_PRINTF_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::FATAL, \
+            ::mar::utils::LogLevel::level::FATAL, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
     #define LOG_FMT_FATAL(logger, tag, fmt, ...) \
         LOG_FMT_BASE( \
             logger, \
-            ::miniawarch::utils::LogLevel::level::FATAL, \
+            ::mar::utils::LogLevel::level::FATAL, \
             tag, \
             fmt __VA_OPT__(,) __VA_ARGS__ \
         )
@@ -1795,7 +1818,7 @@ namespace utils {
     { \
         if (!(expr)) \
         { \
-            if (auto* miniawarch_log_ptr_ = ::miniawarch::utils::details::toLoggerPtr(logger); \
+            if (auto* miniawarch_log_ptr_ = ::mar::utils::details::toLoggerPtr(logger); \
                 miniawarch_log_ptr_ != nullptr) \
             { \
                 miniawarch_log_ptr_->assertFailed(#expr, std::source_location::current()); \

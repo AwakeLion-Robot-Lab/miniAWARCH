@@ -1,0 +1,384 @@
+// Copyright 2026 siyiovo
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//    http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+// C++ standard library
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <type_traits>
+
+// POSIX headers
+#include <sys/types.h>
+
+// GoogleTest library
+#include <gtest/gtest.h>
+
+// miniAWARCH library
+#include "miniawarch/miniawarch.hpp"
+#include "utils.hpp"
+
+namespace facade_tf_links {
+
+struct WorldLink: mar::tf::Link<WorldLink, double> {
+    static constexpr std::string_view kName = "facade_world";
+};
+
+struct BaseLink: mar::tf::Link<BaseLink, double> {
+    static constexpr std::string_view kName = "facade_base";
+};
+
+struct SensorLink: mar::tf::Link<SensorLink, double> {
+    static constexpr std::string_view kName = "facade_sensor";
+};
+
+} // namespace facade_tf_links
+
+namespace mar {
+namespace tf {
+    template<>
+    struct Joint<facade_tf_links::BaseLink>:
+        DynamicJoint<facade_tf_links::WorldLink, facade_tf_links::BaseLink> {
+        using DynamicJoint::DynamicJoint;
+    };
+
+    template<>
+    struct Joint<facade_tf_links::SensorLink>:
+        FixedJoint<facade_tf_links::BaseLink, facade_tf_links::SensorLink> {
+        using FixedJoint::FixedJoint;
+    };
+} // namespace tf
+} // namespace mar
+
+namespace {
+
+struct FacadePodMsg {
+    std::uint64_t timestamp_ns { 0ULL };
+    std::uint32_t seq { 0U };
+    float value { 0.0F };
+};
+
+constexpr std::array<std::byte, 9U> kCrcCheckBytes = {
+    std::byte { '1' }, std::byte { '2' }, std::byte { '3' },
+    std::byte { '4' }, std::byte { '5' }, std::byte { '6' },
+    std::byte { '7' }, std::byte { '8' }, std::byte { '9' },
+};
+
+/* Direct mar:: one-hop exports match canonical OSAL types */
+static_assert(std::is_same_v<mar::Duration, mar::osal::Duration>);
+static_assert(std::is_same_v<mar::MonotonicTimePoint, mar::osal::MonotonicTimePoint>);
+static_assert(std::is_same_v<mar::PeriodicTimer, mar::osal::PeriodicTimer>);
+static_assert(std::is_same_v<mar::Event, mar::osal::Event>);
+static_assert(std::is_same_v<mar::WaitSet<>, mar::osal::WaitSet<>>);
+static_assert(std::is_same_v<mar::WaitSet<8>, mar::osal::WaitSet<8>>);
+static_assert(std::is_same_v<mar::Thread, mar::osal::Thread>);
+static_assert(
+    std::is_same_v<mar::SHM<mar::SHMType::Normal>, mar::osal::SHM<mar::osal::SHMType::Normal>>
+);
+static_assert(
+    std::is_same_v<decltype(&mar::this_thread::getTid), decltype(&mar::osal::this_thread::getTid)>
+);
+
+/* Direct mar:: one-hop exports match canonical utils types and values */
+static_assert(mar::kCacheLineSize == mar::utils::kCacheLineSize);
+static_assert(std::is_same_v<decltype(mar::kCacheLineSize), decltype(mar::utils::kCacheLineSize)>);
+static_assert(std::is_same_v<mar::SpscQueue<int>, mar::utils::SpscQueue<int>>);
+static_assert(std::is_same_v<mar::MpmcQueue<int>, mar::utils::MpmcQueue<int>>);
+static_assert(std::is_same_v<mar::MemPool, mar::utils::MemPool>);
+static_assert(std::is_same_v<mar::PacketBuffer, mar::utils::PacketBuffer>);
+static_assert(std::is_same_v<mar::Logger, mar::utils::Logger>);
+static_assert(std::is_same_v<decltype(&mar::getLogger), decltype(&mar::utils::getLogger)>);
+static_assert(std::is_same_v<mar::YamlConfig, mar::utils::YamlConfig>);
+static_assert(std::is_same_v<mar::Crc32c, mar::utils::Crc32c>);
+static_assert(mar::crc32c(kCrcCheckBytes) == mar::utils::crc32c(kCrcCheckBytes));
+static_assert(mar::crc32c(kCrcCheckBytes) == 0xE3069283U);
+static_assert(mar::Crc32c::compute(kCrcCheckBytes) == 0xE3069283U);
+
+/* Direct mar:: one-hop exports match canonical comm types and concepts */
+static_assert(std::is_same_v<mar::Blackboard, mar::comm::Blackboard>);
+static_assert(std::is_same_v<mar::Publisher<FacadePodMsg>, mar::comm::ipc::Publisher<FacadePodMsg>>);
+static_assert(
+    std::is_same_v<mar::Subscriber<FacadePodMsg>, mar::comm::ipc::Subscriber<FacadePodMsg>>
+);
+static_assert(std::is_same_v<
+              mar::SEAMSynchronizer<4, FacadePodMsg, FacadePodMsg>,
+              mar::comm::ipc::SEAMSynchronizer<4, FacadePodMsg, FacadePodMsg>>);
+static_assert(std::is_same_v<
+              mar::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg>,
+              mar::comm::ipc::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg>>);
+static_assert(std::is_same_v<mar::ReceivePolicy, mar::comm::ReceivePolicy>);
+static_assert(std::is_same_v<mar::ChannelMode, mar::comm::layout::ChannelMode>);
+static_assert(
+    mar::RawPodMessageCpt<FacadePodMsg> == mar::comm::layout::RawPodMessageCpt<FacadePodMsg>
+);
+static_assert(mar::RawPodMessageCpt<FacadePodMsg>);
+static_assert(!mar::RawPodMessageCpt<std::string>);
+
+/* mar::tf:: unifies tf_traits and shared-memory comm::tf primitives */
+static_assert(std::is_same_v<
+              mar::tf::StaticTransform<facade_tf_links::SensorLink>,
+              mar::comm::StaticTransform<facade_tf_links::SensorLink>>);
+static_assert(std::is_same_v<
+              mar::tf::DynamicTransform<facade_tf_links::BaseLink>,
+              mar::comm::DynamicTransform<facade_tf_links::BaseLink>>);
+
+/* mar::urdf:: aliases mar::utils::urdf:: and stays distinct from mar::tf:: */
+static_assert(std::is_same_v<mar::urdf::Model, mar::utils::urdf::Model>);
+static_assert(std::is_same_v<mar::urdf::Link, mar::utils::urdf::Link>);
+static_assert(std::is_same_v<mar::urdf::Joint, mar::utils::urdf::Joint>);
+static_assert(std::is_same_v<mar::urdf::Rotation, mar::utils::urdf::Rotation>);
+static_assert(!std::is_same_v<mar::urdf::Rotation, mar::tf::Rotation<double>>);
+static_assert(!std::is_same_v<mar::urdf::Joint, mar::tf::Joint<facade_tf_links::SensorLink>>);
+
+constexpr double kPi = 3.14159265358979323846;
+
+mar::tf::Rotation<double> rotZ(double rad) noexcept
+{
+    return mar::tf::Rotation<double> { std::cos(rad * 0.5), 0.0, 0.0, std::sin(rad * 0.5) };
+}
+
+TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
+{
+    /* OSAL exports */
+    EXPECT_EQ(&mar::this_thread::getTid, &mar::osal::this_thread::getTid);
+    const pid_t main_tid = mar::this_thread::getTid();
+    EXPECT_GT(main_tid, 0);
+
+    std::atomic<pid_t> worker_tid { 0 };
+    mar::Thread worker([&worker_tid]() {
+        worker_tid.store(mar::this_thread::getTid(), std::memory_order_release);
+    });
+    worker.join();
+    EXPECT_GT(worker_tid.load(std::memory_order_acquire), 0);
+
+    const mar::Duration period = mar::Duration::fromMilliseconds(2);
+    const mar::MonotonicTimePoint now = mar::MonotonicTimePoint::now();
+    EXPECT_GT(now.nanoseconds(), 0LL);
+    mar::PeriodicTimer timer(period);
+    EXPECT_EQ(timer.period(), period);
+
+    mar::Event evt;
+    mar::WaitSet<4> wait_set;
+    ASSERT_TRUE(wait_set.add(evt, 7U));
+    ASSERT_TRUE(evt.notify());
+    const mar::WaitResult wait_res = wait_set.tryWait();
+    EXPECT_EQ(wait_res.status, mar::WaitStatus::Ready);
+    ASSERT_EQ(wait_res.events.size(), 1U);
+    EXPECT_EQ(wait_res.events[0].tag, 7U);
+    const auto count = evt.tryWait();
+    ASSERT_TRUE(count.has_value());
+    EXPECT_EQ(*count, 1ULL);
+
+    mar::SHM<mar::SHMType::Normal> shm(mar::test::uniqueTestName("facade_shm"), 4096U);
+    EXPECT_NE(shm.getData(), nullptr);
+
+    /* Utils exports */
+    mar::Logger& root_logger = mar::getLogger();
+    EXPECT_EQ(&root_logger, &mar::utils::getLogger());
+
+    mar::SpscQueue<int> spsc(4U);
+    ASSERT_TRUE(spsc.push(11));
+    int popped_spsc = 0;
+    ASSERT_TRUE(spsc.pop(popped_spsc));
+    EXPECT_EQ(popped_spsc, 11);
+
+    mar::MpmcQueue<int> mpmc(4U);
+    ASSERT_TRUE(mpmc.push(22));
+    int popped_mpmc = 0;
+    ASSERT_TRUE(mpmc.pop(popped_mpmc));
+    EXPECT_EQ(popped_mpmc, 22);
+
+    const std::size_t pool_bytes = mar::MemPool::getTotalSize(4U, 64U);
+    mar::test::AlignedBuffer pool_buf(pool_bytes);
+    mar::MemPool pool(pool_buf.data(), pool_buf.size(), 4U, 64U, true);
+    EXPECT_EQ(pool.getSlotCount(), 4U);
+
+    const std::size_t pkt_bytes = mar::PacketBuffer::getRegionSize(4U, 64U);
+    mar::test::AlignedBuffer pkt_buf(pkt_bytes);
+    mar::PacketBuffer pkt(pkt_buf.data(), pkt_buf.size(), 4U, 64U, true);
+    EXPECT_EQ(pkt.getSlotCount(), 4U);
+
+    const mar::YamlConfig cfg = mar::YamlConfig::fromString("control:\n  rate_hz: 250\n");
+    EXPECT_EQ(cfg.get<int>("control.rate_hz"), 250);
+
+    const char* check_str = "123456789";
+    EXPECT_EQ(mar::crc32c(check_str, 9U), 0xE3069283U);
+    EXPECT_EQ(mar::Crc32c::compute(kCrcCheckBytes), 0xE3069283U);
+
+    /* Comm exports */
+    mar::Blackboard bb("facade_bb/" + mar::test::uniqueTestName("kv"));
+    bb.add("gain", 3.5).create();
+    const auto gain = bb.get<double>("gain");
+    ASSERT_TRUE(gain.has_value());
+    EXPECT_DOUBLE_EQ(*gain, 3.5);
+
+    const std::string topic = "facade_ipc/" + mar::test::uniqueTestName("pod");
+    mar::Publisher<FacadePodMsg> pub(topic);
+    mar::Subscriber<FacadePodMsg> sub(topic, mar::ReceivePolicy::Sequential);
+    EXPECT_EQ(pub.getChannelMode(), mar::ChannelMode::Inline);
+
+    ASSERT_TRUE(pub.publish(FacadePodMsg { 10'000'000ULL, 1U, 4.25F }));
+    FacadePodMsg rx {};
+    ASSERT_TRUE(sub.subscribe(rx));
+    EXPECT_EQ(rx.seq, 1U);
+    EXPECT_FLOAT_EQ(rx.value, 4.25F);
+
+    mar::SEAMSynchronizer<4, FacadePodMsg, FacadePodMsg> seam(mar::Duration::fromMilliseconds(5));
+    ASSERT_TRUE(seam.push<0>(FacadePodMsg { 10'000'000ULL, 1U, 1.0F }));
+    ASSERT_TRUE(seam.push<1>(FacadePodMsg { 10'500'000ULL, 2U, 2.0F }));
+    const auto seam_pair = seam.trySync();
+    ASSERT_TRUE(seam_pair.has_value());
+    EXPECT_EQ(std::get<0>(*seam_pair).seq, 1U);
+    EXPECT_EQ(std::get<1>(*seam_pair).seq, 2U);
+
+    mar::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg> latest;
+    ASSERT_TRUE(latest.push<0>(FacadePodMsg { 10'000'000ULL, 1U, 1.0F }));
+    ASSERT_TRUE(latest.push<1>(FacadePodMsg { 10'000'000ULL, 2U, 2.0F }));
+    ASSERT_TRUE(latest.push<1>(FacadePodMsg { 20'000'000ULL, 3U, 3.0F }));
+    ASSERT_TRUE(latest.push<0>(FacadePodMsg { 20'000'000ULL, 4U, 4.0F }));
+    const auto latest_pair = latest.trySync();
+    ASSERT_TRUE(latest_pair.has_value());
+    EXPECT_EQ(std::get<0>(*latest_pair).seq, 4U);
+    EXPECT_EQ(std::get<1>(*latest_pair).seq, 3U);
+}
+
+TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)
+{
+    using facade_tf_links::BaseLink;
+    using facade_tf_links::SensorLink;
+    using facade_tf_links::WorldLink;
+
+    const mar::tf::Transform<double> t_world_base { { 2.0, 1.0, 0.0 }, rotZ(kPi * 0.5) };
+    const mar::tf::Transform<double> t_base_sensor { { 1.0, 0.0, 0.5 },
+                                                     mar::tf::Rotation<double>::identity() };
+
+    const mar::tf::TransformTree<BaseLink, SensorLink> local_tree {
+        mar::tf::Joint<BaseLink>(t_world_base),
+        mar::tf::Joint<SensorLink>(t_base_sensor)
+    };
+
+    const auto local_tf = mar::tf::lookupTransform<WorldLink, SensorLink>(local_tree);
+    EXPECT_NEAR(local_tf.translation.x, 2.0, 1e-12);
+    EXPECT_NEAR(local_tf.translation.y, 2.0, 1e-12);
+    EXPECT_NEAR(local_tf.translation.z, 0.5, 1e-12);
+
+    const auto local_se3 = mar::tf::lookupSE3<WorldLink, SensorLink>(local_tree);
+    EXPECT_NEAR(local_se3.x(), 2.0, 1e-12);
+    EXPECT_NEAR(local_se3.y(), 2.0, 1e-12);
+    EXPECT_NEAR(local_se3.z(), 0.5, 1e-12);
+
+    const SensorLink::Pose sensor_pose(
+        mar::tf::Translation<double> { 1.0, 0.0, 0.0 },
+        mar::tf::Rotation<double>::identity()
+    );
+    const WorldLink::Pose cast_local = mar::tf::cast<WorldLink>(sensor_pose, local_tree);
+    EXPECT_NEAR(cast_local.value.translation.x, 2.0, 1e-12);
+    EXPECT_NEAR(cast_local.value.translation.y, 3.0, 1e-12);
+    EXPECT_NEAR(cast_local.value.translation.z, 0.5, 1e-12);
+
+    const mar::MonotonicTimePoint t0 = mar::MonotonicTimePoint::now();
+    const mar::tf::StaticTransform<SensorLink>::Tree static_init {
+        mar::tf::Joint<SensorLink>(t_base_sensor)
+    };
+    const mar::tf::StaticTransform<SensorLink> static_tf(
+        "facade_tf_static/" + mar::test::uniqueTestName("s"),
+        static_init
+    );
+    mar::tf::DynamicTransform<BaseLink> dynamic_tf(
+        "facade_tf_dyn/" + mar::test::uniqueTestName("d")
+    );
+    dynamic_tf.setTransform<WorldLink, BaseLink>(
+        t_world_base,
+        t0,
+        mar::Duration::fromSeconds(5),
+        t0
+    );
+
+    const mar::MonotonicTimePoint t_query = t0 + mar::Duration::fromMilliseconds(1);
+    const auto shm_tf =
+        mar::tf::tryLookupTransform<WorldLink, SensorLink>(t_query, static_tf, dynamic_tf);
+    ASSERT_TRUE(shm_tf.has_value());
+    EXPECT_NEAR(shm_tf->translation.x, 2.0, 1e-12);
+    EXPECT_NEAR(shm_tf->translation.y, 2.0, 1e-12);
+    EXPECT_NEAR(shm_tf->translation.z, 0.5, 1e-12);
+
+    const auto shm_se3 =
+        mar::tf::tryLookupSE3<WorldLink, SensorLink>(t_query, static_tf, dynamic_tf);
+    ASSERT_TRUE(shm_se3.has_value());
+    EXPECT_NEAR(shm_se3->x(), 2.0, 1e-12);
+    EXPECT_NEAR(shm_se3->y(), 2.0, 1e-12);
+    EXPECT_NEAR(shm_se3->z(), 0.5, 1e-12);
+
+    const auto shm_pose =
+        mar::tf::tryCast<WorldLink>(sensor_pose, t_query, static_tf, dynamic_tf);
+    ASSERT_TRUE(shm_pose.has_value());
+    EXPECT_NEAR(shm_pose->value.translation.x, 2.0, 1e-12);
+    EXPECT_NEAR(shm_pose->value.translation.y, 3.0, 1e-12);
+    EXPECT_NEAR(shm_pose->value.translation.z, 0.5, 1e-12);
+}
+
+TEST(NamespaceFacadeTest, UrdfAndTfCoexistWithoutAmbiguity)
+{
+    constexpr std::string_view kUrdfXml = R"xml(
+<robot name="facade_bot">
+  <link name="base_link"/>
+  <link name="sensor_link"/>
+  <joint name="base_to_sensor" type="fixed">
+    <parent link="base_link"/>
+    <child link="sensor_link"/>
+    <origin xyz="0.5 0.25 0.1" rpy="0 0 0"/>
+  </joint>
+</robot>
+)xml";
+
+    const mar::urdf::Model model = mar::urdf::Model::fromString(kUrdfXml, nullptr);
+    EXPECT_EQ(model.getName(), "facade_bot");
+
+    const auto root_ptr = model.getRoot();
+    ASSERT_NE(root_ptr, nullptr);
+    const mar::urdf::Link& urdf_root = *root_ptr;
+    EXPECT_EQ(urdf_root.name, "base_link");
+
+    const auto joint_ptr = model.getJoint("base_to_sensor");
+    ASSERT_NE(joint_ptr, nullptr);
+    const mar::urdf::Joint& urdf_joint = *joint_ptr;
+    const mar::urdf::Rotation& urdf_rot = urdf_joint.parent_to_joint_origin_transform.rotation;
+    const mar::urdf::Vector3& urdf_pos = urdf_joint.parent_to_joint_origin_transform.position;
+
+    double qx = 0.0;
+    double qy = 0.0;
+    double qz = 0.0;
+    double qw = 1.0;
+    urdf_rot.getQuaternion(qx, qy, qz, qw);
+
+    const mar::tf::Transform<double> tf_origin {
+        mar::tf::Translation<double> { urdf_pos.x, urdf_pos.y, urdf_pos.z },
+        mar::tf::Rotation<double> { qw, qx, qy, qz }
+    };
+    const mar::tf::TransformTree<facade_tf_links::SensorLink> tf_tree {
+        mar::tf::Joint<facade_tf_links::SensorLink>(tf_origin)
+    };
+    const auto looked_up =
+        mar::tf::lookupTransform<facade_tf_links::BaseLink, facade_tf_links::SensorLink>(tf_tree);
+    EXPECT_NEAR(looked_up.translation.x, 0.5, 1e-12);
+    EXPECT_NEAR(looked_up.translation.y, 0.25, 1e-12);
+    EXPECT_NEAR(looked_up.translation.z, 0.1, 1e-12);
+    EXPECT_NEAR(looked_up.rotation.w, 1.0, 1e-12);
+}
+
+} // namespace

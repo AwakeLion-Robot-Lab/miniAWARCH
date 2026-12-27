@@ -43,18 +43,18 @@
 
 namespace {
 
-using miniawarch::osal::Duration;
-using miniawarch::osal::Event;
-using miniawarch::osal::EventMask;
-using miniawarch::osal::EventMode;
-using miniawarch::osal::EventTransferHeader;
-using miniawarch::osal::hasAny;
-using miniawarch::osal::MonotonicTimePoint;
-using miniawarch::osal::PeriodicTimer;
-using miniawarch::osal::sleepFor;
-using miniawarch::osal::WaitResult;
-using miniawarch::osal::WaitSet;
-using miniawarch::osal::WaitStatus;
+using mar::osal::Duration;
+using mar::osal::Event;
+using mar::osal::EventMask;
+using mar::osal::EventMode;
+using mar::osal::EventTransferHeader;
+using mar::osal::hasAny;
+using mar::osal::MonotonicTimePoint;
+using mar::osal::PeriodicTimer;
+using mar::osal::sleepFor;
+using mar::osal::WaitResult;
+using mar::osal::WaitSet;
+using mar::osal::WaitStatus;
 
 template<typename T>
 concept CanAdoptFdWithoutModeCpt = requires(T fd) { Event::adoptFd(fd); };

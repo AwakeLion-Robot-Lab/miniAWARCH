@@ -37,9 +37,9 @@
 
 namespace {
 
-using miniawarch::test::AlignedBuffer;
-using miniawarch::utils::MemPool;
-using miniawarch::utils::PacketBuffer;
+using mar::test::AlignedBuffer;
+using mar::utils::MemPool;
+using mar::utils::PacketBuffer;
 
 struct LargePacket {
     std::uint64_t seq;
@@ -81,7 +81,7 @@ TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
     EXPECT_EQ(reader.getSlotCount(), 4U);
     EXPECT_FALSE(reader.tryAcquire().has_value());
 
-    namespace layout = miniawarch::comm::layout;
+    namespace layout = mar::comm::layout;
     const std::string a = layout::encodeTopicShmName("robot/imu_raw");
     const std::string b = layout::encodeTopicShmName("robot_imu/raw");
     EXPECT_NE(a, b);
@@ -405,7 +405,7 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
     std::atomic<std::uint64_t> idx { 0 };
     unsigned values[4] {};
     auto publish = [&](unsigned value) {
-        miniawarch::utils::seqlockWrite(seq, value, 3, &head, [&](std::size_t i) {
+        mar::utils::seqlockWrite(seq, value, 3, &head, [&](std::size_t i) {
             values[i] = value;
         });
     };
@@ -414,7 +414,7 @@ TEST(PacketBufferTest, SequentialReadRetriesOldestRemainingSlotAfterConcurrentOv
         publish(i);
     }
     std::uint64_t missed = 0;
-    const auto value = miniawarch::utils::seqlockReadSequential<unsigned>(
+    const auto value = mar::utils::seqlockReadSequential<unsigned>(
         seq,
         3,
         &head,
@@ -445,7 +445,7 @@ TEST(PacketBufferTest, SequentialReadEscapesContinuousOverrunDeterministically)
             std::atomic<std::uint64_t> idx { 0 };
             unsigned values[8] {};
             auto publish = [&](unsigned value) {
-                miniawarch::utils::seqlockWrite(seq, value, 7, &head, [&](std::size_t i) {
+                mar::utils::seqlockWrite(seq, value, 7, &head, [&](std::size_t i) {
                     values[i] = value;
                 });
             };
@@ -457,7 +457,7 @@ TEST(PacketBufferTest, SequentialReadEscapesContinuousOverrunDeterministically)
 
             std::uint64_t missed = 0;
             std::size_t discards = 0;
-            const auto value = miniawarch::utils::seqlockReadSequential<unsigned>(
+            const auto value = mar::utils::seqlockReadSequential<unsigned>(
                 seq,
                 7,
                 &head,
@@ -506,8 +506,8 @@ TEST(PacketBufferTest, SequentialReadMakesProgressUnderContinuousWriterOverrun)
         for (; next_seq < kDepth * 2; ++next_seq)
         {
             const Frame frame { next_seq + 1ULL, (next_seq + 1ULL) * 31ULL + 7ULL };
-            miniawarch::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
-                miniawarch::utils::details::seqlockAtomicStoreBytes(
+            mar::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
+                mar::utils::details::seqlockAtomicStoreBytes(
                     &slots[slot],
                     &frame,
                     sizeof(frame)
@@ -518,8 +518,8 @@ TEST(PacketBufferTest, SequentialReadMakesProgressUnderContinuousWriterOverrun)
         while (!stop.load(std::memory_order_acquire))
         {
             const Frame frame { next_seq + 1ULL, (next_seq + 1ULL) * 31ULL + 7ULL };
-            miniawarch::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
-                miniawarch::utils::details::seqlockAtomicStoreBytes(
+            mar::utils::seqlockWrite(seq, next_seq, kMask, &head, [&](std::size_t slot) {
+                mar::utils::details::seqlockAtomicStoreBytes(
                     &slots[slot],
                     &frame,
                     sizeof(frame)
@@ -542,14 +542,14 @@ TEST(PacketBufferTest, SequentialReadMakesProgressUnderContinuousWriterOverrun)
     while (delivered < kTargetDelivered && std::chrono::steady_clock::now() < deadline)
     {
         std::uint64_t missed = 0;
-        const auto frame = miniawarch::utils::seqlockReadSequential<Frame>(
+        const auto frame = mar::utils::seqlockReadSequential<Frame>(
             seq,
             kMask,
             &head,
             &idx,
             [&](std::size_t slot) {
                 Frame out {};
-                miniawarch::utils::details::seqlockAtomicLoadBytes(&out, &slots[slot], sizeof(out));
+                mar::utils::details::seqlockAtomicLoadBytes(&out, &slots[slot], sizeof(out));
                 return out;
             },
             [](Frame&&) {},

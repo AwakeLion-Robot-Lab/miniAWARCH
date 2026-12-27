@@ -55,28 +55,28 @@
 
 namespace {
 
-using miniawarch::comm::BasePublisher;
-using miniawarch::comm::BaseSubscriber;
-using miniawarch::comm::HasSerializerTraitsCpt;
-using miniawarch::comm::HasZeroCopyViewTraitsCpt;
-using miniawarch::comm::PublisherLikeCpt;
-using miniawarch::comm::ReceiveInfo;
-using miniawarch::comm::ReceivePolicy;
-using miniawarch::comm::ReconnectStatus;
-using miniawarch::comm::Serializer;
-using miniawarch::comm::SubscriberLikeCpt;
-using miniawarch::comm::verifyFlatBuffer;
-using miniawarch::comm::ZeroCopyPublisherLikeCpt;
-using miniawarch::comm::ZeroCopySubscriberLikeCpt;
-using miniawarch::comm::ipc::CleanupResult;
-using miniawarch::comm::ipc::LatestTimeSynchronizer;
-using miniawarch::comm::ipc::Publisher;
-using miniawarch::comm::ipc::SEAMSynchronizer;
-using miniawarch::comm::ipc::Subscriber;
-using miniawarch::comm::layout::ChannelMode;
-using miniawarch::comm::layout::RawVariable;
-using miniawarch::osal::Duration;
-using miniawarch::test::uniqueTestName;
+using mar::comm::BasePublisher;
+using mar::comm::BaseSubscriber;
+using mar::comm::HasSerializerTraitsCpt;
+using mar::comm::HasZeroCopyViewTraitsCpt;
+using mar::comm::PublisherLikeCpt;
+using mar::comm::ReceiveInfo;
+using mar::comm::ReceivePolicy;
+using mar::comm::ReconnectStatus;
+using mar::comm::Serializer;
+using mar::comm::SubscriberLikeCpt;
+using mar::comm::verifyFlatBuffer;
+using mar::comm::ZeroCopyPublisherLikeCpt;
+using mar::comm::ZeroCopySubscriberLikeCpt;
+using mar::comm::ipc::CleanupResult;
+using mar::comm::ipc::LatestTimeSynchronizer;
+using mar::comm::ipc::Publisher;
+using mar::comm::ipc::SEAMSynchronizer;
+using mar::comm::ipc::Subscriber;
+using mar::comm::layout::ChannelMode;
+using mar::comm::layout::RawVariable;
+using mar::osal::Duration;
+using mar::test::uniqueTestName;
 
 struct SmallImuMsg {
     std::uint64_t timestamp_ns;
@@ -305,12 +305,12 @@ buildPathPlanTable(flatbuffers::FlatBufferBuilder& builder, const PathPlanMsg& m
 
 } // namespace
 
-namespace miniawarch::comm::layout {
+namespace mar::comm::layout {
 template<>
 inline constexpr bool is_raw_variable_v<ThirdPartyVarHeader> = true;
-} // namespace miniawarch::comm::layout
+} // namespace mar::comm::layout
 
-namespace miniawarch::comm {
+namespace mar::comm {
 template<>
 struct SerializerTraits<PathPlanMsg> {
     using view_type = PathPlanTable;
@@ -464,7 +464,7 @@ struct SerializerTraits<Aligned16Msg> {
         return true;
     }
 };
-} // namespace miniawarch::comm
+} // namespace mar::comm
 
 namespace {
 
@@ -1976,6 +1976,124 @@ TEST(IpcPubSubTest, MultiProcessRepeatedSubscriberCrashesAllowRegistryReuse)
         ASSERT_TRUE(churn_pub.publish(LargeImageMsg { seq * 1000ULL, seq, {} }));
     }
     EXPECT_EQ(churn_pub.getDroppedCount(), 0U);
+}
+
+TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
+{
+    namespace layout = mar::comm::layout;
+    using mar::osal::SHM;
+    using mar::osal::SHMOpenMode;
+    using mar::osal::SHMType;
+
+    /* 1. Segment smaller than TopicHeader */
+    {
+        const std::string topic = uniqueTopic("corrupt/tiny");
+        const std::string shm_name = layout::encodeTopicShmName(topic);
+        SHM<SHMType::Normal> tiny(shm_name, 64U, SHMOpenMode::CreateExclusive);
+        EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
+    }
+
+    /* 2. Uninitialized header magic times out after 50 ms */
+    {
+        const std::string topic = uniqueTopic("corrupt/uninit");
+        const std::string shm_name = layout::encodeTopicShmName(topic);
+        SHM<SHMType::Normal> uninit(shm_name, layout::kHeaderSize, SHMOpenMode::CreateExclusive);
+        std::memset(uninit.getData(), 0, layout::kHeaderSize);
+        EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
+    }
+
+    /* 3. Inline topic header field tamper checks */
+    {
+        const std::string topic = uniqueTopic("corrupt/inline");
+        Publisher<SmallImuMsg> pub(topic, 4U);
+        SHM<SHMType::Normal> raw(layout::encodeTopicShmName(topic), 0, SHMOpenMode::OpenExisting);
+        auto* hdr = reinterpret_cast<layout::TopicHeader*>(raw.getData());
+
+        const auto check_tamper = [&](auto&& mutate) {
+            const std::uint64_t saved_ser = hdr->serializer_id;
+            const std::uint32_t saved_sz = hdr->type_size;
+            const std::uint32_t saved_al = hdr->type_align;
+            const std::uint32_t saved_depth = hdr->depth;
+            const std::uint32_t saved_cap = hdr->capacity;
+            const std::uint32_t saved_stride = hdr->inline_stride;
+            const std::uint64_t saved_total = hdr->total_bytes;
+
+            mutate(hdr);
+            EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
+
+            hdr->serializer_id = saved_ser;
+            hdr->type_size = saved_sz;
+            hdr->type_align = saved_al;
+            hdr->depth = saved_depth;
+            hdr->capacity = saved_cap;
+            hdr->inline_stride = saved_stride;
+            hdr->total_bytes = saved_total;
+        };
+
+        check_tamper([](layout::TopicHeader* h) { h->serializer_id ^= 1ULL; });
+        check_tamper([](layout::TopicHeader* h) { h->type_size += 1U; });
+        check_tamper([](layout::TopicHeader* h) { h->type_align *= 2U; });
+        check_tamper([](layout::TopicHeader* h) { h->depth = 3U; });
+        check_tamper([](layout::TopicHeader* h) { h->capacity = 0U; });
+        check_tamper([](layout::TopicHeader* h) { h->inline_stride += 8U; });
+        check_tamper([](layout::TopicHeader* h) { h->total_bytes += 64U; });
+    }
+
+    /* 4. Pool topic non-zero inline_stride check and 64-subscriber registry cap */
+    {
+        const std::string topic = uniqueTopic("corrupt/pool");
+        Publisher<LargeImageMsg> pub(topic, 4U);
+        SHM<SHMType::Normal> raw(layout::encodeTopicShmName(topic), 0, SHMOpenMode::OpenExisting);
+        auto* hdr = reinterpret_cast<layout::TopicHeader*>(raw.getData());
+
+        hdr->inline_stride = 8U;
+        EXPECT_THROW((Subscriber<LargeImageMsg>(topic)), std::runtime_error);
+        hdr->inline_stride = 0U;
+
+        std::vector<std::unique_ptr<Subscriber<LargeImageMsg>>> subs;
+        subs.reserve(mar::utils::MemPool::kMaxReaderOwners);
+        for (std::size_t i = 0; i < mar::utils::MemPool::kMaxReaderOwners; ++i)
+        {
+            subs.push_back(std::make_unique<Subscriber<LargeImageMsg>>(topic));
+        }
+        EXPECT_THROW((Subscriber<LargeImageMsg>(topic)), std::runtime_error);
+    }
+
+    /* 5. Layout arithmetic and Serializer boundary rejections */
+    EXPECT_EQ(layout::getInlineStride(0U, 8U), 0U);
+    EXPECT_EQ(layout::getInlineStride(8U, 3U), 0U);
+    EXPECT_EQ(layout::getInlineDataOffset(3U, 8U), 0U);
+    EXPECT_EQ(layout::getInlineDataOffset(4U, 3U), 0U);
+    EXPECT_EQ(layout::getInlineDataOffset(std::numeric_limits<std::size_t>::max(), 8U), 0U);
+    EXPECT_EQ(layout::getInlineRegionSize(3U, 8U, 8U), 0U);
+    EXPECT_EQ(layout::getInlineRegionSize(4U, 0U, 8U), 0U);
+    EXPECT_EQ(layout::getInlineRegionSize(std::size_t { 1U } << 60U, 1024U, 64U), 0U);
+    EXPECT_EQ(layout::getPoolTopicRegionSize(0U), 0U);
+    EXPECT_EQ(layout::getPoolTopicRegionSize(std::numeric_limits<std::size_t>::max()), 0U);
+    EXPECT_THROW((void)layout::encodeTopicShmName("a//b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicShmName("a/./b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicShmName("a/../b"), std::invalid_argument);
+    const std::string long_topic = "ns/" + std::string(240U, 'x');
+    EXPECT_GT(layout::encodeTopicShmName(long_topic).size(), 200U);
+
+    PathPlanMsg sample_plan { 1LL, "f", {} };
+    EXPECT_FALSE(Serializer<PathPlanMsg>::serialize(sample_plan, {}).has_value());
+    alignas(64) std::array<std::byte, 128U> scratch_slot {};
+    EXPECT_FALSE(
+        Serializer<PathPlanMsg>::serialize(sample_plan, std::span<std::byte>(scratch_slot.data() + 1U, 64U))
+            .has_value()
+    );
+    EXPECT_FALSE(
+        Serializer<PathPlanMsg>::serialize(sample_plan, std::span<std::byte>(scratch_slot.data(), 12U))
+            .has_value()
+    );
+    EXPECT_FALSE(
+        Serializer<PathPlanMsg>::serialize(sample_plan, std::span<std::byte>(scratch_slot.data(), 4U))
+            .has_value()
+    );
+    PathPlanMsg decoded_plan {};
+    EXPECT_FALSE(Serializer<PathPlanMsg>::deserialize({}, decoded_plan));
+    EXPECT_EQ(Serializer<PathPlanMsg>::tryView(mar::utils::MemPool::ReadHandle {}), nullptr);
 }
 
 } // namespace

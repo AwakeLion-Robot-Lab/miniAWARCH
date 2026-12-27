@@ -3,7 +3,7 @@
   ✔ 当 `Logger::Option::async == false` 时将异步队列、计数器与工作线程状态隔离在 `async_state_` 中，跳过 `MpmcQueue` 环形缓冲分配。 @utils @low
   ✔ 将双缓冲 `config_slots_[2]` 移出内联存储并移除冗余的 `tag_level_entry_t::used`，把内联 `sizeof(Logger)` 收缩至 `<= 512` 字节，并通过 `getStats()` 暴露 `Logger::Stats`。 @utils @low
   ✔ 实现纯头文件、硬件加速且支持 `constexpr` 的 `utils/crc`（`crc.hpp`、`crc_impl.hpp`，含运行期派发的 x86_64 `AVX-512` `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 `ARMv8 +crc` 路径、`Slicing-by-8`、`combine()` 及 `Crc8`/`Crc8Maxim`/`Crc16Ccitt`/`Crc16Modbus`/`Crc32`/`Crc32c`）、内置 `comm/msg/header.fbs` 与 `comm/msg/log.fbs`（`MLOG`），以及 `xmake install` 安装导出（`rule("miniawarch.install_export")` 与 `miniawarch.flatbuffers` `install_headers`）。 @utils @comm @high
-  ☐ 实现 `IpcLogAppender`（继承 `utils::BaseAppender`），通过共享内存 IPC 与 `zenoh-pico` 转发结构化 `miniawarch::msg::Log` 记录，支持命名空间/`hostname` 话题前缀与日志 `Stats` 遥测暴露。 @comm @high
+  ☐ 实现 `IpcLogAppender`（继承 `mar::BaseAppender`），通过共享内存 IPC 与 `zenoh-pico` 转发结构化 `mar::msg::Log` 记录，支持命名空间/`hostname` 话题前缀与日志 `Stats` 遥测暴露。 @comm @high
 
 实时参数分发事项:
   ☐ 通过无锁双缓冲原子存储（`std::is_trivially_copyable_v<T>`）向实时控制环分发经校验的参数快照，启动时由 `YamlConfig` 载入初值，运行期通过 IPC 通道更新。 @utils @core @medium

@@ -37,7 +37,7 @@
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     namespace ipc {
         template<typename MsgT>
@@ -349,6 +349,6 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__IPC__PUBLISHER_IMPL_HPP

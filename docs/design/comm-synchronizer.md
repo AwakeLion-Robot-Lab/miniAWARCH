@@ -66,22 +66,22 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-COMM-04`, and P0/P1 synchronizer ac
 ## Usage and public API
 
 Headers:
+- [comm.hpp](../../include/miniawarch/comm.hpp) (communication layer umbrella facade)
 - [base_synchronizer.hpp](../../include/miniawarch/comm/base_synchronizer.hpp)
 - [seam_synchronizer.hpp](../../include/miniawarch/comm/ipc/seam_synchronizer.hpp)
 - [latest_time_synchronizer.hpp](../../include/miniawarch/comm/ipc/latest_time_synchronizer.hpp)
+
+Synchronizer types and `Duration` are re-exported one hop into `mar::`.
 
 ```cpp
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
 #include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
 #include "miniawarch/osal/time.hpp"
 
-using miniawarch::osal::Duration;
-using namespace miniawarch::comm::ipc;
-
 // 1. Bounded-disparity SEAM sync across two channels
-SEAMSynchronizer<8, LeftSample, RightSample> seam(
-    Duration::fromMilliseconds(2),
-    Duration::fromMilliseconds(50)
+mar::SEAMSynchronizer<8, LeftSample, RightSample> seam(
+    mar::Duration::fromMilliseconds(2),
+    mar::Duration::fromMilliseconds(50)
 );
 seam.setMaxBuffered<0>(6);
 seam.pollAndSync(left_sub, right_sub, [](const LeftSample& left, const RightSample& right) {
@@ -90,9 +90,9 @@ seam.pollAndSync(left_sub, right_sub, [](const LeftSample& left, const RightSamp
 });
 
 // 2. Rate-driven LatestTime sync with explicit timeout and age cap
-LatestTimeSynchronizer<ImuSample, PoseSample> latest;
-latest.setPivotTimeout<0>(Duration::fromMilliseconds(5));
-latest.setMaxAge<1>(Duration::fromMilliseconds(100));
+mar::LatestTimeSynchronizer<ImuSample, PoseSample> latest;
+latest.setPivotTimeout<0>(mar::Duration::fromMilliseconds(5));
+latest.setMaxAge<1>(mar::Duration::fromMilliseconds(100));
 latest.pollAndSync(imu_sub, pose_sub, [](const ImuSample& imu, const PoseSample& pose) {
     (void)imu;
     (void)pose;

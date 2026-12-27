@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-namespace miniawarch.msg;
+namespace mar.msg;
 
-/// Log severity level mirroring `miniawarch::utils::LogLevel::level`.
+/// Log severity level mirroring `mar::utils::LogLevel::level`.
 enum LogSeverity : uint8 {
   Unknown = 0,
   Verbose = 1,
@@ -27,7 +27,7 @@ enum LogSeverity : uint8 {
   Off = 8
 }
 
-/// Structured log event payload mirroring `miniawarch::utils::LogEvent`.
+/// Structured log event payload mirroring `mar::utils::LogEvent`.
 table Log {
   /// Monotonic capture timestamp in microseconds (`CLOCK_MONOTONIC`).
   monotonic_us: uint64;

@@ -33,7 +33,7 @@
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/mempool.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace utils {
     /***
      * @brief internal implementation details
@@ -719,6 +719,6 @@ namespace utils {
     }
 
 } // namespace utils
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__UTILS__MEMPOOL_IMPL_HPP

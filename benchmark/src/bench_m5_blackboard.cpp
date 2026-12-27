@@ -26,8 +26,8 @@
 
 #include "miniawarch/comm/blackboard.hpp"
 
-using miniawarch::comm::Blackboard;
-using miniawarch::osal::SHMOpenMode;
+using mar::comm::Blackboard;
+using mar::osal::SHMOpenMode;
 
 namespace {
 

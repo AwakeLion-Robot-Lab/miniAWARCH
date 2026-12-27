@@ -5,7 +5,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 ## Pillar 1: Concurrency, atomics, and memory model
 
 - **Release/acquire pairing**: every `memory_order_release` store pairs with a `memory_order_acquire` load on the same atomic. Release stores precede publishing any index, magic word, or bucket slot.
-- **Seqlock data-race freedom**: concurrent shared payloads transfer bytes via `utils::details::seqlockAtomicStoreBytes()` and `seqlockAtomicLoadBytes()` (`std::atomic_ref`), bracketed by `std::atomic_thread_fence(std::memory_order_release)` on write and `std::atomic_thread_fence(std::memory_order_acquire)` plus sequence re-check on read.
+- **Seqlock data-race freedom**: concurrent shared payloads transfer bytes via `mar::utils::details::seqlockAtomicStoreBytes()` and `seqlockAtomicLoadBytes()` (`std::atomic_ref`), bracketed by `std::atomic_thread_fence(std::memory_order_release)` on write and `std::atomic_thread_fence(std::memory_order_acquire)` plus sequence re-check on read.
 - **ABA and generation checks**: `MemPool` and `PacketBuffer` validate the 48-bit slot `generation` after reading payload coordinates and preserve bit-63 allocation-in-progress guards.
 - **Lock ordering**: when combining process-local `std::mutex` and Linux `F_OFD_SETLKW`, verify identical acquisition order (local mutex first, then OFD lock) and strict DAG order across hierarchies (`child -> parent`).
 - **Moved-from and self-move safety**: verify `operator=(&&)` handles self-move and moved-from objects stay safe across all `noexcept` queries and destructors.
@@ -25,7 +25,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 - **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, post-first-write `Blackboard::set()`, `WaitSet::wait()`, `Logger` submission, `Crc`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
 - **Shared-state serialization smell**: flag `std::mutex` or blocking `fcntl(F_OFD_SETLKW)` placed on a hot write/read path when single-writer ownership or a cold-path handle lock eliminates per-call locking.
 - **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::ctrl_slot_t` 64 B, and double-buffered `data_pool` slots) sit on distinct `alignas(64)` cache lines.
-- **Bounded memory**: background worker threads bound thread memory explicitly for `osal::lockProcessMemory()` (`mlockall`) compatibility.
+- **Bounded memory**: background worker threads bound thread memory explicitly for `mar::osal::lockProcessMemory()` (`mar::lockProcessMemory()`, `mlockall`) compatibility.
 - **Exception discipline**: cold-path errors fail immediately with typed exceptions; `try*` methods stay `noexcept` and `[[nodiscard]]`.
 
 ## Pillar 4: Wire layout, arithmetic, and narrowing
@@ -41,6 +41,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 - **Core boundary**: flag vendor SDK symbols, board pinouts, sensor part numbers, robot morphologies, or business state machines inside `include/miniawarch/`.
 - **Private access and standalone compile**: verify helpers touching private nested types stay inside nested member scope and every modified header includes everything it uses directly.
 - **`xmake.lua` target wiring**: verify new header directories appear in `add_headerfiles(...)` on the right target (`miniawarch-comm-ipc` vs `miniawarch-comm-web`), FlatBuffers tests wire `add_rules("miniawarch.flatbuffers")`, and global `option(...)` stays unchanged.
+- **Namespaces and facades**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`) with one-hop re-exports into `mar::` (and `mar::tf` for `comm/tf.hpp`), matching umbrella header includes (`miniawarch/{osal,utils,comm,miniawarch}.hpp`), and `namespace mar.msg;` in built-in `.fbs` schemas.
 - **FlatBuffers traits (`tools/fbs_traits_gen.cpp`)**: `(raw_variable)` on a `table` fails the build, `force_align > 64` fails the build, and `TopicContract` rejects wire-view `Foo`.
 
 ## Pillar 6: Test, benchmark, and documentation integrity

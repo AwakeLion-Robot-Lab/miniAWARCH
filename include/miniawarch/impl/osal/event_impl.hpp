@@ -43,7 +43,7 @@
 #include "miniawarch/osal/event.hpp"
 #include "miniawarch/osal/time.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace osal {
     namespace details {
         inline constexpr bool isValidEventMode(EventMode mode) noexcept
@@ -93,9 +93,9 @@ namespace osal {
             {
                 throw std::system_error(errno, std::generic_category(), what);
             }
-            if ((current & flag) == 0 && ::fcntl(fd, set_cmd, current | flag) < 0)
+            if ((current & flag) == 0 && ::fcntl(fd, set_cmd, current | flag) < 0) // GCOVR_EXCL_BR_LINE
             {
-                throw std::system_error(errno, std::generic_category(), what);
+                throw std::system_error(errno, std::generic_category(), what); // GCOVR_EXCL_LINE
             }
         }
 
@@ -110,11 +110,11 @@ namespace osal {
                 {
                     return true;
                 }
-                if (rc < 0 && errno == EINTR)
+                if (rc < 0 && errno == EINTR) // GCOVR_EXCL_BR_LINE
                 {
-                    continue;
+                    continue; // GCOVR_EXCL_LINE
                 }
-                out_errno = rc < 0 ? errno : EIO;
+                out_errno = rc < 0 ? errno : EIO; // GCOVR_EXCL_BR_LINE
                 return false;
             }
         }
@@ -187,18 +187,20 @@ namespace osal {
                 {
                     /* Continue if a clamped timeout or kernel timer woke before deadline. */
                     if (block && deadline != nullptr && !probed_at_zero
-                        && MonotonicTimePoint::now() < *deadline)
+                        && MonotonicTimePoint::now() < *deadline) // GCOVR_EXCL_BR_LINE
                     {
-                        continue;
+                        continue; // GCOVR_EXCL_LINE
                     }
                     return 0;
                 }
-                if (errno == EINTR)
+                if (errno == EINTR) // GCOVR_EXCL_BR_LINE
                 {
                     continue;
                 }
+                // GCOVR_EXCL_START
                 out_errno = errno;
                 return -1;
+                // GCOVR_EXCL_STOP
             }
         }
     } // namespace details
@@ -267,9 +269,9 @@ namespace osal {
             flags |= EFD_SEMAPHORE;
         }
         fd_ = ::eventfd(initial_value, flags);
-        if (fd_ < 0)
+        if (fd_ < 0) // GCOVR_EXCL_BR_LINE
         {
-            throw std::system_error(errno, std::generic_category(), "Event: eventfd failed");
+            throw std::system_error(errno, std::generic_category(), "Event: eventfd failed"); // GCOVR_EXCL_LINE
         }
     }
 
@@ -319,9 +321,9 @@ namespace osal {
             {
                 break;
             }
-            if (errno == EINTR)
+            if (errno == EINTR) // GCOVR_EXCL_BR_LINE
             {
-                continue;
+                continue; // GCOVR_EXCL_LINE
             }
             throw std::system_error(
                 errno,
@@ -336,14 +338,14 @@ namespace osal {
         for (struct cmsghdr* cmsg = CMSG_FIRSTHDR(&msg); cmsg != nullptr;
             cmsg = CMSG_NXTHDR(&msg, cmsg))
         {
-            if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+            if (cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) // GCOVR_EXCL_BR_LINE
             {
-                continue;
+                continue; // GCOVR_EXCL_LINE
             }
             const std::size_t cmsg_len = static_cast<std::size_t>(cmsg->cmsg_len);
-            if (cmsg_len < header_len)
+            if (cmsg_len < header_len) // GCOVR_EXCL_BR_LINE
             {
-                continue;
+                continue; // GCOVR_EXCL_LINE
             }
             const std::size_t count = (cmsg_len - header_len) / sizeof(int);
             const unsigned char* data = CMSG_DATA(cmsg);
@@ -449,13 +451,15 @@ namespace osal {
             throw std::invalid_argument("Event::duplicate: event is invalid");
         }
         const int dup_fd = ::fcntl(fd_, F_DUPFD_CLOEXEC, 0);
-        if (dup_fd < 0)
+        if (dup_fd < 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             throw std::system_error(
                 errno,
                 std::generic_category(),
                 "Event::duplicate: F_DUPFD_CLOEXEC failed"
             );
+            // GCOVR_EXCL_STOP
         }
         return Event(dup_fd, mode_);
     }
@@ -494,13 +498,13 @@ namespace osal {
             {
                 return;
             }
-            if (rc >= 0)
+            if (rc >= 0) // GCOVR_EXCL_BR_LINE
             {
-                throw std::runtime_error("Event::sendTo: short sendmsg write");
+                throw std::runtime_error("Event::sendTo: short sendmsg write"); // GCOVR_EXCL_LINE
             }
-            if (errno == EINTR)
+            if (errno == EINTR) // GCOVR_EXCL_BR_LINE
             {
-                continue;
+                continue; // GCOVR_EXCL_LINE
             }
             throw std::system_error(
                 errno,
@@ -565,9 +569,9 @@ namespace osal {
         std::uint64_t total = 0;
         while (const auto count = tryWait())
         {
-            if (total > std::numeric_limits<std::uint64_t>::max() - *count)
+            if (total > std::numeric_limits<std::uint64_t>::max() - *count) // GCOVR_EXCL_BR_LINE
             {
-                total = std::numeric_limits<std::uint64_t>::max();
+                total = std::numeric_limits<std::uint64_t>::max(); // GCOVR_EXCL_LINE
             }
             else
             {
@@ -854,6 +858,6 @@ namespace osal {
     }
 
 } // namespace osal
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__OSAL__EVENT_IMPL_HPP

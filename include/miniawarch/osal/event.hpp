@@ -32,7 +32,7 @@
  * @brief miniAWARCH, a lightweight framework for constrained ARM Linux boards
  * @author jinhua "siyiovo" deng
  */
-namespace miniawarch {
+namespace mar {
 /***
  * @brief operating system abstraction layer for portable runtime primitives
  */
@@ -513,7 +513,16 @@ namespace osal {
     };
 
 } // namespace osal
-} // namespace miniawarch
+
+using osal::Event;
+using osal::EventMask;
+using osal::EventMode;
+using osal::EventTransferHeader;
+using osal::ReadyEvent;
+using osal::WaitResult;
+using osal::WaitSet;
+using osal::WaitStatus;
+} // namespace mar
 
 #include "miniawarch/impl/osal/event_impl.hpp"
 

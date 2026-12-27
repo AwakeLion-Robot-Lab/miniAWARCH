@@ -799,7 +799,7 @@ std::string renderTraitsHeader(
 
     if (!structs.empty() || !tables.empty())
     {
-        out << "\nnamespace miniawarch::comm::layout {\n\n";
+        out << "\nnamespace mar::comm::layout {\n\n";
         for (const StructEntry& s: structs)
         {
             if (s.raw_variable)
@@ -817,7 +817,7 @@ std::string renderTraitsHeader(
             out << "inline constexpr ChannelMode channel_mode_v<" << t.cpp_native_type
                 << "> = ChannelMode::SerializedPool;\n\n";
         }
-        out << "} // namespace miniawarch::comm::layout\n";
+        out << "} // namespace mar::comm::layout\n";
     }
 
     bool emitted_meta_ns = false;
@@ -829,7 +829,7 @@ std::string renderTraitsHeader(
         }
         if (!emitted_meta_ns)
         {
-            out << "\nnamespace miniawarch::comm {\n\n";
+            out << "\nnamespace mar::comm {\n\n";
             emitted_meta_ns = true;
         }
         out << "template<>\n";
@@ -849,7 +849,7 @@ std::string renderTraitsHeader(
     }
     if (emitted_meta_ns)
     {
-        out << "} // namespace miniawarch::comm\n";
+        out << "} // namespace mar::comm\n";
     }
 
     if (!structs.empty() || !tables.empty())
@@ -858,12 +858,12 @@ std::string renderTraitsHeader(
         for (const StructEntry& s: structs)
         {
             out << "static_assert(\n";
-            out << "    miniawarch::comm::layout::RawPodMessageCpt<" << s.cpp_type << ">,\n";
+            out << "    mar::comm::layout::RawPodMessageCpt<" << s.cpp_type << ">,\n";
             out << "    \"FlatBuffers struct must satisfy RawPodMessageCpt\"\n";
             out << ");\n";
             out << "static_assert(\n";
-            out << "    miniawarch::comm::layout::getChannelMode<" << s.cpp_type
-                << ">() == miniawarch::comm::layout::ChannelMode::" << channelModeName(s.mode)
+            out << "    mar::comm::layout::getChannelMode<" << s.cpp_type
+                << ">() == mar::comm::layout::ChannelMode::" << channelModeName(s.mode)
                 << ",\n";
             out << "    \"FlatBuffers struct channel mode mismatch\"\n";
             out << ");\n";
@@ -871,13 +871,13 @@ std::string renderTraitsHeader(
         for (const TableEntry& t: tables)
         {
             out << "static_assert(\n";
-            out << "    miniawarch::comm::FlatBuffersNativeTableCpt<" << t.cpp_native_type
+            out << "    mar::comm::FlatBuffersNativeTableCpt<" << t.cpp_native_type
                 << ">,\n";
             out << "    \"FlatBuffers native table must satisfy FlatBuffersNativeTableCpt\"\n";
             out << ");\n";
             out << "static_assert(\n";
-            out << "    miniawarch::comm::layout::getChannelMode<" << t.cpp_native_type
-                << ">() == miniawarch::comm::layout::ChannelMode::SerializedPool,\n";
+            out << "    mar::comm::layout::getChannelMode<" << t.cpp_native_type
+                << ">() == mar::comm::layout::ChannelMode::SerializedPool,\n";
             out << "    \"FlatBuffers table channel mode mismatch\"\n";
             out << ");\n";
         }

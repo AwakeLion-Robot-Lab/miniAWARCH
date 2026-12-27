@@ -12,7 +12,7 @@ English | [简体中文](osal.zh_CN.md) | [Design Index](README.md)
 
 ## Overview
 
-`miniawarch-al` sits at the bottom of `miniAWARCH` with zero dependencies on higher layers. It provides four implemented Linux OSAL modules: shared memory ([shm.hpp](../../include/miniawarch/osal/shm.hpp)), clocks and periodic waiting ([time.hpp](../../include/miniawarch/osal/time.hpp)), event notification and multiplexing ([event.hpp](../../include/miniawarch/osal/event.hpp)), and real-time threads ([thread.hpp](../../include/miniawarch/osal/thread.hpp)). Later phases add generic Linux HAL drivers (`gpio`, `pwm`, `spi`, `uart`) in Phase 3 and `osal/rpmsg` inter-processor endpoints in Phase 4.
+`miniawarch-al` sits at the bottom of `miniAWARCH` with zero dependencies on higher layers. It provides four implemented Linux OSAL modules under `mar::osal` (re-exported one hop into `mar::`, with `mar::this_thread` aliasing `mar::osal::this_thread`): shared memory ([shm.hpp](../../include/miniawarch/osal/shm.hpp)), clocks and periodic waiting ([time.hpp](../../include/miniawarch/osal/time.hpp)), event notification and multiplexing ([event.hpp](../../include/miniawarch/osal/event.hpp)), and real-time threads ([thread.hpp](../../include/miniawarch/osal/thread.hpp)), aggregated by [osal.hpp](../../include/miniawarch/osal.hpp). Later phases add generic Linux HAL drivers (`gpio`, `pwm`, `spi`, `uart`) in Phase 3 and `osal/rpmsg` inter-processor endpoints in Phase 4.
 
 ## Design thinking
 
@@ -80,31 +80,28 @@ Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-07`, `R-OSAL-01` thro
 ## Usage and public API
 
 Headers:
+- [osal.hpp](../../include/miniawarch/osal.hpp) (layer umbrella facade)
 - [shm.hpp](../../include/miniawarch/osal/shm.hpp) and [shm_impl.hpp](../../include/miniawarch/impl/osal/shm_impl.hpp)
 - [time.hpp](../../include/miniawarch/osal/time.hpp) and [time_impl.hpp](../../include/miniawarch/impl/osal/time_impl.hpp)
 - [event.hpp](../../include/miniawarch/osal/event.hpp) and [event_impl.hpp](../../include/miniawarch/impl/osal/event_impl.hpp)
 - [thread.hpp](../../include/miniawarch/osal/thread.hpp) and [thread_impl.hpp](../../include/miniawarch/impl/osal/thread_impl.hpp)
 
 ```cpp
-#include "miniawarch/osal/event.hpp"
-#include "miniawarch/osal/thread.hpp"
-#include "miniawarch/osal/time.hpp"
+#include "miniawarch/osal.hpp"
 
-using namespace miniawarch::osal;
-
-Event stop_event(EventMode::Nonblock);
-ThreadOption opt {};
+mar::Event stop_event(mar::EventMode::Nonblock);
+mar::ThreadOption opt {};
 opt.name = "ctrl_loop";
-opt.policy = SchedPolicy::Other;
-opt.affinity = CPUSet::single(0);
+opt.policy = mar::SchedPolicy::Other;
+opt.affinity = mar::CPUSet::single(0);
 opt.prefault_bytes = 64U * 1024U;
 
-Thread worker([&stop_event]() {
-    PeriodicTimer timer(Duration::fromMilliseconds(1));
+mar::Thread worker([&stop_event]() {
+    mar::PeriodicTimer timer(mar::Duration::fromMilliseconds(1));
     while (!stop_event.tryWait().has_value())
     {
-        const TickInfo tick = timer.wait();
-        const auto faults = this_thread::getPageFaultsNum();
+        const mar::TickInfo tick = timer.wait();
+        const auto faults = mar::this_thread::getPageFaultsNum();
         (void)tick;
         (void)faults;
     }

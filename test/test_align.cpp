@@ -27,14 +27,14 @@
 
 namespace {
 
-using miniawarch::utils::alignUp;
-using miniawarch::utils::isAligned;
-using miniawarch::utils::isPow2;
-using miniawarch::utils::isPow2Capacity;
-using miniawarch::utils::kCacheLineSize;
-using miniawarch::utils::MpmcQueue;
-using miniawarch::utils::roundUpPow2;
-using miniawarch::utils::SpscQueue;
+using mar::utils::alignUp;
+using mar::utils::isAligned;
+using mar::utils::isPow2;
+using mar::utils::isPow2Capacity;
+using mar::utils::kCacheLineSize;
+using mar::utils::MpmcQueue;
+using mar::utils::roundUpPow2;
+using mar::utils::SpscQueue;
 
 static_assert(kCacheLineSize == 64U);
 static_assert(!isPow2(0U));

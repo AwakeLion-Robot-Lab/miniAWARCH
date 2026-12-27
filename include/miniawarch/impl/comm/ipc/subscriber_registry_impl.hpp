@@ -25,7 +25,7 @@
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 
-namespace miniawarch::comm::ipc::details {
+namespace mar::comm::ipc::details {
 static_assert(layout::kMaxPoolSubscribers <= utils::MemPool::kMaxReaderOwners);
 
 [[nodiscard]] inline std::uint32_t acquirePoolSubscriberSlot(
@@ -68,6 +68,6 @@ inline void releasePoolSubscriberSlot(
     header.active_sub.fetch_and(~(1ULL << id), std::memory_order_release);
     (void)region.unlockRange(layout::getSubscriberLockOffset(id), 1U);
 }
-} // namespace miniawarch::comm::ipc::details
+} // namespace mar::comm::ipc::details
 
 #endif //! IMPL__COMM__IPC__SUBSCRIBER_REGISTRY_IMPL_HPP

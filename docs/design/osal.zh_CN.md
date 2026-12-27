@@ -12,7 +12,7 @@
 
 ## 概览与问题背景
 
-`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)）。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
+`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块，声明于 `mar::osal` 并一跳导出至 `mar::`（`mar::this_thread` 为 `mar::osal::this_thread` 的别名）：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），由层门面头文件 [osal.hpp](../../include/miniawarch/osal.hpp) 统一聚合。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
 
 ## 设计思考
 
@@ -80,31 +80,28 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 ## 接口与用法
 
 头文件：
+- [osal.hpp](../../include/miniawarch/osal.hpp)（OSAL 层聚合门面）
 - [shm.hpp](../../include/miniawarch/osal/shm.hpp) 与 [shm_impl.hpp](../../include/miniawarch/impl/osal/shm_impl.hpp)
 - [time.hpp](../../include/miniawarch/osal/time.hpp) 与 [time_impl.hpp](../../include/miniawarch/impl/osal/time_impl.hpp)
 - [event.hpp](../../include/miniawarch/osal/event.hpp) 与 [event_impl.hpp](../../include/miniawarch/impl/osal/event_impl.hpp)
 - [thread.hpp](../../include/miniawarch/osal/thread.hpp) 与 [thread_impl.hpp](../../include/miniawarch/impl/osal/thread_impl.hpp)
 
 ```cpp
-#include "miniawarch/osal/event.hpp"
-#include "miniawarch/osal/thread.hpp"
-#include "miniawarch/osal/time.hpp"
+#include "miniawarch/osal.hpp"
 
-using namespace miniawarch::osal;
-
-Event stop_event(EventMode::Nonblock);
-ThreadOption opt {};
+mar::Event stop_event(mar::EventMode::Nonblock);
+mar::ThreadOption opt {};
 opt.name = "ctrl_loop";
-opt.policy = SchedPolicy::Other;
-opt.affinity = CPUSet::single(0);
+opt.policy = mar::SchedPolicy::Other;
+opt.affinity = mar::CPUSet::single(0);
 opt.prefault_bytes = 64U * 1024U;
 
-Thread worker([&stop_event]() {
-    PeriodicTimer timer(Duration::fromMilliseconds(1));
+mar::Thread worker([&stop_event]() {
+    mar::PeriodicTimer timer(mar::Duration::fromMilliseconds(1));
     while (!stop_event.tryWait().has_value())
     {
-        const TickInfo tick = timer.wait();
-        const auto faults = this_thread::getPageFaultsNum();
+        const mar::TickInfo tick = timer.wait();
+        const auto faults = mar::this_thread::getPageFaultsNum();
         (void)tick;
         (void)faults;
     }

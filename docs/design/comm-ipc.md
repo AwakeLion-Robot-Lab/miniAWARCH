@@ -147,7 +147,7 @@ Once `Blackboard` solved random-access shared state, another shared structure to
    - On the 10-hop cross-branch V-tree (`L5 -> R5`), `FastTF` measured `72.0 ns`, `miniAWARCH utils` measured `138 ns`, and pre-hoist `miniAWARCH comm` measured `188–192 ns`. The gap separates into two distinct costs:
      - **Representation trade-off**: `FastTF` stores pre-expanded `128 B` `Eigen::Isometry3d` (`4x4` matrices) per edge for single-process unlocked reads without end-of-path normalization, trading `2.3x` memory for SIMD-friendly `4x4` matrix multiplies. `miniAWARCH` preserves `56 B` / `64 B` compact `(t, q)` PODs so dynamic edges transfer in one `/dev/shm` cache line with zero matrix expansion on write and a single final normalization on multi-hop reads.
      - **Removable cross-process hot-path overhead (validation hoisting + two-phase split)**: Inspecting the extra `54–70 ns` in `comm` over `utils` showed that `tryAccumulateTransform()` re-ran `isUnitRotation()` (squared norm, `std::isfinite`, and branch) on every traversed edge on every query, including count-unchanged `DynamicTransform` hits and immutable `StaticTransform` edges, while interleaving early-return branches inside the arithmetic chain and inhibiting compiler scheduling.
-     - **Settled mechanism**: Add a 1-byte `valid` flag to `BaseTransform::edge_meta_t` (`40 B`/edge) and hoist `isUnitRotation()` to the three data-entry boundaries: once per edge during `StaticTransform` creation and `pullAllImmutableOnce()`; once per write inside `DynamicTransform::setTransform()`; and only on the `cur_count != meta.count` slow path of `DynamicTransform::syncEdge()` (on corrupted data, `tree_` keeps its prior valid transform while `edge_meta_` records `snap->count` and `valid = false`, avoiding repeated `/dev/shm` copies on unchanged corrupted counts). Split `comm::tryLookupTransform()` into Phase 1 (`syncValidateChain()`, syncing dynamic edges via `syncEdge()`, reading `edge_meta_.valid` on static edges, and validating raw `utils::TransformTree` sources) followed by Phase 2 (branchless `accumulateVerifiedTransform()` over local contiguous mirrors).
+     - **Settled mechanism**: Add a 1-byte `valid` flag to `BaseTransform::edge_meta_t` (`40 B`/edge) and hoist `isUnitRotation()` to the three data-entry boundaries: once per edge during `StaticTransform` creation and `pullAllImmutableOnce()`; once per write inside `DynamicTransform::setTransform()`; and only on the `cur_count != meta.count` slow path of `DynamicTransform::syncEdge()` (on corrupted data, `tree_` keeps its prior valid transform while `edge_meta_` records `snap->count` and `valid = false`, avoiding repeated `/dev/shm` copies on unchanged corrupted counts). Split `comm::tryLookupTransform()` (also exported as `mar::tf::tryLookupTransform()`) into Phase 1 (`syncValidateChain()`, syncing dynamic edges via `syncEdge()`, reading `edge_meta_.valid` on static edges, and validating raw `mar::tf::TransformTree` sources) followed by Phase 2 (branchless `accumulateVerifiedTransform()` over local contiguous mirrors).
      - **Measured barriered results (GCC 13.3, `-O3 -DNDEBUG -DEIGEN_DONT_PARALLELIZE`, Ryzen 9 7945HX)**: 5-hop downward `comm::tryLookupSE3` dropped from `102.5 ns` to `84.2 ns` (`tryLookupTransform` `78.7 ns`), 5-hop cross-branch LCA dropped from `91.7 ns` to `80.0 ns` (`+9.1 ns` over local `utils`), and 10-hop all-dynamic V-tree dropped from `187.8 ns` to `154.9 ns` (`tryLookupTransform` `150.9 ns`, leaving `+17.0 ns` total cross-process overhead across 10 dynamic edges, or `1.7 ns/edge`), with single-edge writes at `6.4 ns`.
      - **Deliberate exclusions from core**: Caching parallel local `3x4` affine matrices only pays off on read-heavy matrix-output workloads while adding matrix expansion on every write, matrix-to-quaternion conversion on `Transform`/`manif::SE3` outputs, and `152 B`/edge local storage; adding a shared global tree version counter introduces cross-core cache-line contention across concurrent writers; caching root-relative prefixes suffers numerical cancellation when `Root -> LCA` spans kilometer-scale world coordinates.
 
@@ -176,11 +176,12 @@ Linked to [PRD.md](../PRD.md): `R-RT-01` through `R-RT-06`, `R-COMM-01` through 
 ## Usage and public API
 
 Headers:
-- [layout.hpp](../../include/miniawarch/comm/layout.hpp), [serializer.hpp](../../include/miniawarch/comm/serializer.hpp), [blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp)
+- [comm.hpp](../../include/miniawarch/comm.hpp) (communication layer umbrella facade) and [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) (top-level umbrella facade)
+- [layout.hpp](../../include/miniawarch/comm/layout.hpp), [serializer.hpp](../../include/miniawarch/comm/serializer.hpp), [blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp), [tf.hpp](../../include/miniawarch/comm/tf.hpp)
 - [base_publisher.hpp](../../include/miniawarch/comm/base_publisher.hpp), [base_subscriber.hpp](../../include/miniawarch/comm/base_subscriber.hpp)
 - [publisher.hpp](../../include/miniawarch/comm/ipc/publisher.hpp), [subscriber.hpp](../../include/miniawarch/comm/ipc/subscriber.hpp)
 
-Construct fixed-size topics with `Publisher<MsgT>(topic, depth)` (default depth 64 for `Inline`, 8 for pools). Construct variable-length `RawPool` and `SerializedPool` topics with `Publisher<MsgT>(topic, capacity, depth)`. Subscribers attach with `Subscriber<MsgT>(topic, policy)` and read capacity and depth from `TopicHeader`.
+All public IPC, blackboard, and serializer types live in `mar::comm` / `mar::comm::ipc` and are re-exported one hop into `mar::`; `comm/tf.hpp` symbols are exported in both `mar::comm` and `mar::tf`. Construct fixed-size topics with `mar::Publisher<MsgT>(topic, depth)` (default depth 64 for `Inline`, 8 for pools). Construct variable-length `RawPool` and `SerializedPool` topics with `mar::Publisher<MsgT>(topic, capacity, depth)`. Subscribers attach with `mar::Subscriber<MsgT>(topic, policy)` and read capacity and depth from `TopicHeader`.
 
 ```cpp
 #include "miniawarch/comm/ipc/publisher.hpp"
@@ -192,8 +193,8 @@ struct Frame {
 };
 
 // Large POD (> 64 B) routes automatically to zero-copy RawPool
-miniawarch::comm::ipc::Publisher<Frame> pub("camera/left", 8);
-miniawarch::comm::ipc::Subscriber<Frame> sub("camera/left", miniawarch::comm::ReceivePolicy::Sequential);
+mar::Publisher<Frame> pub("camera/left", 8);
+mar::Subscriber<Frame> sub("camera/left", mar::ReceivePolicy::Sequential);
 
 if (auto loan = pub.tryLoan())
 {
@@ -201,7 +202,7 @@ if (auto loan = pub.tryLoan())
     pub.publish(std::move(*loan));
 }
 
-miniawarch::comm::ReceiveInfo info {};
+mar::ReceiveInfo info {};
 if (auto frame = sub.tryBorrow(info))
 {
     const auto ts = frame->as<Frame>()->timestamp_ns;
@@ -209,12 +210,12 @@ if (auto frame = sub.tryBorrow(info))
 }
 ```
 
-For FlatBuffers native tables (for example `miniawarch::msg::LogT` from `miniawarch-comm-msgs`), borrow a handle and verify in place:
+For FlatBuffers native tables (for example `mar::msg::LogT` from `miniawarch-comm-msgs`), borrow a handle and verify in place:
 
 ```cpp
 if (auto loan = log_sub.tryBorrow())
 {
-    if (const auto* view = miniawarch::comm::Serializer<miniawarch::msg::LogT>::tryView(*loan))
+    if (const auto* view = mar::Serializer<mar::msg::LogT>::tryView(*loan))
     {
         // Keep `loan` alive while reading fields on `view`
         (void)view;
@@ -337,19 +338,19 @@ Headers: [blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) and [bla
 
 Headers: [tf.hpp](../../include/miniawarch/comm/tf.hpp) and [tf_impl.hpp](../../include/miniawarch/impl/comm/tf_impl.hpp).
 
-`comm/tf` layers cross-process shared-memory transport over [utils/tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [comm/blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) using `BaseTransform<ChildTs...>` and two final subclasses: `StaticTransform<ChildTs...>` (constrained by `FixedChildLinksCpt`, mutators pruned at compile time) and `DynamicTransform<ChildTs...>` (constrained by `DynamicChildLinksCpt`).
+`comm/tf` layers cross-process shared-memory transport over [utils/tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (`namespace mar::tf`) and [comm/blackboard.hpp](../../include/miniawarch/comm/blackboard.hpp) using `BaseTransform<ChildTs...>` and two final subclasses: `StaticTransform<ChildTs...>` (constrained by `FixedChildLinksCpt`, mutators pruned at compile time) and `DynamicTransform<ChildTs...>` (constrained by `DynamicChildLinksCpt`). All public types, concepts, and cross-tree free functions in `comm/tf.hpp` are defined in `mar::comm` and re-exported into `mar::tf`.
 
 ![miniAWARCH shared-memory coordinate transform pipeline](../assets/diagrams/comm-tf-pipeline.svg)
 
-- **Per-edge `Blackboard` slot protocol**: each directed edge `Parent -> Child` registers its own `LocalData` key `"<ParentName>-><ChildName>"` (resolving `LinkT::kName`, falling back to `layout::TypeTag<LinkT>::getName()`) carrying a padding-free `utils::StampedTransform<Scalar>` (`64 B` for `double`, `40 B` for `float`). Per-edge slots isolate Linux OFD write locks across concurrent multi-process writers on distinct joints, support independent per-edge monotonic TTLs, and allow joining processes to attach to any edge subset.
-- **Contiguous handle pack and cache-localized metadata**: `BaseTransform` declares `blackboard_` first, followed by `SlotPack` (`utils::details::contiguous_pack_t` of pre-resolved `Blackboard::SlotHandle<StampedTransform<Scalar>>`), a local contiguous `utils::TransformTree<ChildTs...>` mirror (`tree_`), and `std::array<edge_meta_t, kJointCount>` (`40 B` per edge: `count`, `timestamp_ns`, `expiration_ns`, `stamp_ns`, and cached unit-rotation validity flag `valid`). Move operations are `protected` on `BaseTransform`, and `clearMovedFrom()` resets moved-from handles and metadata (setting `valid = false`).
-- **`StaticTransform` hot path**: creators publish all fixed edges once with `osal::Duration::max()` and populate `tree_` and `edge_meta_` directly from `initial_tree` (validating `utils::details::isUnitRotation()` once per edge and caching `valid`); joiners pull all edges once during attachment via `pullAllImmutableOnce()`, validate and cache `valid`, and materialize the immutable local `tree_`. Parent-bound constructors forward `std::optional<std::string_view>` explicitly to `Blackboard`, rejecting empty parent names with `std::invalid_argument`. Runtime transform reads (`getTransform()`, `getSE3()`, `lookupSE3()`, `lookupTransform()`, `cast()`) execute purely on local contiguous memory with zero atomic loads and zero shared-memory copies (`getCount()` queries shared memory directly).
+- **Per-edge `Blackboard` slot protocol**: each directed edge `Parent -> Child` registers its own `LocalData` key `"<ParentName>-><ChildName>"` (resolving `LinkT::kName`, falling back to `layout::TypeTag<LinkT>::getName()`) carrying a padding-free `mar::tf::StampedTransform<Scalar>` (`64 B` for `double`, `40 B` for `float`). Per-edge slots isolate Linux OFD write locks across concurrent multi-process writers on distinct joints, support independent per-edge monotonic TTLs, and allow joining processes to attach to any edge subset.
+- **Contiguous handle pack and cache-localized metadata**: `BaseTransform` declares `blackboard_` first, followed by `SlotPack` (`mar::tf::details::contiguous_pack_t` of pre-resolved `Blackboard::SlotHandle<StampedTransform<Scalar>>`), a local contiguous `mar::tf::TransformTree<ChildTs...>` mirror (`tree_`), and `std::array<edge_meta_t, kJointCount>` (`40 B` per edge: `count`, `timestamp_ns`, `expiration_ns`, `stamp_ns`, and cached unit-rotation validity flag `valid`). Move operations are `protected` on `BaseTransform`, and `clearMovedFrom()` resets moved-from handles and metadata (setting `valid = false`).
+- **`StaticTransform` hot path**: creators publish all fixed edges once with `osal::Duration::max()` and populate `tree_` and `edge_meta_` directly from `initial_tree` (validating `mar::tf::details::isUnitRotation()` once per edge and caching `valid`); joiners pull all edges once during attachment via `pullAllImmutableOnce()`, validate and cache `valid`, and materialize the immutable local `tree_`. Parent-bound constructors forward `std::optional<std::string_view>` explicitly to `Blackboard`, rejecting empty parent names with `std::invalid_argument`. Runtime transform reads (`getTransform()`, `getSE3()`, `lookupSE3()`, `lookupTransform()`, `cast()`) execute purely on local contiguous memory with zero atomic loads and zero shared-memory copies (`getCount()` queries shared memory directly).
 - **`DynamicTransform` synchronization and two-phase queries**: `setTransform()` accepts `Transform`, `(Translation, Rotation)`, or `manif::SE3`, commits through `SlotHandle::write()`, and updates `tree_` and `edge_meta_` (caching `valid` for the written rotation); `releaseWrite()` releases a single edge's OFD write lock for live writer handoff. `syncEdge(now)` loads `slot.getCount()` with `memory_order_acquire`; when unchanged, it verifies `meta.valid` and the cached `(timestamp_ns, expiration_ns)` locally with zero payload copy and zero floating-point validation, and otherwise calls `slot.readWithMeta(now)` and validates `isUnitRotation()` once, updating `tree_` only when valid while recording `edge_meta_` (caching `snap->count` and `valid = false` on corrupted data so unchanged corrupted versions avoid repeated shared-memory copies). `tryLookupTransform(now)`, `tryLookupSE3(now)`, and `tryCast(pose, now)` are `noexcept` and execute in two phases: Phase 1 runs `syncValidateChain()` strictly on traversed edges along `From -> LCA -> To` (`syncEdge()` on dynamic edges, cached `edge_meta_.valid` on static edges, `isUnitRotation()` on raw local `TransformTree` sources), and Phase 2 runs branchless `accumulateVerifiedTransform()` on local contiguous mirrors in POD arithmetic with single final normalization (`details::kPathNeedsNormalize`), materializing `manif::SE3` once on demand (`details::toSE3Unchecked()`), returning `std::nullopt` if any path edge is expired, unreadable, or holds a non-unit rotation.
-- **Mixed cross-tree queries**: `noexcept` free functions `comm::tryLookupTransform()`, `comm::tryLookupSE3()`, and `comm::tryCast()` accept any combination of `const StaticTransform&`, non-const `DynamicTransform&`, and local `utils::TransformTree` / `TransformTreeView` sources constrained by `SyncableTransformSourcesCpt` (verifying unique edge ownership along the path and non-const `DynamicTransform` references).
+- **Mixed cross-tree queries**: `noexcept` free functions `mar::tf::tryLookupTransform()`, `mar::tf::tryLookupSE3()`, and `mar::tf::tryCast()` (also available in `mar::comm::`) accept any combination of `const StaticTransform&`, non-const `DynamicTransform&`, and local `mar::tf::TransformTree` / `TransformTreeView` sources constrained by `SyncableTransformSourcesCpt` (verifying unique edge ownership along the path and non-const `DynamicTransform` references).
 
 ### Standard messages, install export, and planned extensions
 
-- **Built-in schemas (`miniawarch-comm-msgs`)**: [header.fbs](../../include/miniawarch/comm/msg/header.fbs) (`Header`, 16 B, `Inline`), [imu.fbs](../../include/miniawarch/comm/msg/imu.fbs) (`Imu`, 40 B, `Inline`), [servo.fbs](../../include/miniawarch/comm/msg/servo.fbs) (`Servo`, 32 B, `Inline`), and [log.fbs](../../include/miniawarch/comm/msg/log.fbs) (`Log`/`LogT`, `file_identifier "MLOG"`, `SerializedPool`). `xmake install -o <prefix>` exports all public and generated headers alongside component-aware `miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`, and `.pc` files.
+- **Built-in schemas (`miniawarch-comm-msgs`, `namespace mar.msg;`)**: [header.fbs](../../include/miniawarch/comm/msg/header.fbs) (`Header`, 16 B, `Inline`), [imu.fbs](../../include/miniawarch/comm/msg/imu.fbs) (`Imu`, 40 B, `Inline`), [servo.fbs](../../include/miniawarch/comm/msg/servo.fbs) (`Servo`, 32 B, `Inline`), and [log.fbs](../../include/miniawarch/comm/msg/log.fbs) (`Log`/`LogT`, `file_identifier "MLOG"`, `SerializedPool`) under C++ namespace `mar::msg`. `xmake install -o <prefix>` exports all public and generated headers alongside component-aware `miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`, and `.pc` files.
 - **Planned extensions**: Phase 1 adds `miniawarch-comm-web` (`zenoh-pico` C++ wrappers) and `IpcLogAppender` reusing local shared-memory topic names and borrowed slices for `PlotJuggler`, `Foxglove`, `rqt`, and `awakelion-viewer`, plus `comm/ipc/bridge.hpp`, `rt_publisher.hpp`, and `rt_subscriber.hpp`. Phase 4 adds `comm/amp/` (`wire.hpp`, `transport.hpp`, `publisher.hpp`, `subscriber.hpp`) over `BasePublisher`/`BaseSubscriber` for heterogeneous inter-processor communication.
 
 ## Verification

@@ -42,12 +42,12 @@
 #include "utils.hpp"
 
 namespace {
-using namespace miniawarch::utils::urdf;
-using miniawarch::test::ScopedTempDir;
-using miniawarch::utils::BaseAppender;
-using miniawarch::utils::LogEvent;
-using miniawarch::utils::Logger;
-using miniawarch::utils::LogLevel;
+using namespace mar::utils::urdf;
+using mar::test::ScopedTempDir;
+using mar::utils::BaseAppender;
+using mar::utils::LogEvent;
+using mar::utils::Logger;
+using mar::utils::LogLevel;
 
 static_assert(std::is_copy_constructible_v<Model>);
 static_assert(std::is_copy_assignable_v<Model>);
@@ -387,7 +387,7 @@ TEST(UrdfParser, ParsesCompleteModelAndWiresWeakParentLinks)
 
 TEST(UrdfParser, ReadsRegularFilesAndKeepsPath)
 {
-    const ScopedTempDir directory(miniawarch::test::uniqueTestName("urdf_files"));
+    const ScopedTempDir directory(mar::test::uniqueTestName("urdf_files"));
     const auto path = directory.path() / "assembly.urdf";
     {
         std::ofstream file(path, std::ios::binary);
@@ -744,7 +744,7 @@ public:
 
 TEST(UrdfParser, ReportsDiagnosticsThroughLoggerAndSilencesNullLogger)
 {
-    const ScopedTempDir directory(miniawarch::test::uniqueTestName("urdf_output"));
+    const ScopedTempDir directory(mar::test::uniqueTestName("urdf_output"));
     const auto stdout_path = directory.path() / "stdout";
     LogCapture capture;
     Logger logger("urdf-test", LogLevel::level::DEBUG, { .async = false });
@@ -766,14 +766,14 @@ TEST(UrdfParser, ReportsDiagnosticsThroughLoggerAndSilencesNullLogger)
     const auto recorded = capture.count;
     std::ostringstream stderr_capture;
     {
-        const miniawarch::test::StdoutRedirector stdout_capture(stdout_path.c_str());
+        const mar::test::StdoutRedirector stdout_capture(stdout_path.c_str());
         auto* stderr_buffer = std::cerr.rdbuf(stderr_capture.rdbuf());
         EXPECT_EQ(Model::fromString(valid, nullptr).getName(), "r");
         EXPECT_THROW(static_cast<void>(Model::fromString("<robot/>", nullptr)), ParseError);
         std::cerr.rdbuf(stderr_buffer);
     }
     EXPECT_EQ(capture.count, recorded);
-    EXPECT_TRUE(miniawarch::test::readFileText(stdout_path).empty());
+    EXPECT_TRUE(mar::test::readFileText(stdout_path).empty());
     EXPECT_TRUE(stderr_capture.str().empty());
 }
 
@@ -807,5 +807,134 @@ TEST(UrdfParser, SupportsConcurrentReadAndIndependentParsing)
         worker.join();
     }
     EXPECT_TRUE(valid.load());
+}
+
+TEST(UrdfParser, AdditionalValidationAndBoundaryPaths)
+{
+    /* Zero quaternion inverse returns identity */
+    const Rotation zero_inv = Rotation { 0.0, 0.0, 0.0, 0.0 }.getInverse();
+    EXPECT_DOUBLE_EQ(zero_inv.w, 1.0);
+    EXPECT_DOUBLE_EQ(zero_inv.x, 0.0);
+
+    /* Non-finite Time timestamp throws ParseError */
+    Time ts;
+    EXPECT_THROW(ts.set(std::numeric_limits<double>::infinity()), ParseError);
+    EXPECT_THROW(ts.set(std::numeric_limits<double>::quiet_NaN()), ParseError);
+
+    /* Duplicate child element, invalid geometry counts, unsupported geometry, empty dynamics */
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="dup"><link name="a"/><link name="b"/>
+               <joint name="j" type="fixed"><parent link="a"/><child link="b"/>
+                 <origin xyz="0 0 0"/><origin xyz="1 0 0"/>
+               </joint></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="g0"><link name="a"><visual><geometry/></visual></link></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="g2"><link name="a"><visual><geometry>
+                 <box size="1 1 1"/><sphere radius="1"/>
+               </geometry></visual></link></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="gbad"><link name="a"><visual><geometry>
+                 <capsule radius="1" length="2"/>
+               </geometry></visual></link></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="dyn"><link name="a"/><link name="b"/>
+               <joint name="j" type="revolute"><parent link="a"/><child link="b"/>
+                 <limit lower="0" upper="1" effort="1" velocity="1"/><dynamics/>
+               </joint></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+
+    /* Camera default format, <horizontal_fov> text & unexpected child, Ray dual scan, empty sensor */
+    tinyxml2::XMLDocument doc;
+    Sensor sensor;
+    ASSERT_EQ(
+        doc.Parse(R"(<sensor name="cam_def" parent_link_name="base">
+                       <camera><image width="320" height="240" near="0.1" far="10"/>
+                         <horizontal_fov>1.25</horizontal_fov>
+                       </camera>
+                     </sensor>)"),
+        tinyxml2::XML_SUCCESS
+    );
+    ASSERT_TRUE(parseSensor(sensor, doc.RootElement(), nullptr));
+    const auto cam_def = std::dynamic_pointer_cast<Camera>(sensor.sensor);
+    ASSERT_NE(cam_def, nullptr);
+    EXPECT_EQ(cam_def->format, "R8G8B8");
+    EXPECT_DOUBLE_EQ(cam_def->hfov, 1.25);
+
+    ASSERT_EQ(
+        doc.Parse(R"(<sensor name="cam_bad_fov" parent_link_name="base">
+                       <camera><image width="320" height="240" near="0.1" far="10"/>
+                         <horizontal_fov><bad/></horizontal_fov>
+                       </camera>
+                     </sensor>)"),
+        tinyxml2::XML_SUCCESS
+    );
+    EXPECT_FALSE(parseSensor(sensor, doc.RootElement(), nullptr));
+
+    ASSERT_EQ(
+        doc.Parse(R"(<sensor name="ray_dup" parent_link_name="base">
+                       <ray>
+                         <horizontal samples="10" resolution="1" min_angle="-1" max_angle="1"/>
+                         <scan><horizontal samples="10" resolution="1" min_angle="-1" max_angle="1"/></scan>
+                       </ray>
+                     </sensor>)"),
+        tinyxml2::XML_SUCCESS
+    );
+    EXPECT_FALSE(parseSensor(sensor, doc.RootElement(), nullptr));
+
+    ASSERT_EQ(
+        doc.Parse(R"(<sensor name="empty_s" parent_link_name="base"/>)"),
+        tinyxml2::XML_SUCCESS
+    );
+    EXPECT_FALSE(parseSensor(sensor, doc.RootElement(), nullptr));
+
+    /* Missing <model_state> element */
+    ModelState ms;
+    EXPECT_FALSE(parseModelState(ms, nullptr, nullptr));
+
+    /* Undefined mimic target joint */
+    EXPECT_THROW(
+        static_cast<void>(Model::fromString(
+            R"(<robot name="bad_mimic"><link name="a"/><link name="b"/>
+               <joint name="j1" type="continuous"><parent link="a"/><child link="b"/>
+                 <mimic joint="does_not_exist"/>
+               </joint></robot>)",
+            nullptr
+        )),
+        ParseError
+    );
+
+    /* File I/O failures (missing file and directory path) */
+    mar::test::ScopedTempDir tmp("test_urdf_io_err");
+    EXPECT_THROW(static_cast<void>(Model::fromFile(tmp.path() / "missing.urdf", nullptr)), ParseError);
+    EXPECT_THROW(static_cast<void>(Model::fromFile(tmp.path(), nullptr)), ParseError);
+
+    /* Parent map referencing undefined link */
+    auto model = Model::fromString(kRobot, nullptr);
+    EXPECT_THROW(model.initRoot({ { "ghost", "base" } }), ParseError);
 }
 } // namespace

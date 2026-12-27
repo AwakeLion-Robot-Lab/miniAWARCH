@@ -34,7 +34,7 @@
 #include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
 #include "miniawarch/osal/time.hpp"
 
-namespace miniawarch {
+namespace mar {
 namespace comm {
     namespace ipc {
         template<typename... MsgTs>
@@ -226,8 +226,8 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline void LatestTimeSynchronizer<MsgTs...>::setRateOption(const RateOption& option)
+            requires(I < sizeof...(MsgTs))
         {
             validateRateOption(option);
             rate_options_[I] = option;
@@ -250,9 +250,9 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline const typename LatestTimeSynchronizer<MsgTs...>::RateOption&
         LatestTimeSynchronizer<MsgTs...>::getRateOption() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return rate_options_[I];
         }
@@ -272,8 +272,8 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline void LatestTimeSynchronizer<MsgTs...>::setPivotTimeout(osal::Duration timeout)
+            requires(I < sizeof...(MsgTs))
         {
             if (timeout <= osal::Duration::zero())
             {
@@ -284,8 +284,8 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline osal::Duration LatestTimeSynchronizer<MsgTs...>::getPivotTimeout() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return rate_options_[I].pivot_timeout;
         }
@@ -306,8 +306,8 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline void LatestTimeSynchronizer<MsgTs...>::setMaxAge(osal::Duration max_age)
+            requires(I < sizeof...(MsgTs))
         {
             if (max_age < osal::Duration::zero())
             {
@@ -319,16 +319,16 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline osal::Duration LatestTimeSynchronizer<MsgTs...>::getMaxAge() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return rate_options_[I].max_age;
         }
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline std::uint64_t LatestTimeSynchronizer<MsgTs...>::getExpiredCount() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return std::get<I>(slots_).expired;
         }
@@ -363,16 +363,16 @@ namespace comm {
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline double LatestTimeSynchronizer<MsgTs...>::getEstimatedRateHz() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return rates_[I].hz;
         }
 
         template<typename... MsgTs>
         template<std::size_t I>
-            requires(I < sizeof...(MsgTs))
         inline double LatestTimeSynchronizer<MsgTs...>::getRateErrorHz() const noexcept
+            requires(I < sizeof...(MsgTs))
         {
             return rates_[I].error;
         }
@@ -484,17 +484,17 @@ namespace comm {
 
         template<typename... MsgTs>
         template<typename Callback>
-            requires(
-                std::invocable<Callback&, const MsgTs&...>
-                || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
-                    && (std::copy_constructible<MsgTs> && ...))
-            )
         inline bool LatestTimeSynchronizer<MsgTs...>::dispatchNextImpl(Callback& on_sync) noexcept(
             std::invocable<Callback&, const MsgTs&...>
                 ? std::is_nothrow_invocable_v<Callback&, const MsgTs&...>
                 : ((std::is_nothrow_copy_constructible_v<MsgTs> && ...)
                    && std::is_nothrow_invocable_v<Callback&, std::tuple<MsgTs...>&&>)
         )
+            requires(
+                std::invocable<Callback&, const MsgTs&...>
+                || (std::invocable<Callback&, std::tuple<MsgTs...> &&>
+                    && (std::copy_constructible<MsgTs> && ...))
+            )
         {
             constexpr auto kIndices = std::make_index_sequence<Base::kChannelCount> {};
             if (!pending_sync_ || !allPresent(kIndices))
@@ -648,6 +648,6 @@ namespace comm {
 
     } // namespace ipc
 } // namespace comm
-} // namespace miniawarch
+} // namespace mar
 
 #endif //! IMPL__COMM__IPC__LATEST_TIME_SYNCHRONIZER_IMPL_HPP

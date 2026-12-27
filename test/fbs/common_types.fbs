@@ -1,4 +1,4 @@
-namespace miniawarch.test_fbs;
+namespace mar.test_fbs;
 
 struct SamplePoint {
   x: float;

@@ -112,10 +112,8 @@ struct ImuSample {
 
 int main()
 {
-    using namespace miniawarch::comm;
-
-    ipc::Publisher<ImuSample> pub("sensors/imu");
-    ipc::Subscriber<ImuSample> sub("sensors/imu", ReceivePolicy::Sequential);
+    mar::Publisher<ImuSample> pub("sensors/imu");
+    mar::Subscriber<ImuSample> sub("sensors/imu", mar::ReceivePolicy::Sequential);
 
     const ImuSample sent { 1000, 1, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F };
     if (!pub.publish(sent))
@@ -124,7 +122,7 @@ int main()
     }
 
     ImuSample received {};
-    ReceiveInfo info {};
+    mar::ReceiveInfo info {};
     if (!sub.subscribe(received, info) || received != sent)
     {
         return 2;
@@ -159,6 +157,8 @@ target_link_libraries(your_app PRIVATE miniAWARCH::miniawarch-comm-ipc miniAWARC
 ```
 
 You can also consume `miniAWARCH` directly through `awakelion-xmake-repo` (`add_requires("miniawarch")`), `xrepo-cmake`, or `pkg-config`.
+
+Once integrated through CMake, `xmake`, or `pkg-config`, include `#include "miniawarch/miniawarch.hpp"` for all public modules, or include a single layer facade (`miniawarch/osal.hpp`, `miniawarch/utils.hpp`, or `miniawarch/comm.hpp`). Public types and functions are exported directly under `mar::`, with coordinate transforms under `mar::tf::` and URDF 1.0 parsing under `mar::urdf::`.
 
 ## Architecture
 

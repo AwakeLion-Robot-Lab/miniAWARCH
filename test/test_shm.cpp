@@ -19,6 +19,7 @@
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
@@ -42,12 +43,12 @@
 
 namespace {
 
-using miniawarch::osal::SharedObjectIdentity;
-using miniawarch::osal::SHM;
-using miniawarch::osal::SHMOpenMode;
-using miniawarch::osal::SHMType;
-using miniawarch::test::ScopedTempDir;
-using miniawarch::test::uniqueTestName;
+using mar::osal::SharedObjectIdentity;
+using mar::osal::SHM;
+using mar::osal::SHMOpenMode;
+using mar::osal::SHMType;
+using mar::test::ScopedTempDir;
+using mar::test::uniqueTestName;
 
 std::optional<SharedObjectIdentity> probeNormalShmId(std::string_view name)
 {
@@ -298,17 +299,34 @@ TEST(ShmAnonymousTest, MemfdSizeSealingAndForkSharing)
 TEST(ShmValidationTest, InvalidArgumentsFailFast)
 {
     EXPECT_THROW((SHM<SHMType::Normal>("", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Normal>(std::string("a\0b", 3U), 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Normal>("a/b", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Normal>(".", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Normal>("..", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Normal>(std::string(260, 'x'), 4096)), std::invalid_argument);
     EXPECT_THROW(
+        (SHM<SHMType::Normal>("too_big", std::numeric_limits<std::size_t>::max())),
+        std::invalid_argument
+    );
+    EXPECT_THROW(
         (SHM<SHMType::Normal>("zero_create", 0, SHMOpenMode::CreateExclusive)),
         std::invalid_argument
     );
+    EXPECT_THROW((SHM<SHMType::Persistent>("", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>(std::string("p\0q", 3U), 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Persistent>("/var/../escape", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>("/var/escape/..", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>("/dir/", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Persistent>("/", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>("bad/bare", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>(".", 4096)), std::invalid_argument);
+    EXPECT_THROW((SHM<SHMType::Persistent>("..", 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Anonymous>("zero", 0)), std::invalid_argument);
+    EXPECT_THROW(
+        (SHM<SHMType::Anonymous>("zero_create", 0, SHMOpenMode::CreateExclusive)),
+        std::invalid_argument
+    );
+    EXPECT_THROW((SHM<SHMType::Anonymous>(std::string("x\0y", 3U), 4096)), std::invalid_argument);
     EXPECT_THROW((SHM<SHMType::Anonymous>(std::string(260, 'a'), 4096)), std::invalid_argument);
     EXPECT_THROW(
         (SHM<SHMType::Anonymous>("existing", 4096, SHMOpenMode::OpenExisting)),
@@ -318,6 +336,74 @@ TEST(ShmValidationTest, InvalidArgumentsFailFast)
         (SHM<SHMType::Normal>("bad_mode", 4096, static_cast<SHMOpenMode>(99))),
         std::invalid_argument
     );
+}
+
+TEST(ShmPersistentTest, BareNameEmptyFileRecoveryAndMovedStateChecks)
+{
+    /* Bare name maps under /var/tmp/aw_<name> */
+    const std::string bare = uniqueTestName("persist_bare");
+    const std::string expected_path = "/var/tmp/aw_" + bare;
+    {
+        SHM<SHMType::Persistent> bare_seg(bare, 4096, SHMOpenMode::CreateExclusive);
+        EXPECT_EQ(bare_seg.getName(), expected_path);
+        EXPECT_TRUE(bare_seg.isOwner());
+        EXPECT_TRUE(bare_seg.isCreated());
+        EXPECT_FALSE(bare_seg.isBackingUnlinked());
+        EXPECT_FALSE(bare_seg.isBackingReplaced());
+        const SHM<SHMType::Persistent>& const_ref = bare_seg;
+        EXPECT_NE(const_ref.getData(), nullptr);
+    }
+    (void)::unlink(expected_path.c_str());
+
+    /* Zero-byte persistent file: OpenExisting times out with EINVAL, tryOpenExisting returns
+     * nullopt, and CreateOrRecover truncates and claims ownership */
+    ScopedTempDir tmp("test_shm_empty_recover");
+    const std::string empty_path = std::filesystem::absolute(tmp.path() / "empty.shm").string();
+    const int fd = ::open(empty_path.c_str(), O_CREAT | O_EXCL | O_RDWR, 0600);
+    ASSERT_GE(fd, 0);
+    (void)::close(fd);
+
+    EXPECT_FALSE(SHM<SHMType::Persistent>::tryOpenExisting(empty_path, 64U).has_value());
+    try
+    {
+        SHM<SHMType::Persistent> open_empty(empty_path, 0, SHMOpenMode::OpenExisting);
+        FAIL() << "expected EINVAL on empty persistent file";
+    } catch (const std::system_error& ex)
+    {
+        EXPECT_EQ(ex.code().value(), EINVAL);
+    }
+
+    {
+        SHM<SHMType::Persistent> recovered(empty_path, 4096, SHMOpenMode::CreateOrRecover);
+        EXPECT_TRUE(recovered.isOwner());
+        EXPECT_TRUE(recovered.isCreated());
+        EXPECT_EQ(recovered.getSize(), 4096U);
+
+        /* Unlinking while mapped triggers isBackingUnlinked() and isBackingReplaced() */
+        ASSERT_EQ(::unlink(empty_path.c_str()), 0);
+        EXPECT_TRUE(recovered.isBackingUnlinked());
+        EXPECT_TRUE(recovered.isBackingReplaced());
+    }
+
+    /* Moved-from Normal handle and Anonymous handle queries */
+    SHM<SHMType::Normal> moved_src(uniqueTestName("moved_checks"), 4096);
+    SHM<SHMType::Normal> moved_dst(std::move(moved_src));
+    EXPECT_TRUE(moved_src.isBackingUnlinked());
+    EXPECT_TRUE(moved_src.isBackingReplaced());
+    EXPECT_FALSE(moved_src.tryLockRange(0U, 1U));
+    EXPECT_FALSE(moved_src.unlockRange(0U, 1U));
+    EXPECT_FALSE(moved_src.isRangeLocked(0U, 1U));
+    EXPECT_FALSE(moved_dst.isRangeLocked(0U, 0U));
+    EXPECT_FALSE(moved_dst.isRangeLocked(std::numeric_limits<std::size_t>::max(), 1U));
+    EXPECT_FALSE(moved_dst.tryLockRange(
+        static_cast<std::size_t>(std::numeric_limits<off_t>::max()),
+        2U
+    ));
+
+    SHM<SHMType::Anonymous> anon("anon_checks", 4096);
+    EXPECT_FALSE(anon.isBackingUnlinked());
+    EXPECT_FALSE(anon.isBackingReplaced());
+    EXPECT_FALSE(SHM<SHMType::Anonymous>::tryOpenExisting("anon_checks", 64U).has_value());
 }
 
 TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
