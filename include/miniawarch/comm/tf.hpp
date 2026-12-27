@@ -794,8 +794,8 @@ namespace comm {
     template<typename FromT, typename ToT, typename... SourceTs>
     concept TransformSourcesContainPathCpt =
         tf::ConnectedLinksCpt<FromT, ToT> && (TransformSourceCpt<SourceTs> && ...)
-        && details::sources_contain_chain_t<tf::LcaT<FromT, ToT>, FromT, SourceTs...>::kValue
-        && details::sources_contain_chain_t<tf::LcaT<FromT, ToT>, ToT, SourceTs...>::kValue;
+        && details::sources_contain_chain_t<tf::LCAT<FromT, ToT>, FromT, SourceTs...>::kValue
+        && details::sources_contain_chain_t<tf::LCAT<FromT, ToT>, ToT, SourceTs...>::kValue;
 
     /***
      * @brief constraint satisfied when `TransformSourcesContainPathCpt` holds and every

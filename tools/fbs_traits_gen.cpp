@@ -692,7 +692,7 @@ bool extractSchemaEntries(
             if (!isPow2(align) || align > kMaxSupportedAlign)
             {
                 std::cerr << "fbs_traits_gen: struct '" << fbs_name << "' alignment " << align
-                          << " exceeds 64-byte RawPodMessageCpt limit\n";
+                          << " exceeds 64-byte RawPODMessageCpt limit\n";
                 return false;
             }
             if (byte_size == 0)
@@ -858,8 +858,8 @@ std::string renderTraitsHeader(
         for (const StructEntry& s: structs)
         {
             out << "static_assert(\n";
-            out << "    mar::comm::layout::RawPodMessageCpt<" << s.cpp_type << ">,\n";
-            out << "    \"FlatBuffers struct must satisfy RawPodMessageCpt\"\n";
+            out << "    mar::comm::layout::RawPODMessageCpt<" << s.cpp_type << ">,\n";
+            out << "    \"FlatBuffers struct must satisfy RawPODMessageCpt\"\n";
             out << ");\n";
             out << "static_assert(\n";
             out << "    mar::comm::layout::getChannelMode<" << s.cpp_type

@@ -39,16 +39,16 @@ namespace {
 
 using mar::test::readFileText;
 using mar::test::ScopedTempDir;
-using mar::utils::YamlConfig;
+using mar::utils::YAMLConfig;
 
-static_assert(std::is_copy_constructible_v<YamlConfig>);
-static_assert(std::is_copy_assignable_v<YamlConfig>);
-static_assert(std::is_nothrow_move_constructible_v<YamlConfig>);
-static_assert(std::is_nothrow_move_assignable_v<YamlConfig>);
+static_assert(std::is_copy_constructible_v<YAMLConfig>);
+static_assert(std::is_copy_assignable_v<YAMLConfig>);
+static_assert(std::is_nothrow_move_constructible_v<YAMLConfig>);
+static_assert(std::is_nothrow_move_assignable_v<YAMLConfig>);
 
 TEST(YamlParserBasicTest, EmptyAndDocumentForms)
 {
-    YamlConfig def;
+    YAMLConfig def;
     EXPECT_TRUE(def.empty());
     EXPECT_TRUE(def.getFilePath().empty());
     EXPECT_EQ(def.toString(), "{}\n");
@@ -57,16 +57,16 @@ TEST(YamlParserBasicTest, EmptyAndDocumentForms)
     EXPECT_TRUE(def.getRoot().is_map());
     EXPECT_EQ(def.getRoot().num_children(), 0U);
 
-    const YamlConfig from_empty = YamlConfig::fromString("");
+    const YAMLConfig from_empty = YAMLConfig::fromString("");
     EXPECT_TRUE(from_empty.empty());
 
-    const YamlConfig from_comments = YamlConfig::fromString("# header comment\n   \n# tail\n");
+    const YAMLConfig from_comments = YAMLConfig::fromString("# header comment\n   \n# tail\n");
     EXPECT_TRUE(from_comments.empty());
 
-    const YamlConfig from_empty_doc = YamlConfig::fromString("---\n");
+    const YAMLConfig from_empty_doc = YAMLConfig::fromString("---\n");
     EXPECT_TRUE(from_empty_doc.empty());
 
-    const YamlConfig from_single_doc = YamlConfig::fromString("---\ncontrol:\n  rate_hz: 500\n");
+    const YAMLConfig from_single_doc = YAMLConfig::fromString("---\ncontrol:\n  rate_hz: 500\n");
     EXPECT_FALSE(from_single_doc.empty());
     EXPECT_EQ(from_single_doc.get<int>("control.rate_hz"), 500);
 }
@@ -84,28 +84,28 @@ joint0:
 
 alias_ref: *def
 )";
-    const YamlConfig cfg = YamlConfig::fromString(yaml);
+    const YAMLConfig cfg = YAMLConfig::fromString(yaml);
     EXPECT_DOUBLE_EQ(cfg.get<double>("joint0.kp"), 12.5);
     EXPECT_DOUBLE_EQ(cfg.get<double>("joint0.ki"), 0.25);
     EXPECT_DOUBLE_EQ(cfg.get<double>("joint0.kd"), 0.05);
     EXPECT_DOUBLE_EQ(cfg.get<double>("alias_ref.kp"), 12.5);
 
     /* malformed YAML must throw std::runtime_error */
-    EXPECT_THROW((void)YamlConfig::fromString("bad: [1, 2\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("a: : :\n  - [unclosed"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("bad: [1, 2\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("a: : :\n  - [unclosed"), std::runtime_error);
 
     /* non-mapping roots and multi-document streams must fail fast */
-    EXPECT_THROW((void)YamlConfig::fromString("- 1\n- 2\n- 3\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("42\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("---\na: 1\n---\nb: 2\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("- 1\n- 2\n- 3\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("42\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("---\na: 1\n---\nb: 2\n"), std::runtime_error);
 
     /* missing files and directory paths must fail fast */
     EXPECT_THROW(
-        (void)YamlConfig::fromFile("/nonexistent_miniawarch_dir/config.yaml"),
+        (void)YAMLConfig::fromFile("/nonexistent_miniawarch_dir/config.yaml"),
         std::runtime_error
     );
     ScopedTempDir dir("miniawarch_yaml_dir_reject");
-    EXPECT_THROW((void)YamlConfig::fromFile(dir.path()), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromFile(dir.path()), std::runtime_error);
 }
 
 TEST(YamlParserTypedReadTest, ScalarsSequencesOptionalsAndDefaults)
@@ -161,7 +161,7 @@ sensors:
   - name: cam0
     rate_hz: 60
 )";
-    const YamlConfig cfg = YamlConfig::fromString(yaml);
+    const YAMLConfig cfg = YAMLConfig::fromString(yaml);
 
     /* bools */
     EXPECT_TRUE(cfg.get<bool>("flags.b1"));
@@ -283,7 +283,7 @@ controller:
   dotted:
     "a.b": "99"
 )";
-    const YamlConfig cfg = YamlConfig::fromString(yaml);
+    const YAMLConfig cfg = YAMLConfig::fromString(yaml);
 
     const ryml::ConstNodeRef root = cfg.getRoot();
     ASSERT_TRUE(root.readable());
@@ -317,7 +317,7 @@ controller:
 TEST(YamlParserMutationTest, OverwriteNullFlagsEraseClearAndAutoCompaction)
 {
     /* overwriting parsed empty null (VALNIL) must clear null status cleanly */
-    YamlConfig from_null = YamlConfig::fromString("empty_null:\nexplicit_null: ~\n");
+    YAMLConfig from_null = YAMLConfig::fromString("empty_null:\nexplicit_null: ~\n");
     EXPECT_TRUE(from_null.isNull("empty_null"));
     EXPECT_TRUE(from_null.isNull("explicit_null"));
     from_null.set("empty_null", 42);
@@ -336,7 +336,7 @@ TEST(YamlParserMutationTest, OverwriteNullFlagsEraseClearAndAutoCompaction)
     from_null.set("empty_null", std::optional<int> {});
     EXPECT_TRUE(from_null.isNull("empty_null"));
 
-    YamlConfig cfg;
+    YAMLConfig cfg;
     cfg.set("control.pid.kp", 1.25);
     cfg.set("control.pid.ki", 0.05);
     cfg.set("control.enabled", true);
@@ -395,7 +395,7 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndQuotingRoundTrip)
     ScopedTempDir dir("miniawarch_yaml_save");
     const std::filesystem::path file = dir.path() / "robot.yaml";
 
-    YamlConfig cfg;
+    YAMLConfig cfg;
     cfg.set("bool_t", true);
     cfg.set("bool_f", false);
     cfg.set("int_v", std::int64_t { -9876543210LL });
@@ -441,7 +441,7 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndQuotingRoundTrip)
     }
     EXPECT_EQ(file_count, 1);
 
-    const YamlConfig loaded = YamlConfig::fromFile(file);
+    const YAMLConfig loaded = YAMLConfig::fromFile(file);
     EXPECT_EQ(loaded.getFilePath(), file);
     EXPECT_TRUE(loaded.get<bool>("bool_t"));
     EXPECT_FALSE(loaded.get<bool>("bool_f"));
@@ -476,11 +476,11 @@ TEST(YamlParserPersistenceTest, AtomicSaveAndQuotingRoundTrip)
     EXPECT_DOUBLE_EQ(arr[2], 0.3);
 
     /* verify bound save() overwrites existing file atomically */
-    YamlConfig bound = YamlConfig::fromFile(file);
+    YAMLConfig bound = YAMLConfig::fromFile(file);
     bound.set("int_v", 777);
     bound.save();
     EXPECT_NE(readFileText(file).find("777"), std::string::npos);
-    EXPECT_EQ(YamlConfig::fromFile(file).get<int>("int_v"), 777);
+    EXPECT_EQ(YAMLConfig::fromFile(file).get<int>("int_v"), 777);
 }
 
 TEST(YamlParserValueSemanticsTest, CopyMoveAndConcurrentConstReads)
@@ -488,21 +488,21 @@ TEST(YamlParserValueSemanticsTest, CopyMoveAndConcurrentConstReads)
     ScopedTempDir dir("miniawarch_yaml_val");
     const std::filesystem::path file = dir.path() / "val.yaml";
 
-    YamlConfig original = YamlConfig::fromString(
+    YAMLConfig original = YAMLConfig::fromString(
         "counter: 42\ngains: [1.0, 2.0, 3.0]\npid:\n  kp: 5.0\n  ki: 0.2\n  kd: 0.01\n"
     );
     original.save(file);
-    YamlConfig loaded = YamlConfig::fromFile(file);
+    YAMLConfig loaded = YAMLConfig::fromFile(file);
 
     /* deep copy produces an independent tree */
-    YamlConfig copy = loaded;
+    YAMLConfig copy = loaded;
     copy.set("counter", 100);
     EXPECT_EQ(loaded.get<int>("counter"), 42);
     EXPECT_EQ(copy.get<int>("counter"), 100);
     EXPECT_EQ(copy.getFilePath(), file);
 
     /* move transfers state and leaves moved-from instance safely reusable */
-    YamlConfig moved(std::move(loaded));
+    YAMLConfig moved(std::move(loaded));
     EXPECT_EQ(moved.getFilePath(), file);
     EXPECT_EQ(moved.get<int>("counter"), 42);
     EXPECT_TRUE(loaded.empty());
@@ -515,8 +515,8 @@ TEST(YamlParserValueSemanticsTest, CopyMoveAndConcurrentConstReads)
     EXPECT_TRUE(loaded.getRoot().readable());
     EXPECT_EQ(loaded.get<int>("reused"), 9);
 
-    /* concurrent lock-free reads on const YamlConfig */
-    const YamlConfig& shared_cfg = moved;
+    /* concurrent lock-free reads on const YAMLConfig */
+    const YAMLConfig& shared_cfg = moved;
     std::vector<std::thread> readers;
     readers.reserve(4U);
     for (int t = 0; t < 4; ++t)
@@ -552,7 +552,7 @@ nums: [10, 20, 30]
 opt_nums: [10, ~, 30]
 scalar: 7
 )";
-    YamlConfig cfg = YamlConfig::fromString(yaml);
+    YAMLConfig cfg = YAMLConfig::fromString(yaml);
 
     /* valid writes through sequence indices (nested map field, new map field, direct element) */
     cfg.set("sensors.0.name", "imu_updated");
@@ -688,7 +688,7 @@ map_val:
   k: 1
 null_val: ~
 )";
-    const YamlConfig cfg = YamlConfig::fromString(yaml);
+    const YAMLConfig cfg = YAMLConfig::fromString(yaml);
 
     /* signed/unsigned 64-bit decimal boundaries */
     EXPECT_EQ(cfg.get<std::int64_t>("i64_min"), std::numeric_limits<std::int64_t>::min());
@@ -770,11 +770,11 @@ null_val: ~
 TEST(YamlParserStructuralEdgeTest, StreamsCompactionNilCloningQuotingAndSaveFailures)
 {
     /* empty document markers and non-mapping root rejections in stream and plain forms */
-    EXPECT_TRUE(YamlConfig::fromString("---\n...\n").empty());
-    EXPECT_THROW((void)YamlConfig::fromString("\"\"\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("---\n- 1\n- 2\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("---\n42\n"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromString("---\n\"\"\n"), std::runtime_error);
+    EXPECT_TRUE(YAMLConfig::fromString("---\n...\n").empty());
+    EXPECT_THROW((void)YAMLConfig::fromString("\"\"\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("---\n- 1\n- 2\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("---\n42\n"), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromString("---\n\"\"\n"), std::runtime_error);
 
     /* stream unwrapping and auto-compaction preserve quoted keys, sequences, and nil/null nodes */
     const char* stream_yaml = R"(---
@@ -788,7 +788,7 @@ seq_items:
   - ~
   - "item"
 )";
-    YamlConfig stream_cfg = YamlConfig::fromString(stream_yaml);
+    YAMLConfig stream_cfg = YAMLConfig::fromString(stream_yaml);
     EXPECT_EQ(stream_cfg.get<int>("plain_key"), 42);
     EXPECT_TRUE(stream_cfg.isNull("nil_empty"));
     EXPECT_TRUE(stream_cfg.isNull("nil_word"));
@@ -813,21 +813,21 @@ seq_items:
     EXPECT_EQ(std::string_view(quoted_node.val().str, quoted_node.val().len), "quoted val");
 
     /* auto-compaction when all keys have been erased hits live == 0 and empty compactTree */
-    YamlConfig empty_compact;
+    YAMLConfig empty_compact;
     empty_compact.set("big", std::string(70U * 1024U, 'a'));
     EXPECT_TRUE(empty_compact.erase("big"));
     EXPECT_TRUE(empty_compact.empty());
     EXPECT_EQ(empty_compact.getRoot().tree()->arena_size(), 0U);
 
     /* getKeys and erase on moved-from instance */
-    YamlConfig src = YamlConfig::fromString("a: 1\n");
-    YamlConfig dst(std::move(src));
+    YAMLConfig src = YAMLConfig::fromString("a: 1\n");
+    YAMLConfig dst(std::move(src));
     EXPECT_THROW((void)src.getKeys("nonexistent"), std::out_of_range);
     EXPECT_THROW((void)dst.getKeys(".bad"), std::invalid_argument);
     EXPECT_FALSE(src.erase("a"));
 
     /* stringNeedsQuoting edge characters, float writes, and std::optional<const char*> */
-    YamlConfig qcfg;
+    YAMLConfig qcfg;
     qcfg.set("s_lspace", " lead");
     qcfg.set("s_rspace", "trail ");
     qcfg.set("s_ltab", "\tlead");
@@ -850,7 +850,7 @@ seq_items:
         std::invalid_argument
     );
 
-    const YamlConfig reparsed = YamlConfig::fromString(qcfg.toString());
+    const YAMLConfig reparsed = YAMLConfig::fromString(qcfg.toString());
     EXPECT_EQ(reparsed.get<std::string>("s_lspace"), " lead");
     EXPECT_EQ(reparsed.get<std::string>("s_rspace"), "trail ");
     EXPECT_EQ(reparsed.get<std::string>("s_ltab"), "\tlead");
@@ -880,7 +880,7 @@ seq_items:
         ofs << "bad: [1, 2\n";
     }
     EXPECT_THROW(qcfg.save(blocker / "out.yaml"), std::runtime_error);
-    EXPECT_THROW((void)YamlConfig::fromFile(blocker), std::runtime_error);
+    EXPECT_THROW((void)YAMLConfig::fromFile(blocker), std::runtime_error);
 }
 
 } // namespace

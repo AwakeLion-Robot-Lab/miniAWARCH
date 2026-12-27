@@ -38,49 +38,49 @@ namespace utils {
      * @details supports startup loading, strict typed dot-path lookup and editing
      *          (for example `"control.pid.kp"` or `"sensors.0.rate_hz"`), direct read-only
      *          access to the underlying `ryml::ConstNodeRef` root, and power-loss-safe
-     *          atomic file persistence. Concurrent reads on a `const YamlConfig` are
+     *          atomic file persistence. Concurrent reads on a `const YAMLConfig` are
      *          lock-free and thread-safe; mutations require exclusive caller access.
      */
-    class YamlConfig {
+    class YAMLConfig {
     public:
         /***
          * @brief construct an empty mapping configuration
          */
-        YamlConfig();
+        YAMLConfig();
 
         /***
          * @brief default destructor
          */
-        ~YamlConfig() = default;
+        ~YAMLConfig() = default;
 
         /***
          * @brief deep-copy the backing YAML tree and bound file path
          */
-        YamlConfig(const YamlConfig&) = default;
-        YamlConfig& operator=(const YamlConfig&) = default;
+        YAMLConfig(const YAMLConfig&) = default;
+        YAMLConfig& operator=(const YAMLConfig&) = default;
 
         /***
          * @brief transfer tree and bound file path without throwing
          */
-        YamlConfig(YamlConfig&&) noexcept = default;
-        YamlConfig& operator=(YamlConfig&&) noexcept = default;
+        YAMLConfig(YAMLConfig&&) noexcept = default;
+        YAMLConfig& operator=(YAMLConfig&&) noexcept = default;
 
         /***
          * @brief load and parse a YAML file and bind its path for `save()`
          * @throw std::runtime_error if reading fails, YAML is malformed, or root is not a mapping
          */
-        static YamlConfig fromFile(const std::filesystem::path& file_path);
+        static YAMLConfig fromFile(const std::filesystem::path& file_path);
 
         /***
          * @brief parse UTF-8 YAML text from memory
          * @throw std::runtime_error if YAML is malformed or root is not a mapping
          */
-        static YamlConfig fromString(std::string_view yaml_text);
+        static YAMLConfig fromString(std::string_view yaml_text);
 
         /***
          * @brief return a native read-only rapidyaml reference to the root mapping node
          * @details returns an empty `ryml::ConstNodeRef` (`!readable()`) on a moved-from instance.
-         *          Remains valid while the owning `YamlConfig` is neither mutated, moved-from,
+         *          Remains valid while the owning `YAMLConfig` is neither mutated, moved-from,
          *          nor destroyed.
          */
         ryml::ConstNodeRef getRoot() const noexcept;
@@ -179,7 +179,7 @@ namespace utils {
         /***
          * @brief private constructor taking ownership of a validated mapping tree and optional path
          */
-        YamlConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept;
+        YAMLConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept;
 
         /***
          * @brief restore an empty root mapping when mutating a moved-from instance
@@ -224,7 +224,7 @@ namespace utils {
 
 } // namespace utils
 
-using utils::YamlConfig;
+using utils::YAMLConfig;
 } // namespace mar
 
 #include "miniawarch/impl/utils/yaml_parser_impl.hpp"

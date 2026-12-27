@@ -37,22 +37,22 @@ namespace utils {
      * @tparam DataT the type of the data
      */
     template<typename DataT>
-    class SpscQueue {
+    class SPSCQueue {
     public:
         /***
          * @brief constructor
          * @param capacity capacity of queue
          * @throw std::invalid_argument capacity < 2 or too large
          */
-        explicit SpscQueue(std::size_t capacity);
+        explicit SPSCQueue(std::size_t capacity);
 
         /***
          * @brief destructor
          */
-        ~SpscQueue();
+        ~SPSCQueue();
 
-        SpscQueue(const SpscQueue&) = delete;
-        SpscQueue& operator=(const SpscQueue&) = delete;
+        SPSCQueue(const SPSCQueue&) = delete;
+        SPSCQueue& operator=(const SPSCQueue&) = delete;
 
         /***
          * @brief get the available size of the queue
@@ -102,7 +102,7 @@ namespace utils {
 
 } // namespace utils
 
-using utils::SpscQueue;
+using utils::SPSCQueue;
 } // namespace mar
 
 #include "miniawarch/impl/utils/spsc_queue_impl.hpp"

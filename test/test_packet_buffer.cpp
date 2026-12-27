@@ -82,18 +82,18 @@ TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
     EXPECT_FALSE(reader.tryAcquire().has_value());
 
     namespace layout = mar::comm::layout;
-    const std::string a = layout::encodeTopicShmName("robot/imu_raw");
-    const std::string b = layout::encodeTopicShmName("robot_imu/raw");
+    const std::string a = layout::encodeTopicSHMName("robot/imu_raw");
+    const std::string b = layout::encodeTopicSHMName("robot_imu/raw");
     EXPECT_NE(a, b);
-    EXPECT_EQ(a, layout::encodeTopicShmName("robot/imu_raw"));
+    EXPECT_EQ(a, layout::encodeTopicSHMName("robot/imu_raw"));
     EXPECT_EQ(a.find('/'), std::string::npos);
 
-    EXPECT_THROW((void)layout::encodeTopicShmName(""), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("/imu"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("imu/"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a//b"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a/../b"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a/b*"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName(""), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("/imu"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("imu/"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a//b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a/../b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a/b*"), std::invalid_argument);
 }
 
 TEST(PacketBufferTest, ReserveCommitAcquireAndDropAccounting)

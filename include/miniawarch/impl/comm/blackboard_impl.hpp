@@ -80,7 +80,7 @@ namespace comm {
 
         [[nodiscard]] inline std::string encodeBlackboardShmName(std::string_view name)
         {
-            return "bb_" + layout::encodeTopicShmName(name);
+            return "bb_" + layout::encodeTopicSHMName(name);
         }
 
         [[nodiscard]] inline bool isCreateMode(osal::SHMOpenMode mode) noexcept
@@ -1018,7 +1018,7 @@ namespace comm {
     };
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline Blackboard::slot_view_t<T>::slot_view_t(
         const entry_t* entry,
         ctrl_slot_t* ctrl,
@@ -1030,14 +1030,14 @@ namespace comm {
     {}
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline std::byte* Blackboard::slot_view_t<T>::bufferPtr(std::size_t buf_idx) const noexcept
     {
         return base_buf_ + buf_idx * static_cast<std::size_t>(entry_->slot_stride);
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline bool Blackboard::slot_view_t<T>::check() const noexcept
     {
         return entry_ != nullptr && ctrl_ != nullptr && base_buf_ != nullptr
@@ -1047,7 +1047,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline std::uint64_t Blackboard::slot_view_t<T>::write(
         const T& value,
         osal::Duration expiration,
@@ -1076,7 +1076,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline std::optional<Blackboard::SlotSnapshot<T>>
     Blackboard::slot_view_t<T>::readWithMeta(osal::MonotonicTimePoint now) const noexcept
     {
@@ -1128,7 +1128,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline std::optional<T>
     Blackboard::slot_view_t<T>::read(osal::MonotonicTimePoint now) const noexcept
     {
@@ -1141,7 +1141,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline std::uint64_t Blackboard::SlotHandle<T>::getCount() const noexcept
     {
         if (!isValid())
@@ -1152,7 +1152,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline std::optional<std::remove_const_t<T>>
     Blackboard::SlotHandle<T>::read(osal::MonotonicTimePoint now) const noexcept
     {
@@ -1165,7 +1165,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline std::optional<Blackboard::SlotSnapshot<std::remove_const_t<T>>>
     Blackboard::SlotHandle<T>::readWithMeta(osal::MonotonicTimePoint now) const noexcept
     {
@@ -1178,7 +1178,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline bool Blackboard::SlotHandle<T>::isExpired(osal::MonotonicTimePoint now) const noexcept
     {
         if (!isValid())
@@ -1189,7 +1189,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline std::uint64_t Blackboard::SlotHandle<T>::write(
         const ValueType& value,
         osal::Duration expiration,
@@ -1207,7 +1207,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline void Blackboard::SlotHandle<T>::releaseWrite() noexcept
         requires(!kIsConst)
     {
@@ -1295,7 +1295,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires(layout::RawPodMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>)
+        requires(layout::RawPODMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>)
     inline Blackboard&
     Blackboard::add(std::string_view key, const T& initial_value, osal::Duration expiration)
     {
@@ -1391,7 +1391,7 @@ namespace comm {
     }
 
     template<typename T, typename SelfT>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline Blackboard::SlotHandle<T>
     Blackboard::resolveSlot(SelfT& self, std::string_view key)
     {
@@ -1410,14 +1410,14 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline Blackboard::SlotHandle<T> Blackboard::resolve(std::string_view key)
     {
         return resolveSlot<T>(*this, key);
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline Blackboard::SlotHandle<const std::remove_const_t<T>>
     Blackboard::resolve(std::string_view key) const
     {
@@ -1425,7 +1425,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline void Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
     {
         (void)resolveSlot<T>(*this, key).write(value, expiration);
@@ -1438,7 +1438,7 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPodMessageCpt<T>
+        requires layout::RawPODMessageCpt<T>
     inline std::optional<T>
     Blackboard::get(std::string_view key, osal::MonotonicTimePoint now) const noexcept
     {

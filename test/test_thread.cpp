@@ -58,7 +58,7 @@ static_assert(!std::is_copy_assignable_v<Thread>);
 static_assert(std::is_nothrow_move_constructible_v<Thread>);
 static_assert(std::is_nothrow_move_assignable_v<Thread>);
 static_assert(std::is_nothrow_swappable_v<Thread>);
-static_assert(CPUSet::kMaxCpus == static_cast<std::size_t>(CPU_SETSIZE));
+static_assert(CPUSet::kMaxCPUs == static_cast<std::size_t>(CPU_SETSIZE));
 static_assert(ThreadOption::kMaxNameLength == 15U);
 
 struct MemberTarget {
@@ -112,7 +112,7 @@ std::vector<std::size_t> getAllowedOnlineCpus()
     const ThreadOption current = osal_this_thread::getOption();
     if (current.affinity.has_value())
     {
-        for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCpus; ++cpu)
+        for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCPUs; ++cpu)
         {
             if (current.affinity->contains(cpu))
             {
@@ -129,8 +129,8 @@ TEST(ThreadTest, CpuSetOperationsAndBounds)
     EXPECT_TRUE(empty_set.empty());
     EXPECT_EQ(empty_set.getCount(), 0U);
     EXPECT_FALSE(empty_set.contains(0U));
-    EXPECT_FALSE(empty_set.contains(CPUSet::kMaxCpus));
-    EXPECT_FALSE(empty_set.contains(CPUSet::kMaxCpus + 100U));
+    EXPECT_FALSE(empty_set.contains(CPUSet::kMaxCPUs));
+    EXPECT_FALSE(empty_set.contains(CPUSet::kMaxCPUs + 100U));
 
     CPUSet single_zero = CPUSet::single(0U);
     EXPECT_FALSE(single_zero.empty());
@@ -152,8 +152,8 @@ TEST(ThreadTest, CpuSetOperationsAndBounds)
     EXPECT_EQ(CPU_ISSET(0, &built.getNativeHandle()), 1);
     EXPECT_EQ(CPU_ISSET(2, &built.getNativeHandle()), 1);
 
-    EXPECT_THROW((void)CPUSet::single(CPUSet::kMaxCpus), std::out_of_range);
-    EXPECT_THROW((void)built.add(CPUSet::kMaxCpus), std::out_of_range);
+    EXPECT_THROW((void)CPUSet::single(CPUSet::kMaxCPUs), std::out_of_range);
+    EXPECT_THROW((void)built.add(CPUSet::kMaxCPUs), std::out_of_range);
 }
 
 TEST(ThreadTest, OptionValidationAndPriorityBounds)
@@ -165,8 +165,8 @@ TEST(ThreadTest, OptionValidationAndPriorityBounds)
     EXPECT_EQ(ThreadOption::getMinPriority(SchedPolicy::Idle), 0);
     EXPECT_EQ(ThreadOption::getMaxPriority(SchedPolicy::Idle), 0);
 
-    const int fifo_min = ThreadOption::getMinPriority(SchedPolicy::Fifo);
-    const int fifo_max = ThreadOption::getMaxPriority(SchedPolicy::Fifo);
+    const int fifo_min = ThreadOption::getMinPriority(SchedPolicy::FIFO);
+    const int fifo_max = ThreadOption::getMaxPriority(SchedPolicy::FIFO);
     const int rr_min = ThreadOption::getMinPriority(SchedPolicy::RR);
     const int rr_max = ThreadOption::getMaxPriority(SchedPolicy::RR);
     EXPECT_GE(fifo_min, 1);
@@ -199,7 +199,7 @@ TEST(ThreadTest, OptionValidationAndPriorityBounds)
     EXPECT_THROW(non_rt_with_prio.validate(), std::invalid_argument);
 
     ThreadOption rt_low_prio {};
-    rt_low_prio.policy = SchedPolicy::Fifo;
+    rt_low_prio.policy = SchedPolicy::FIFO;
     rt_low_prio.priority = fifo_min - 1;
     EXPECT_THROW(rt_low_prio.validate(), std::invalid_argument);
 
@@ -209,7 +209,7 @@ TEST(ThreadTest, OptionValidationAndPriorityBounds)
     EXPECT_THROW(rt_high_prio.validate(), std::invalid_argument);
 
     ThreadOption rt_with_nice {};
-    rt_with_nice.policy = SchedPolicy::Fifo;
+    rt_with_nice.policy = SchedPolicy::FIFO;
     rt_with_nice.priority = fifo_min;
     rt_with_nice.nice = 0;
     EXPECT_THROW(rt_with_nice.validate(), std::invalid_argument);
@@ -301,8 +301,8 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndOptionArg)
     {
         Thread t([&flag]() { flag.store(1, std::memory_order_release); });
         EXPECT_TRUE(t.joinable());
-        EXPECT_GT(t.getTid(), 0);
-        EXPECT_NE(t.getTid(), osal_this_thread::getTid());
+        EXPECT_GT(t.getTID(), 0);
+        EXPECT_NE(t.getTID(), osal_this_thread::getTID());
     }
     EXPECT_EQ(flag.load(std::memory_order_acquire), 1);
 
@@ -315,7 +315,7 @@ TEST(ThreadTest, ConstructionOverloadsMoveOnlyArgsMemberFnRefAndOptionArg)
         );
         t.join();
         EXPECT_FALSE(t.joinable());
-        EXPECT_EQ(t.getTid(), 0);
+        EXPECT_EQ(t.getTID(), 0);
     }
     EXPECT_EQ(observed_name, "inline_opt");
 
@@ -399,7 +399,7 @@ TEST(ThreadTest, LifecycleMoveSwapJoinErrorsAndSelfJoinDeadlock)
 {
     Thread empty;
     EXPECT_FALSE(empty.joinable());
-    EXPECT_EQ(empty.getTid(), 0);
+    EXPECT_EQ(empty.getTID(), 0);
     EXPECT_THROW(empty.join(), std::logic_error);
 
     std::atomic<bool> gate { false };
@@ -409,23 +409,23 @@ TEST(ThreadTest, LifecycleMoveSwapJoinErrorsAndSelfJoinDeadlock)
             osal_this_thread::yield();
         }
     });
-    const pid_t tid1 = t1.getTid();
+    const pid_t tid1 = t1.getTID();
     const pthread_t native1 = t1.getNativeHandle();
     ASSERT_TRUE(t1.joinable());
     ASSERT_GT(tid1, 0);
 
     Thread t2(std::move(t1));
     EXPECT_FALSE(t1.joinable());
-    EXPECT_EQ(t1.getTid(), 0);
+    EXPECT_EQ(t1.getTID(), 0);
     EXPECT_TRUE(t2.joinable());
-    EXPECT_EQ(t2.getTid(), tid1);
+    EXPECT_EQ(t2.getTID(), tid1);
     EXPECT_NE(::pthread_equal(t2.getNativeHandle(), native1), 0);
 
     Thread t3;
     swap(t2, t3);
     EXPECT_FALSE(t2.joinable());
     EXPECT_TRUE(t3.joinable());
-    EXPECT_EQ(t3.getTid(), tid1);
+    EXPECT_EQ(t3.getTID(), tid1);
 
     // Move assignment over an already joinable thread joins the previous thread automatically
     std::atomic<bool> finished_first { false };
@@ -521,12 +521,12 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
     Thread batch_thread(
         [&observed_batch, &observed_cpu, &observed_tid]() {
             observed_batch = osal_this_thread::getOption();
-            observed_cpu = osal_this_thread::getCurrentCpu();
-            observed_tid = osal_this_thread::getTid();
+            observed_cpu = osal_this_thread::getCurrentCPU();
+            observed_tid = osal_this_thread::getTID();
         },
         batch_opt
     );
-    const pid_t parent_seen_tid = batch_thread.getTid();
+    const pid_t parent_seen_tid = batch_thread.getTID();
     batch_thread.join();
 
     EXPECT_EQ(parent_seen_tid, observed_tid);
@@ -574,7 +574,7 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
         next.prefault_bytes = 12U * 1024U;
         osal_this_thread::setOption(next);
         runtime_observed = osal_this_thread::getOption();
-        runtime_cpu = osal_this_thread::getCurrentCpu();
+        runtime_cpu = osal_this_thread::getCurrentCPU();
 
         ThreadOption bad_prefault {};
         bad_prefault.prefault_bytes = std::numeric_limits<std::size_t>::max() / 2U;
@@ -602,13 +602,13 @@ TEST(ThreadTest, SchedulingPoliciesNiceAffinityNamingAndThisThreadOption)
         const ThreadOption before = osal_this_thread::getOption();
 
         // Fail at affinity with an offline/disallowed CPU
-        if (!before.affinity.has_value() || !before.affinity->contains(CPUSet::kMaxCpus - 1U))
+        if (!before.affinity.has_value() || !before.affinity->contains(CPUSet::kMaxCPUs - 1U))
         {
             ThreadOption bad_aff = before;
             bad_aff.name = "never_applied";
             bad_aff.policy = SchedPolicy::Idle;
             bad_aff.nice = std::nullopt;
-            bad_aff.affinity = CPUSet::single(CPUSet::kMaxCpus - 1U);
+            bad_aff.affinity = CPUSet::single(CPUSet::kMaxCPUs - 1U);
             EXPECT_THROW(osal_this_thread::setOption(bad_aff), std::system_error);
             const ThreadOption after_aff = osal_this_thread::getOption();
             EXPECT_EQ(after_aff.name, before.name);
@@ -692,10 +692,10 @@ TEST(ThreadTest, RealtimePoliciesAndMemoryLockBehavior)
     EXPECT_THROW(lockProcessMemory(0x40000000), std::invalid_argument);
 
     // Probe real-time Fifo/RR scheduling (verifies either kernel activation or fail-fast EPERM)
-    for (const SchedPolicy rt_policy: { SchedPolicy::Fifo, SchedPolicy::RR })
+    for (const SchedPolicy rt_policy: { SchedPolicy::FIFO, SchedPolicy::RR })
     {
         ThreadOption rt_opt {};
-        rt_opt.name = (rt_policy == SchedPolicy::Fifo) ? "rt_fifo" : "rt_rr";
+        rt_opt.name = (rt_policy == SchedPolicy::FIFO) ? "rt_fifo" : "rt_rr";
         rt_opt.policy = rt_policy;
         rt_opt.priority = ThreadOption::getMinPriority(rt_policy);
 

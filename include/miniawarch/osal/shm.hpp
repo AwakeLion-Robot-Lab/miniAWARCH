@@ -201,7 +201,7 @@ namespace osal {
          * @brief get underlying file descriptor for inspection or descriptor passing
          * @return native file descriptor, or `-1` if moved-from
          */
-        [[nodiscard]] int getFd() const noexcept;
+        [[nodiscard]] int getFD() const noexcept;
 
         /***
          * @brief get `(st_dev, st_ino)` kernel identity captured when this segment was mapped

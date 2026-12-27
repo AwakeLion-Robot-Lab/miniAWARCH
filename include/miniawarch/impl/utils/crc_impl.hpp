@@ -71,12 +71,12 @@
 namespace mar {
 namespace utils {
     namespace details {
-        inline constexpr std::uint32_t kCrc32NormalPoly = 0x04C11DB7U;
-        inline constexpr std::uint32_t kCrc32RefPoly = 0xEDB88320U;
-        inline constexpr std::uint32_t kCrc32cNormalPoly = 0x1EDC6F41U;
-        inline constexpr std::uint32_t kCrc32cRefPoly = 0x82F63B78U;
+        inline constexpr std::uint32_t kCRC32NormalPoly = 0x04C11DB7U;
+        inline constexpr std::uint32_t kCRC32RefPoly = 0xEDB88320U;
+        inline constexpr std::uint32_t kCRC32CNormalPoly = 0x1EDC6F41U;
+        inline constexpr std::uint32_t kCRC32CRefPoly = 0x82F63B78U;
 
-        template<CrcWidthCpt WidthT>
+        template<CRCWidthCpt WidthT>
         [[nodiscard]] constexpr WidthT reflectBits(WidthT value) noexcept
         {
             constexpr std::size_t kBits = sizeof(WidthT) * 8U;
@@ -126,7 +126,7 @@ namespace utils {
         }
 
         /* Compile-time 8 x 256 Slicing-by-8 tables deduplicated by (WidthT, Poly, RefIn). */
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] constexpr std::array<std::array<WidthT, 256U>, 8U>
         makeSliceTables() noexcept
         {
@@ -198,11 +198,11 @@ namespace utils {
             return tables;
         }
 
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
         inline constexpr std::array<std::array<WidthT, 256U>, 8U> kSliceTables =
             makeSliceTables<WidthT, Poly, RefIn>();
 
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] constexpr WidthT byteUpdate(WidthT state, std::uint8_t byte) noexcept
         {
             constexpr std::size_t kBits = sizeof(WidthT) * 8U;
@@ -223,7 +223,7 @@ namespace utils {
             }
         }
 
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] WidthT
         sliceUpdate(WidthT state, const std::uint8_t* ptr, std::size_t len) noexcept
         {
@@ -282,7 +282,7 @@ namespace utils {
             return state;
         }
 
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
 #if defined(__GNUC__) || defined(__clang__)
         __attribute__((noinline))
 #endif
@@ -439,9 +439,9 @@ namespace utils {
         ) noexcept
         {
             constexpr const auto& shift_one =
-                kGf2ShiftBy<kCrc32cRefPoly, gf2ShiftFactor<kCrc32cRefPoly>(Lane)>;
+                kGf2ShiftBy<kCRC32CRefPoly, gf2ShiftFactor<kCRC32CRefPoly>(Lane)>;
             constexpr const auto& shift_two =
-                kGf2ShiftBy<kCrc32cRefPoly, gf2ShiftFactor<kCrc32cRefPoly>(2U * Lane)>;
+                kGf2ShiftBy<kCRC32CRefPoly, gf2ShiftFactor<kCRC32CRefPoly>(2U * Lane)>;
 
             for (; len >= 3U * Lane; ptr += 3U * Lane, len -= 3U * Lane)
             {
@@ -817,7 +817,7 @@ namespace utils {
             len -= 64U;
 
             state = crc32PclmulFinish(xmm_crc0, xmm_crc1, xmm_crc2, xmm_crc3, src, len);
-            return (len != 0U) ? sliceUpdate<std::uint32_t, kCrc32NormalPoly, true>(state, src, len)
+            return (len != 0U) ? sliceUpdate<std::uint32_t, kCRC32NormalPoly, true>(state, src, len)
                                : state;
         }
 
@@ -900,7 +900,7 @@ namespace utils {
             const __m128i xmm_crc3 = _mm512_extracti32x4_epi32(z0, 3);
 
             state = crc32PclmulFinish(xmm_crc0, xmm_crc1, xmm_crc2, xmm_crc3, src, len);
-            return (len != 0U) ? sliceUpdate<std::uint32_t, kCrc32NormalPoly, true>(state, src, len)
+            return (len != 0U) ? sliceUpdate<std::uint32_t, kCRC32NormalPoly, true>(state, src, len)
                                : state;
         }
 #endif
@@ -1072,10 +1072,10 @@ namespace utils {
             {
                 return (size < kArmSmallestStride)
                     ? arm64HardwarePlain<false>(state, data, size)
-                    : arm64HardwareUpdate<false, kCrc32RefPoly>(state, data, size);
+                    : arm64HardwareUpdate<false, kCRC32RefPoly>(state, data, size);
             }
 #endif
-            return sliceUpdateOutOfLine<std::uint32_t, kCrc32NormalPoly, true>(state, data, size);
+            return sliceUpdateOutOfLine<std::uint32_t, kCRC32NormalPoly, true>(state, data, size);
         }
 
         [[nodiscard]] inline std::uint32_t crc32cHardwareUpdate(
@@ -1101,21 +1101,21 @@ namespace utils {
             {
                 return (size < kArmSmallestStride)
                     ? arm64HardwarePlain<true>(state, data, size)
-                    : arm64HardwareUpdate<true, kCrc32cRefPoly>(state, data, size);
+                    : arm64HardwareUpdate<true, kCRC32CRefPoly>(state, data, size);
             }
 #endif
-            return sliceUpdateOutOfLine<std::uint32_t, kCrc32cNormalPoly, true>(state, data, size);
+            return sliceUpdateOutOfLine<std::uint32_t, kCRC32CNormalPoly, true>(state, data, size);
         }
     } // namespace details
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::init() noexcept
+    constexpr WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::init() noexcept
     {
         if constexpr (RefIn)
         {
@@ -1128,14 +1128,14 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
     constexpr WidthT
-    Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(WidthT state, std::byte value) noexcept
+    CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(WidthT state, std::byte value) noexcept
     {
         return details::byteUpdate<WidthT, Poly, RefIn>(
             state,
@@ -1144,13 +1144,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(
+    constexpr WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(
         WidthT state,
         std::span<const std::byte> data
     ) noexcept
@@ -1167,13 +1167,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(
+    WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::update(
         WidthT state,
         const void* data,
         std::size_t size
@@ -1183,16 +1183,16 @@ namespace utils {
         {
             return state;
         }
-        assert(data != nullptr && "Crc::update requires non-null data when size > 0");
+        assert(data != nullptr && "CRC::update requires non-null data when size > 0");
         const auto* bytes = static_cast<const std::uint8_t*>(data);
 
         if constexpr (std::same_as<WidthT, std::uint32_t> && RefIn
-                      && Poly == details::kCrc32NormalPoly)
+                      && Poly == details::kCRC32NormalPoly)
         {
             return details::crc32HardwareUpdate(state, bytes, size);
         }
         else if constexpr (std::same_as<WidthT, std::uint32_t> && RefIn
-                           && Poly == details::kCrc32cNormalPoly)
+                           && Poly == details::kCRC32CNormalPoly)
         {
             return details::crc32cHardwareUpdate(state, bytes, size);
         }
@@ -1203,13 +1203,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::finalize(WidthT state) noexcept
+    constexpr WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::finalize(WidthT state) noexcept
     {
         if constexpr (RefIn != RefOut)
         {
@@ -1219,13 +1219,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(
+    constexpr WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(
         std::span<const std::byte> data
     ) noexcept
     {
@@ -1233,13 +1233,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    WidthT Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(
+    WidthT CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::compute(
         const void* data,
         std::size_t size
     ) noexcept
@@ -1248,13 +1248,13 @@ namespace utils {
     }
 
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    constexpr std::uint32_t Crc<WidthT, Poly, Init, RefIn, RefOut, XorOut>::combine(
+    constexpr std::uint32_t CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>::combine(
         std::uint32_t crc_a,
         std::uint32_t crc_b,
         std::uint64_t size_b
@@ -1273,74 +1273,74 @@ namespace utils {
 
     inline constexpr std::uint8_t crc8(std::span<const std::byte> data) noexcept
     {
-        return Crc8::compute(data);
+        return CRC8::compute(data);
     }
 
     inline std::uint8_t crc8(const void* data, std::size_t size) noexcept
     {
-        return Crc8::compute(data, size);
+        return CRC8::compute(data, size);
     }
 
     inline constexpr std::uint8_t crc8Maxim(std::span<const std::byte> data) noexcept
     {
-        return Crc8Maxim::compute(data);
+        return CRC8Maxim::compute(data);
     }
 
     inline std::uint8_t crc8Maxim(const void* data, std::size_t size) noexcept
     {
-        return Crc8Maxim::compute(data, size);
+        return CRC8Maxim::compute(data, size);
     }
 
-    inline constexpr std::uint16_t crc16Ccitt(std::span<const std::byte> data) noexcept
+    inline constexpr std::uint16_t crc16CCITT(std::span<const std::byte> data) noexcept
     {
-        return Crc16Ccitt::compute(data);
+        return CRC16CCITT::compute(data);
     }
 
-    inline std::uint16_t crc16Ccitt(const void* data, std::size_t size) noexcept
+    inline std::uint16_t crc16CCITT(const void* data, std::size_t size) noexcept
     {
-        return Crc16Ccitt::compute(data, size);
+        return CRC16CCITT::compute(data, size);
     }
 
     inline constexpr std::uint16_t crc16Modbus(std::span<const std::byte> data) noexcept
     {
-        return Crc16Modbus::compute(data);
+        return CRC16Modbus::compute(data);
     }
 
     inline std::uint16_t crc16Modbus(const void* data, std::size_t size) noexcept
     {
-        return Crc16Modbus::compute(data, size);
+        return CRC16Modbus::compute(data, size);
     }
 
     inline constexpr std::uint32_t crc32(std::span<const std::byte> data) noexcept
     {
-        return Crc32::compute(data);
+        return CRC32::compute(data);
     }
 
     inline std::uint32_t crc32(const void* data, std::size_t size) noexcept
     {
-        return Crc32::compute(data, size);
+        return CRC32::compute(data, size);
     }
 
     inline constexpr std::uint32_t
     crc32Combine(std::uint32_t crc_a, std::uint32_t crc_b, std::uint64_t size_b) noexcept
     {
-        return Crc32::combine(crc_a, crc_b, size_b);
+        return CRC32::combine(crc_a, crc_b, size_b);
     }
 
     inline constexpr std::uint32_t crc32c(std::span<const std::byte> data) noexcept
     {
-        return Crc32c::compute(data);
+        return CRC32C::compute(data);
     }
 
     inline std::uint32_t crc32c(const void* data, std::size_t size) noexcept
     {
-        return Crc32c::compute(data, size);
+        return CRC32C::compute(data, size);
     }
 
     inline constexpr std::uint32_t
     crc32cCombine(std::uint32_t crc_a, std::uint32_t crc_b, std::uint64_t size_b) noexcept
     {
-        return Crc32c::combine(crc_a, crc_b, size_b);
+        return CRC32C::combine(crc_a, crc_b, size_b);
     }
 
 } // namespace utils

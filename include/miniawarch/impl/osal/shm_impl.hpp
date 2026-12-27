@@ -631,7 +631,7 @@ namespace osal {
     }
 
     template<SHMType Type>
-    inline int SHM<Type>::getFd() const noexcept
+    inline int SHM<Type>::getFD() const noexcept
     {
         return fd_;
     }

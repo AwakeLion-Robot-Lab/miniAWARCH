@@ -1084,11 +1084,11 @@ namespace tf {
             using type = typename AncestorT::Scalar;
         };
 
-        template<LinkCpt FromT, LinkCpt ToT, typename LcaType = lca_t<FromT, ToT>>
+        template<LinkCpt FromT, LinkCpt ToT, typename LCAType = lca_t<FromT, ToT>>
         struct lookup_scalar_impl_t {
             using type = std::common_type_t<
-                typename path_scalar_t<LcaType, FromT>::type,
-                typename path_scalar_t<LcaType, ToT>::type>;
+                typename path_scalar_t<LCAType, FromT>::type,
+                typename path_scalar_t<LCAType, ToT>::type>;
         };
 
         template<LinkCpt FromT, LinkCpt ToT>
@@ -1107,7 +1107,7 @@ namespace tf {
      * @tparam ToT second coordinate frame type
      */
     template<LinkCpt FromT, LinkCpt ToT>
-    using LcaT = details::lca_t<FromT, ToT>;
+    using LCAT = details::lca_t<FromT, ToT>;
 
     /***
      * @brief constraint satisfied when `FromT` and `ToT` share a valid ancestor in the link tree
@@ -1314,7 +1314,7 @@ namespace tf {
         /***
          * @brief `true` when the contiguous joint storage is trivially copyable and standard-layout
          */
-        static constexpr bool kIsContiguousPod =
+        static constexpr bool kIsContiguousPOD =
             std::is_trivially_copyable_v<Storage> && std::is_standard_layout_v<Storage>;
 
         /***

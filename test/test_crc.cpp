@@ -39,20 +39,20 @@ constexpr std::array<std::byte, 9U> kCheckBytes = {
 /* compile-time verification against standard RevEng CRC catalogue check values ("123456789") */
 static_assert(crc8(kCheckBytes) == 0xF4U);
 static_assert(crc8Maxim(kCheckBytes) == 0xA1U);
-static_assert(crc16Ccitt(kCheckBytes) == 0x29B1U);
+static_assert(crc16CCITT(kCheckBytes) == 0x29B1U);
 static_assert(crc16Modbus(kCheckBytes) == 0x4B37U);
 static_assert(crc32(kCheckBytes) == 0xCBF43926U);
 static_assert(crc32c(kCheckBytes) == 0xE3069283U);
 
 /* compile-time non-reflected 32-bit CRC-32/MPEG-2 check value */
-using Crc32Mpeg2 = Crc<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, false, false, 0x00000000U>;
-static_assert(Crc32Mpeg2::compute(kCheckBytes) == 0x0376E6E7U);
+using CRC32MPEG2 = CRC<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, false, false, 0x00000000U>;
+static_assert(CRC32MPEG2::compute(kCheckBytes) == 0x0376E6E7U);
 
 /* compile-time empty-input verification */
 constexpr std::span<const std::byte> kEmptySpan {};
 static_assert(crc8(kEmptySpan) == 0x00U);
 static_assert(crc8Maxim(kEmptySpan) == 0x00U);
-static_assert(crc16Ccitt(kEmptySpan) == 0xFFFFU);
+static_assert(crc16CCITT(kEmptySpan) == 0xFFFFU);
 static_assert(crc16Modbus(kEmptySpan) == 0xFFFFU);
 static_assert(crc32(kEmptySpan) == 0x00000000U);
 static_assert(crc32c(kEmptySpan) == 0x00000000U);
@@ -103,14 +103,14 @@ TEST(CrcTest, StandardCatalogueVectorsAndRawOverloads)
     const char text[] = "123456789";
     EXPECT_EQ(crc8(text, 9U), 0xF4U);
     EXPECT_EQ(crc8Maxim(text, 9U), 0xA1U);
-    EXPECT_EQ(crc16Ccitt(text, 9U), 0x29B1U);
+    EXPECT_EQ(crc16CCITT(text, 9U), 0x29B1U);
     EXPECT_EQ(crc16Modbus(text, 9U), 0x4B37U);
     EXPECT_EQ(crc32(text, 9U), 0xCBF43926U);
     EXPECT_EQ(crc32c(text, 9U), 0xE3069283U);
-    EXPECT_EQ(Crc32Mpeg2::compute(text, 9U), 0x0376E6E7U);
+    EXPECT_EQ(CRC32MPEG2::compute(text, 9U), 0x0376E6E7U);
 
     EXPECT_EQ(crc8(nullptr, 0U), 0x00U);
-    EXPECT_EQ(crc16Ccitt(nullptr, 0U), 0xFFFFU);
+    EXPECT_EQ(crc16CCITT(nullptr, 0U), 0xFFFFU);
     EXPECT_EQ(crc32(nullptr, 0U), 0x00000000U);
     EXPECT_EQ(crc32c(nullptr, 0U), 0x00000000U);
 }
@@ -135,13 +135,13 @@ TEST(CrcTest, AllPresetsMatchByteReferenceAcrossSizesAndAlignments)
         const std::size_t offset = idx % 17U;
         const std::span<const std::byte> slice(buf.data() + offset, sz);
 
-        EXPECT_EQ(crc8(slice), byteReferenceCompute<Crc8>(slice)) << "sz=" << sz;
-        EXPECT_EQ(crc8Maxim(slice), byteReferenceCompute<Crc8Maxim>(slice)) << "sz=" << sz;
-        EXPECT_EQ(crc16Ccitt(slice), byteReferenceCompute<Crc16Ccitt>(slice)) << "sz=" << sz;
-        EXPECT_EQ(crc16Modbus(slice), byteReferenceCompute<Crc16Modbus>(slice)) << "sz=" << sz;
-        EXPECT_EQ(crc32(slice), byteReferenceCompute<Crc32>(slice)) << "sz=" << sz;
-        EXPECT_EQ(crc32c(slice), byteReferenceCompute<Crc32c>(slice)) << "sz=" << sz;
-        EXPECT_EQ(Crc32Mpeg2::compute(slice), byteReferenceCompute<Crc32Mpeg2>(slice))
+        EXPECT_EQ(crc8(slice), byteReferenceCompute<CRC8>(slice)) << "sz=" << sz;
+        EXPECT_EQ(crc8Maxim(slice), byteReferenceCompute<CRC8Maxim>(slice)) << "sz=" << sz;
+        EXPECT_EQ(crc16CCITT(slice), byteReferenceCompute<CRC16CCITT>(slice)) << "sz=" << sz;
+        EXPECT_EQ(crc16Modbus(slice), byteReferenceCompute<CRC16Modbus>(slice)) << "sz=" << sz;
+        EXPECT_EQ(crc32(slice), byteReferenceCompute<CRC32>(slice)) << "sz=" << sz;
+        EXPECT_EQ(crc32c(slice), byteReferenceCompute<CRC32C>(slice)) << "sz=" << sz;
+        EXPECT_EQ(CRC32MPEG2::compute(slice), byteReferenceCompute<CRC32MPEG2>(slice))
             << "sz=" << sz;
     }
 }
@@ -162,11 +162,11 @@ TEST(CrcTest, EveryBackendMatchesReferenceWithNonZeroInitialState)
             const std::uint32_t seed32 =
                 0x13579BDFU ^ static_cast<std::uint32_t>(sz * 17U + offset);
 
-            const std::uint32_t ref_crc32 = byteReferenceUpdate<Crc32>(seed32, slice);
-            const std::uint32_t ref_crc32c = byteReferenceUpdate<Crc32c>(seed32, slice);
+            const std::uint32_t ref_crc32 = byteReferenceUpdate<CRC32>(seed32, slice);
+            const std::uint32_t ref_crc32c = byteReferenceUpdate<CRC32C>(seed32, slice);
 
             EXPECT_EQ(
-                (details::sliceUpdate<std::uint32_t, details::kCrc32NormalPoly, true>(
+                (details::sliceUpdate<std::uint32_t, details::kCRC32NormalPoly, true>(
                     seed32,
                     raw,
                     sz
@@ -174,7 +174,7 @@ TEST(CrcTest, EveryBackendMatchesReferenceWithNonZeroInitialState)
                 ref_crc32
             ) << "offset=" << offset << " sz=" << sz;
             EXPECT_EQ(
-                (details::sliceUpdate<std::uint32_t, details::kCrc32cNormalPoly, true>(
+                (details::sliceUpdate<std::uint32_t, details::kCRC32CNormalPoly, true>(
                     seed32,
                     raw,
                     sz
@@ -182,9 +182,9 @@ TEST(CrcTest, EveryBackendMatchesReferenceWithNonZeroInitialState)
                 ref_crc32c
             ) << "offset=" << offset << " sz=" << sz;
 
-            EXPECT_EQ(Crc32::update(seed32, slice), ref_crc32)
+            EXPECT_EQ(CRC32::update(seed32, slice), ref_crc32)
                 << "offset=" << offset << " sz=" << sz;
-            EXPECT_EQ(Crc32c::update(seed32, slice), ref_crc32c)
+            EXPECT_EQ(CRC32C::update(seed32, slice), ref_crc32c)
                 << "offset=" << offset << " sz=" << sz;
 
 #if (defined(__x86_64__) || defined(_M_X64)) && (defined(__GNUC__) || defined(__clang__))
@@ -224,32 +224,32 @@ TEST(CrcTest, IncrementalStreamingMatchesOneShot)
 
     for (const std::size_t chunk: chunks)
     {
-        std::uint8_t s8 = Crc8::init();
-        std::uint16_t s16 = Crc16Modbus::init();
-        std::uint32_t s32 = Crc32::init();
-        std::uint32_t s32c = Crc32c::init();
+        std::uint8_t s8 = CRC8::init();
+        std::uint16_t s16 = CRC16Modbus::init();
+        std::uint32_t s32 = CRC32::init();
+        std::uint32_t s32c = CRC32C::init();
 
         for (std::size_t off = 0U; off < full.size(); off += chunk)
         {
             const auto part = full.subspan(off, std::min(chunk, full.size() - off));
-            s8 = Crc8::update(s8, part);
-            s16 = Crc16Modbus::update(s16, part.data(), part.size());
-            s32 = Crc32::update(s32, part);
-            s32c = Crc32c::update(s32c, part);
+            s8 = CRC8::update(s8, part);
+            s16 = CRC16Modbus::update(s16, part.data(), part.size());
+            s32 = CRC32::update(s32, part);
+            s32c = CRC32C::update(s32c, part);
         }
 
-        EXPECT_EQ(Crc8::finalize(s8), crc8(full)) << "chunk=" << chunk;
-        EXPECT_EQ(Crc16Modbus::finalize(s16), crc16Modbus(full)) << "chunk=" << chunk;
-        EXPECT_EQ(Crc32::finalize(s32), crc32(full)) << "chunk=" << chunk;
-        EXPECT_EQ(Crc32c::finalize(s32c), crc32c(full)) << "chunk=" << chunk;
+        EXPECT_EQ(CRC8::finalize(s8), crc8(full)) << "chunk=" << chunk;
+        EXPECT_EQ(CRC16Modbus::finalize(s16), crc16Modbus(full)) << "chunk=" << chunk;
+        EXPECT_EQ(CRC32::finalize(s32), crc32(full)) << "chunk=" << chunk;
+        EXPECT_EQ(CRC32C::finalize(s32c), crc32c(full)) << "chunk=" << chunk;
     }
 
-    std::uint32_t single_byte_state = Crc32c::init();
+    std::uint32_t single_byte_state = CRC32C::init();
     for (const std::byte b: kCheckBytes)
     {
-        single_byte_state = Crc32c::update(single_byte_state, b);
+        single_byte_state = CRC32C::update(single_byte_state, b);
     }
-    EXPECT_EQ(Crc32c::finalize(single_byte_state), crc32c(kCheckBytes));
+    EXPECT_EQ(CRC32C::finalize(single_byte_state), crc32c(kCheckBytes));
 }
 
 TEST(CrcTest, CombineMatchesConcatenatedBuffers)
@@ -260,8 +260,8 @@ TEST(CrcTest, CombineMatchesConcatenatedBuffers)
     const std::uint32_t full_crc32c = crc32c(full);
 
     /* custom reflected 32-bit CRC with distinct Init and XorOut */
-    using Crc32Jamcrc = Crc<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, true, true, 0x00000000U>;
-    const std::uint32_t full_jam = Crc32Jamcrc::compute(full);
+    using CRC32JAMCRC = CRC<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, true, true, 0x00000000U>;
+    const std::uint32_t full_jam = CRC32JAMCRC::compute(full);
 
     const std::array<std::size_t, 8U> splits { 0U, 1U, 7U, 64U, 255U, 1024U, 4097U, 8192U };
     for (const std::size_t split: splits)
@@ -272,7 +272,7 @@ TEST(CrcTest, CombineMatchesConcatenatedBuffers)
         EXPECT_EQ(crc32Combine(crc32(a), crc32(b), b.size()), full_crc32) << "split=" << split;
         EXPECT_EQ(crc32cCombine(crc32c(a), crc32c(b), b.size()), full_crc32c) << "split=" << split;
         EXPECT_EQ(
-            Crc32Jamcrc::combine(Crc32Jamcrc::compute(a), Crc32Jamcrc::compute(b), b.size()),
+            CRC32JAMCRC::combine(CRC32JAMCRC::compute(a), CRC32JAMCRC::compute(b), b.size()),
             full_jam
         ) << "split=" << split;
     }
@@ -281,31 +281,31 @@ TEST(CrcTest, CombineMatchesConcatenatedBuffers)
 TEST(CrcTest, CustomReflectionNonPalindromicInitAndBitSensitivity)
 {
     /* CRC-16/XMODEM: poly=0x1021, init=0x0000, non-reflected, check=0x31C3 */
-    using Crc16Xmodem = Crc<std::uint16_t, 0x1021U, 0x0000U, false, false, 0x0000U>;
+    using Crc16Xmodem = CRC<std::uint16_t, 0x1021U, 0x0000U, false, false, 0x0000U>;
     static_assert(Crc16Xmodem::compute(kCheckBytes) == 0x31C3U);
 
     /* CRC-16/MCRF4XX: poly=0x1021, init=0xFFFF, reflected, check=0x6F91 */
-    using Crc16Mcrf4xx = Crc<std::uint16_t, 0x1021U, 0xFFFFU, true, true, 0x0000U>;
+    using Crc16Mcrf4xx = CRC<std::uint16_t, 0x1021U, 0xFFFFU, true, true, 0x0000U>;
     static_assert(Crc16Mcrf4xx::compute(kCheckBytes) == 0x6F91U);
 
     /* non-palindromic reflected seeds (RevEng CRC-16/TMS37157 and ISO-IEC-14443-3-A) */
-    using Crc16Tms37157 = Crc<std::uint16_t, 0x1021U, 0x89ECU, true, true, 0x0000U>;
+    using Crc16Tms37157 = CRC<std::uint16_t, 0x1021U, 0x89ECU, true, true, 0x0000U>;
     static_assert(Crc16Tms37157::compute(kCheckBytes) == 0x26B1U);
 
-    using Crc16Iso14443A = Crc<std::uint16_t, 0x1021U, 0xC6C6U, true, true, 0x0000U>;
+    using Crc16Iso14443A = CRC<std::uint16_t, 0x1021U, 0xC6C6U, true, true, 0x0000U>;
     static_assert(Crc16Iso14443A::compute(kCheckBytes) == 0xBF05U);
 
     /* asymmetric reflection (RefIn != RefOut): final register reflects before XorOut */
-    using Asym16NoInRefOut = Crc<std::uint16_t, 0x1021U, 0x0000U, false, true, 0x0000U>;
+    using Asym16NoInRefOut = CRC<std::uint16_t, 0x1021U, 0x0000U, false, true, 0x0000U>;
     static_assert(Asym16NoInRefOut::compute(kCheckBytes) == 0xC38CU);
 
-    using Asym16SeedEmpty = Crc<std::uint16_t, 0x1021U, 0x1234U, false, true, 0x0000U>;
+    using Asym16SeedEmpty = CRC<std::uint16_t, 0x1021U, 0x1234U, false, true, 0x0000U>;
     static_assert(Asym16SeedEmpty::compute(kEmptySpan) == 0x2C48U);
 
-    using Asym16RefInNoOut = Crc<std::uint16_t, 0x1021U, 0xFFFFU, true, false, 0x0000U>;
+    using Asym16RefInNoOut = CRC<std::uint16_t, 0x1021U, 0xFFFFU, true, false, 0x0000U>;
     static_assert(Asym16RefInNoOut::compute(kCheckBytes) == 0x89F6U);
 
-    using Asym8RefInNoOut = Crc<std::uint8_t, 0x31U, 0x00U, true, false, 0x00U>;
+    using Asym8RefInNoOut = CRC<std::uint8_t, 0x31U, 0x00U, true, false, 0x00U>;
     static_assert(Asym8RefInNoOut::compute(kCheckBytes) == 0x85U);
 
     /* flip every individual bit in both short and SIMD-sized payloads */

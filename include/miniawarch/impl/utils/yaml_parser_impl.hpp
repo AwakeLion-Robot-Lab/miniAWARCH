@@ -979,7 +979,7 @@ namespace utils {
             {
                 static_assert(
                     always_false_v<T>,
-                    "Unsupported YAML target type for YamlConfig::get<T>"
+                    "Unsupported YAML target type for YAMLConfig::get<T>"
                 );
             }
         }
@@ -1073,7 +1073,7 @@ namespace utils {
             {
                 static_assert(
                     always_false_v<DecayedT>,
-                    "Unsupported YAML value type for YamlConfig::set<T>"
+                    "Unsupported YAML value type for YAMLConfig::set<T>"
                 );
             }
         }
@@ -1200,7 +1200,7 @@ namespace utils {
         } // namespace yaml_parser
     } // namespace details
 
-    inline ryml::Callbacks YamlConfig::makeCallbacks() noexcept
+    inline ryml::Callbacks YAMLConfig::makeCallbacks() noexcept
     {
         ryml::Callbacks cb;
         cb.set_error_basic(&details::yaml_parser::onRymlErrorBasic);
@@ -1209,14 +1209,14 @@ namespace utils {
         return cb;
     }
 
-    inline YamlConfig::YamlConfig(): tree_(details::yaml_parser::makeEmptyMapTree(makeCallbacks())) {}
+    inline YAMLConfig::YAMLConfig(): tree_(details::yaml_parser::makeEmptyMapTree(makeCallbacks())) {}
 
-    inline YamlConfig::YamlConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept:
+    inline YAMLConfig::YAMLConfig(ryml::Tree&& tree, std::filesystem::path file_path) noexcept:
         tree_(std::move(tree)),
         file_path_(std::move(file_path))
     {}
 
-    inline void YamlConfig::ensureRootMap()
+    inline void YAMLConfig::ensureRootMap()
     {
         if (tree_.empty())
         {
@@ -1224,7 +1224,7 @@ namespace utils {
         }
     }
 
-    inline void YamlConfig::compactTree()
+    inline void YAMLConfig::compactTree()
     {
         if (tree_.empty() || !tree_.has_children(tree_.root_id()))
         {
@@ -1243,7 +1243,7 @@ namespace utils {
         tree_ = std::move(compacted);
     }
 
-    inline void YamlConfig::maybeAutoCompact()
+    inline void YAMLConfig::maybeAutoCompact()
     {
         const std::size_t used = tree_.arena_size();
         if (used < details::yaml_parser::kAutoCompactMinArenaBytes || tree_.empty()) // GCOVR_EXCL_BR_LINE
@@ -1257,7 +1257,7 @@ namespace utils {
         }
     }
 
-    inline std::string YamlConfig::readFileBytes(const std::filesystem::path& file_path)
+    inline std::string YAMLConfig::readFileBytes(const std::filesystem::path& file_path)
     {
         std::error_code ec;
         if (std::filesystem::is_directory(file_path, ec))
@@ -1283,7 +1283,7 @@ namespace utils {
     }
 
     inline ryml::Tree
-    YamlConfig::parseTree(std::string_view yaml_text, std::string_view source_name)
+    YAMLConfig::parseTree(std::string_view yaml_text, std::string_view source_name)
     {
         const ryml::Callbacks cb = makeCallbacks();
         ryml::Tree tree(cb);
@@ -1347,47 +1347,47 @@ namespace utils {
         throw std::runtime_error("YAML root node must be a mapping: " + std::string(source_name));
     }
 
-    inline YamlConfig YamlConfig::fromFile(const std::filesystem::path& file_path)
+    inline YAMLConfig YAMLConfig::fromFile(const std::filesystem::path& file_path)
     {
         const std::string bytes = readFileBytes(file_path);
         ryml::Tree tree = parseTree(bytes, file_path.string());
-        return YamlConfig(std::move(tree), file_path);
+        return YAMLConfig(std::move(tree), file_path);
     }
 
-    inline YamlConfig YamlConfig::fromString(std::string_view yaml_text)
+    inline YAMLConfig YAMLConfig::fromString(std::string_view yaml_text)
     {
         ryml::Tree tree = parseTree(yaml_text, "<memory>");
-        return YamlConfig(std::move(tree), std::filesystem::path {});
+        return YAMLConfig(std::move(tree), std::filesystem::path {});
     }
 
-    inline ryml::ConstNodeRef YamlConfig::getRoot() const noexcept
+    inline ryml::ConstNodeRef YAMLConfig::getRoot() const noexcept
     {
         const ryml::id_type id = tree_.root_id_maybe();
         return id != ryml::NONE ? ryml::ConstNodeRef(&tree_, id) : ryml::ConstNodeRef {};
     }
 
-    inline bool YamlConfig::has(std::string_view path) const
+    inline bool YAMLConfig::has(std::string_view path) const
     {
         return details::yaml_parser::findValidatedNode(tree_, path) != ryml::NONE;
     }
 
-    inline bool YamlConfig::isNull(std::string_view path) const
+    inline bool YAMLConfig::isNull(std::string_view path) const
     {
         const ryml::id_type id = details::yaml_parser::findValidatedNode(tree_, path);
         return id != ryml::NONE && details::yaml_parser::isNullNode(tree_, id);
     }
 
-    inline bool YamlConfig::empty() const noexcept
+    inline bool YAMLConfig::empty() const noexcept
     {
         return tree_.empty() || !tree_.has_children(tree_.root_id());
     }
 
-    inline const std::filesystem::path& YamlConfig::getFilePath() const noexcept
+    inline const std::filesystem::path& YAMLConfig::getFilePath() const noexcept
     {
         return file_path_;
     }
 
-    inline std::vector<std::string> YamlConfig::getKeys(std::string_view path) const
+    inline std::vector<std::string> YAMLConfig::getKeys(std::string_view path) const
     {
         if (!path.empty())
         {
@@ -1428,7 +1428,7 @@ namespace utils {
     }
 
     template<typename T>
-    inline T YamlConfig::get(std::string_view path) const
+    inline T YAMLConfig::get(std::string_view path) const
     {
         const ryml::id_type target = details::yaml_parser::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
@@ -1439,7 +1439,7 @@ namespace utils {
     }
 
     template<typename T>
-    inline T YamlConfig::get(std::string_view path, const T& default_val) const
+    inline T YAMLConfig::get(std::string_view path, const T& default_val) const
     {
         const ryml::id_type target = details::yaml_parser::findValidatedNode(tree_, path);
         if (target == ryml::NONE)
@@ -1450,7 +1450,7 @@ namespace utils {
     }
 
     template<typename T>
-    inline void YamlConfig::set(std::string_view path, const T& value)
+    inline void YAMLConfig::set(std::string_view path, const T& value)
     {
         details::yaml_parser::validatePathSyntax(path);
         details::yaml_parser::validateWritableValue(value);
@@ -1462,7 +1462,7 @@ namespace utils {
         maybeAutoCompact();
     }
 
-    inline bool YamlConfig::erase(std::string_view path)
+    inline bool YAMLConfig::erase(std::string_view path)
     {
         const ryml::id_type id = details::yaml_parser::findValidatedNode(tree_, path);
         if (id == ryml::NONE || tree_.is_root(id)) // GCOVR_EXCL_BR_LINE
@@ -1474,21 +1474,21 @@ namespace utils {
         return true;
     }
 
-    inline void YamlConfig::clear()
+    inline void YAMLConfig::clear()
     {
         tree_ = details::yaml_parser::makeEmptyMapTree(makeCallbacks());
     }
 
-    inline void YamlConfig::save() const
+    inline void YAMLConfig::save() const
     {
         if (file_path_.empty())
         {
-            throw std::runtime_error("cannot save YamlConfig without a bound file path");
+            throw std::runtime_error("cannot save YAMLConfig without a bound file path");
         }
         save(file_path_);
     }
 
-    inline void YamlConfig::save(const std::filesystem::path& file_path) const
+    inline void YAMLConfig::save(const std::filesystem::path& file_path) const
     {
         if (file_path.empty())
         {
@@ -1584,7 +1584,7 @@ namespace utils {
         }
     }
 
-    inline std::string YamlConfig::toString() const
+    inline std::string YAMLConfig::toString() const
     {
         if (tree_.empty() || !tree_.has_children(tree_.root_id()))
         {

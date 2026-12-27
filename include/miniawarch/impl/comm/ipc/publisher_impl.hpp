@@ -93,7 +93,7 @@ namespace comm {
             capacity_(capacity),
             depth_(depth),
             region_(
-                layout::encodeTopicShmName(topic),
+                layout::encodeTopicSHMName(topic),
                 computeRegionSize(capacity, depth),
                 osal::SHMOpenMode::CreateOrRecover
             )

@@ -255,7 +255,7 @@ namespace comm {
          * @tparam T candidate message or variable-payload header type
          */
         template<typename T>
-        concept RawPodMessageCpt = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>
+        concept RawPODMessageCpt = std::is_trivially_copyable_v<T> && std::is_standard_layout_v<T>
             && (alignof(T) <= kCacheLineSize);
 
         /***
@@ -263,7 +263,7 @@ namespace comm {
          * @tparam HeaderT fixed POD header placed at offset 0 of each slot
          */
         template<typename HeaderT>
-            requires RawPodMessageCpt<HeaderT>
+            requires RawPODMessageCpt<HeaderT>
         struct RawVariable {
             /***
              * @brief fixed POD header type stored at the beginning of every slot
@@ -329,7 +329,7 @@ namespace comm {
                 {
                     return ChannelMode::RawPool;
                 }
-                else if constexpr (RawPodMessageCpt<MsgT>)
+                else if constexpr (RawPODMessageCpt<MsgT>)
                 {
                     return sizeof(MsgT) > kInlineThreshold ? ChannelMode::RawPool
                                                            : ChannelMode::Inline;
@@ -720,7 +720,7 @@ namespace comm {
          * @throw std::invalid_argument empty topic, leading/trailing slash, empty segment,
          *                              dot segment, or unsupported character
          */
-        [[nodiscard]] inline std::string encodeTopicShmName(std::string_view topic)
+        [[nodiscard]] inline std::string encodeTopicSHMName(std::string_view topic)
         {
             if (topic.empty() || topic.front() == '/' || topic.back() == '/')
             {
@@ -783,7 +783,7 @@ using comm::layout::getChannelMode;
 using comm::layout::is_raw_variable_v;
 using comm::layout::RawHeader;
 using comm::layout::RawHeaderT;
-using comm::layout::RawPodMessageCpt;
+using comm::layout::RawPODMessageCpt;
 using comm::layout::RawVariable;
 using comm::layout::TopicState;
 using comm::layout::TypeTag;

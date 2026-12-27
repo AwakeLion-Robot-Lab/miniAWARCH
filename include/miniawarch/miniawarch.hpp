@@ -15,9 +15,43 @@
 #ifndef MINIAWARCH__MINIAWARCH_HPP
 #define MINIAWARCH__MINIAWARCH_HPP
 
-// miniAWARCH library
-#include "miniawarch/comm.hpp"
-#include "miniawarch/osal.hpp"
-#include "miniawarch/utils.hpp"
+// miniAWARCH OSAL
+#include "miniawarch/osal/event.hpp"
+#include "miniawarch/osal/shm.hpp"
+#include "miniawarch/osal/thread.hpp"
+#include "miniawarch/osal/time.hpp"
+
+// miniAWARCH Utilities
+#include "miniawarch/utils/align.hpp"
+#include "miniawarch/utils/crc.hpp"
+#include "miniawarch/utils/logger.hpp"
+#include "miniawarch/utils/mempool.hpp"
+#include "miniawarch/utils/mpmc_queue.hpp"
+#include "miniawarch/utils/packet_buffer.hpp"
+#include "miniawarch/utils/seqlock.hpp"
+#include "miniawarch/utils/spsc_queue.hpp"
+#include "miniawarch/utils/tf_traits.hpp"
+#include "miniawarch/utils/urdf_parser.hpp"
+#include "miniawarch/utils/yaml_parser.hpp"
+
+// miniAWARCH Communication (Core & Shared-Memory IPC)
+#include "miniawarch/comm/base_publisher.hpp"
+#include "miniawarch/comm/base_subscriber.hpp"
+#include "miniawarch/comm/base_synchronizer.hpp"
+#include "miniawarch/comm/blackboard.hpp"
+#include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/seam_synchronizer.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+#include "miniawarch/comm/layout.hpp"
+#include "miniawarch/comm/serializer.hpp"
+#include "miniawarch/comm/tf.hpp"
+
+// miniAWARCH Communication (Remote Zenoh-Pico)
+#if defined(ZENOH_LINUX) && __has_include(<zenoh-pico.h>)
+    #include "miniawarch/comm/web/zenoh_publisher.hpp"
+    #include "miniawarch/comm/web/zenoh_session.hpp"
+    #include "miniawarch/comm/web/zenoh_subscriber.hpp"
+#endif
 
 #endif //! MINIAWARCH__MINIAWARCH_HPP

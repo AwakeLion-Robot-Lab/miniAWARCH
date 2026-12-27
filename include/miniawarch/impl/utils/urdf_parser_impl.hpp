@@ -533,9 +533,9 @@ namespace utils {
         }
 
         namespace details {
-            using XmlElement = tinyxml2::XMLElement;
+            using XMLElement = tinyxml2::XMLElement;
 
-            inline const XmlElement* findChild(const XmlElement& node, const char* tag)
+            inline const XMLElement* findChild(const XMLElement& node, const char* tag)
             {
                 const auto* child = node.FirstChildElement(tag);
                 if (child && child->NextSiblingElement(tag))
@@ -547,7 +547,7 @@ namespace utils {
                 return child;
             }
 
-            inline const XmlElement& requireChild(const XmlElement& node, const char* tag)
+            inline const XMLElement& requireChild(const XMLElement& node, const char* tag)
             {
                 if (const auto* child = findChild(node, tag))
                 {
@@ -556,7 +556,7 @@ namespace utils {
                 throw ParseError("Missing <" + std::string(tag) + "> in <" + node.Name() + ">");
             }
 
-            inline const char* requireAttribute(const XmlElement& node, const char* name)
+            inline const char* requireAttribute(const XMLElement& node, const char* name)
             {
                 const char* value = node.Attribute(name);
                 if (value
@@ -570,13 +570,13 @@ namespace utils {
                 );
             }
 
-            inline double doubleAttribute(const XmlElement& node, const char* name)
+            inline double doubleAttribute(const XMLElement& node, const char* name)
             {
                 return parseDouble(requireAttribute(node, name));
             }
 
             inline double defaultedDouble(
-                const XmlElement& node,
+                const XMLElement& node,
                 const char* name,
                 double default_value,
                 [[maybe_unused]] Logger* logger
@@ -595,7 +595,7 @@ namespace utils {
                 return default_value;
             }
 
-            inline Pose readPose(const XmlElement* node)
+            inline Pose readPose(const XMLElement* node)
             {
                 Pose pose;
                 if (node)
@@ -612,7 +612,7 @@ namespace utils {
                 return pose;
             }
 
-            inline Twist readTwist(const XmlElement* node)
+            inline Twist readTwist(const XMLElement* node)
             {
                 Twist twist;
                 if (node)
@@ -644,7 +644,7 @@ namespace utils {
             }
 
             /* A name-only visual material is resolved after all definitions have been read. */
-            inline MaterialSharedPtr readMaterial(const XmlElement& node, bool allow_reference)
+            inline MaterialSharedPtr readMaterial(const XMLElement& node, bool allow_reference)
             {
                 auto material = std::make_shared<Material>();
                 material->name = requireAttribute(node, "name");
@@ -669,7 +669,7 @@ namespace utils {
                 return material;
             }
 
-            inline GeometrySharedPtr readGeometry(const XmlElement& node)
+            inline GeometrySharedPtr readGeometry(const XMLElement& node)
             {
                 const auto* shape = node.FirstChildElement();
                 if (!shape || shape->NextSiblingElement())
@@ -709,7 +709,7 @@ namespace utils {
                 throw ParseError("Unsupported URDF 1.0 geometry: " + std::string(type));
             }
 
-            inline InertialSharedPtr readInertial(const XmlElement& node)
+            inline InertialSharedPtr readInertial(const XMLElement& node)
             {
                 auto inertia = std::make_shared<Inertial>();
                 inertia->origin = readPose(findChild(node, "origin"));
@@ -735,7 +735,7 @@ namespace utils {
             }
 
             template<typename ShapeRecord>
-            inline void readShapeRecord(ShapeRecord& record, const XmlElement& node)
+            inline void readShapeRecord(ShapeRecord& record, const XMLElement& node)
             {
                 if (const char* name = node.Attribute("name"))
                 {
@@ -752,7 +752,7 @@ namespace utils {
                     && lhs.color.a == rhs.color.a;
             }
 
-            inline LinkSharedPtr readLink(const XmlElement& node, Model::MaterialMap& materials)
+            inline LinkSharedPtr readLink(const XMLElement& node, Model::MaterialMap& materials)
             {
                 auto link = std::make_shared<Link>();
                 link->name = requireAttribute(node, "name");
@@ -825,7 +825,7 @@ namespace utils {
                 throw ParseError("Unsupported joint type: " + std::string(type));
             }
 
-            inline JointSharedPtr readJoint(const XmlElement& node, Logger* logger)
+            inline JointSharedPtr readJoint(const XMLElement& node, Logger* logger)
             {
                 using Type = Joint::Type;
                 auto joint = std::make_shared<Joint>();
@@ -915,7 +915,7 @@ namespace utils {
 
         namespace details {
             inline VisualSensorSharedPtr
-            readCamera(const XmlElement& node, [[maybe_unused]] Logger* logger)
+            readCamera(const XMLElement& node, [[maybe_unused]] Logger* logger)
             {
                 auto camera = std::make_shared<Camera>();
                 const auto& image = requireChild(node, "image");
@@ -966,7 +966,7 @@ namespace utils {
             }
 
             inline void readScanAxis(
-                const XmlElement* node,
+                const XMLElement* node,
                 unsigned int& samples,
                 double& resolution,
                 double& min_angle,
@@ -987,7 +987,7 @@ namespace utils {
                 max_angle = defaultedDouble(*node, "max_angle", max_angle, logger);
             }
 
-            inline VisualSensorSharedPtr readRay(const XmlElement& node, Logger* logger)
+            inline VisualSensorSharedPtr readRay(const XMLElement& node, Logger* logger)
             {
                 auto ray = std::make_shared<Ray>();
                 const auto* scan = findChild(node, "scan");

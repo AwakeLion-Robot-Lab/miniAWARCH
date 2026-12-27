@@ -122,7 +122,7 @@ namespace comm {
          * @tparam T trivially copyable standard-layout payload type
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<T>
+            requires layout::RawPODMessageCpt<T>
         struct SlotSnapshot {
             /***
              * @brief copied payload value
@@ -153,7 +153,7 @@ namespace comm {
          *          on the heap) and must not outlive that `Blackboard` instance.
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+            requires layout::RawPODMessageCpt<std::remove_const_t<T>>
         class SlotHandle {
         public:
             /***
@@ -282,7 +282,7 @@ namespace comm {
 
             friend class Blackboard;
             template<typename U>
-                requires layout::RawPodMessageCpt<std::remove_const_t<U>>
+                requires layout::RawPODMessageCpt<std::remove_const_t<U>>
             friend class SlotHandle;
         };
 
@@ -376,7 +376,7 @@ namespace comm {
          */
         template<typename T>
             requires(
-                layout::RawPodMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>
+                layout::RawPODMessageCpt<T> && !std::is_convertible_v<const T&, std::string_view>
             )
         Blackboard& add(
             std::string_view key,
@@ -423,7 +423,7 @@ namespace comm {
          * @throw std::runtime_error slot metadata out of bounds or `T` mismatches frozen type
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+            requires layout::RawPODMessageCpt<std::remove_const_t<T>>
         [[nodiscard]] SlotHandle<T> resolve(std::string_view key);
 
         /***
@@ -438,7 +438,7 @@ namespace comm {
          * @throw std::runtime_error slot metadata out of bounds or `T` mismatches frozen type
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+            requires layout::RawPODMessageCpt<std::remove_const_t<T>>
         [[nodiscard]] SlotHandle<const std::remove_const_t<T>> resolve(std::string_view key) const;
 
         /***
@@ -457,7 +457,7 @@ namespace comm {
          *                          instance (`EWOULDBLOCK`)
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<T>
+            requires layout::RawPODMessageCpt<T>
         void set(
             std::string_view key,
             const T& value,
@@ -483,7 +483,7 @@ namespace comm {
          *         `std::nullopt` otherwise
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<T>
+            requires layout::RawPODMessageCpt<T>
         [[nodiscard]] std::optional<T> get(
             std::string_view key,
             osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
@@ -557,7 +557,7 @@ namespace comm {
          * @tparam T trivially copyable standard-layout payload type
          */
         template<typename T>
-            requires layout::RawPodMessageCpt<T>
+            requires layout::RawPODMessageCpt<T>
         class slot_view_t {
         public:
             /***
@@ -611,7 +611,7 @@ namespace comm {
          * @brief resolve and type-check `key` on a mutable or const `Blackboard`
          */
         template<typename T, typename SelfT>
-            requires layout::RawPodMessageCpt<std::remove_const_t<T>>
+            requires layout::RawPODMessageCpt<std::remove_const_t<T>>
         [[nodiscard]] static SlotHandle<T> resolveSlot(SelfT& self, std::string_view key);
 
         /***

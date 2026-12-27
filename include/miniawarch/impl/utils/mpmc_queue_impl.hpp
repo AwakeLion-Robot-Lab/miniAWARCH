@@ -34,7 +34,7 @@ namespace utils {
      * @throw std::invalid_argument capacity < 2 or rounded capacity overflows
      */
     template<typename DataT, typename Allocator>
-    inline MpmcQueue<DataT, Allocator>::MpmcQueue(std::size_t capacity, const Allocator& alloc):
+    inline MPMCQueue<DataT, Allocator>::MPMCQueue(std::size_t capacity, const Allocator& alloc):
         mask_(roundUpPow2(capacity) - 1),
         alloc_(alloc),
         buffer_(nullptr),
@@ -43,23 +43,23 @@ namespace utils {
     {
         static_assert(
             std::atomic<std::size_t>::is_always_lock_free,
-            "MpmcQueue requires lock-free std::atomic<std::size_t>"
+            "MPMCQueue requires lock-free std::atomic<std::size_t>"
         );
         static_assert(
             std::is_default_constructible_v<value_t>,
-            "MpmcQueue pre-constructs all ring cells at initialization"
+            "MPMCQueue pre-constructs all ring cells at initialization"
         );
 
         /* roundUpPow2() returns 0 on overflow, underflowing mask_ to SIZE_MAX */
         if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())
             throw std::invalid_argument(
-                "MpmcQueue capacity must be >= 2 and fit in a power-of-2 size_t"
+                "MPMCQueue capacity must be >= 2 and fit in a power-of-2 size_t"
             );
 
         const std::size_t r_capacity = mask_ + 1;
         if (r_capacity > allocator_trait::max_size(alloc_)
             || r_capacity > (std::numeric_limits<std::size_t>::max() / sizeof(cell_t)))
-            throw std::invalid_argument("MpmcQueue: requested capacity too large");
+            throw std::invalid_argument("MPMCQueue: requested capacity too large");
 
         buffer_ = allocator_trait::allocate(alloc_, r_capacity);
         if (buffer_ == nullptr)
@@ -87,7 +87,7 @@ namespace utils {
      * @brief destructor
      */
     template<typename DataT, typename Allocator>
-    inline MpmcQueue<DataT, Allocator>::~MpmcQueue()
+    inline MPMCQueue<DataT, Allocator>::~MPMCQueue()
     {
         if (buffer_ != nullptr)
         {
@@ -107,7 +107,7 @@ namespace utils {
      */
     template<typename DataT, typename Allocator>
     template<typename U>
-    inline bool MpmcQueue<DataT, Allocator>::push(U&& data) noexcept
+    inline bool MPMCQueue<DataT, Allocator>::push(U&& data) noexcept
     {
         static_assert(
             std::is_nothrow_assignable_v<value_t&, U>,
@@ -160,7 +160,7 @@ namespace utils {
      * @return true on success; false when the ring buffer is empty or head cell is mid-write
      */
     template<typename DataT, typename Allocator>
-    inline bool MpmcQueue<DataT, Allocator>::pop(value_t& data) noexcept
+    inline bool MPMCQueue<DataT, Allocator>::pop(value_t& data) noexcept
     {
         static_assert(
             std::is_nothrow_move_assignable_v<value_t>,
@@ -213,7 +213,7 @@ namespace utils {
      * @retval capacity of ring buffer
      */
     template<typename DataT, typename Allocator>
-    inline std::size_t MpmcQueue<DataT, Allocator>::getCapacity() const noexcept
+    inline std::size_t MPMCQueue<DataT, Allocator>::getCapacity() const noexcept
     {
         return mask_ + 1;
     }
@@ -223,7 +223,7 @@ namespace utils {
      * @retval clamped used slot count in [0, getCapacity()]
      */
     template<typename DataT, typename Allocator>
-    inline std::size_t MpmcQueue<DataT, Allocator>::getSize() const noexcept
+    inline std::size_t MPMCQueue<DataT, Allocator>::getSize() const noexcept
     {
         /* relaxed loads may observe skewed indices; clamp signed diff to [0, capacity] */
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
@@ -242,7 +242,7 @@ namespace utils {
      * @retval clamped remaining slot count in [0, getCapacity()]
      */
     template<typename DataT, typename Allocator>
-    inline std::size_t MpmcQueue<DataT, Allocator>::getRestSize() const noexcept
+    inline std::size_t MPMCQueue<DataT, Allocator>::getRestSize() const noexcept
     {
         return (mask_ + 1) - getSize();
     }
@@ -252,7 +252,7 @@ namespace utils {
      * @retval current write ticket index
      */
     template<typename DataT, typename Allocator>
-    inline std::size_t MpmcQueue<DataT, Allocator>::getWritePosition() const noexcept
+    inline std::size_t MPMCQueue<DataT, Allocator>::getWritePosition() const noexcept
     {
         /* relaxed: exposes monotonic ticket counter without payload synchronization */
         return wIdx_.load(std::memory_order_relaxed);
@@ -264,7 +264,7 @@ namespace utils {
      * @return slot offset in [0, mask_]
      */
     template<typename DataT, typename Allocator>
-    inline std::size_t MpmcQueue<DataT, Allocator>::toPtr(std::size_t idx) const noexcept
+    inline std::size_t MPMCQueue<DataT, Allocator>::toPtr(std::size_t idx) const noexcept
     {
         return idx & mask_;
     }

@@ -674,13 +674,13 @@ namespace comm {
             );
             static_assert(
                 (kChannelMode != layout::ChannelMode::Inline)
-                    || (layout::RawPodMessageCpt<MsgT> && sizeof(MsgT) <= layout::kInlineThreshold),
-                "comm: ChannelMode::Inline requires layout::RawPodMessageCpt<MsgT> with "
+                    || (layout::RawPODMessageCpt<MsgT> && sizeof(MsgT) <= layout::kInlineThreshold),
+                "comm: ChannelMode::Inline requires layout::RawPODMessageCpt<MsgT> with "
                 "sizeof(MsgT) <= 64"
             );
             static_assert(
-                (kChannelMode != layout::ChannelMode::RawPool) || layout::RawPodMessageCpt<RawHeader>,
-                "comm: ChannelMode::RawPool requires layout::RawPodMessageCpt header or payload type"
+                (kChannelMode != layout::ChannelMode::RawPool) || layout::RawPODMessageCpt<RawHeader>,
+                "comm: ChannelMode::RawPool requires layout::RawPODMessageCpt header or payload type"
             );
             static_assert(
                 !kSerializedMode || HasSerializerTraitsCpt<MsgT>,

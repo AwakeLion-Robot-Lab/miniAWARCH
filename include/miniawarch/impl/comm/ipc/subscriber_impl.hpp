@@ -68,7 +68,7 @@ namespace comm {
                 {
                     throw std::invalid_argument("Subscriber: invalid ReceivePolicy");
                 }
-                return layout::encodeTopicShmName(topic);
+                return layout::encodeTopicSHMName(topic);
             }
         } // namespace details
 

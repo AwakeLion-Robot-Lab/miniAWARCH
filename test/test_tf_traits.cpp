@@ -122,7 +122,7 @@ namespace {
 using namespace mar::tf;
 using namespace tf_test_links;
 using mar::comm::Blackboard;
-using mar::comm::layout::RawPodMessageCpt;
+using mar::comm::layout::RawPODMessageCpt;
 using mar::test::uniqueTestName;
 
 constexpr double kPi = 3.14159265358979323846;
@@ -142,21 +142,21 @@ struct NoEigenMallocGuard {
     }
 };
 
-static_assert(RawPodMessageCpt<Translation<double>>);
-static_assert(RawPodMessageCpt<Translation<float>>);
-static_assert(RawPodMessageCpt<Rotation<double>>);
-static_assert(RawPodMessageCpt<Rotation<float>>);
-static_assert(RawPodMessageCpt<Transform<double>>);
-static_assert(RawPodMessageCpt<Transform<float>>);
-static_assert(RawPodMessageCpt<StampedTransform<double>>);
-static_assert(RawPodMessageCpt<StampedTransform<float>>);
-static_assert(RawPodMessageCpt<WorldLink::Pose>);
+static_assert(RawPODMessageCpt<Translation<double>>);
+static_assert(RawPODMessageCpt<Translation<float>>);
+static_assert(RawPODMessageCpt<Rotation<double>>);
+static_assert(RawPODMessageCpt<Rotation<float>>);
+static_assert(RawPODMessageCpt<Transform<double>>);
+static_assert(RawPODMessageCpt<Transform<float>>);
+static_assert(RawPODMessageCpt<StampedTransform<double>>);
+static_assert(RawPODMessageCpt<StampedTransform<float>>);
+static_assert(RawPODMessageCpt<WorldLink::Pose>);
 static_assert(PoseCpt<WorldLink::Pose>);
 static_assert(!PoseCpt<Transform<double>>);
 
-static_assert(RawPodMessageCpt<Joint<BaseLink>>);
-static_assert(RawPodMessageCpt<Joint<ImuLink>>);
-static_assert(RawPodMessageCpt<Joint<GimbalPitchLink>>);
+static_assert(RawPODMessageCpt<Joint<BaseLink>>);
+static_assert(RawPODMessageCpt<Joint<ImuLink>>);
+static_assert(RawPODMessageCpt<Joint<GimbalPitchLink>>);
 static_assert(sizeof(Joint<BaseLink>) == 56U);
 static_assert(sizeof(Joint<ImuLink>) == 56U);
 static_assert(sizeof(Joint<GimbalPitchLink>) == 28U);
@@ -165,17 +165,17 @@ using DoubleTree = TransformTree<BaseLink, ImuLink, CameraLink>;
 using StaticSubTree = TransformTree<ImuLink, CameraLink>;
 using DynamicSubTree = TransformTree<BaseLink, GimbalYawLink, GimbalPitchLink>;
 
-static_assert(DoubleTree::kIsContiguousPod);
+static_assert(DoubleTree::kIsContiguousPOD);
 static_assert(std::is_trivially_copyable_v<DoubleTree>);
 static_assert(std::is_standard_layout_v<DoubleTree>);
-static_assert(RawPodMessageCpt<DoubleTree>);
+static_assert(RawPODMessageCpt<DoubleTree>);
 static_assert(sizeof(DoubleTree) == 3U * 56U);
 static_assert(DoubleTree::getRawByteSize() == 3U * 56U);
 
-static_assert(DynamicSubTree::kIsContiguousPod);
+static_assert(DynamicSubTree::kIsContiguousPOD);
 static_assert(std::is_trivially_copyable_v<DynamicSubTree>);
 static_assert(std::is_standard_layout_v<DynamicSubTree>);
-static_assert(RawPodMessageCpt<DynamicSubTree>);
+static_assert(RawPODMessageCpt<DynamicSubTree>);
 
 static_assert(LinkCpt<WorldLink>);
 static_assert(LinkCpt<GimbalPitchLink>);
@@ -202,11 +202,11 @@ static_assert(StatefulJointCpt<BaseLink, RevoluteArmLink, double>);
 static_assert(TrackableJointCpt<RevoluteArmLink>);
 static_assert(!TrackableJointCpt<BaseLink>);
 
-static_assert(std::same_as<LcaT<WorldLink, WorldLink>, WorldLink>);
-static_assert(std::same_as<LcaT<WorldLink, ImuLink>, WorldLink>);
-static_assert(std::same_as<LcaT<ImuLink, CameraLink>, BaseLink>);
-static_assert(std::same_as<LcaT<CameraLink, GimbalPitchLink>, BaseLink>);
-static_assert(std::same_as<LcaT<ImuLink, DisconnectedRootLink>, NullLink>);
+static_assert(std::same_as<LCAT<WorldLink, WorldLink>, WorldLink>);
+static_assert(std::same_as<LCAT<WorldLink, ImuLink>, WorldLink>);
+static_assert(std::same_as<LCAT<ImuLink, CameraLink>, BaseLink>);
+static_assert(std::same_as<LCAT<CameraLink, GimbalPitchLink>, BaseLink>);
+static_assert(std::same_as<LCAT<ImuLink, DisconnectedRootLink>, NullLink>);
 static_assert(ConnectedLinksCpt<CameraLink, GimbalPitchLink>);
 static_assert(!ConnectedLinksCpt<CameraLink, DisconnectedRootLink>);
 

@@ -64,7 +64,7 @@ using mar::comm::ipc::Subscriber;
 using mar::comm::layout::ChannelMode;
 using mar::comm::layout::getChannelMode;
 using mar::comm::layout::is_raw_variable_v;
-using mar::comm::layout::RawPodMessageCpt;
+using mar::comm::layout::RawPODMessageCpt;
 using mar::comm::layout::TypeTag;
 using mar::msg::Header;
 using mar::msg::Imu;
@@ -103,21 +103,21 @@ template<typename SubT, typename MsgT>
 concept HasValueSubscribeCpt = requires(SubT& s, MsgT& out) { s.subscribe(out); };
 
 /* compile-time verification of generated traits, channel modes, TypeTag, and API pruning */
-static_assert(RawPodMessageCpt<Header>);
+static_assert(RawPODMessageCpt<Header>);
 static_assert(sizeof(Header) == 16U);
 static_assert(alignof(Header) == 8U);
 static_assert(getChannelMode<Header>() == ChannelMode::Inline);
 static_assert(TypeTag<Header>::getName() == "mar.msg.Header");
 static_assert(HasTimestampTraitsCpt<Header>);
 
-static_assert(RawPodMessageCpt<Imu>);
+static_assert(RawPODMessageCpt<Imu>);
 static_assert(sizeof(Imu) == 40U);
 static_assert(alignof(Imu) == 8U);
 static_assert(getChannelMode<Imu>() == ChannelMode::Inline);
 static_assert(TypeTag<Imu>::getName() == "mar.msg.Imu");
 static_assert(HasTimestampTraitsCpt<Imu>);
 
-static_assert(RawPodMessageCpt<Servo>);
+static_assert(RawPODMessageCpt<Servo>);
 static_assert(sizeof(Servo) == 32U);
 static_assert(alignof(Servo) == 8U);
 static_assert(getChannelMode<Servo>() == ChannelMode::Inline);
@@ -131,11 +131,11 @@ static_assert(Serializer<LogT>::getSchema() == "mar.msg.Log");
 static_assert(Serializer<LogT>::getFileID() == "MLOG");
 static_assert(IsFlatBuffersTableViewCpt<Log>);
 
-static_assert(RawPodMessageCpt<SamplePoint>);
-static_assert(RawPodMessageCpt<AlignedBlock16>);
-static_assert(RawPodMessageCpt<SmallScalarFrame>);
-static_assert(RawPodMessageCpt<LargeFixedFrame>);
-static_assert(RawPodMessageCpt<VariableHeader>);
+static_assert(RawPODMessageCpt<SamplePoint>);
+static_assert(RawPODMessageCpt<AlignedBlock16>);
+static_assert(RawPODMessageCpt<SmallScalarFrame>);
+static_assert(RawPODMessageCpt<LargeFixedFrame>);
+static_assert(RawPODMessageCpt<VariableHeader>);
 
 static_assert(getChannelMode<SamplePoint>() == ChannelMode::Inline);
 static_assert(getChannelMode<AlignedBlock16>() == ChannelMode::Inline);

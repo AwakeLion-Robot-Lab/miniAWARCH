@@ -76,13 +76,13 @@ namespace osal {
         inline constexpr bool isValidSchedPolicy(SchedPolicy policy) noexcept
         {
             return policy == SchedPolicy::Other || policy == SchedPolicy::Batch
-                || policy == SchedPolicy::Idle || policy == SchedPolicy::Fifo
+                || policy == SchedPolicy::Idle || policy == SchedPolicy::FIFO
                 || policy == SchedPolicy::RR;
         }
 
         inline constexpr bool isRealtimePolicy(SchedPolicy policy) noexcept
         {
-            return policy == SchedPolicy::Fifo || policy == SchedPolicy::RR;
+            return policy == SchedPolicy::FIFO || policy == SchedPolicy::RR;
         }
 
         inline constexpr int toPosixSchedPolicy(SchedPolicy policy) noexcept
@@ -95,7 +95,7 @@ namespace osal {
                     return kSchedBatch;
                 case SchedPolicy::Idle:
                     return kSchedIdle;
-                case SchedPolicy::Fifo:
+                case SchedPolicy::FIFO:
                     return SCHED_FIFO;
                 case SchedPolicy::RR:
                     return SCHED_RR;
@@ -120,7 +120,7 @@ namespace osal {
             }
             if (masked == SCHED_FIFO) // GCOVR_EXCL_BR_LINE
             {
-                return SchedPolicy::Fifo; // GCOVR_EXCL_LINE
+                return SchedPolicy::FIFO; // GCOVR_EXCL_LINE
             }
             if (masked == SCHED_RR) // GCOVR_EXCL_BR_LINE
             {
@@ -533,7 +533,7 @@ namespace osal {
 
     inline CPUSet& CPUSet::add(std::size_t cpu)
     {
-        if (cpu >= kMaxCpus)
+        if (cpu >= kMaxCPUs)
         {
             throw std::out_of_range("osal::CPUSet::add: cpu index out of range");
         }
@@ -543,7 +543,7 @@ namespace osal {
 
     inline bool CPUSet::contains(std::size_t cpu) const noexcept
     {
-        if (cpu >= kMaxCpus)
+        if (cpu >= kMaxCPUs)
         {
             return false;
         }
@@ -823,7 +823,7 @@ namespace osal {
         return joinable_;
     }
 
-    inline pid_t Thread::getTid() const noexcept
+    inline pid_t Thread::getTID() const noexcept
     {
         return joinable_ ? tid_ : 0;
     }
@@ -1254,7 +1254,7 @@ namespace osal {
             }
             CPUSet parsed_affinity;
             std::size_t remaining = static_cast<std::size_t>(CPU_COUNT(&raw_set));
-            for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCpus && remaining > 0U; ++cpu)
+            for (std::size_t cpu = 0U; cpu < CPUSet::kMaxCPUs && remaining > 0U; ++cpu)
             {
                 if (CPU_ISSET(static_cast<int>(cpu), &raw_set) != 0)
                 {
@@ -1285,12 +1285,12 @@ namespace osal {
             return option;
         }
 
-        inline pid_t getTid() noexcept
+        inline pid_t getTID() noexcept
         {
             return static_cast<pid_t>(::syscall(SYS_gettid));
         }
 
-        inline int getCurrentCpu() noexcept
+        inline int getCurrentCPU() noexcept
         {
             return ::sched_getcpu();
         }

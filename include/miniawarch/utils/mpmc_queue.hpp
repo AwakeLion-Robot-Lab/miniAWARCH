@@ -39,7 +39,7 @@ namespace utils {
      * @details inspired by [Vyukov's MPMCQueue](https://www.1024cores.net/home/lock-free-algorithms/queues/bounded-mpmc-queue) and Linux kfifo
      */
     template<typename DataT, typename Allocator = std::allocator<DataT>>
-    class MpmcQueue {
+    class MPMCQueue {
     public:
         /***
          * @brief element value type
@@ -52,22 +52,22 @@ namespace utils {
          * @param alloc allocator instance rebound to internal cell storage
          * @throw std::invalid_argument capacity < 2 or rounded capacity overflows
          */
-        explicit MpmcQueue(std::size_t capacity, const Allocator& alloc = Allocator());
+        explicit MPMCQueue(std::size_t capacity, const Allocator& alloc = Allocator());
 
         /***
          * @brief destructor
          */
-        ~MpmcQueue();
+        ~MPMCQueue();
 
         /***
          * @brief disable copying
          */
-        MpmcQueue(const MpmcQueue&) = delete;
+        MPMCQueue(const MPMCQueue&) = delete;
 
         /***
          * @brief disable copy assignment
          */
-        MpmcQueue& operator=(const MpmcQueue&) = delete;
+        MPMCQueue& operator=(const MPMCQueue&) = delete;
 
         /***
          * @brief push data into ring buffer without locking
@@ -166,7 +166,7 @@ namespace utils {
 
 } // namespace utils
 
-using utils::MpmcQueue;
+using utils::MPMCQueue;
 } // namespace mar
 
 #include "miniawarch/impl/utils/mpmc_queue_impl.hpp"

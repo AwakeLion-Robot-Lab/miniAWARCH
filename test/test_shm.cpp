@@ -81,7 +81,7 @@ TEST(ShmNormalTest, CreateAttachAndReadWrite)
     EXPECT_EQ(owner.getSize(), 4096U);
     EXPECT_EQ(owner.getName(), "/aw_" + seg);
     ASSERT_NE(owner.getData(), nullptr);
-    EXPECT_GE(owner.getFd(), 0);
+    EXPECT_GE(owner.getFD(), 0);
 
     const std::uint64_t payload = 0x1122334455667788ULL;
     std::memcpy(owner.getData(), &payload, sizeof(payload));
@@ -136,7 +136,7 @@ TEST(ShmNormalTest, MoveSemanticsResetMovedFrom)
     EXPECT_EQ(a.getSize(), 0U);
     EXPECT_FALSE(a.isOwner());
     EXPECT_FALSE(a.isCreated());
-    EXPECT_EQ(a.getFd(), -1);
+    EXPECT_EQ(a.getFD(), -1);
 
     EXPECT_EQ(b.getData(), orig_ptr);
     EXPECT_EQ(b.getSize(), 2048U);
@@ -267,11 +267,11 @@ TEST(ShmAnonymousTest, MemfdSizeSealingAndForkSharing)
     EXPECT_TRUE(anon.isOwner());
     EXPECT_TRUE(anon.isCreated());
     EXPECT_EQ(anon.getSize(), 4096U);
-    ASSERT_GE(anon.getFd(), 0);
+    ASSERT_GE(anon.getFD(), 0);
 
-    EXPECT_EQ(::ftruncate(anon.getFd(), 128), -1);
+    EXPECT_EQ(::ftruncate(anon.getFD(), 128), -1);
     EXPECT_EQ(errno, EPERM);
-    EXPECT_EQ(::ftruncate(anon.getFd(), 8192), -1);
+    EXPECT_EQ(::ftruncate(anon.getFD(), 8192), -1);
     EXPECT_EQ(errno, EPERM);
 
     constexpr std::uint64_t kChildWord = 0x55AA66BB77CC88DDULL;
@@ -465,8 +465,8 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         if (holder == 0)
         {
             (void)::close(block_pipe[0]);
-            (void)::close(owner.getFd());
-            (void)::close(attached->getFd());
+            (void)::close(owner.getFD());
+            (void)::close(attached->getFD());
             auto child_shm = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
             if (!child_shm)
             {
@@ -511,8 +511,8 @@ TEST(ShmNormalTest, IdentityProbeNonBlockingAttachAndOfdRangeLocks)
         if (child == 0)
         {
             (void)::close(ready_pipe[0]);
-            (void)::close(owner.getFd());
-            (void)::close(attached->getFd());
+            (void)::close(owner.getFD());
+            (void)::close(attached->getFD());
             auto child_shm = SHM<SHMType::Normal>::tryOpenExisting(seg, 4096U);
             if (!child_shm || !child_shm->tryLockRange(195U, 1U))
             {

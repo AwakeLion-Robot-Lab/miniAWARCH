@@ -237,7 +237,7 @@ namespace osal {
          * @throw std::invalid_argument negative `fd` or unrecognized `mode`
          * @throw std::system_error `fcntl(2)` validation or flag update failure
          */
-        [[nodiscard]] static Event adoptFd(int fd, EventMode mode);
+        [[nodiscard]] static Event adoptFD(int fd, EventMode mode);
 
         /***
          * @brief receive an `Event` over a Unix domain socket via `SCM_RIGHTS` and verify its mode
@@ -266,7 +266,7 @@ namespace osal {
         Event& operator=(const Event&) = delete;
 
         /***
-         * @brief transfer descriptor ownership, leaving `other` invalid (`getFd() == -1`)
+         * @brief transfer descriptor ownership, leaving `other` invalid (`getFD() == -1`)
          */
         Event(Event&& other) noexcept;
 
@@ -276,14 +276,14 @@ namespace osal {
         Event& operator=(Event&& other) noexcept;
 
         /***
-         * @brief check whether this instance owns a valid descriptor (`getFd() >= 0`)
+         * @brief check whether this instance owns a valid descriptor (`getFD() >= 0`)
          */
         [[nodiscard]] bool valid() const noexcept;
 
         /***
          * @brief get the underlying Linux file descriptor, or `-1` if moved-from
          */
-        [[nodiscard]] int getFd() const noexcept;
+        [[nodiscard]] int getFD() const noexcept;
 
         /***
          * @brief get configured consumption mode
@@ -292,7 +292,7 @@ namespace osal {
 
         /***
          * @brief duplicate this `Event` into a new RAII handle sharing the kernel `eventfd`
-         * @details duplicates `getFd()` via `fcntl(F_DUPFD_CLOEXEC)` while preserving `getMode()`.
+         * @details duplicates `getFD()` via `fcntl(F_DUPFD_CLOEXEC)` while preserving `getMode()`.
          * @throw std::invalid_argument moved-from invalid `Event`
          * @throw std::system_error `fcntl(2)` failure
          */
@@ -300,7 +300,7 @@ namespace osal {
 
         /***
          * @brief send a reference to this `Event` over a Unix domain socket via `SCM_RIGHTS`
-         * @details transmits `EventTransferHeader` carrying `getMode()` together with `getFd()`
+         * @details transmits `EventTransferHeader` carrying `getMode()` together with `getFD()`
          *          using `MSG_NOSIGNAL`, retrying on `EINTR`.
          * @throw std::invalid_argument invalid `Event` or negative `unix_socket_fd`
          * @throw std::runtime_error short `sendmsg(2)` write
@@ -415,12 +415,12 @@ namespace osal {
          * @brief register a non-negative Linux descriptor with `events` and `tag`
          * @return `false` if `fd < 0`, already registered, or full
          */
-        bool addFd(int fd, EventMask events, std::uint64_t tag = 0) noexcept;
+        bool addFD(int fd, EventMask events, std::uint64_t tag = 0) noexcept;
 
         /***
          * @brief replace the interest mask and `tag` of a registered descriptor
          */
-        bool modifyFd(int fd, EventMask events, std::uint64_t tag) noexcept;
+        bool modifyFD(int fd, EventMask events, std::uint64_t tag) noexcept;
 
         /***
          * @brief unregister an `Event`
@@ -430,7 +430,7 @@ namespace osal {
         /***
          * @brief unregister a descriptor in O(1) swap-removal time
          */
-        bool removeFd(int fd) noexcept;
+        bool removeFD(int fd) noexcept;
 
         /***
          * @brief remove all registrations

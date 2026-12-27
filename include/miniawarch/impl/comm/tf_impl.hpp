@@ -814,37 +814,37 @@ namespace comm {
         }
         else
         {
-            using Lca = tf::LcaT<FromT, ToT>;
-            if constexpr (!std::same_as<Lca, FromT>)
+            using LCA = tf::LCAT<FromT, ToT>;
+            if constexpr (!std::same_as<LCA, FromT>)
             {
-                if (!details::syncValidateChain<Lca, FromT>(now, sources...)) [[unlikely]]
+                if (!details::syncValidateChain<LCA, FromT>(now, sources...)) [[unlikely]]
                 {
                     return std::nullopt;
                 }
             }
-            if constexpr (!std::same_as<Lca, ToT>)
+            if constexpr (!std::same_as<LCA, ToT>)
             {
-                if (!details::syncValidateChain<Lca, ToT>(now, sources...)) [[unlikely]]
+                if (!details::syncValidateChain<LCA, ToT>(now, sources...)) [[unlikely]]
                 {
                     return std::nullopt;
                 }
             }
 
             tf::Transform<CommonScalar> result {};
-            if constexpr (std::same_as<Lca, FromT>)
+            if constexpr (std::same_as<LCA, FromT>)
             {
-                result = details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
+                result = details::accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
             }
-            else if constexpr (std::same_as<Lca, ToT>)
+            else if constexpr (std::same_as<LCA, ToT>)
             {
-                result = details::accumulateVerifiedTransform<CommonScalar, Lca, FromT>(sources...)
+                result = details::accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...)
                              .inverse();
             }
             else
             {
-                result = details::accumulateVerifiedTransform<CommonScalar, Lca, FromT>(sources...)
+                result = details::accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...)
                              .inverse()
-                    * details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
+                    * details::accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
             }
 
             if constexpr (tf::details::kPathNeedsNormalize<FromT, ToT>)

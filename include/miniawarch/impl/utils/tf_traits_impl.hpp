@@ -396,20 +396,20 @@ namespace tf {
         }
         else
         {
-            using Lca = LcaT<FromT, ToT>;
+            using LCA = LCAT<FromT, ToT>;
             Transform<CommonScalar> result {};
-            if constexpr (std::same_as<Lca, FromT>)
+            if constexpr (std::same_as<LCA, FromT>)
             {
-                result = details::accumulateTransform<CommonScalar, Lca, ToT>(trees...);
+                result = details::accumulateTransform<CommonScalar, LCA, ToT>(trees...);
             }
-            else if constexpr (std::same_as<Lca, ToT>)
+            else if constexpr (std::same_as<LCA, ToT>)
             {
-                result = details::accumulateTransform<CommonScalar, Lca, FromT>(trees...).inverse();
+                result = details::accumulateTransform<CommonScalar, LCA, FromT>(trees...).inverse();
             }
             else
             {
-                result = details::accumulateTransform<CommonScalar, Lca, FromT>(trees...).inverse()
-                    * details::accumulateTransform<CommonScalar, Lca, ToT>(trees...);
+                result = details::accumulateTransform<CommonScalar, LCA, FromT>(trees...).inverse()
+                    * details::accumulateTransform<CommonScalar, LCA, ToT>(trees...);
             }
 
             if constexpr (details::kPathNeedsNormalize<FromT, ToT>)

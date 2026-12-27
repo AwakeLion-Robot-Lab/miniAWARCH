@@ -33,7 +33,7 @@ namespace utils {
      * @throw std::invalid_argument capacity < 2 or too large
      */
     template<typename DataT>
-    inline SpscQueue<DataT>::SpscQueue(std::size_t capacity):
+    inline SPSCQueue<DataT>::SPSCQueue(std::size_t capacity):
         buffer_(nullptr),
         wIdx_(0),
         rIdx_(0),
@@ -42,7 +42,7 @@ namespace utils {
         /* roundUpPow2() returns 0 on overflow, underflowing mask_ to SIZE_MAX */
         if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())
             throw std::invalid_argument(
-                "SpscQueue capacity must be >= 2 and fit in a power-of-2 size_t"
+                "SPSCQueue capacity must be >= 2 and fit in a power-of-2 size_t"
             );
 
         const std::size_t r_capacity = mask_ + 1;
@@ -57,7 +57,7 @@ namespace utils {
      * @brief destructor
      */
     template<typename DataT>
-    inline SpscQueue<DataT>::~SpscQueue()
+    inline SPSCQueue<DataT>::~SPSCQueue()
     {
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
@@ -73,7 +73,7 @@ namespace utils {
      * @return the available size of the queue
      */
     template<typename DataT>
-    inline std::size_t SpscQueue<DataT>::getSize() const noexcept
+    inline std::size_t SPSCQueue<DataT>::getSize() const noexcept
     {
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_acquire);
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_acquire);
@@ -89,7 +89,7 @@ namespace utils {
      */
     template<typename DataT>
     template<typename... Args>
-    inline bool SpscQueue<DataT>::push(Args&&... args)
+    inline bool SPSCQueue<DataT>::push(Args&&... args)
     {
         const std::size_t curr_wIdx = wIdx_.load(std::memory_order_relaxed);
         const std::size_t next_wIdx = (curr_wIdx + 1) & mask_;
@@ -107,7 +107,7 @@ namespace utils {
      * @return true on success; false when the queue is empty
      */
     template<typename DataT>
-    inline bool SpscQueue<DataT>::pop(DataT& val)
+    inline bool SPSCQueue<DataT>::pop(DataT& val)
     {
         const std::size_t curr_rIdx = rIdx_.load(std::memory_order_relaxed);
         if (curr_rIdx == wIdx_.load(std::memory_order_acquire))

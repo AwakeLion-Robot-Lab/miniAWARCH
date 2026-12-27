@@ -102,7 +102,7 @@ static_assert(offsetof(RawEntryLayout, slot_index) == 40U);
 
 std::string encodeBbShmName(std::string_view logical_name)
 {
-    return "bb_" + mar::comm::layout::encodeTopicShmName(logical_name);
+    return "bb_" + mar::comm::layout::encodeTopicSHMName(logical_name);
 }
 
 RawHeaderLayout makeValidRawHeader(
@@ -1056,7 +1056,7 @@ TEST(BlackboardTest, DoubleBufferMidWriteSigkillPreservesOldSnapshotAndSelfHeals
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
     EXPECT_EQ(bb.getCount("heal"), 1ULL);
 
-    const std::string shm_name = "bb_" + mar::comm::layout::encodeTopicShmName(name);
+    const std::string shm_name = "bb_" + mar::comm::layout::encodeTopicSHMName(name);
     SHM<SHMType::Normal> raw(shm_name, 0U, SHMOpenMode::OpenExisting);
     std::byte* base = raw.getData();
     ASSERT_NE(base, nullptr);

@@ -52,7 +52,7 @@ namespace utils {
          * @tparam T candidate unsigned integer type
          */
         template<typename T>
-        concept CrcWidthCpt = std::same_as<T, std::uint8_t> || std::same_as<T, std::uint16_t>
+        concept CRCWidthCpt = std::same_as<T, std::uint8_t> || std::same_as<T, std::uint16_t>
             || std::same_as<T, std::uint32_t>;
 
         /***
@@ -61,7 +61,7 @@ namespace utils {
          * @param value input bits
          * @return bit-reflected value
          */
-        template<CrcWidthCpt WidthT>
+        template<CRCWidthCpt WidthT>
         [[nodiscard]] constexpr WidthT reflectBits(WidthT value) noexcept;
 
         /***
@@ -94,7 +94,7 @@ namespace utils {
          * @param size input byte count
          * @return updated raw CRC state
          */
-        template<CrcWidthCpt WidthT, WidthT Poly, bool RefIn>
+        template<CRCWidthCpt WidthT, WidthT Poly, bool RefIn>
         [[nodiscard]] WidthT
         sliceUpdate(WidthT state, const std::uint8_t* data, std::size_t size) noexcept;
 
@@ -134,13 +134,13 @@ namespace utils {
      *          instructions, and evaluates cleanly in `constexpr` contexts with zero heap allocation
      */
     template<
-        details::CrcWidthCpt WidthT,
+        details::CRCWidthCpt WidthT,
         WidthT Poly,
         WidthT Init,
         bool RefIn,
         bool RefOut,
         WidthT XorOut>
-    class Crc {
+    class CRC {
     public:
         /***
          * @brief CRC output integer type
@@ -247,34 +247,34 @@ namespace utils {
     /***
      * @brief standard CRC-8/SMBUS (`poly=0x07`, `init=0x00`, check `0xF4`)
      */
-    using Crc8 = Crc<std::uint8_t, 0x07U, 0x00U, false, false, 0x00U>;
+    using CRC8 = CRC<std::uint8_t, 0x07U, 0x00U, false, false, 0x00U>;
 
     /***
      * @brief CRC-8/MAXIM 1-Wire (`poly=0x31`, `init=0x00`, reflected, check `0xA1`)
      */
-    using Crc8Maxim = Crc<std::uint8_t, 0x31U, 0x00U, true, true, 0x00U>;
+    using CRC8Maxim = CRC<std::uint8_t, 0x31U, 0x00U, true, true, 0x00U>;
 
     /***
      * @brief CRC-16/CCITT-FALSE (`poly=0x1021`, `init=0xFFFF`, check `0x29B1`)
      */
-    using Crc16Ccitt = Crc<std::uint16_t, 0x1021U, 0xFFFFU, false, false, 0x0000U>;
+    using CRC16CCITT = CRC<std::uint16_t, 0x1021U, 0xFFFFU, false, false, 0x0000U>;
 
     /***
      * @brief CRC-16/MODBUS (`poly=0x8005`, `init=0xFFFF`, reflected, check `0x4B37`)
      */
-    using Crc16Modbus = Crc<std::uint16_t, 0x8005U, 0xFFFFU, true, true, 0x0000U>;
+    using CRC16Modbus = CRC<std::uint16_t, 0x8005U, 0xFFFFU, true, true, 0x0000U>;
 
     /***
      * @brief CRC-32 IEEE 802.3 (`poly=0x04C11DB7`, `init=0xFFFFFFFF`, reflected,
      *        check `0xCBF43926`)
      */
-    using Crc32 = Crc<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, true, true, 0xFFFFFFFFU>;
+    using CRC32 = CRC<std::uint32_t, 0x04C11DB7U, 0xFFFFFFFFU, true, true, 0xFFFFFFFFU>;
 
     /***
      * @brief CRC-32C Castagnoli (`poly=0x1EDC6F41`, `init=0xFFFFFFFF`, reflected,
      *        check `0xE3069283`)
      */
-    using Crc32c = Crc<std::uint32_t, 0x1EDC6F41U, 0xFFFFFFFFU, true, true, 0xFFFFFFFFU>;
+    using CRC32C = CRC<std::uint32_t, 0x1EDC6F41U, 0xFFFFFFFFU, true, true, 0xFFFFFFFFU>;
 
     /***
      * @brief compute one-shot CRC-8/SMBUS over a byte span
@@ -312,7 +312,7 @@ namespace utils {
      * @return CRC-16/CCITT-FALSE checksum
      */
     [[nodiscard]] inline constexpr std::uint16_t
-    crc16Ccitt(std::span<const std::byte> data) noexcept;
+    crc16CCITT(std::span<const std::byte> data) noexcept;
 
     /***
      * @brief compute one-shot CRC-16/CCITT-FALSE over a raw buffer
@@ -320,7 +320,7 @@ namespace utils {
      * @param size input byte count
      * @return CRC-16/CCITT-FALSE checksum
      */
-    [[nodiscard]] inline std::uint16_t crc16Ccitt(const void* data, std::size_t size) noexcept;
+    [[nodiscard]] inline std::uint16_t crc16CCITT(const void* data, std::size_t size) noexcept;
 
     /***
      * @brief compute one-shot CRC-16/MODBUS over a byte span
@@ -390,14 +390,14 @@ namespace utils {
 
 } // namespace utils
 
-using utils::Crc;
-using utils::Crc16Ccitt;
-using utils::Crc16Modbus;
-using utils::Crc32;
-using utils::Crc32c;
-using utils::Crc8;
-using utils::Crc8Maxim;
-using utils::crc16Ccitt;
+using utils::CRC;
+using utils::CRC16CCITT;
+using utils::CRC16Modbus;
+using utils::CRC32;
+using utils::CRC32C;
+using utils::CRC8;
+using utils::CRC8Maxim;
+using utils::crc16CCITT;
 using utils::crc16Modbus;
 using utils::crc32;
 using utils::crc32c;

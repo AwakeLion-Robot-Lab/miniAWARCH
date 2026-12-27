@@ -277,18 +277,18 @@ namespace osal {
 
     inline Event::Event(int fd, EventMode mode) noexcept: fd_(fd), mode_(mode) {}
 
-    inline Event Event::adoptFd(int fd, EventMode mode)
+    inline Event Event::adoptFD(int fd, EventMode mode)
     {
         if (!details::isValidEventMode(mode))
         {
-            throw std::invalid_argument("Event::adoptFd: invalid EventMode");
+            throw std::invalid_argument("Event::adoptFD: invalid EventMode");
         }
         if (fd < 0)
         {
-            throw std::invalid_argument("Event::adoptFd: fd must be non-negative");
+            throw std::invalid_argument("Event::adoptFD: fd must be non-negative");
         }
-        details::ensureFdFlag(fd, F_GETFL, F_SETFL, O_NONBLOCK, "Event::adoptFd: O_NONBLOCK");
-        details::ensureFdFlag(fd, F_GETFD, F_SETFD, FD_CLOEXEC, "Event::adoptFd: FD_CLOEXEC");
+        details::ensureFdFlag(fd, F_GETFL, F_SETFL, O_NONBLOCK, "Event::adoptFD: O_NONBLOCK");
+        details::ensureFdFlag(fd, F_GETFD, F_SETFD, FD_CLOEXEC, "Event::adoptFD: FD_CLOEXEC");
         return Event(fd, mode);
     }
 
@@ -403,7 +403,7 @@ namespace osal {
             );
         }
 
-        Event adopted = adoptFd(received_fd.get(), wire_mode);
+        Event adopted = adoptFD(received_fd.get(), wire_mode);
         (void)received_fd.release();
         return adopted;
     }
@@ -434,7 +434,7 @@ namespace osal {
         return fd_ >= 0;
     }
 
-    inline int Event::getFd() const noexcept
+    inline int Event::getFD() const noexcept
     {
         return fd_;
     }
@@ -663,12 +663,12 @@ namespace osal {
         requires(MaxEntries >= 1U)
     inline bool WaitSet<MaxEntries>::add(const Event& event, std::uint64_t tag) noexcept
     {
-        return event.valid() && addFd(event.getFd(), EventMask::Readable, tag);
+        return event.valid() && addFD(event.getFD(), EventMask::Readable, tag);
     }
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
-    inline bool WaitSet<MaxEntries>::addFd(int fd, EventMask events, std::uint64_t tag) noexcept
+    inline bool WaitSet<MaxEntries>::addFD(int fd, EventMask events, std::uint64_t tag) noexcept
     {
         if (fd < 0 || size_ >= MaxEntries || findIndex(fd) != size_)
         {
@@ -682,7 +682,7 @@ namespace osal {
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
-    inline bool WaitSet<MaxEntries>::modifyFd(int fd, EventMask events, std::uint64_t tag) noexcept
+    inline bool WaitSet<MaxEntries>::modifyFD(int fd, EventMask events, std::uint64_t tag) noexcept
     {
         const std::size_t idx = findIndex(fd);
         if (idx == size_)
@@ -699,12 +699,12 @@ namespace osal {
         requires(MaxEntries >= 1U)
     inline bool WaitSet<MaxEntries>::remove(const Event& event) noexcept
     {
-        return event.valid() && removeFd(event.getFd());
+        return event.valid() && removeFD(event.getFD());
     }
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
-    inline bool WaitSet<MaxEntries>::removeFd(int fd) noexcept
+    inline bool WaitSet<MaxEntries>::removeFD(int fd) noexcept
     {
         const std::size_t idx = findIndex(fd);
         if (idx == size_)

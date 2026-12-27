@@ -62,7 +62,7 @@ namespace osal {
         /***
          * @brief preemptive real-time first-in-first-out scheduler (`SCHED_FIFO`)
          */
-        Fifo = 3,
+        FIFO = 3,
 
         /***
          * @brief preemptive real-time round-robin scheduler (`SCHED_RR`)
@@ -78,7 +78,7 @@ namespace osal {
         /***
          * @brief maximum addressable logical CPU count supported by `cpu_set_t`
          */
-        static constexpr std::size_t kMaxCpus = static_cast<std::size_t>(CPU_SETSIZE);
+        static constexpr std::size_t kMaxCPUs = static_cast<std::size_t>(CPU_SETSIZE);
 
         /***
          * @brief construct an empty CPU affinity mask
@@ -87,24 +87,24 @@ namespace osal {
 
         /***
          * @brief create a CPU affinity mask containing only logical core `cpu`
-         * @param cpu zero-based logical CPU index (`< kMaxCpus`)
+         * @param cpu zero-based logical CPU index (`< kMaxCPUs`)
          * @return affinity mask with `cpu` enabled
-         * @throw std::out_of_range when `cpu >= kMaxCpus`
+         * @throw std::out_of_range when `cpu >= kMaxCPUs`
          */
         [[nodiscard]] static CPUSet single(std::size_t cpu);
 
         /***
          * @brief add logical core `cpu` to this affinity mask
-         * @param cpu zero-based logical CPU index (`< kMaxCpus`)
+         * @param cpu zero-based logical CPU index (`< kMaxCPUs`)
          * @return reference to `*this` for chaining
-         * @throw std::out_of_range when `cpu >= kMaxCpus`
+         * @throw std::out_of_range when `cpu >= kMaxCPUs`
          */
         CPUSet& add(std::size_t cpu);
 
         /***
          * @brief test whether logical core `cpu` is present in this affinity mask
          * @param cpu zero-based logical CPU index
-         * @return `true` when `cpu < kMaxCpus` and the core is selected; `false` otherwise
+         * @return `true` when `cpu < kMaxCPUs` and the core is selected; `false` otherwise
          */
         [[nodiscard]] bool contains(std::size_t cpu) const noexcept;
 
@@ -140,7 +140,7 @@ namespace osal {
 
     /***
      * @brief thread startup and runtime scheduling options
-     * @details real-time policies (`SchedPolicy::Fifo` and `SchedPolicy::RR`) automatically apply
+     * @details real-time policies (`SchedPolicy::FIFO` and `SchedPolicy::RR`) automatically apply
      *          `SCHED_RESET_ON_FORK` so forked child processes revert to `SCHED_OTHER`.
      */
     struct ThreadOption {
@@ -171,7 +171,7 @@ namespace osal {
         SchedPolicy policy { SchedPolicy::Other };
 
         /***
-         * @brief real-time static priority (`1..99` for `Fifo`/`RR`; must be `0` otherwise)
+         * @brief real-time static priority (`1..99` for `FIFO`/`RR`; must be `0` otherwise)
          */
         int priority { 0 };
 
@@ -382,7 +382,7 @@ namespace osal {
          * @brief get Linux kernel thread ID (`gettid`) of the owned thread
          * @return kernel TID when joinable, or `0` otherwise
          */
-        [[nodiscard]] pid_t getTid() const noexcept;
+        [[nodiscard]] pid_t getTID() const noexcept;
 
         /***
          * @brief get native POSIX `pthread_t` handle
@@ -471,13 +471,13 @@ namespace osal {
          * @brief get Linux kernel thread ID (`SYS_gettid`) of the calling thread
          * @return kernel thread ID
          */
-        [[nodiscard]] pid_t getTid() noexcept;
+        [[nodiscard]] pid_t getTID() noexcept;
 
         /***
          * @brief get logical CPU core currently executing the calling thread (`sched_getcpu(3)`)
          * @return non-negative logical CPU index, or `-1` on failure
          */
-        [[nodiscard]] int getCurrentCpu() noexcept;
+        [[nodiscard]] int getCurrentCPU() noexcept;
 
         /***
          * @brief read cumulative per-thread minor and major page-fault counts

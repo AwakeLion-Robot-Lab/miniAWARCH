@@ -32,9 +32,9 @@ using mar::utils::isAligned;
 using mar::utils::isPow2;
 using mar::utils::isPow2Capacity;
 using mar::utils::kCacheLineSize;
-using mar::utils::MpmcQueue;
+using mar::utils::MPMCQueue;
 using mar::utils::roundUpPow2;
-using mar::utils::SpscQueue;
+using mar::utils::SPSCQueue;
 
 static_assert(kCacheLineSize == 64U);
 static_assert(!isPow2(0U));
@@ -120,16 +120,16 @@ TEST(AlignUtilsTest, PointerAlignmentCheck)
 
 TEST(AlignUtilsTest, QueueCapacityRoundingAndValidation)
 {
-    MpmcQueue<int> mpmc(5);
+    MPMCQueue<int> mpmc(5);
     EXPECT_EQ(mpmc.getCapacity(), 8U);
-    EXPECT_THROW((MpmcQueue<int>(0)), std::invalid_argument);
-    EXPECT_THROW((MpmcQueue<int>(1)), std::invalid_argument);
+    EXPECT_THROW((MPMCQueue<int>(0)), std::invalid_argument);
+    EXPECT_THROW((MPMCQueue<int>(1)), std::invalid_argument);
     EXPECT_THROW(
-        (MpmcQueue<int>(std::numeric_limits<std::size_t>::max())),
+        (MPMCQueue<int>(std::numeric_limits<std::size_t>::max())),
         std::invalid_argument
     );
 
-    SpscQueue<int> spsc(5);
+    SPSCQueue<int> spsc(5);
     EXPECT_EQ(spsc.getSize(), 0U);
     for (int i = 0; i < 7; ++i)
     {
@@ -142,10 +142,10 @@ TEST(AlignUtilsTest, QueueCapacityRoundingAndValidation)
         ASSERT_TRUE(spsc.pop(out));
         EXPECT_EQ(out, i);
     }
-    EXPECT_THROW((SpscQueue<int>(0)), std::invalid_argument);
-    EXPECT_THROW((SpscQueue<int>(1)), std::invalid_argument);
+    EXPECT_THROW((SPSCQueue<int>(0)), std::invalid_argument);
+    EXPECT_THROW((SPSCQueue<int>(1)), std::invalid_argument);
     EXPECT_THROW(
-        (SpscQueue<int>(std::numeric_limits<std::size_t>::max())),
+        (SPSCQueue<int>(std::numeric_limits<std::size_t>::max())),
         std::invalid_argument
     );
 }

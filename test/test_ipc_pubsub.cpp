@@ -1988,7 +1988,7 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     /* 1. Segment smaller than TopicHeader */
     {
         const std::string topic = uniqueTopic("corrupt/tiny");
-        const std::string shm_name = layout::encodeTopicShmName(topic);
+        const std::string shm_name = layout::encodeTopicSHMName(topic);
         SHM<SHMType::Normal> tiny(shm_name, 64U, SHMOpenMode::CreateExclusive);
         EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
     }
@@ -1996,7 +1996,7 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     /* 2. Uninitialized header magic times out after 50 ms */
     {
         const std::string topic = uniqueTopic("corrupt/uninit");
-        const std::string shm_name = layout::encodeTopicShmName(topic);
+        const std::string shm_name = layout::encodeTopicSHMName(topic);
         SHM<SHMType::Normal> uninit(shm_name, layout::kHeaderSize, SHMOpenMode::CreateExclusive);
         std::memset(uninit.getData(), 0, layout::kHeaderSize);
         EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
@@ -2006,7 +2006,7 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     {
         const std::string topic = uniqueTopic("corrupt/inline");
         Publisher<SmallImuMsg> pub(topic, 4U);
-        SHM<SHMType::Normal> raw(layout::encodeTopicShmName(topic), 0, SHMOpenMode::OpenExisting);
+        SHM<SHMType::Normal> raw(layout::encodeTopicSHMName(topic), 0, SHMOpenMode::OpenExisting);
         auto* hdr = reinterpret_cast<layout::TopicHeader*>(raw.getData());
 
         const auto check_tamper = [&](auto&& mutate) {
@@ -2043,7 +2043,7 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     {
         const std::string topic = uniqueTopic("corrupt/pool");
         Publisher<LargeImageMsg> pub(topic, 4U);
-        SHM<SHMType::Normal> raw(layout::encodeTopicShmName(topic), 0, SHMOpenMode::OpenExisting);
+        SHM<SHMType::Normal> raw(layout::encodeTopicSHMName(topic), 0, SHMOpenMode::OpenExisting);
         auto* hdr = reinterpret_cast<layout::TopicHeader*>(raw.getData());
 
         hdr->inline_stride = 8U;
@@ -2070,11 +2070,11 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     EXPECT_EQ(layout::getInlineRegionSize(std::size_t { 1U } << 60U, 1024U, 64U), 0U);
     EXPECT_EQ(layout::getPoolTopicRegionSize(0U), 0U);
     EXPECT_EQ(layout::getPoolTopicRegionSize(std::numeric_limits<std::size_t>::max()), 0U);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a//b"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a/./b"), std::invalid_argument);
-    EXPECT_THROW((void)layout::encodeTopicShmName("a/../b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a//b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a/./b"), std::invalid_argument);
+    EXPECT_THROW((void)layout::encodeTopicSHMName("a/../b"), std::invalid_argument);
     const std::string long_topic = "ns/" + std::string(240U, 'x');
-    EXPECT_GT(layout::encodeTopicShmName(long_topic).size(), 200U);
+    EXPECT_GT(layout::encodeTopicSHMName(long_topic).size(), 200U);
 
     PathPlanMsg sample_plan { 1LL, "f", {} };
     EXPECT_FALSE(Serializer<PathPlanMsg>::serialize(sample_plan, {}).has_value());

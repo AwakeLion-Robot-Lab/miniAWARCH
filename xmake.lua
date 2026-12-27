@@ -67,14 +67,14 @@ end
 
 add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xmake-repo.git")
 
-add_requires("eigen 5.0.0", {system = false})
+add_requires("eigen 5.0.1", {system = false})
 add_requires("manif 0.0.5", "rapidyaml 0.16.0", "flatbuffers v25.12.19", "zenoh-pico 1.10.2",
     "tinyxml2 11.0.0")
 if is_cross() then
     add_requires("flatbuffers v25.12.19", {host = true, alias = "flatbuffers_host"})
 end
 add_requires("gtest 1.17.0", {configs = {main = true}})
-add_requireconfs("*.eigen", {version = "5.0.0", system = false, override = true})
+add_requireconfs("*.eigen", {version = "5.0.1", system = false, override = true})
 
 includes("xmake/rules/*.lua")
 
@@ -86,7 +86,6 @@ namespace("fosu-awakelion")
         add_deps("miniawarch-al", "miniawarch-utils")
         add_includedirs("include", {public = true})
         add_headerfiles(
-            "include/(miniawarch/comm.hpp)",
             "include/(miniawarch/miniawarch.hpp)",
             "include/(miniawarch/comm/*.hpp)",
             "include/(miniawarch/comm/ipc/*.hpp)",
@@ -135,7 +134,6 @@ namespace("fosu-awakelion")
         add_rules("miniawarch.install_export")
         add_includedirs("include", {public = true})
         add_headerfiles(
-            "include/(miniawarch/osal.hpp)",
             "include/(miniawarch/osal/*.hpp)",
             "include/(miniawarch/hal/*.hpp)",
             "include/(miniawarch/impl/osal/*.hpp)",
@@ -148,7 +146,6 @@ namespace("fosu-awakelion")
         add_rules("miniawarch.install_export")
         add_includedirs("include", {public = true})
         add_headerfiles(
-            "include/(miniawarch/utils.hpp)",
             "include/(miniawarch/utils/*.hpp)",
             "include/(miniawarch/impl/utils/*.hpp)"
         )
@@ -178,7 +175,7 @@ namespace("fosu-awakelion")
                 add_files("test/fbs/*.fbs")
             end
             if name:startswith("test_zenoh") then
-                add_deps("miniawarch-comm-web")
+                add_deps("miniawarch-comm-web", "miniawarch-comm-msgs")
             end
             add_files(file)
             add_syslinks("pthread", "rt", "m", "dl")
