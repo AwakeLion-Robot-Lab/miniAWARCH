@@ -21,10 +21,11 @@
 - 在 `osal/event` 中新增事件通知（支持合并与信号量两种模式的 `Event`，提供跨进程传递、异步信号安全唤醒与单调时钟超时等待）以及固定容量零堆分配等待集（`WaitSet`）。
 - 在 `osal/time` 中新增单调时钟与墙上时钟时间类型、报告抖动与错过拍数的锁相周期定时器，以及秒表计时器。
 - 新增具备值语义的 YAML 1.2 配置模块（`YamlConfig`），提供严格类型点路径访问、`std::optional` 查询、只读根节点查看与防断电原子保存。
+- 新增基于 `tinyxml2 11.0.0` 的仅头文件 URDF 1.0 XML 解析器（`utils/urdf_parser`，命名空间 `miniawarch::utils::urdf`），提供 `Model::fromString()` 与 `Model::fromFile()`、快速失败树拓扑校验（重复名称、未定义引用、多根与环路）、弱引用父连杆回指、独立 `parsePose()`/`parseTwist()`/`parseSensor()`/`parseModelState()`/`parseDouble()` 辅助函数，以及接入 `utils::Logger`（标签 `"urdf"`）的诊断输出。
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
 - 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 与 `M0`–`M5`）、可复现 Docker 脚本及汇总 SVG 图表。
-- 新增覆盖 OSAL、基础工具、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
+- 新增覆盖 OSAL、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、层级黑板、生成消息与多通道同步器的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
 
 ### 变更
 
@@ -43,7 +44,7 @@
 ### 移除
 
 - 移除草案 `imu.proto` 与 `servo.proto` Schema（已由 [FlatBuffers Schema](../include/miniawarch/comm/msg/) 替代）。
-- 移除未使用的 `maths/pid.hpp`、`maths/rt_eigen.hpp` 与 `utils/urdf_parser.hpp` 草案头文件、过时硬件架构图以及 EasyLogger 设计草案。
+- 移除未使用的 `maths/pid.hpp` 与 `maths/rt_eigen.hpp` 草案头文件、过时硬件架构图以及 EasyLogger 设计草案。
 
 ### 修复
 

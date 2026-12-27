@@ -9,7 +9,7 @@
 - Linux 操作系统（`x86_64` 或 `aarch64`）。在 Windows 主机上使用 WSL2 或 Linux 容器。
 - 支持 `C17`（`gnu17`）与 `C++20`（`gnuxx20`）的 GCC 或 Clang 编译器。
 - `xmake >= 2.9.8`。
-- Git 和可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境。[xmake.lua](../xmake.lua) 固定了依赖版本：`eigen 5.0.0`、`manif 0.0.5`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2` 和 `gtest 1.17.0`。
+- Git 和可访问 `awakelion-xmake-repo` 与 `xmake-repo` 的网络环境。[xmake.lua](../xmake.lua) 固定了依赖版本：`eigen 5.0.0`、`manif 0.0.5`、`rapidyaml 0.16.0`、`tinyxml2 11.0.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2` 和 `gtest 1.17.0`。
 - 用于代码格式校验的 `clang-format` 与 `pre-commit`。
 
 ## 在 amd64（x86_64）Linux 上安装构建工具

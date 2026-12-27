@@ -21,10 +21,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Event notifications (`Event` in coalescing and semaphore modes with cross-process transfer, signal-safe signaling, and monotonic timed waits) and fixed-capacity zero-allocation wait sets (`WaitSet`) in `osal/event`.
 - Monotonic and wall-clock time types, a phase-locked periodic timer reporting jitter and missed ticks, and a stopwatch in `osal/time`.
 - Value-semantic YAML 1.2 configuration (`YamlConfig`) with strict typed dot-path access, `std::optional` support, read-only root inspection, and power-loss-safe atomic saves.
+- Header-only URDF 1.0 XML parser (`utils/urdf_parser`, namespace `miniawarch::utils::urdf`) backed by `tinyxml2 11.0.0`, providing `Model::fromString()` and `Model::fromFile()` with fail-fast tree validation (duplicate names, undefined references, multiple roots, and cycles), weak parent back-links, standalone `parsePose()`, `parseTwist()`, `parseSensor()`, `parseModelState()`, and `parseDouble()` helpers, and diagnostics routed through `utils::Logger` under tag `"urdf"`.
 - Overflow-checked alignment and power-of-two capacity helpers, plus streaming and one-shot CRCs with hardware acceleration on supported x86_64 and AArch64 processors.
 - Repository [Agent Skills](skills/README.md) (`miniawarch-explore`, `miniawarch-design-module`, `miniawarch-rt-review`, `miniawarch-docs-sync`, and `miniawarch-paper-figures`) for navigating, extending, auditing, documenting, and plotting benchmarks for the codebase.
 - Multi-framework IPC latency, serialization, memory, leak, crash-recovery, and memory-pressure benchmark suites (`S1`–`S5` and `M0`–`M5`) with reproducible Docker scripts and summary SVG charts under `benchmark/` and `docs/assets/diagrams/`.
-- GoogleTest suites covering OSAL, utilities, coordinate transforms (`test_tf_traits.cpp`, `test_tf.cpp`), local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
+- GoogleTest suites covering OSAL, utilities (`test_urdf_parser.cpp`, `test_yaml_parser.cpp`, `test_crc.cpp`, `test_logger.cpp`), coordinate transforms (`test_tf_traits.cpp`, `test_tf.cpp`), local IPC, hierarchical blackboards, generated messages, and multi-channel synchronizers, verified on Ubuntu 22.04 and 24.04 across release, debug, and ASan/UBSan builds.
 
 ### Changed
 
@@ -43,7 +44,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Removed
 
 - Draft `imu.proto` and `servo.proto` schemas (replaced by [FlatBuffers schemas](include/miniawarch/comm/msg/)).
-- Unused `maths/pid.hpp`, `maths/rt_eigen.hpp`, and `utils/urdf_parser.hpp` draft headers, obsolete hardware diagrams, and the EasyLogger design draft.
+- Unused `maths/pid.hpp` and `maths/rt_eigen.hpp` draft headers, obsolete hardware diagrams, and the EasyLogger design draft.
 
 ### Fixed
 

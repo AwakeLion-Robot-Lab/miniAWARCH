@@ -77,7 +77,7 @@
 | 编译器          | 支持 `gnu17` 与 `gnuxx20` 的 GCC 或 Clang                                                                      | 交叉编译使用 `aarch64-linux-gnu` 工具链。                                              |
 | 构建工具        | `xmake >= 2.9.8`                                                                                               | 构建规则位于 [xmake.lua](../xmake.lua)，命名空间为 `fosu-awakelion`。                  |
 | 系统运行库      | `pthread`、`rt`、`m`、`dl`                                                                                     | 标准 POSIX Linux 运行库。                                                              |
-| 固定版本依赖    | `eigen 5.0.0`、`manif 0.0.5`、`rapidyaml 0.16.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2`、`gtest 1.17.0` | 由 `xmake` 自动从 `awakelion-xmake-repo` 与 `xmake-repo` 拉取。                        |
+| 固定版本依赖    | `eigen 5.0.0`、`manif 0.0.5`、`rapidyaml 0.16.0`、`tinyxml2 11.0.0`、`flatbuffers v25.12.19`、`zenoh-pico 1.10.2`、`gtest 1.17.0` | 由 `xmake` 自动从 `awakelion-xmake-repo` 与 `xmake-repo` 拉取。                        |
 
 ## 快速上手
 
@@ -256,7 +256,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | 范围                                                                        | 当前状态 | 主要内容                                                                                                     |
 | --------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
 | 系统抽象层（`miniawarch-al`）                                               | 已就绪   | 支持崩溃恢复的共享内存、单调周期定时器、零堆分配事件等待集与实时线程封装。                                   |
-| 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2、硬件加速 CRC 与编译期坐标变换树。       |
+| 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。 |
 | 本地共享内存通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道发布与订阅、FlatBuffers 特征生成、层级共享黑板、共享内存坐标变换、多传感器同步器与内置标准消息。 |
 | 远程桥接、实时通信与 `examples/`（`miniawarch-comm-web`）                   | 阶段一   | 面向 Foxglove、PlotJuggler 与 `rqt` 的零拷贝远程观测（`zenoh-pico`）、实时发布订阅与示例。                   |
 | `miniawarch-core` 与文档站                                                  | 阶段二   | 节点生命周期与执行器、无锁参数更新通道、API 参考及 ReadTheDocs 文档站。                                      |
@@ -275,7 +275,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | [通信 IPC 设计](design/comm-ipc.zh_CN.md)（[English](design/comm-ipc.md)）                      | 通信层使用者与贡献者 | 设计推演、序列化实测对比、共享内存布局、连续采样、崩溃恢复、层级黑板与共享内存坐标变换。 |
 | [多通道同步器设计](design/comm-synchronizer.zh_CN.md)（[English](design/comm-synchronizer.md)） | 多传感器融合开发者   | 有界时间差与最新时间同步、池槽位余量保留与枢轴通道超时切换。                             |
 | [OSAL 设计](design/osal.zh_CN.md)（[English](design/osal.md)）                                  | 系统层开发者         | 共享内存、时钟、事件与实时线程的底层设计与实现。                                         |
-| [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置、硬件加速 CRC 与编译期坐标变换树。     |
+| [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。     |
 | [设计文档模板](design/template.zh_CN.md)（[English](design/template.md)）                       | 新功能作者           | 编写和评审新模块设计文档的参考模板。                                   |
 | [仓库 Agent Skills](../skills/README.md)                                                        | 贡献者与 AI 工具     | 用于源码导读、模块设计、实时代码审查与双语文档同步的仓库内技能集。     |
 | [产品需求文档](PRD.zh_CN.md)（[English](PRD.md)）                                               | 维护者               | 带编号的实时性、各层功能、构建 CI 要求与发布阶段规划。                 |
@@ -305,6 +305,8 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | 借出式零拷贝发布、层级话题命名、静态等待集划分及规划中的节点与执行器运行时模型。  |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | 构建期从消息 Schema 自动生成编译期类型特征头文件的流程。                          |
 | [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause     | IEEE RTSS 2023 有界时间差最优多通道同步算法的零堆内存分配 C++20 实现。            |
+| [TinyXML-2](https://github.com/leethomason/tinyxml2)                        | zlib             | 面向 `utils/urdf_parser` 的轻量级 C++ XML DOM 解析后端。                          |
+| [urdfdom](https://github.com/ros/urdfdom) / [urdfdomcpp](https://github.com/BenjaminNavarro/urdfdomcpp) | BSD-3-Clause     | 适配为仅头文件 `utils/urdf_parser` 的 URDF 1.0 数据模型与 TinyXML-2 解析结构。     |
 
 ## 开源协议
 
