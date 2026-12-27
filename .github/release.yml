@@ -1,0 +1,42 @@
+# GitHub automatically generated release notes configuration.
+# Categories align with .github/labels.yml and Keep a Changelog conventions.
+
+changelog:
+  exclude:
+    labels:
+      - "triage/duplicate"
+      - "triage/invalid"
+      - "triage/wontfix"
+  categories:
+    - title: "Breaking Changes"
+      labels:
+        - "kind/breaking"
+    - title: "Added"
+      labels:
+        - "kind/feature"
+    - title: "Performance"
+      labels:
+        - "kind/perf"
+    - title: "Fixed"
+      labels:
+        - "kind/bug"
+    - title: "Changed & Refactored"
+      labels:
+        - "kind/refactor"
+    - title: "Documentation"
+      labels:
+        - "kind/docs"
+    - title: "Tests & Benchmarks"
+      labels:
+        - "kind/test"
+    - title: "Build, CI & Dependencies"
+      labels:
+        - "kind/build"
+        - "kind/ci"
+        - "dependencies"
+    - title: "Maintenance"
+      labels:
+        - "kind/chore"
+    - title: "Other Changes"
+      labels:
+        - "*"

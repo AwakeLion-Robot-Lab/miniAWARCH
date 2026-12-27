@@ -1,0 +1,197 @@
+# Declarative GitHub label taxonomy for miniAWARCH.
+# Synced automatically by .github/workflows/labels-sync.yml (crazy-max/ghaction-github-labeler@v7).
+# Keep every description <= 100 characters (GitHub REST API limit).
+
+# --- Change / issue kind (mapped from PR title Conventional Commit type or issue form) ---
+- name: "kind/feature"
+  color: "#0e8a16"
+  description: "New feature, module, or public API addition"
+  from_name: "enhancement"
+
+- name: "kind/bug"
+  color: "#d73a4a"
+  description: "Defect, crash, race condition, or unintended behavior"
+  from_name: "bug"
+
+- name: "kind/perf"
+  color: "#1d76db"
+  description: "Latency, throughput, memory, or real-time jitter optimization"
+
+- name: "kind/refactor"
+  color: "#5319e7"
+  description: "Code restructuring without observable behavior changes"
+
+- name: "kind/docs"
+  color: "#0075ca"
+  description: "Documentation, design guides, diagrams, or changelog updates"
+  from_name: "documentation"
+
+- name: "kind/test"
+  color: "#2ea44f"
+  description: "Unit tests, sanitizers, stress tests, or benchmark verification"
+
+- name: "kind/build"
+  color: "#006b75"
+  description: "Build rules, xmake/CMake exports, or toolchain configuration"
+
+- name: "kind/ci"
+  color: "#006b75"
+  description: "GitHub Actions workflows, templates, or repository automation"
+
+- name: "kind/chore"
+  color: "#c5def5"
+  description: "Routine maintenance, formatting, or housekeeping"
+
+- name: "kind/question"
+  color: "#d876e3"
+  description: "Usage question or architecture discussion"
+  from_name: "question"
+
+- name: "kind/breaking"
+  color: "#b60205"
+  description: "Breaking public API or shared-memory wire-layout change"
+
+# --- Architectural areas (auto-applied from changed file paths via .github/labeler.yml) ---
+- name: "area/osal"
+  color: "#bfd4f2"
+  description: "OS abstraction and HAL headers (shm, time, event, thread, hal)"
+
+- name: "area/utils"
+  color: "#bfd4f2"
+  description: "Utilities (align, queues, mempool, logger, yaml, urdf, crc, tf_traits)"
+
+- name: "area/comm-ipc"
+  color: "#bfd4f2"
+  description: "Local shared-memory IPC, Blackboard, comm/tf, and synchronizers"
+
+- name: "area/comm-web"
+  color: "#bfd4f2"
+  description: "Remote observation wrappers over zenoh-pico"
+
+- name: "area/comm-msgs"
+  color: "#bfd4f2"
+  description: "Built-in FlatBuffers schemas and traits code generation"
+
+- name: "area/core"
+  color: "#bfd4f2"
+  description: "Node lifecycle, RTNode, and executor runtime"
+
+- name: "area/tools"
+  color: "#bfd4f2"
+  description: "Host-side build-time generators and helper tools"
+
+- name: "area/build"
+  color: "#c2e0c6"
+  description: "xmake build configuration, rules, and install exports"
+
+- name: "area/ci"
+  color: "#c2e0c6"
+  description: "CI pipelines, linters, templates, and GitHub automation"
+
+- name: "area/docs"
+  color: "#c2e0c6"
+  description: "README, PRD, bilingual design docs, diagrams, and changelogs"
+
+- name: "area/test"
+  color: "#c2e0c6"
+  description: "GoogleTest suites and test fixtures under test/"
+
+- name: "area/benchmark"
+  color: "#c2e0c6"
+  description: "Multi-framework IPC, memory, and transform benchmarks"
+
+- name: "area/skills"
+  color: "#c2e0c6"
+  description: "Repository Agent Skills under skills/"
+
+- name: "dependencies"
+  color: "#0366d6"
+  description: "Pinned third-party package or workflow dependency updates"
+
+# --- Real-time & binary-compatibility review gates ---
+- name: "rt-safety"
+  color: "#d93f0b"
+  description: "Touches hot-path lock-free, atomic ordering, heap-free, or noexcept guarantees"
+
+- name: "wire-format"
+  color: "#b60205"
+  description: "Modifies /dev/shm binary layout, magic words, or FlatBuffers wire format"
+
+# --- Priority ---
+- name: "priority/critical"
+  color: "#b60205"
+  description: "Blocker: crash, data corruption, UB, or broken CI on main"
+
+- name: "priority/high"
+  color: "#d93f0b"
+  description: "Important defect fix or active milestone deliverable"
+
+- name: "priority/medium"
+  color: "#fbca04"
+  description: "Standard priority for upcoming work"
+
+- name: "priority/low"
+  color: "#fef2c0"
+  description: "Low-urgency enhancement or backlog item"
+
+# --- Triage & merge blockers ---
+- name: "triage/needs-triage"
+  color: "#ededed"
+  description: "New issue or PR awaiting maintainer triage"
+
+- name: "triage/needs-info"
+  color: "#fbca04"
+  description: "Waiting for reproduction steps, logs, or clarification"
+
+- name: "triage/duplicate"
+  color: "#cfd3d7"
+  description: "Duplicate of an existing issue or pull request"
+  from_name: "duplicate"
+
+- name: "triage/invalid"
+  color: "#e4e669"
+  description: "Not actionable or outside repository scope"
+  from_name: "invalid"
+
+- name: "triage/wontfix"
+  color: "#ffffff"
+  description: "Decided not to address"
+  from_name: "wontfix"
+
+- name: "do-not-merge/wip"
+  color: "#e11d21"
+  description: "Work in progress or draft PR; not ready to merge"
+
+- name: "do-not-merge/hold"
+  color: "#e11d21"
+  description: "Explicitly held from merging pending blocker or review"
+
+# --- PR diff size (auto-applied by .github/workflows/pr-labeler.yml) ---
+- name: "size/XS"
+  color: "#0e8a16"
+  description: "PR diff <= 30 lines (excluding SVG diagrams and generated files)"
+
+- name: "size/S"
+  color: "#5cb85c"
+  description: "PR diff 31-100 lines"
+
+- name: "size/M"
+  color: "#fbca04"
+  description: "PR diff 101-400 lines"
+
+- name: "size/L"
+  color: "#d93f0b"
+  description: "PR diff 401-1000 lines"
+
+- name: "size/XL"
+  color: "#b60205"
+  description: "PR diff > 1000 lines; split into smaller PRs when feasible"
+
+# --- Community discovery (exact GitHub standard names preserved) ---
+- name: "good first issue"
+  color: "#7057ff"
+  description: "Self-contained task suitable for first-time contributors"
+
+- name: "help wanted"
+  color: "#008672"
+  description: "Maintainers welcome community contributions on this item"

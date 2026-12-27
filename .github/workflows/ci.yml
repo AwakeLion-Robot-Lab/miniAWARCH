@@ -80,3 +80,59 @@ jobs:
           ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
           UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
         run: xmake test -g tests -v
+
+  coverage:
+    name: ubuntu-24.04 (Coverage)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install gcovr
+        run: sudo apt-get update && sudo apt-get install -y gcovr
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '2.9.8'
+
+      - name: Cache xmake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake
+          key: ubuntu-24.04-xmake-coverage-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
+          restore-keys: |
+            ubuntu-24.04-xmake-coverage-
+
+      - name: Configure with coverage flags
+        run: xmake f -m debug --cxflags="--coverage" --ldflags="--coverage" -y
+
+      - name: Build tests
+        run: xmake build -g tests
+
+      - name: Run tests
+        run: xmake test -g tests -v
+
+      - name: Generate Cobertura coverage report
+        run: |
+          gcovr \
+            --root . \
+            --object-directory build \
+            --filter 'include/miniawarch/' \
+            --exclude-unreachable-branches \
+            --exclude-throw-branches \
+            --gcov-ignore-errors=no_working_dir_found \
+            --xml-pretty \
+            --output build/coverage.xml
+
+      - name: Upload coverage to Codecov
+        uses: codecov/codecov-action@v5
+        with:
+          files: build/coverage.xml
+          disable_search: true
+          flags: unittests
+          fail_ci_if_error: false
+        env:
+          CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}

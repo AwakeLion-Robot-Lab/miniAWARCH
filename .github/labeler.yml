@@ -1,0 +1,147 @@
+# Path-based PR auto-labeler rules for actions/labeler@v7.
+# Owns area/* and review-gate labels (rt-safety, wire-format) exclusively.
+# kind/*, size/*, and do-not-merge/wip are managed separately by pr-labeler.yml.
+
+area/osal:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/osal/**'
+          - 'include/miniawarch/hal/**'
+          - 'include/miniawarch/impl/osal/**'
+          - 'include/miniawarch/impl/hal/**'
+          - 'test/test_shm.cpp'
+          - 'test/test_time.cpp'
+          - 'test/test_event.cpp'
+          - 'test/test_thread.cpp'
+
+area/utils:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/utils/**'
+          - 'include/miniawarch/impl/utils/**'
+          - 'test/test_align.cpp'
+          - 'test/test_crc.cpp'
+          - 'test/test_spsc*.cpp'
+          - 'test/test_mpmc*.cpp'
+          - 'test/test_seqlock*.cpp'
+          - 'test/test_mempool.cpp'
+          - 'test/test_packet_buffer.cpp'
+          - 'test/test_logger.cpp'
+          - 'test/test_yaml_parser.cpp'
+          - 'test/test_urdf_parser.cpp'
+          - 'test/test_tf_traits.cpp'
+
+area/comm-ipc:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/comm/*.hpp'
+          - 'include/miniawarch/comm/ipc/**'
+          - 'include/miniawarch/impl/comm/*.hpp'
+          - 'include/miniawarch/impl/comm/ipc/**'
+          - 'test/test_blackboard.cpp'
+          - 'test/test_tf.cpp'
+          - 'test/test_ipc_pubsub.cpp'
+          - 'test/test_fbs_pubsub.cpp'
+          - 'test/test_seam_synchronizer.cpp'
+          - 'test/test_latest_time_synchronizer.cpp'
+          - 'test/fbs/**'
+
+area/comm-web:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/comm/web/**'
+          - 'include/miniawarch/impl/comm/web/**'
+          - 'test/test_zenoh*.cpp'
+
+area/comm-msgs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/comm/msg/**'
+          - 'xmake/rules/flatbuffers.lua'
+
+area/core:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/core/**'
+          - 'include/miniawarch/impl/core/**'
+          - 'test/test_node*.cpp'
+          - 'test/test_rt_node*.cpp'
+          - 'test/test_executor*.cpp'
+          - 'test/test_lifecycle*.cpp'
+
+area/tools:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'tools/**'
+
+area/build:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'xmake.lua'
+          - 'xmake/**'
+
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - '.github/**'
+          - '.pre-commit-config.yaml'
+          - '.clang-format'
+
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'README.md'
+          - 'CHANGELOG.md'
+          - 'CONTRIBUTING.md'
+          - 'docs/**'
+          - '.todo'
+
+area/test:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'test/**'
+
+area/benchmark:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'benchmark/**'
+
+area/skills:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'skills/**'
+
+wire-format:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/comm/layout.hpp'
+          - 'include/miniawarch/comm/serializer.hpp'
+          - 'include/miniawarch/comm/blackboard.hpp'
+          - 'include/miniawarch/impl/comm/blackboard_impl.hpp'
+          - 'include/miniawarch/comm/msg/**'
+          - 'include/miniawarch/utils/mempool.hpp'
+          - 'include/miniawarch/impl/utils/mempool_impl.hpp'
+          - 'include/miniawarch/utils/packet_buffer.hpp'
+          - 'include/miniawarch/impl/utils/packet_buffer_impl.hpp'
+
+rt-safety:
+  - changed-files:
+      - any-glob-to-any-file:
+          - 'include/miniawarch/osal/**'
+          - 'include/miniawarch/impl/osal/**'
+          - 'include/miniawarch/utils/align.hpp'
+          - 'include/miniawarch/utils/spsc_queue.hpp'
+          - 'include/miniawarch/impl/utils/spsc_queue_impl.hpp'
+          - 'include/miniawarch/utils/mpmc_queue.hpp'
+          - 'include/miniawarch/impl/utils/mpmc_queue_impl.hpp'
+          - 'include/miniawarch/utils/seqlock.hpp'
+          - 'include/miniawarch/utils/mempool.hpp'
+          - 'include/miniawarch/impl/utils/mempool_impl.hpp'
+          - 'include/miniawarch/utils/packet_buffer.hpp'
+          - 'include/miniawarch/impl/utils/packet_buffer_impl.hpp'
+          - 'include/miniawarch/utils/tf_traits.hpp'
+          - 'include/miniawarch/impl/utils/tf_traits_impl.hpp'
+          - 'include/miniawarch/comm/**'
+          - 'include/miniawarch/impl/comm/**'
+          - 'include/miniawarch/core/**'
+          - 'include/miniawarch/impl/core/**'

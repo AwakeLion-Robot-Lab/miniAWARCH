@@ -4,20 +4,42 @@ All contributions to `miniAWARCH` are licensed under the [Apache License 2.0](LI
 
 ## Report issues and propose changes
 
-Use GitHub Issues to report bugs or propose changes:
+Use the structured forms in [.github/ISSUE_TEMPLATE/](.github/ISSUE_TEMPLATE/) to file bug reports and feature proposals:
 
-- **Bug reports**: Include the target architecture (`x86_64` or `aarch64`), Linux kernel version, compiler version, `xmake` configuration command, minimal reproduction steps, and observed error output.
-- **Feature proposals**: Describe the concrete use case, which module layer it belongs to (`osal`, `hal`, `utils`, `comm`, or `core`), and any impact on real-time constraints or external dependencies.
+- **Bug reports** ([bug_report.yml](.github/ISSUE_TEMPLATE/bug_report.yml)): Include the affected module layer, target architecture (`x86_64` or `aarch64`), Linux kernel and compiler versions, `xmake` configuration command, minimal reproduction steps, and observed error or sanitizer output.
+- **Feature proposals** ([feature_request.yml](.github/ISSUE_TEMPLATE/feature_request.yml)): Describe the concrete robotics constraint (loop rate, payload size, latency budget, process topology, or fault boundary), target module layer (`osal`, `hal`, `utils`, `comm-ipc`, `comm-web`, `comm-msgs`, or `core`), and any impact on real-time guarantees or external dependencies.
 
 ## Pull request workflow
 
 1. Fork the repository and create a focused topic branch from `main`.
-2. Keep each pull request scoped to one logical change.
-3. For a new core module or breaking wire-protocol change, add or update a design document under `docs/design/` using [docs/design/template.md](docs/design/template.md) in the same pull request.
-4. Format modified C and C++ files with `clang-format` and run `pre-commit` hooks locally.
-5. Build affected targets and run the verification suite locally before opening the pull request.
-6. Update the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md) for user-visible additions, behavioral changes, or fixes.
-7. Describe the behavioral change and verification commands in the pull request description.
+2. Keep each pull request scoped to one logical change and fill out [.github/PULL_REQUEST_TEMPLATE.md](.github/PULL_REQUEST_TEMPLATE.md).
+3. Write the pull request title in [Conventional Commits](https://www.conventionalcommits.org/) format (`<type>(<scope>): <subject>`, or `<type>(<scope>)!: <subject>` for breaking changes). [pr-lint.yml](.github/workflows/pr-lint.yml) validates pull request titles automatically.
+   - **Allowed types**: `feat`, `fix`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `style`, `revert`.
+   - **Allowed scopes** (optional, comma-separated for multi-module changes): `osal`, `hal`, `utils`, `comm`, `comm-ipc`, `comm-web`, `comm-msgs`, `core`, `tools`, `build`, `ci`, `docs`, `test`, `benchmark`, `skills`, `deps`, `readme`, `architecture`, `changelog`, `release`, `github`.
+4. For a new core module or breaking wire-protocol change, add or update a design document under `docs/design/` using [docs/design/template.md](docs/design/template.md) in the same pull request.
+5. Format modified C and C++ files with `clang-format` and run `pre-commit` hooks locally.
+6. Build affected targets and run the verification suite locally before opening the pull request.
+7. Update the `[Unreleased]` section of [CHANGELOG.md](CHANGELOG.md) and [docs/CHANGELOG.zh_CN.md](docs/CHANGELOG.zh_CN.md) for user-visible additions, behavioral changes, or fixes.
+8. Describe the behavioral change and verification commands in the pull request description.
+
+## Label taxonomy and automation
+
+Repository labels are declared as code in [.github/labels.yml](.github/labels.yml) and synchronized automatically by [labels-sync.yml](.github/workflows/labels-sync.yml). Propose label additions or renames through pull requests to `.github/labels.yml`.
+
+| Namespace | Purpose | Assignment |
+| --- | --- | --- |
+| `kind/*` | Primary change or issue category (`feature`, `bug`, `perf`, `refactor`, `docs`, `test`, `build`, `ci`, `chore`, `question`, `breaking`) | Auto-synced from PR title / `BREAKING CHANGE:` by [pr-labeler.yml](.github/workflows/pr-labeler.yml) and issue forms |
+| `area/*` | Touched architectural layers (`osal`, `utils`, `comm-ipc`, `comm-web`, `comm-msgs`, `core`, `tools`, `build`, `ci`, `docs`, `test`, `benchmark`, `skills`) | Auto-synced from changed file paths via [.github/labeler.yml](.github/labeler.yml) |
+| `rt-safety`, `wire-format` | High-risk review gates for real-time hot paths, atomics, `/dev/shm` binary layouts, and FlatBuffers schemas | Auto-synced via [.github/labeler.yml](.github/labeler.yml) |
+| `size/*` | PR diff size (`XS` <= 30, `S` <= 100, `M` <= 400, `L` <= 1000, `XL` > 1000 lines, excluding SVG diagrams and benchmark outputs) | Auto-synced by [pr-labeler.yml](.github/workflows/pr-labeler.yml) |
+| `priority/*` | Issue and fix urgency (`critical`, `high`, `medium`, `low`) | Maintainers |
+| `triage/*`, `do-not-merge/*` | Review state (`needs-triage`, `needs-info`, `duplicate`, `invalid`, `wontfix`, `wip`, `hold`) | Issue forms, draft state auto-sync (`do-not-merge/wip`), and maintainers |
+| `dependencies`, `good first issue`, `help wanted` | Dependency updates and community-discoverable tasks | Auto-synced (`deps` scope) and maintainers |
+
+GitHub release notes are categorized directly from these labels via [.github/release.yml](.github/release.yml).
+
+> [!NOTE]
+> [pr-labeler.yml](.github/workflows/pr-labeler.yml) uses `pull_request_target` without checking out untrusted pull request code so forked pull requests can receive labels safely. Under GitHub's default Actions policy for public repositories, allowlist `.github/workflows/pr-labeler.yml` for `pull_request_target` under **Settings > Actions > Policies**.
 
 ## Coding and documentation standards
 

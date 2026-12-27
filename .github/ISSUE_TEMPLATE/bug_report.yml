@@ -1,0 +1,66 @@
+name: Bug Report
+description: Report a defect, crash, race condition, or build failure in miniAWARCH.
+title: "[Bug]: "
+labels:
+  - "kind/bug"
+  - "triage/needs-triage"
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Affected Module Layer
+      options:
+        - "osal / hal (miniawarch-al)"
+        - "utils (miniawarch-utils)"
+        - "comm-ipc (miniawarch-comm-ipc)"
+        - "comm-web (miniawarch-comm-web)"
+        - "comm-msgs (miniawarch-comm-msgs)"
+        - "core (miniawarch-core)"
+        - "build / xmake / CMake export"
+        - "docs / benchmark / tools"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: arch
+    attributes:
+      label: Target Architecture
+      options:
+        - "x86_64 Linux"
+        - "aarch64 Linux (native)"
+        - "aarch64 Linux (cross-compiled)"
+        - "Other"
+    validations:
+      required: true
+
+  - type: input
+    id: environment
+    attributes:
+      label: Kernel, Compiler, and xmake Version
+      placeholder: "e.g., Linux 6.8 PREEMPT_RT, GCC 13.3 / Clang 18.1, xmake 2.9.8"
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Bug Description
+      description: Describe what happened and what you expected.
+    validations:
+      required: true
+
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction Steps
+      description: Include the exact xmake configure/build command and a minimal code snippet or test case.
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Output / Sanitizer Trace
+      render: shell
+    validations:
+      required: false

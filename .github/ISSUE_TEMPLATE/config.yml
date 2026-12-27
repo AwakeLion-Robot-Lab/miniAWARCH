@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Architecture & Design Guide
+    url: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/blob/main/docs/design/README.md
+    about: Read layer boundaries, wire layouts, and module design documents before filing an issue.
+  - name: Contributing Guidelines
+    url: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/blob/main/CONTRIBUTING.md
+    about: Review coding standards, PR title format, label conventions, and CI commands.

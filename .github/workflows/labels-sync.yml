@@ -1,0 +1,139 @@
+name: Sync Labels
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/labels.yml'
+      - '.github/workflows/labels-sync.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/labels.yml'
+      - '.github/labeler.yml'
+      - '.github/release.yml'
+      - '.github/ISSUE_TEMPLATE/**'
+      - '.github/workflows/labels-sync.yml'
+      - '.github/workflows/pr-labeler.yml'
+      - '.github/workflows/pr-lint.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: labels-sync-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    name: Validate label definitions and references
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github
+
+      - name: Check labels.yml schema and cross-file label references
+        run: |
+          ruby -ryaml -e '
+            labels = YAML.safe_load_file(".github/labels.yml")
+            abort("labels.yml must be a non-empty list") unless labels.is_a?(Array) && !labels.empty?
+
+            defined = {}
+            claimed = {}
+            errors = []
+
+            labels.each_with_index do |item, idx|
+              name = item["name"]
+              color = item["color"]
+              desc = item.fetch("description", "")
+              from_name = item["from_name"]
+
+              if !name.is_a?(String) || name.strip.empty?
+                errors << "entry #{idx}: missing or empty name"
+                next
+              end
+              key = name.downcase
+              errors << "duplicate label or rename source: #{name}" if claimed.key?(key)
+              claimed[key] = true
+              defined[name] = true
+
+              unless color.is_a?(String) && color.match?(/\A#[0-9a-fA-F]{6}\z/)
+                errors << "#{name}: color must be #RRGGBB, got #{color.inspect}"
+              end
+              if !desc.is_a?(String) || desc.length > 100
+                errors << "#{name}: description exceeds 100 chars (#{desc.to_s.length})"
+              end
+              if !from_name.nil?
+                if !from_name.is_a?(String) || from_name.strip.empty?
+                  errors << "#{name}: invalid from_name #{from_name.inspect}"
+                elsif claimed.key?(from_name.downcase)
+                  errors << "#{name}: from_name #{from_name.inspect} collides with another entry"
+                else
+                  claimed[from_name.downcase] = true
+                end
+              end
+            end
+
+            labeler = YAML.safe_load_file(".github/labeler.yml") || {}
+            labeler.each_key do |label|
+              next if %w[changed-files-labels-limit max-files-changed].include?(label)
+              errors << "labeler.yml references undefined label: #{label}" unless defined.key?(label)
+            end
+
+            release = YAML.safe_load_file(".github/release.yml") || {}
+            cl = release.fetch("changelog", {})
+            Array(cl.dig("exclude", "labels")).each do |label|
+              errors << "release.yml exclude references undefined label: #{label}" unless defined.key?(label)
+            end
+            Array(cl["categories"]).each do |cat|
+              Array(cat["labels"]).each do |label|
+                next if label == "*"
+                errors << "release.yml category references undefined label: #{label}" unless defined.key?(label)
+              end
+            end
+
+            Dir.glob(".github/ISSUE_TEMPLATE/*.yml").sort.each do |path|
+              next if path.end_with?("config.yml")
+              tpl = YAML.safe_load_file(path) || {}
+              Array(tpl["labels"]).each do |label|
+                errors << "#{path} references undefined label: #{label}" unless defined.key?(label)
+              end
+            end
+
+            pr_labeler = YAML.safe_load_file(".github/workflows/pr-labeler.yml")
+            script = pr_labeler.dig("jobs", "label", "steps", 1, "with", "script").to_s
+            script_labels = script.scan(/\x27(kind\/[a-z]+|size\/[A-Z]+|do-not-merge\/[a-z]+|dependencies)\x27/).flatten.uniq
+            script_labels.each do |label|
+              errors << "pr-labeler.yml references undefined label: #{label}" unless defined.key?(label)
+              errors << "overlapping label ownership with labeler.yml: #{label}" if labeler.key?(label)
+            end
+
+            pr_lint = YAML.safe_load_file(".github/workflows/pr-lint.yml")
+            ignore = pr_lint.dig("jobs", "semantic-title", "steps", 0, "with", "ignoreLabels").to_s
+            ignore.each_line.map(&:strip).reject(&:empty?).each do |label|
+              errors << "pr-lint.yml ignoreLabels references undefined label: #{label}" unless defined.key?(label)
+            end
+
+            unless errors.empty?
+              errors.each { |e| warn("ERROR: #{e}") }
+              exit(1)
+            end
+
+            puts "Validated #{defined.size} labels across labels.yml, labeler.yml, release.yml, workflows, and issue forms."
+          '
+
+  sync:
+    name: Sync labels to GitHub
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Sync repository labels from .github/labels.yml
+        uses: crazy-max/ghaction-github-labeler@v7
+        with:
+          files: .github/labels.yml
+          dry-run: ${{ github.event_name == 'pull_request' }}
+          skip-delete: false

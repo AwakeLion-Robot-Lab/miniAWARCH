@@ -1,0 +1,53 @@
+name: Feature Proposal
+description: Propose a new module, API improvement, or real-time capability for miniAWARCH.
+title: "[Feat]: "
+labels:
+  - "kind/feature"
+  - "triage/needs-triage"
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Target Module Layer
+      options:
+        - "osal / hal (miniawarch-al)"
+        - "utils (miniawarch-utils)"
+        - "comm-ipc (miniawarch-comm-ipc)"
+        - "comm-web (miniawarch-comm-web)"
+        - "comm-msgs (miniawarch-comm-msgs)"
+        - "core (miniawarch-core)"
+        - "build / tools / benchmark"
+    validations:
+      required: true
+
+  - type: textarea
+    id: motivation
+    attributes:
+      label: Concrete Robotics Use Case & Problem
+      description: Describe the engineering constraint (frequency, payload size, latency budget, process topology, or fault boundary) motivating this proposal.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Interface & Behavior
+      description: Outline the generic framework mechanism (keeping robot-specific logic and vendor SDK calls outside include/miniawarch/).
+    validations:
+      required: true
+
+  - type: textarea
+    id: rt_impact
+    attributes:
+      label: Real-Time & Dependency Impact
+      description: Note hot-path vs cold-path boundaries, lock-free / zero-heap constraints, /dev/shm layout impact, and any new pinned dependencies.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Proposal Checks
+      options:
+        - label: I checked docs/PRD.md and docs/design/README.md to confirm this does not duplicate an existing or planned module.
+          required: true

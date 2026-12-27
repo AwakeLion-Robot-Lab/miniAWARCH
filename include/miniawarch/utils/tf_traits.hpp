@@ -42,8 +42,7 @@ namespace utils {
     /* ---------------------------------- Types: Primitives --------------------------------- */
 
     /***
-     * @brief constraint satisfied by unqualified IEEE-754 floating-point scalar types (`float` and
-     *        `double`)
+     * @brief constraint satisfied by unqualified IEEE-754 floating-point scalar types (`float` and `double`)
      * @tparam T candidate scalar type
      */
     template<typename T>
@@ -182,8 +181,9 @@ namespace utils {
          * @brief rotate a 3D translation vector by this unit quaternion (`q * v * q^-1`)
          * @param vec 3D vector to rotate
          */
-        [[nodiscard]] constexpr Translation<Scalar>
-        rotate(const Translation<Scalar>& vec) const noexcept;
+        [[nodiscard]] constexpr Translation<Scalar> rotate(
+            const Translation<Scalar>& vec
+        ) const noexcept;
 
         /***
          * @brief compose two Hamilton unit quaternions (`this * rhs`)
@@ -1283,8 +1283,9 @@ namespace utils {
      */
     template<LinkCpt ToT, PoseCpt PoseT, TransformTreeCpt... TreeTs>
         requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TreeTs...>
-    [[nodiscard]] typename ToT::Pose
-    cast(const PoseT& pose, const TreeTs&... trees) noexcept(details::kNoDebugUnitCheck);
+    [[nodiscard]] typename ToT::Pose cast(const PoseT& pose, const TreeTs&... trees) noexcept(
+        details::kNoDebugUnitCheck
+    );
 
     /* -------------------------------- Types: TransformTree -------------------------------- */
 
@@ -1459,8 +1460,9 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>>
-        lookupSE3() const noexcept(details::kNoDebugUnitCheck)
+        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3() const noexcept(
+            details::kNoDebugUnitCheck
+        )
             requires TreesContainPathCpt<FromT, ToT, TransformTree>;
 
         /***
@@ -1476,8 +1478,9 @@ namespace utils {
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` within this tree
          */
         template<LinkCpt ToT, PoseCpt PoseT>
-        [[nodiscard]] typename ToT::Pose
-        cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
+        [[nodiscard]] typename ToT::Pose cast(const PoseT& pose) const noexcept(
+            details::kNoDebugUnitCheck
+        )
             requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTree>;
 
         /***
@@ -1589,7 +1592,8 @@ namespace utils {
             noexcept(std::declval<Joint<ChildT>&>().setTransform(std::declval<ArgTs>()...))
             && details::kNothrowSetModified<ChildT>
         )
-            requires(!kIsConst && TreeWritableEdgeCpt<TransformTreeView, ParentT, ChildT, ArgTs...>);
+            requires(!kIsConst && TreeWritableEdgeCpt<TransformTreeView, ParentT, ChildT, ArgTs...>)
+        ;
 
         /***
          * @brief update a stateful edge within a mutable view
@@ -1615,8 +1619,9 @@ namespace utils {
          */
         template<LinkCpt FromT, LinkCpt ToT>
             requires ConnectedLinksCpt<FromT, ToT>
-        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>>
-        lookupSE3() const noexcept(details::kNoDebugUnitCheck)
+        [[nodiscard]] manif::SE3<details::lookup_scalar_t<FromT, ToT>> lookupSE3() const noexcept(
+            details::kNoDebugUnitCheck
+        )
             requires TreesContainPathCpt<FromT, ToT, TransformTreeView>;
 
         /***
@@ -1632,8 +1637,9 @@ namespace utils {
          * @brief transform a strongly-typed 6-DoF `Pose` into `ToT` using only edges in this view
          */
         template<LinkCpt ToT, PoseCpt PoseT>
-        [[nodiscard]] typename ToT::Pose
-        cast(const PoseT& pose) const noexcept(details::kNoDebugUnitCheck)
+        [[nodiscard]] typename ToT::Pose cast(const PoseT& pose) const noexcept(
+            details::kNoDebugUnitCheck
+        )
             requires TreesContainPathCpt<ToT, typename PoseT::LinkType, TransformTreeView>;
 
     private:
