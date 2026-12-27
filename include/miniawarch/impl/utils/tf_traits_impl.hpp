@@ -547,10 +547,8 @@ namespace utils {
     template<ChildLinkCpt... ChildTs>
         requires details::kAreTypesUnique<ChildTs...>
     template<typename FuncT>
-        requires requires(const FuncT& func) {
-            (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
-        }
     constexpr void TransformTree<ChildTs...>::forEach(const FuncT& func)
+        requires details::EdgeVisitorCpt<FuncT, TransformTree>
     {
         (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
     }
@@ -558,15 +556,13 @@ namespace utils {
     template<ChildLinkCpt... ChildTs>
         requires details::kAreTypesUnique<ChildTs...>
     template<typename FuncT>
-        requires requires(const FuncT& func) {
-            (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
-        }
     inline void TransformTree<ChildTs...>::forEachModified(const FuncT& func) const
+        requires details::EdgeVisitorCpt<FuncT, TransformTree>
     {
-        forEach([this, &func]<typename ParentT, typename ChildT>() {
+        forEach([&]<typename ParentT, typename ChildT>() {
             if constexpr (TrackableJointCpt<ChildT>)
             {
-                if (getJoint<ParentT, ChildT>().isModified())
+                if (this->template getJoint<ParentT, ChildT>().isModified())
                 {
                     func.template operator()<ParentT, ChildT>();
                 }
@@ -578,10 +574,10 @@ namespace utils {
         requires details::kAreTypesUnique<ChildTs...>
     inline void TransformTree<ChildTs...>::clearModified() noexcept
     {
-        forEach([this]<typename ParentT, typename ChildT>() {
+        forEach([&]<typename ParentT, typename ChildT>() {
             if constexpr (TrackableJointCpt<ChildT>)
             {
-                getJoint<ParentT, ChildT>().setModified(false);
+                this->template getJoint<ParentT, ChildT>().setModified(false);
             }
         });
     }

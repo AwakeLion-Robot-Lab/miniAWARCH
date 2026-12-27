@@ -13,7 +13,7 @@
 - 支持本地共享内存发布者与订阅者，覆盖小载荷内联传输、定长或变长共享内存帧，以及支持原地校验的 FlatBuffers 表格。
 - 新增层级共享内存黑板（`comm/blackboard` 中的 `Blackboard`），支持创建期静态键表冻结（`add()` / `create()`）、仅可移动独立文件描述符、首次写入惰性单槽 Linux OFD 写锁与 `releaseWrite()`、`ctrl_slot_t` 双缓冲槽位、无锁零堆分配读取（`get()`、`getCount()`、`has()`、`isExpired()`）、预解析直接槽位句柄（`resolve()` / `SlotHandle` / `SlotSnapshot`）、单键单调时钟过期判定、父子黑板别名转发与崩溃恢复。
 - 基于 `eigen 5.0.0` 与 `manif 0.0.5` 新增编译期连续内存坐标变换树（`utils/tf_traits`），遵循 ROS REP-0103、REP-0105 与 Hamilton `(w, x, y, z)` 约定，提供 POD 原语（`Translation`、带 `inverse()`/`rotate()`/`operator*` 的 `Rotation`、带 `normalized()`/`inverse()`/`operator*` 的 `Transform` 以及无填充 `StampedTransform`）、CRTP `Link::Pose`、`FixedJoint` 与 `DynamicJoint`、`TransformTree`、`TransformTreeView`、编译期 `LcaT` 遍历、POD 多跳直接合成与按需 `manif::SE3` 构造、`float`/`double` 混合精度提升以及多树 `lookupTransform()` / `lookupSE3()` / `cast()`。
-- 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与 `noexcept` 混合源 `tryLookupTransform()` / `tryLookupSE3()` / `tryCast()`，支持全量与子集附着、父子层级绑定、按边 Linux OFD 写锁隔离、计数短路增量同步、按路径过期判定及双语流水线架构图示（`docs/assets/diagrams/comm-tf-pipeline*.svg`）。
+- 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与 `noexcept` 混合源 `tryLookupTransform()` / `tryLookupSE3()` / `tryCast()`，支持全量与子集附着、父子层级绑定、按边 Linux OFD 写锁隔离、带前移单位四元数校验与两阶段无分支合成的计数短路增量同步、按路径过期判定及双语流水线架构图示（`docs/assets/diagrams/comm-tf-pipeline*.svg`）。
 - 新增按序消费保留样本的 `ReceivePolicy::Sequential`、报告序列号、跳过提交数与重连事件的 `ReceiveInfo`，以及单订阅者遗漏计数 `getMissedCount()`。
 - 新增多通道同步器：`SEAMSynchronizer`（通过 `setMaxBuffered()` 与 `setMaxPendingSpan()` 约束缓冲深度与时间差跨度）和 `LatestTimeSynchronizer`（通过 `setPivotTimeout()` 与 `setMaxAge()` 驱动高频枢轴通道同步）。
 - 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers` 与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`）。
@@ -55,5 +55,6 @@
 - 修复按序读取遇到并发覆写时的处理逻辑，重试最旧保留样本并在保留帧暂时不可用时维持游标位置。
 - 修复 `LatestTimeSynchronizer` 在初始化或频率切换期间最快输入停滞时的枢轴通道切换问题，并对延迟到达样本严格执行最大样本年龄过期检查。
 - 修复 `Blackboard` 的 `readWithMeta()` 与 `isSlotExpired()` 在校验偶数 `slot_seq` 后的 `count` 复核，防止高并发双缓冲回绕时将新缓冲区内容绑定到旧提交计数。
+- 修复 `utils/tf_traits` 中 `TransformTree::forEach()` / `forEachModified()` 的类外约束匹配以及断开坐标系的 `lookup_scalar_t` SFINAE 替换，兼容 Clang 18 与 GCC 13 严格编译。
 
 [未发布]: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/commits/main

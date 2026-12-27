@@ -130,6 +130,8 @@ namespace comm {
                     ChildTs,
                     const typename ChildTs::Transform&>
                 && ...);
+
+        struct transform_access_t;
     } // namespace details
 
     /* ------------------------------- Types: SharedTransform ------------------------------- */
@@ -299,14 +301,18 @@ namespace comm {
             requires utils::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
     protected:
+        friend struct details::transform_access_t;
+
         /***
-         * @brief cache-localized per-edge commit counter, TTL bounds, and sample timestamp
+         * @brief cache-localized per-edge commit counter, TTL bounds, sample timestamp, and cached
+         *        unit-rotation validity
          */
         struct edge_meta_t {
             std::uint64_t count { 0ULL };
             std::int64_t timestamp_ns { 0LL };
             std::int64_t expiration_ns { 0LL };
             std::int64_t stamp_ns { 0LL };
+            bool valid { false };
         };
 
         explicit BaseTransform(Blackboard&& blackboard) noexcept;
@@ -339,7 +345,8 @@ namespace comm {
             std::uint64_t count,
             std::int64_t timestamp_ns,
             std::int64_t expiration_ns,
-            std::int64_t stamp_ns
+            std::int64_t stamp_ns,
+            bool valid
         ) noexcept
             requires kContainsJoint<ChildT>;
 
@@ -377,7 +384,8 @@ namespace comm {
         Tree tree_ {};
 
         /***
-         * @brief per-edge cached commit counters, TTL bounds, and monotonic sample timestamps
+         * @brief per-edge cached commit counters, TTL bounds, monotonic sample timestamps, and
+         *        unit-rotation validity flags
          */
         std::array<edge_meta_t, kJointCount> edge_meta_ {};
     };
@@ -625,10 +633,11 @@ namespace comm {
             requires utils::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
-         * @brief synchronize a single edge from shared memory using count-short-circuit caching
+         * @brief synchronize a single edge from shared memory using count-short-circuit caching and
+         *        unit-rotation validation on update
          * @param now monotonic timestamp used for expiration checks
-         * @return `true` when the local mirror holds a fresh unexpired edge; `false` when expired,
-         *         invalid, or unreadable under contention
+         * @return `true` when the local mirror holds a fresh, unit-normalized, unexpired edge;
+         *         `false` when expired, non-unit, or unreadable under contention
          */
         template<utils::LinkCpt ParentT, utils::ChildLinkCpt ChildT>
         [[nodiscard]] bool syncEdge(
@@ -810,8 +819,8 @@ namespace comm {
      *                  path edges can sync lazily)
      * @param now monotonic timestamp used for expiration checks on dynamic edges
      * @param sources participating transform trees
-     * @return composed `manif::SE3` when every traversed dynamic edge is fresh; `std::nullopt`
-     *         otherwise
+     * @return composed `manif::SE3` when every traversed edge is fresh and unit-normalized;
+     *         `std::nullopt` otherwise
      */
     template<utils::LinkCpt FromT, utils::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>

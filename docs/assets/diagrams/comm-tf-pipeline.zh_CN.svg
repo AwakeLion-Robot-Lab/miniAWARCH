@@ -141,7 +141,7 @@
     <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (最先构造, 最后析构)</text>
     <text x="50" y="468" class="mono code">2. SlotPack slots_              (连续 SlotHandle&lt;T&gt;)</text>
     <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (本地连续 POD 镜像)</text>
-    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (每边 32 B 缓存元数据)</text>
+    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (每边 40 B 缓存+有效标志)</text>
     <text x="50" y="526" class="sans body">• 移动构造与析构限定 protected；clearMovedFrom() 清理旧句柄。</text>
     <text x="50" y="546" class="sans muted">• scope_t 托管于堆内存，移动对象不改变底层映射地址。</text>
 
@@ -243,10 +243,10 @@
     <rect x="1320" y="413" width="152" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
     <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LcaT = Base</text>
     <text x="1046" y="450" class="mono code">路径: Imu -&gt; Base(静) -&gt; Yaw,Pitch(动) -&gt; Cam,Opt(静)</text>
-    <text x="1046" y="470" class="sans body">• 静态边直接读取 static_tf.tree_，全程零原子操作。</text>
+    <text x="1046" y="470" class="sans body">• 阶段一：静态边直读缓存 valid 标志，零原子、零浮点校验。</text>
     <text x="1046" y="489" class="sans body">• 动态边调用 syncEdge(now)，以 acquire 序加载 slot.getCount()。</text>
-    <text x="1046" y="508" class="sans body">• 计数未变时仅在本地核对 edge_meta_ TTL，零载荷拷贝。</text>
-    <text x="1046" y="527" class="sans body">• 计数递增时调用 SlotHandle::readWithMeta(now) 刷新镜像。</text>
+    <text x="1046" y="508" class="sans body">• 计数未变时仅核对 meta.valid 与本地 TTL，零共享拷贝。</text>
+    <text x="1046" y="527" class="sans body">• 计数递增时调用 readWithMeta(now) 并前移执行单位范数校验。</text>
     <text x="1046" y="546" class="sans muted">• 路径之外的无关动态边（如 world-&gt;base）完全不触发同步。</text>
 
     <!-- Arrow C2 -> C3 -->
@@ -261,8 +261,8 @@
     <rect x="1318" y="603" width="154" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.1"/>
     <text x="1395" y="617" text-anchor="middle" class="sans pill-teal">noexcept · 零堆分配</text>
     <text x="1046" y="640" class="mono code">T_imu_opt = T_base_imu^-1 * T_base_yaw * ... * T_cam_opt</text>
-    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• 全程 POD 群乘法合成，末尾单次归一化并按需直接填充 manif::SE3。</text>
-    <text x="1046" y="680" class="sans body">• 混合 float/double 自动拓宽归一化，平方范数无异常校验合法性。</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• 阶段二：在本地连续镜像上执行无分支 POD 累乘，末尾按需转 SE3。</text>
+    <text x="1046" y="680" class="sans body">• 混合 float/double 自动拓宽，单位范数校验已前移至同步与初始化。</text>
     <text x="1046" y="700" class="sans muted">• 任一边过期、争用失败或旋转非单位时立即返回 std::nullopt。</text>
   </g>
 
@@ -366,8 +366,8 @@
     <text x="72" y="1272" class="sans body">按声明顺序组合展开；同时满足标准布局与可平凡复制（无 std::tuple）。</text>
 
     <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>
-    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 每边 32 B 缓存局部版本与过期状态</text>
-    <text x="72" y="1340" class="mono code">{ count (8 B), timestamp_ns (8 B), expiration_ns (8 B), stamp_ns (8 B) }</text>
+    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 每边 40 B 缓存版本、过期与合法状态</text>
+    <text x="72" y="1340" class="mono code">{ count (8 B), ts (8 B), exp (8 B), stamp (8 B), valid (1 B) }</text>
 
     <!-- ===== RIGHT COLUMN: /dev/shm BLACKBOARD SEGMENTS ===== -->
     <!-- Card 3C: Static Blackboard -->
@@ -472,16 +472,16 @@
     <!-- Step 2: Hit -->
     <rect x="278" y="1532" width="214" height="68" rx="7" fill="#D1FAE5" stroke="#047857" stroke-width="1.6"/>
     <text x="385" y="1551" text-anchor="middle" class="sans card-title" fill="#064E3B">2a. 命中（cur == meta.count）</text>
-    <text x="385" y="1570" text-anchor="middle" class="mono code">now - ts &lt;= exp (本地校验)</text>
-    <text x="385" y="1588" text-anchor="middle" class="sans muted">直接复用 tree_ · 零共享拷贝</text>
+    <text x="385" y="1570" text-anchor="middle" class="mono code">meta.valid &amp;&amp; 未过期</text>
+    <text x="385" y="1588" text-anchor="middle" class="sans muted">复用 tree_ · 零拷贝/浮点</text>
 
     <line x1="492" y1="1566" x2="520" y2="1566" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
 
     <!-- Step 3: Miss -->
     <rect x="524" y="1532" width="210" height="68" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
     <text x="629" y="1551" text-anchor="middle" class="sans card-title" fill="#92400E">2b. 更新（cur != meta.count）</text>
-    <text x="629" y="1570" text-anchor="middle" class="mono code">slot.readWithMeta(now)</text>
-    <text x="629" y="1588" text-anchor="middle" class="sans muted">刷新 tree_ 与 edge_meta_</text>
+    <text x="629" y="1570" text-anchor="middle" class="mono code">readWithMeta + 单位校验</text>
+    <text x="629" y="1588" text-anchor="middle" class="sans muted">合法才刷新 tree_ 并记 valid</text>
 
     <rect x="60" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
     <text x="72" y="1632" class="sans body">• 按路径选择同步：tryLookupSE3&lt;Imu, Opt&gt; 仅同步 base-&gt;yaw 与 yaw-&gt;pitch 两条动态边。</text>

@@ -141,7 +141,7 @@
     <text x="50" y="450" class="mono code">1. Blackboard blackboard_       (constructed 1st, dtor last)</text>
     <text x="50" y="468" class="mono code">2. SlotPack slots_              (contiguous SlotHandle&lt;T&gt;)</text>
     <text x="50" y="486" class="mono code">3. utils::TransformTree tree_   (contiguous POD mirror)</text>
-    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (32 B/edge cache metadata)</text>
+    <text x="50" y="504" class="mono code">4. array&lt;edge_meta_t, N&gt; meta_  (40 B/edge cache + valid)</text>
     <text x="50" y="526" class="sans body">• Protected move ctor/assign; clearMovedFrom() zeros old handles.</text>
     <text x="50" y="546" class="sans muted">• scope_t lives on heap so SlotHandle pointers stay stable across moves.</text>
 
@@ -243,10 +243,10 @@
     <rect x="1320" y="413" width="152" height="20" rx="4" fill="#E2E8F0" stroke="#334155" stroke-width="1"/>
     <text x="1396" y="427" text-anchor="middle" class="sans pill-slate">LcaT = Base</text>
     <text x="1046" y="450" class="mono code">Path: Imu -&gt; Base (static) -&gt; Yaw,Pitch (dyn) -&gt; Cam,Opt (static)</text>
-    <text x="1046" y="470" class="sans body">• Static edges read directly from static_tf.tree_ (0 atomics).</text>
+    <text x="1046" y="470" class="sans body">• Phase 1: static edges check cached valid flag (0 atomics, 0 FP).</text>
     <text x="1046" y="489" class="sans body">• Dynamic edges call syncEdge(now): acquire-load slot.getCount().</text>
-    <text x="1046" y="508" class="sans body">• Count unchanged -&gt; local edge_meta_ TTL check (0 payload copy).</text>
-    <text x="1046" y="527" class="sans body">• Count changed -&gt; SlotHandle::readWithMeta(now) updates mirror.</text>
+    <text x="1046" y="508" class="sans body">• Count unchanged -&gt; check meta.valid + local TTL (0 SHM copy).</text>
+    <text x="1046" y="527" class="sans body">• Count changed -&gt; readWithMeta(now) + hoist isUnitRotation().</text>
     <text x="1046" y="546" class="sans muted">• Unrelated dynamic edges (e.g. world-&gt;base) are never touched.</text>
 
     <!-- Arrow C2 -> C3 -->
@@ -261,8 +261,8 @@
     <rect x="1318" y="603" width="154" height="20" rx="4" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.1"/>
     <text x="1395" y="617" text-anchor="middle" class="sans pill-teal">noexcept · Zero-Alloc</text>
     <text x="1046" y="640" class="mono code">T_imu_opt = T_base_imu^-1 * T_base_yaw * ... * T_cam_opt</text>
-    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• Composes full path in POD (q*v*q^-1); single normalize + SE3 fill.</text>
-    <text x="1046" y="680" class="sans body">• Promotes float/double edges cleanly; validates unit norm non-throwing.</text>
+    <text x="1046" y="660" class="sans body" font-weight="700" fill="#065F46">• Phase 2: branchless POD compose over local mirrors; 1 SE3 fill.</text>
+    <text x="1046" y="680" class="sans body">• Promotes float/double cleanly; unit checks hoisted to sync/init.</text>
     <text x="1046" y="700" class="sans muted">• Returns std::nullopt if any traversed edge expired or is non-unit.</text>
   </g>
 
@@ -366,8 +366,8 @@
     <text x="72" y="1272" class="sans body">Declaration-order composition; standard_layout &amp; trivially_copyable = true (0 std::tuple).</text>
 
     <rect x="60" y="1302" width="528" height="60" rx="7" fill="#FFFFFF" stroke="#0F766E" stroke-width="1.3"/>
-    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 32 B/edge cache-localized TTL &amp; version state</text>
-    <text x="72" y="1340" class="mono code">{ count (8 B), timestamp_ns (8 B), expiration_ns (8 B), stamp_ns (8 B) }</text>
+    <text x="72" y="1321" class="mono code" font-weight="700" fill="#065F46">edge_meta_t[N] · 40 B/edge cached TTL, version &amp; valid state</text>
+    <text x="72" y="1340" class="mono code">{ count (8 B), ts (8 B), exp (8 B), stamp (8 B), valid (1 B) }</text>
 
     <!-- ===== RIGHT COLUMN: /dev/shm BLACKBOARD SEGMENTS ===== -->
     <!-- Card 3C: Static Blackboard -->
@@ -472,16 +472,16 @@
     <!-- Step 2: Hit -->
     <rect x="278" y="1532" width="214" height="68" rx="7" fill="#D1FAE5" stroke="#047857" stroke-width="1.6"/>
     <text x="385" y="1551" text-anchor="middle" class="sans card-title" fill="#064E3B">2a. Hit (cur == meta.count)</text>
-    <text x="385" y="1570" text-anchor="middle" class="mono code">now - ts &lt;= exp (local)</text>
-    <text x="385" y="1588" text-anchor="middle" class="sans muted">Reuse tree_ · 0 SHM copy</text>
+    <text x="385" y="1570" text-anchor="middle" class="mono code">meta.valid &amp;&amp; !expired</text>
+    <text x="385" y="1588" text-anchor="middle" class="sans muted">Reuse tree_ · 0 SHM/FP</text>
 
     <line x1="492" y1="1566" x2="520" y2="1566" stroke="#B45309" stroke-width="2.2" marker-end="url(#arrow-amber)"/>
 
     <!-- Step 3: Miss -->
     <rect x="524" y="1532" width="210" height="68" rx="7" fill="#FEF3C7" stroke="#B45309" stroke-width="1.6"/>
     <text x="629" y="1551" text-anchor="middle" class="sans card-title" fill="#92400E">2b. Miss (cur != meta.count)</text>
-    <text x="629" y="1570" text-anchor="middle" class="mono code">slot.readWithMeta(now)</text>
-    <text x="629" y="1588" text-anchor="middle" class="sans muted">Refresh tree_ + edge_meta_</text>
+    <text x="629" y="1570" text-anchor="middle" class="mono code">readWithMeta + isUnit</text>
+    <text x="629" y="1588" text-anchor="middle" class="sans muted">Update tree_ if valid</text>
 
     <rect x="60" y="1612" width="674" height="92" rx="7" fill="#FFFFFF" stroke="#6EE7B7" stroke-width="1.2"/>
     <text x="72" y="1632" class="sans body">• Path-selective sync: tryLookupSE3&lt;Imu, Opt&gt; only syncs base-&gt;yaw and yaw-&gt;pitch.</text>

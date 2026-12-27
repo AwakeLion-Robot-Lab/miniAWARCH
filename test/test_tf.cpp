@@ -422,6 +422,77 @@ TEST(TfTest, CrossTreeStaticDynamicTryLookupAndTryCast)
     EXPECT_NEAR(se3_static_only->z(), 0.25, 1e-6);
 }
 
+TEST(TfTest, HoistedUnitRotationValidationAcrossDynamicStaticAndLocalSources)
+{
+    const std::string dyn_name = "tf_hoist_d/" + uniqueTestName("val");
+    const std::string static_name = "tf_hoist_s/" + uniqueTestName("val");
+    const MonotonicTimePoint t0 = MonotonicTimePoint::now();
+
+    FullDynamicTf writer(dyn_name);
+    FullDynamicTf reader(dyn_name, SHMOpenMode::OpenExisting);
+
+    const Transform<double> good_base { { 1.0, 2.0, 0.0 }, Rotation<double>::identity() };
+    const Transform<double> good_gimbal { { 0.0, 0.0, 0.5 }, rotZ(kPi * 0.5) };
+    const Transform<double> bad_gimbal { { 9.0, 9.0, 9.0 },
+                                         Rotation<double> { 2.0, 0.0, 0.0, 0.0 } };
+
+    writer.setTransform<WorldLink, BaseLink>(good_base, t0, Duration::fromSeconds(10), t0);
+    writer.setTransform<BaseLink, GimbalLink>(good_gimbal, t0, Duration::fromSeconds(10), t0);
+
+    const MonotonicTimePoint t1 = t0 + Duration::fromMilliseconds(5);
+    ASSERT_TRUE((reader.syncEdge<WorldLink, BaseLink>(t1)));
+    ASSERT_TRUE((reader.syncEdge<BaseLink, GimbalLink>(t1)));
+    EXPECT_EQ((reader.getTransform<BaseLink, GimbalLink>()), good_gimbal);
+
+    writer.setTransform<BaseLink, GimbalLink>(bad_gimbal, t1, Duration::fromSeconds(10), t1);
+    EXPECT_FALSE((reader.syncEdge<BaseLink, GimbalLink>(t1)));
+    EXPECT_EQ((reader.getTransform<BaseLink, GimbalLink>()), good_gimbal);
+    EXPECT_FALSE((reader.syncEdge<BaseLink, GimbalLink>(t1)));
+    EXPECT_FALSE((reader.tryLookupTransform<WorldLink, GimbalLink>(t1).has_value()));
+    EXPECT_FALSE((reader.tryLookupSE3<WorldLink, GimbalLink>(t1).has_value()));
+
+    const Transform<double> recovered_gimbal { { 0.0, 0.0, 1.5 }, Rotation<double>::identity() };
+    writer.setTransform<BaseLink, GimbalLink>(recovered_gimbal, t1, Duration::fromSeconds(10), t1);
+    EXPECT_TRUE((reader.syncEdge<BaseLink, GimbalLink>(t1)));
+    const auto recovered = reader.tryLookupTransform<WorldLink, GimbalLink>(t1);
+    ASSERT_TRUE(recovered.has_value());
+    EXPECT_NEAR(recovered->translation.z, 1.5, 1e-12);
+
+    const FullStaticTf::Tree bad_static_init {
+        Joint<ImuLink>(
+            Transform<double> { { 0.1, 0.0, 0.0 }, Rotation<double> { 0.0, 0.0, 0.0, 0.0 } }
+        ),
+        Joint<CameraLink>(Transform<double> { { 0.4, 0.0, 0.0 }, Rotation<double>::identity() }),
+        Joint<OpticalLink>(Transform<float> { { 0.0F, 0.0F, 0.2F }, Rotation<float>::identity() })
+    };
+    FullStaticTf static_owner(static_name, bad_static_init);
+    const FullStaticTf static_joiner(static_name, SHMOpenMode::OpenExisting);
+
+    EXPECT_FALSE((tryLookupTransform<BaseLink, ImuLink>(t1, static_owner).has_value()));
+    EXPECT_FALSE((tryLookupTransform<BaseLink, ImuLink>(t1, static_joiner).has_value()));
+    const auto valid_static_path =
+        tryLookupTransform<GimbalLink, OpticalLink>(t1, static_joiner);
+    ASSERT_TRUE(valid_static_path.has_value());
+    EXPECT_NEAR(valid_static_path->translation.x, 0.4, 1e-6);
+    EXPECT_NEAR(valid_static_path->translation.z, 0.2, 1e-6);
+
+    FullStaticTf moved_static = std::move(static_owner);
+    EXPECT_FALSE((tryLookupTransform<GimbalLink, OpticalLink>(t1, static_owner).has_value()));
+    EXPECT_TRUE((tryLookupTransform<GimbalLink, OpticalLink>(t1, moved_static).has_value()));
+
+    TransformTree<BaseLink, GimbalLink> local_dyn {
+        Joint<BaseLink>(good_base),
+        Joint<GimbalLink>(good_gimbal)
+    };
+    EXPECT_TRUE(
+        (tryLookupTransform<WorldLink, OpticalLink>(t1, static_joiner, local_dyn).has_value())
+    );
+    local_dyn.setTransform<BaseLink, GimbalLink>(bad_gimbal);
+    EXPECT_FALSE(
+        (tryLookupTransform<WorldLink, OpticalLink>(t1, static_joiner, local_dyn).has_value())
+    );
+}
+
 TEST(TfTest, CrossProcessConcurrentMultiEdgeWritersAndSigkillRecovery)
 {
     const std::string dyn_name = "tf_ipc/" + uniqueTestName("fork_multi");

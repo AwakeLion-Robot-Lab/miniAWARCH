@@ -107,11 +107,13 @@ namespace comm {
         std::uint64_t count,
         std::int64_t timestamp_ns,
         std::int64_t expiration_ns,
-        std::int64_t stamp_ns
+        std::int64_t stamp_ns,
+        bool valid
     ) noexcept
         requires kContainsJoint<ChildT>
     {
-        edge_meta_[kJointIndex<ChildT>] = edge_meta_t { count, timestamp_ns, expiration_ns, stamp_ns };
+        edge_meta_[kJointIndex<ChildT>] =
+            edge_meta_t { count, timestamp_ns, expiration_ns, stamp_ns, valid };
     }
 
     template<utils::ChildLinkCpt... ChildTs>
@@ -276,8 +278,10 @@ namespace comm {
         this->tree_ = initial_tree;
         const std::int64_t stamp_ns = init_stamp.nanoseconds();
         const std::int64_t exp_ns = osal::Duration::max().nanoseconds();
-        Tree::forEach([this, stamp_ns, exp_ns]<typename, typename ChildT>() {
-            this->template recordEdgeMeta<ChildT>(1ULL, stamp_ns, exp_ns, stamp_ns);
+        Tree::forEach([this, stamp_ns, exp_ns]<typename ParentT, typename ChildT>() {
+            const bool valid =
+                utils::details::isUnitRotation(this->tree_.template getRotation<ParentT, ChildT>());
+            this->template recordEdgeMeta<ChildT>(1ULL, stamp_ns, exp_ns, stamp_ns, valid);
         });
     }
 
@@ -367,11 +371,13 @@ namespace comm {
                     "StaticTransform: failed to read immutable edge from shared memory"
                 );
             }
+            const bool valid = utils::details::isUnitRotation(snap->value.transform.rotation);
             this->template recordEdgeMeta<ChildT>(
                 snap->count,
                 snap->timestamp_ns,
                 snap->expiration_ns,
-                snap->value.stamp_ns
+                snap->value.stamp_ns,
+                valid
             );
             return utils::Joint<ChildT>(snap->value.transform);
         };
@@ -514,12 +520,14 @@ namespace comm {
         const std::uint64_t new_count =
             this->template getSlot<ChildT>().write(record, expiration, write_now);
 
+        const bool valid = utils::details::isUnitRotation(transform.rotation);
         this->tree_.template setTransform<ParentT, ChildT>(transform);
         this->template recordEdgeMeta<ChildT>(
             new_count,
             write_now.nanoseconds(),
             expiration.nanoseconds(),
-            record.stamp_ns
+            record.stamp_ns,
+            valid
         );
     }
 
@@ -587,7 +595,8 @@ namespace comm {
         const auto& meta = this->edge_meta_[Base::template kJointIndex<ChildT>];
         if (cur_count == meta.count) [[likely]]
         {
-            return !details::isExpiredTimestamp(meta.timestamp_ns, meta.expiration_ns, now);
+            return meta.valid
+                && !details::isExpiredTimestamp(meta.timestamp_ns, meta.expiration_ns, now);
         }
 
         const auto snap = slot.readWithMeta(now);
@@ -595,14 +604,19 @@ namespace comm {
         {
             return false;
         }
-        this->tree_.template setTransform<ParentT, ChildT>(snap->value.transform);
+        const bool valid = utils::details::isUnitRotation(snap->value.transform.rotation);
+        if (valid) [[likely]]
+        {
+            this->tree_.template setTransform<ParentT, ChildT>(snap->value.transform);
+        }
         this->template recordEdgeMeta<ChildT>(
             snap->count,
             snap->timestamp_ns,
             snap->expiration_ns,
-            snap->value.stamp_ns
+            snap->value.stamp_ns,
+            valid
         );
-        return true;
+        return valid;
     }
 
     template<utils::ChildLinkCpt... ChildTs>
@@ -611,7 +625,7 @@ namespace comm {
     {
         bool all_ok = true;
         Tree::forEach([this, now, &all_ok]<typename ParentT, typename ChildT>() {
-            if (!syncEdge<ParentT, ChildT>(now))
+            if (!this->template syncEdge<ParentT, ChildT>(now))
             {
                 all_ok = false;
             }
@@ -667,14 +681,22 @@ namespace comm {
     /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
 
     namespace details {
+        struct transform_access_t {
+            template<utils::ChildLinkCpt ChildT, utils::ChildLinkCpt... ChildTs>
+            [[nodiscard]] static bool isEdgeValid(const BaseTransform<ChildTs...>& source) noexcept
+            {
+                return source.edge_meta_[BaseTransform<ChildTs...>::template kJointIndex<ChildT>]
+                    .valid;
+            }
+        };
+
         template<
             utils::LinkCpt ParentT,
             utils::ChildLinkCpt ChildT,
             TransformSourceCpt HeadSourceT,
             TransformSourceCpt... TailSourceTs>
-        [[nodiscard]] inline bool routeTryGetTransform(
-            osal::MonotonicTimePoint now,
-            typename ChildT::Transform& out,
+        [[nodiscard]] inline bool routeSyncValidateEdge(
+            [[maybe_unused]] osal::MonotonicTimePoint now,
             HeadSourceT& head,
             TailSourceTs&... tail
         ) noexcept
@@ -683,17 +705,76 @@ namespace comm {
             {
                 if constexpr (DynamicTransformCpt<HeadSourceT>)
                 {
-                    if (!head.template syncEdge<ParentT, ChildT>(now)) [[unlikely]]
-                    {
-                        return false;
-                    }
+                    return head.template syncEdge<ParentT, ChildT>(now);
                 }
-                out = head.template getTransform<ParentT, ChildT>();
+                else if constexpr (StaticTransformCpt<HeadSourceT>)
+                {
+                    return transform_access_t::template isEdgeValid<ChildT>(head);
+                }
+                else
+                {
+                    return utils::details::isUnitRotation(
+                        head.template getRotation<ParentT, ChildT>()
+                    );
+                }
+            }
+            else
+            {
+                return routeSyncValidateEdge<ParentT, ChildT>(now, tail...);
+            }
+        }
+
+        template<
+            utils::LinkCpt AncestorT,
+            utils::LinkCpt TargetT,
+            TransformSourceCpt... SourceTs>
+        [[nodiscard]] inline bool
+        syncValidateChain(osal::MonotonicTimePoint now, SourceTs&... sources) noexcept
+        {
+            using ParentT = typename utils::Joint<TargetT>::Parent;
+            if (!routeSyncValidateEdge<ParentT, TargetT>(now, sources...)) [[unlikely]]
+            {
+                return false;
+            }
+            if constexpr (std::same_as<ParentT, AncestorT>)
+            {
                 return true;
             }
             else
             {
-                return routeTryGetTransform<ParentT, ChildT>(now, out, tail...);
+                return syncValidateChain<AncestorT, ParentT>(now, sources...);
+            }
+        }
+
+        template<
+            utils::LinkCpt ParentT,
+            utils::ChildLinkCpt ChildT,
+            TransformSourceCpt HeadSourceT,
+            TransformSourceCpt... TailSourceTs>
+        [[nodiscard]] constexpr typename ChildT::Transform
+        routeGetLocalTransform(const HeadSourceT& head, const TailSourceTs&... tail) noexcept
+        {
+            if constexpr (kSourceContainsJoint<HeadSourceT, ChildT>)
+            {
+                return head.template getTransform<ParentT, ChildT>();
+            }
+            else
+            {
+                return routeGetLocalTransform<ParentT, ChildT>(tail...);
+            }
+        }
+
+        template<utils::ScalarCpt TargetScalarT, utils::ScalarCpt SrcScalarT>
+        [[nodiscard]] inline utils::Transform<TargetScalarT>
+        promoteVerifiedTransform(const utils::Transform<SrcScalarT>& tf) noexcept
+        {
+            if constexpr (std::same_as<TargetScalarT, SrcScalarT>)
+            {
+                return tf;
+            }
+            else
+            {
+                return tf.template cast<TargetScalarT>().normalized();
             }
         }
 
@@ -702,41 +783,21 @@ namespace comm {
             utils::LinkCpt AncestorT,
             utils::LinkCpt TargetT,
             TransformSourceCpt... SourceTs>
-        [[nodiscard]] inline bool tryAccumulateTransform(
-            osal::MonotonicTimePoint now,
-            utils::Transform<CommonScalarT>& out,
-            SourceTs&... sources
-        ) noexcept
+        [[nodiscard]] inline utils::Transform<CommonScalarT>
+        accumulateVerifiedTransform(const SourceTs&... sources) noexcept
         {
             using ParentT = typename utils::Joint<TargetT>::Parent;
-            typename TargetT::Transform raw_edge {};
-            if (!routeTryGetTransform<ParentT, TargetT>(now, raw_edge, sources...)) [[unlikely]]
-            {
-                return false;
-            }
-            utils::Transform<CommonScalarT> edge {};
-            if (!utils::details::tryPromoteTransform<CommonScalarT>(raw_edge, edge)) [[unlikely]]
-            {
-                return false;
-            }
+            const utils::Transform<CommonScalarT> edge = promoteVerifiedTransform<CommonScalarT>(
+                routeGetLocalTransform<ParentT, TargetT>(sources...)
+            );
             if constexpr (std::same_as<ParentT, AncestorT>)
             {
-                out = edge;
-                return true;
+                return edge;
             }
             else
             {
-                utils::Transform<CommonScalarT> prefix {};
-                if (!tryAccumulateTransform<CommonScalarT, AncestorT, ParentT>(
-                        now,
-                        prefix,
-                        sources...
-                    )) [[unlikely]]
-                {
-                    return false;
-                }
-                out = prefix * edge;
-                return true;
+                return accumulateVerifiedTransform<CommonScalarT, AncestorT, ParentT>(sources...)
+                    * edge;
             }
         }
     } // namespace details
@@ -754,26 +815,16 @@ namespace comm {
         else
         {
             using Lca = utils::LcaT<FromT, ToT>;
-            utils::Transform<CommonScalar> from_tf {};
-            utils::Transform<CommonScalar> to_tf {};
             if constexpr (!std::same_as<Lca, FromT>)
             {
-                if (!details::tryAccumulateTransform<CommonScalar, Lca, FromT>(
-                        now,
-                        from_tf,
-                        sources...
-                    )) [[unlikely]]
+                if (!details::syncValidateChain<Lca, FromT>(now, sources...)) [[unlikely]]
                 {
                     return std::nullopt;
                 }
             }
             if constexpr (!std::same_as<Lca, ToT>)
             {
-                if (!details::tryAccumulateTransform<CommonScalar, Lca, ToT>(
-                        now,
-                        to_tf,
-                        sources...
-                    )) [[unlikely]]
+                if (!details::syncValidateChain<Lca, ToT>(now, sources...)) [[unlikely]]
                 {
                     return std::nullopt;
                 }
@@ -782,15 +833,18 @@ namespace comm {
             utils::Transform<CommonScalar> result {};
             if constexpr (std::same_as<Lca, FromT>)
             {
-                result = to_tf;
+                result = details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
             }
             else if constexpr (std::same_as<Lca, ToT>)
             {
-                result = from_tf.inverse();
+                result = details::accumulateVerifiedTransform<CommonScalar, Lca, FromT>(sources...)
+                             .inverse();
             }
             else
             {
-                result = from_tf.inverse() * to_tf;
+                result = details::accumulateVerifiedTransform<CommonScalar, Lca, FromT>(sources...)
+                             .inverse()
+                    * details::accumulateVerifiedTransform<CommonScalar, Lca, ToT>(sources...);
             }
 
             if constexpr (utils::details::kPathNeedsNormalize<FromT, ToT>)

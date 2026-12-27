@@ -1084,10 +1084,20 @@ namespace utils {
             using type = typename AncestorT::Scalar;
         };
 
+        template<LinkCpt FromT, LinkCpt ToT, typename LcaType = lca_t<FromT, ToT>>
+        struct lookup_scalar_impl_t {
+            using type = std::common_type_t<
+                typename path_scalar_t<LcaType, FromT>::type,
+                typename path_scalar_t<LcaType, ToT>::type>;
+        };
+
         template<LinkCpt FromT, LinkCpt ToT>
-        using lookup_scalar_t = std::common_type_t<
-            typename path_scalar_t<lca_t<FromT, ToT>, FromT>::type,
-            typename path_scalar_t<lca_t<FromT, ToT>, ToT>::type>;
+        struct lookup_scalar_impl_t<FromT, ToT, NullLink> {
+            using type = std::common_type_t<typename FromT::Scalar, typename ToT::Scalar>;
+        };
+
+        template<LinkCpt FromT, LinkCpt ToT>
+        using lookup_scalar_t = typename lookup_scalar_impl_t<FromT, ToT>::type;
     } // namespace details
 
     /***
@@ -1181,6 +1191,18 @@ namespace utils {
         struct trees_contain_chain_t<AncestorT, AncestorT, TreeTs...> {
             static constexpr bool kValue = true;
         };
+
+        template<typename FuncT, typename TreeT>
+        inline constexpr bool kIsEdgeVisitor = false;
+
+        template<typename FuncT, ChildLinkCpt... ChildTs>
+        inline constexpr bool kIsEdgeVisitor<FuncT, TransformTree<ChildTs...>> =
+            requires(const FuncT& func) {
+                (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
+            };
+
+        template<typename FuncT, typename TreeT>
+        concept EdgeVisitorCpt = kIsEdgeVisitor<FuncT, TreeT>;
     } // namespace details
 
     /***
@@ -1416,20 +1438,16 @@ namespace utils {
          *        declaration order
          */
         template<typename FuncT>
-            requires requires(const FuncT& func) {
-                (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
-            }
-        static constexpr void forEach(const FuncT& func);
+        static constexpr void forEach(const FuncT& func)
+            requires details::EdgeVisitorCpt<FuncT, TransformTree>;
 
         /***
          * @brief invoke `func.template operator()<Parent, Child>()` for every trackable edge whose
          *        dirty flag is currently set
          */
         template<typename FuncT>
-            requires requires(const FuncT& func) {
-                (func.template operator()<typename Joint<ChildTs>::Parent, ChildTs>(), ...);
-            }
-        void forEachModified(const FuncT& func) const;
+        void forEachModified(const FuncT& func) const
+            requires details::EdgeVisitorCpt<FuncT, TransformTree>;
 
         /***
          * @brief reset dirty flags on all trackable edges
