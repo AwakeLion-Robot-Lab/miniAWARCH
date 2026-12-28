@@ -35,9 +35,9 @@ namespace utils {
     template<typename DataT>
     inline SPSCQueue<DataT>::SPSCQueue(std::size_t capacity):
         buffer_(nullptr),
+        mask_(roundUpPow2(capacity) - 1),
         wIdx_(0),
-        rIdx_(0),
-        mask_(roundUpPow2(capacity) - 1)
+        rIdx_(0)
     {
         /* roundUpPow2() returns 0 on overflow, underflowing mask_ to SIZE_MAX */
         if (capacity < 2 || mask_ == std::numeric_limits<std::size_t>::max())

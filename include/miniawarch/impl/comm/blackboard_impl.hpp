@@ -184,25 +184,6 @@ namespace comm {
             return true;
         }
 
-        [[nodiscard]] inline bool isExpiredTimestamp(
-            std::int64_t timestamp_ns,
-            std::int64_t expiration_ns,
-            osal::MonotonicTimePoint now
-        ) noexcept
-        {
-            if (expiration_ns <= 0)
-            {
-                return true;
-            }
-            if (expiration_ns == osal::Duration::max().nanoseconds())
-            {
-                return false;
-            }
-            const osal::Duration elapsed =
-                now - osal::MonotonicTimePoint::fromNanoseconds(timestamp_ns);
-            return elapsed.nanoseconds() >= expiration_ns;
-        }
-
         [[nodiscard]] inline bool isExpiredTimestampLazy(
             std::int64_t timestamp_ns,
             std::int64_t expiration_ns,
@@ -218,20 +199,45 @@ namespace comm {
             {
                 return false;
             }
-            const osal::MonotonicTimePoint now = [&]() noexcept {
-                if (explicit_now != nullptr)
-                {
-                    return *explicit_now;
-                }
+            osal::MonotonicTimePoint now {};
+            if (explicit_now != nullptr)
+            {
+                now = *explicit_now;
+            }
+            else
+            {
                 if (!cached_now.has_value())
                 {
                     cached_now = osal::MonotonicTimePoint::now();
                 }
-                return *cached_now;
-            }();
+                now = *cached_now;
+            }
             const osal::Duration elapsed =
                 now - osal::MonotonicTimePoint::fromNanoseconds(timestamp_ns);
             return elapsed.nanoseconds() >= expiration_ns;
+        }
+
+        inline void validateParentName(std::string_view name, std::string_view parent_name)
+        {
+            if (parent_name.empty())
+            {
+                throw std::invalid_argument("Blackboard: parent_name must not be empty");
+            }
+            if (name == parent_name)
+            {
+                throw std::invalid_argument("Blackboard: segment cannot be its own parent");
+            }
+            (void)encodeBlackboardShmName(parent_name);
+        }
+
+        inline void validateOpenExisting(osal::SHMOpenMode open_mode)
+        {
+            if (open_mode != osal::SHMOpenMode::OpenExisting)
+            {
+                throw std::invalid_argument(
+                    "Blackboard: attaching constructor requires SHMOpenMode::OpenExisting"
+                );
+            }
         }
     } // namespace details
 
@@ -251,7 +257,7 @@ namespace comm {
         alignas(kCacheLineSize) std::uint64_t key_pool_offset;
         std::uint64_t data_pool_offset;
         std::uint32_t parent_name_offset;
-        std::atomic<bb_state_t> bb_state;
+        std::atomic<BBState> bb_state;
         std::uint8_t reserved1[40];
     };
 
@@ -364,8 +370,8 @@ namespace comm {
         static_assert(
             std::atomic<std::uint64_t>::is_always_lock_free
                 && std::atomic<std::int64_t>::is_always_lock_free
-                && sizeof(std::atomic<bb_state_t>) == sizeof(std::uint32_t)
-                && std::atomic<bb_state_t>::is_always_lock_free,
+                && sizeof(std::atomic<BBState>) == sizeof(std::uint32_t)
+                && std::atomic<BBState>::is_always_lock_free,
             "Blackboard shared-memory atomics must be lock-free"
         );
 
@@ -387,7 +393,7 @@ namespace comm {
         {
             if (header != nullptr && shm.isOwner())
             {
-                header->bb_state.store(bb_state_t::Closed, std::memory_order_release);
+                header->bb_state.store(BBState::Closed, std::memory_order_release);
                 (void)shm.unlockRange(details::kBBOwnerLockOffset, 1U);
             }
         }
@@ -571,7 +577,7 @@ namespace comm {
             {
                 return false;
             }
-            if (header->bb_state.load(std::memory_order_acquire) != bb_state_t::Active)
+            if (header->bb_state.load(std::memory_order_acquire) != BBState::Active)
             {
                 return false;
             }
@@ -765,7 +771,7 @@ namespace comm {
                 throw std::runtime_error("Blackboard: header magic not initialized");
             }
 
-            if (hdr->bb_state.load(std::memory_order_acquire) != bb_state_t::Active
+            if (hdr->bb_state.load(std::memory_order_acquire) != BBState::Active
                 || !region.isRangeLocked(details::kBBOwnerLockOffset, 1U)
                 || region.isBackingUnlinked())
             {
@@ -939,7 +945,7 @@ namespace comm {
             hdr->key_pool_offset = plan.key_pool_offset;
             hdr->data_pool_offset = plan.data_pool_offset;
             hdr->parent_name_offset = 0U;
-            hdr->bb_state.store(bb_state_t::Active, std::memory_order_relaxed);
+            hdr->bb_state.store(BBState::Active, std::memory_order_relaxed);
 
             auto* buckets = reinterpret_cast<std::uint32_t*>(
                 base + static_cast<std::size_t>(plan.buckets_offset)
@@ -1053,29 +1059,16 @@ namespace comm {
 
     template<typename T>
         requires layout::RawPODMessageCpt<T>
-    inline Blackboard::slot_view_t<T>::slot_view_t(
-        const entry_t* entry,
-        ctrl_slot_t* ctrl,
-        std::byte* base_buf
-    ) noexcept:
-        entry_(entry),
-        ctrl_(ctrl),
-        base_buf_(base_buf)
-    {}
-
-    template<typename T>
-        requires layout::RawPODMessageCpt<T>
-    inline bool Blackboard::slot_view_t<T>::check() const noexcept
+    inline bool Blackboard::matchesEntryType(const entry_t* entry) noexcept
     {
-        return entry_ != nullptr && ctrl_ != nullptr && base_buf_ != nullptr
-            && entry_->type == entry_type_t::LocalData
-            && entry_->type_id == layout::getTypeID<T>() && entry_->value_size == sizeof(T)
-            && entry_->value_align == alignof(T);
+        return entry != nullptr && entry->type == entry_type_t::LocalData
+            && entry->type_id == layout::getTypeID<T>() && entry->value_size == sizeof(T)
+            && entry->value_align == alignof(T);
     }
 
     template<typename T>
         requires layout::RawPODMessageCpt<T>
-    inline std::uint64_t Blackboard::slot_view_t<T>::writeUnchecked(
+    inline std::uint64_t Blackboard::writeSlot(
         ctrl_slot_t* ctrl,
         std::byte* base_buf,
         std::uint32_t slot_stride,
@@ -1111,19 +1104,7 @@ namespace comm {
 
     template<typename T>
         requires layout::RawPODMessageCpt<T>
-    inline std::uint64_t Blackboard::slot_view_t<T>::write(
-        const T& value,
-        osal::Duration expiration,
-        osal::MonotonicTimePoint now
-    ) noexcept
-    {
-        return writeUnchecked(ctrl_, base_buf_, entry_->slot_stride, value, expiration, now);
-    }
-
-    template<typename T>
-        requires layout::RawPODMessageCpt<T>
-    inline std::optional<Blackboard::SlotSnapshot<T>>
-    Blackboard::slot_view_t<T>::readWithMetaUnchecked(
+    inline std::optional<Blackboard::SlotSnapshot<T>> Blackboard::readSlotWithMeta(
         ctrl_slot_t* ctrl,
         std::byte* base_buf,
         std::uint32_t slot_stride,
@@ -1178,53 +1159,37 @@ namespace comm {
     }
 
     template<typename T>
-        requires layout::RawPODMessageCpt<T>
-    inline std::optional<Blackboard::SlotSnapshot<T>> Blackboard::slot_view_t<T>::readWithMeta(
-        const osal::MonotonicTimePoint* explicit_now
-    ) const noexcept
+        requires layout::RawPODMessageCpt<std::remove_const_t<T>>
+    inline std::uint64_t Blackboard::SlotHandle<T>::getCount() const noexcept
     {
-        if (!check())
-        {
-            return std::nullopt;
-        }
-        return readWithMetaUnchecked(ctrl_, base_buf_, entry_->slot_stride, explicit_now);
-    }
-
-    template<typename T>
-        requires layout::RawPODMessageCpt<T>
-    inline std::optional<T> Blackboard::slot_view_t<T>::read(
-        const osal::MonotonicTimePoint* explicit_now
-    ) const noexcept
-    {
-        auto snapshot = readWithMeta(explicit_now);
-        if (!snapshot.has_value())
-        {
-            return std::nullopt;
-        }
-        return snapshot->value;
+        return isValid() ? ctrl_->count.load(std::memory_order_acquire) : 0ULL;
     }
 
     template<typename T>
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
-    inline std::uint64_t Blackboard::SlotHandle<T>::getCount() const noexcept
+    inline std::optional<Blackboard::SlotSnapshot<std::remove_const_t<T>>>
+    Blackboard::SlotHandle<T>::readWithMetaImpl(
+        const osal::MonotonicTimePoint* explicit_now
+    ) const noexcept
     {
         if (!isValid())
         {
-            return 0ULL;
+            return std::nullopt;
         }
-        return ctrl_->count.load(std::memory_order_acquire);
+        return Blackboard::readSlotWithMeta<ValueType>(
+            ctrl_,
+            base_buf_,
+            slot_stride_,
+            explicit_now
+        );
     }
 
     template<typename T>
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline std::optional<std::remove_const_t<T>> Blackboard::SlotHandle<T>::read() const noexcept
     {
-        auto snapshot = readWithMeta();
-        if (!snapshot.has_value())
-        {
-            return std::nullopt;
-        }
-        return snapshot->value;
+        auto snapshot = readWithMetaImpl(nullptr);
+        return snapshot ? std::optional<ValueType>(snapshot->value) : std::nullopt;
     }
 
     template<typename T>
@@ -1233,12 +1198,8 @@ namespace comm {
         osal::MonotonicTimePoint now
     ) const noexcept
     {
-        auto snapshot = readWithMeta(now);
-        if (!snapshot.has_value())
-        {
-            return std::nullopt;
-        }
-        return snapshot->value;
+        auto snapshot = readWithMetaImpl(&now);
+        return snapshot ? std::optional<ValueType>(snapshot->value) : std::nullopt;
     }
 
     template<typename T>
@@ -1246,16 +1207,7 @@ namespace comm {
     inline std::optional<Blackboard::SlotSnapshot<std::remove_const_t<T>>>
     Blackboard::SlotHandle<T>::readWithMeta() const noexcept
     {
-        if (!isValid())
-        {
-            return std::nullopt;
-        }
-        return slot_view_t<ValueType>::readWithMetaUnchecked(
-            ctrl_,
-            base_buf_,
-            slot_stride_,
-            nullptr
-        );
+        return readWithMetaImpl(nullptr);
     }
 
     template<typename T>
@@ -1263,11 +1215,7 @@ namespace comm {
     inline std::optional<Blackboard::SlotSnapshot<std::remove_const_t<T>>>
     Blackboard::SlotHandle<T>::readWithMeta(osal::MonotonicTimePoint now) const noexcept
     {
-        if (!isValid())
-        {
-            return std::nullopt;
-        }
-        return slot_view_t<ValueType>::readWithMetaUnchecked(ctrl_, base_buf_, slot_stride_, &now);
+        return readWithMetaImpl(&now);
     }
 
     template<typename T>
@@ -1286,12 +1234,8 @@ namespace comm {
         {
             return std::nullopt;
         }
-        auto snapshot = slot_view_t<ValueType>::readWithMetaUnchecked(
-            ctrl_,
-            base_buf_,
-            slot_stride_,
-            explicit_now
-        );
+        auto snapshot =
+            Blackboard::readSlotWithMeta<ValueType>(ctrl_, base_buf_, slot_stride_, explicit_now);
         if (!snapshot.has_value())
         {
             return std::nullopt;
@@ -1323,10 +1267,6 @@ namespace comm {
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline bool Blackboard::SlotHandle<T>::isExpired() const noexcept
     {
-        if (!isValid())
-        {
-            return true;
-        }
         return storage_t::isSlotExpired(ctrl_, nullptr);
     }
 
@@ -1334,10 +1274,6 @@ namespace comm {
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline bool Blackboard::SlotHandle<T>::isExpired(osal::MonotonicTimePoint now) const noexcept
     {
-        if (!isValid())
-        {
-            return true;
-        }
         return storage_t::isSlotExpired(ctrl_, &now);
     }
 
@@ -1357,7 +1293,7 @@ namespace comm {
             );
         }
         storage_->ensureSlotWriteLock(slot_index_);
-        return slot_view_t<ValueType>::writeUnchecked(
+        return Blackboard::writeSlot<ValueType>(
             ctrl_,
             base_buf_,
             slot_stride_,
@@ -1401,16 +1337,8 @@ namespace comm {
 
     inline Blackboard::Blackboard(std::string_view name, std::string_view parent_name)
     {
-        if (parent_name.empty())
-        {
-            throw std::invalid_argument("Blackboard: parent_name must not be empty");
-        }
-        if (name == parent_name)
-        {
-            throw std::invalid_argument("Blackboard: segment cannot be its own parent");
-        }
+        details::validateParentName(name, parent_name);
         (void)details::encodeBlackboardShmName(name);
-        (void)details::encodeBlackboardShmName(parent_name);
 
         staging_ = std::make_unique<staging_t>();
         staging_->name = std::string(name);
@@ -1419,12 +1347,7 @@ namespace comm {
 
     inline Blackboard::Blackboard(std::string_view name, osal::SHMOpenMode open_mode)
     {
-        if (open_mode != osal::SHMOpenMode::OpenExisting)
-        {
-            throw std::invalid_argument(
-                "Blackboard: attaching constructor requires SHMOpenMode::OpenExisting"
-            );
-        }
+        details::validateOpenExisting(open_mode);
         scope_ = attach(name, 0U);
     }
 
@@ -1434,21 +1357,8 @@ namespace comm {
         osal::SHMOpenMode open_mode
     )
     {
-        if (open_mode != osal::SHMOpenMode::OpenExisting)
-        {
-            throw std::invalid_argument(
-                "Blackboard: attaching constructor requires SHMOpenMode::OpenExisting"
-            );
-        }
-        if (parent_name.empty())
-        {
-            throw std::invalid_argument("Blackboard: parent_name must not be empty");
-        }
-        if (name == parent_name)
-        {
-            throw std::invalid_argument("Blackboard: segment cannot be its own parent");
-        }
-        (void)details::encodeBlackboardShmName(parent_name);
+        details::validateOpenExisting(open_mode);
+        details::validateParentName(name, parent_name);
 
         auto attached = attach(name, 0U);
         scope_t::verifyExpectedParent(*attached, parent_name);
@@ -1460,7 +1370,7 @@ namespace comm {
     inline Blackboard&
     Blackboard::add(std::string_view key, const T& initial_value, osal::Duration expiration)
     {
-        if (staging_ == nullptr || scope_ != nullptr)
+        if (staging_ == nullptr)
         {
             throw std::logic_error("Blackboard: add() is only valid before create()");
         }
@@ -1488,7 +1398,7 @@ namespace comm {
 
     inline Blackboard& Blackboard::add(std::string_view local_key, std::string_view parent_key)
     {
-        if (staging_ == nullptr || scope_ != nullptr)
+        if (staging_ == nullptr)
         {
             throw std::logic_error("Blackboard: add() is only valid before create()");
         }
@@ -1515,7 +1425,7 @@ namespace comm {
 
     inline void Blackboard::create(osal::SHMOpenMode open_mode)
     {
-        if (staging_ == nullptr || scope_ != nullptr)
+        if (staging_ == nullptr)
         {
             throw std::logic_error("Blackboard: segment is already initialized or moved-from");
         }
@@ -1524,10 +1434,25 @@ namespace comm {
         staging_.reset();
     }
 
-    template<typename SelfT>
-    inline auto Blackboard::resolveValidatedEntry(SelfT& self, std::string_view key)
+    inline std::pair<Blackboard::storage_t*, const Blackboard::entry_t*>
+    Blackboard::resolveValidSlot(std::string_view key) const noexcept
     {
-        if (self.scope_ == nullptr)
+        if (scope_ == nullptr)
+        {
+            return { nullptr, nullptr };
+        }
+        const auto resolved = scope_->resolveValue(key);
+        if (resolved.entry == nullptr || !resolved.scope->storage.isSlotValid(resolved.entry))
+        {
+            return { nullptr, nullptr };
+        }
+        return { &resolved.scope->storage, resolved.entry };
+    }
+
+    inline std::pair<Blackboard::storage_t*, const Blackboard::entry_t*>
+    Blackboard::resolveValidatedEntry(std::string_view key) const
+    {
+        if (scope_ == nullptr)
         {
             throw std::logic_error("Blackboard: cannot access slot before create() or after move");
         }
@@ -1536,7 +1461,7 @@ namespace comm {
             throw std::invalid_argument("Blackboard: key must not be empty");
         }
 
-        const auto resolved = self.scope_->resolveValue(key);
+        const auto resolved = scope_->resolveValue(key);
         if (resolved.entry == nullptr)
         {
             throw std::out_of_range("Blackboard: key does not exist in frozen schema");
@@ -1546,32 +1471,35 @@ namespace comm {
         {
             throw std::runtime_error("Blackboard: entry slot metadata out of bounds");
         }
-        return std::pair { &target_storage, resolved.entry };
+        return { &target_storage, resolved.entry };
     }
 
-    template<typename T, typename SelfT>
+    template<typename T>
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
-    inline Blackboard::SlotHandle<T> Blackboard::resolveSlot(SelfT& self, std::string_view key)
+    inline Blackboard::SlotHandle<T> Blackboard::resolveSlot(std::string_view key) const
     {
-        const auto [target_storage, entry] = resolveValidatedEntry(self, key);
+        const auto [target_storage, entry] = resolveValidatedEntry(key);
 
         using ValueType = std::remove_const_t<T>;
-        ctrl_slot_t* ctrl = &target_storage->ctrl_slots[entry->slot_index];
-        std::byte* base_buf = target_storage->data_pool + entry->value_offset;
-        const slot_view_t<ValueType> view(entry, ctrl, base_buf);
-        if (!view.check())
+        if (!matchesEntryType<ValueType>(entry))
         {
             throw std::runtime_error("Blackboard: type mismatch for existing key");
         }
 
-        return SlotHandle<T>(target_storage, ctrl, base_buf, entry->slot_stride, entry->slot_index);
+        return SlotHandle<T>(
+            target_storage,
+            &target_storage->ctrl_slots[entry->slot_index],
+            target_storage->data_pool + entry->value_offset,
+            entry->slot_stride,
+            entry->slot_index
+        );
     }
 
     template<typename T>
         requires layout::RawPODMessageCpt<std::remove_const_t<T>>
     inline Blackboard::SlotHandle<T> Blackboard::resolve(std::string_view key)
     {
-        return resolveSlot<T>(*this, key);
+        return resolveSlot<T>(key);
     }
 
     template<typename T>
@@ -1580,19 +1508,19 @@ namespace comm {
         std::string_view key
     ) const
     {
-        return resolveSlot<const std::remove_const_t<T>>(*this, key);
+        return resolveSlot<const std::remove_const_t<T>>(key);
     }
 
     template<typename T>
         requires layout::RawPODMessageCpt<T>
     inline void Blackboard::set(std::string_view key, const T& value, osal::Duration expiration)
     {
-        (void)resolveSlot<T>(*this, key).write(value, expiration);
+        (void)resolveSlot<T>(key).write(value, expiration);
     }
 
     inline void Blackboard::releaseWrite(std::string_view key)
     {
-        const auto [target_storage, entry] = resolveValidatedEntry(*this, key);
+        const auto [target_storage, entry] = resolveValidatedEntry(key);
         target_storage->releaseSlotWriteLock(entry->slot_index);
     }
 
@@ -1603,22 +1531,18 @@ namespace comm {
         const osal::MonotonicTimePoint* explicit_now
     ) const noexcept
     {
-        if (scope_ == nullptr)
+        const auto [target_storage, entry] = resolveValidSlot(key);
+        if (entry == nullptr || !matchesEntryType<T>(entry))
         {
             return std::nullopt;
         }
-        const auto resolved = scope_->resolveValue(key);
-        if (resolved.entry == nullptr || !resolved.scope->storage.isSlotValid(resolved.entry))
-        {
-            return std::nullopt;
-        }
-        const auto& target_storage = resolved.scope->storage;
-        const slot_view_t<T> view(
-            resolved.entry,
-            &target_storage.ctrl_slots[resolved.entry->slot_index],
-            target_storage.data_pool + resolved.entry->value_offset
+        auto snapshot = readSlotWithMeta<T>(
+            &target_storage->ctrl_slots[entry->slot_index],
+            target_storage->data_pool + entry->value_offset,
+            entry->slot_stride,
+            explicit_now
         );
-        return view.read(explicit_now);
+        return snapshot ? std::optional<T>(snapshot->value) : std::nullopt;
     }
 
     template<typename T>
@@ -1638,28 +1562,17 @@ namespace comm {
 
     inline std::uint64_t Blackboard::getCount(std::string_view key) const noexcept
     {
-        if (scope_ == nullptr)
+        const auto [target_storage, entry] = resolveValidSlot(key);
+        if (entry == nullptr)
         {
             return 0ULL;
         }
-        const auto resolved = scope_->resolveValue(key);
-        if (resolved.entry == nullptr || !resolved.scope->storage.isSlotValid(resolved.entry))
-        {
-            return 0ULL;
-        }
-        return resolved.scope->storage.ctrl_slots[resolved.entry->slot_index].count.load(
-            std::memory_order_acquire
-        );
+        return target_storage->ctrl_slots[entry->slot_index].count.load(std::memory_order_acquire);
     }
 
     inline bool Blackboard::has(std::string_view key) const noexcept
     {
-        if (scope_ == nullptr)
-        {
-            return false;
-        }
-        const auto resolved = scope_->resolveValue(key);
-        return resolved.entry != nullptr && resolved.scope->storage.isSlotValid(resolved.entry);
+        return resolveValidSlot(key).second != nullptr;
     }
 
     inline bool Blackboard::isExpiredImpl(
@@ -1667,17 +1580,13 @@ namespace comm {
         const osal::MonotonicTimePoint* explicit_now
     ) const noexcept
     {
-        if (scope_ == nullptr)
-        {
-            return true;
-        }
-        const auto resolved = scope_->resolveValue(key);
-        if (resolved.entry == nullptr || !resolved.scope->storage.isSlotValid(resolved.entry))
+        const auto [target_storage, entry] = resolveValidSlot(key);
+        if (entry == nullptr)
         {
             return true;
         }
         return storage_t::isSlotExpired(
-            &resolved.scope->storage.ctrl_slots[resolved.entry->slot_index],
+            &target_storage->ctrl_slots[entry->slot_index],
             explicit_now
         );
     }
@@ -1734,20 +1643,14 @@ namespace comm {
 
     inline std::size_t Blackboard::getEntryCount() const noexcept
     {
-        if (scope_ == nullptr || scope_->storage.header == nullptr)
-        {
-            return 0U;
-        }
-        return static_cast<std::size_t>(scope_->storage.header->entry_count);
+        return (scope_ != nullptr) ? static_cast<std::size_t>(scope_->storage.header->entry_count)
+                                   : 0U;
     }
 
     inline std::size_t Blackboard::getSlotCount() const noexcept
     {
-        if (scope_ == nullptr || scope_->storage.header == nullptr)
-        {
-            return 0U;
-        }
-        return static_cast<std::size_t>(scope_->storage.header->slot_count);
+        return (scope_ != nullptr) ? static_cast<std::size_t>(scope_->storage.header->slot_count)
+                                   : 0U;
     }
 
 } // namespace comm

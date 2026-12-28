@@ -336,7 +336,7 @@ namespace utils {
         {
             return 0;
         }
-        return seq_off + count * sizeof(std::atomic<std::uint64_t>);
+        return alignUp(seq_off + count * sizeof(std::atomic<std::uint64_t>), kCacheLineSize);
     }
 
     inline constexpr std::size_t

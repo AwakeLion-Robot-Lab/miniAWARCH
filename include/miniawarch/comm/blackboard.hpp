@@ -22,6 +22,7 @@
 #include <optional>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 
 // miniAWARCH library
 #include "miniawarch/comm/layout.hpp"
@@ -69,11 +70,6 @@ namespace comm {
      */
     class Blackboard {
     private:
-        /***
-         * @brief internal alias for the shared-memory lifecycle state enum
-         */
-        using bb_state_t = BBState;
-
         /***
          * @brief discriminator stored in `entry_t::type`
          */
@@ -196,8 +192,7 @@ namespace comm {
              */
             [[nodiscard]] constexpr bool isValid() const noexcept
             {
-                return storage_ != nullptr && ctrl_ != nullptr && base_buf_ != nullptr
-                    && slot_stride_ != 0U;
+                return ctrl_ != nullptr;
             }
 
             /***
@@ -217,9 +212,7 @@ namespace comm {
             /***
              * @brief lock-free, heap-free direct slot read of a non-expired value snapshot
              * @return copied value when valid, uncontended, and unexpired; `std::nullopt` otherwise
-             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
-             *          non-positive expiration, and caches a single clock read across seqlock
-             *          retries for finite-TTL slots
+             * @details queries the monotonic clock lazily only for finite-TTL slots
              */
             [[nodiscard]] std::optional<ValueType> read() const noexcept;
 
@@ -236,9 +229,6 @@ namespace comm {
              * @brief read a non-expired value snapshot together with commit count and TTL metadata
              * @return snapshot with metadata when valid, uncontended, and unexpired;
              *         `std::nullopt` otherwise
-             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
-             *          non-positive expiration, and caches a single clock read across seqlock
-             *          retries for finite-TTL slots
              */
             [[nodiscard]] std::optional<SlotSnapshot<ValueType>> readWithMeta() const noexcept;
 
@@ -253,24 +243,21 @@ namespace comm {
             ) const noexcept;
 
             /***
-             * @brief read a non-expired value snapshot only when `ctrl_slot_t::count` differs from
+             * @brief read a non-expired value snapshot only when the slot commit count differs from
              *        `last_count`
              * @param last_count caller-maintained commit count (initialize to `0`); updated to the
              *                   observed snapshot commit count only when a value is returned
              * @return copied value when valid, changed, uncontended, and unexpired; `std::nullopt`
              *         otherwise
-             * @details performs a single acquire load on `ctrl_slot_t::count` on the unchanged
-             *          fast path, skipping `slot_seq`, payload loads, and the seqlock acquire
-             *          fence. Intended for parameter-change polling; finite-TTL expiration is not
-             *          re-evaluated while `count` remains unchanged. Skips querying the monotonic
-             *          clock when `expiration_ns` is `Duration::max()`.
+             * @details short-circuits on a single acquire load when the commit count is unchanged;
+             *          finite-TTL expiration is evaluated only when `count` advances
              */
             [[nodiscard]] std::optional<ValueType> readIfChanged(
                 std::uint64_t& last_count
             ) const noexcept;
 
             /***
-             * @brief read a non-expired value snapshot only when `ctrl_slot_t::count` differs from
+             * @brief read a non-expired value snapshot only when the slot commit count differs from
              *        `last_count`, evaluating finite TTL against explicit timestamp `now`
              * @param last_count caller-maintained commit count (initialize to `0`); updated to the
              *                   observed snapshot commit count only when a value is returned
@@ -284,8 +271,6 @@ namespace comm {
             /***
              * @brief check whether this slot is invalid, unreadable, or expired
              * @return `true` when invalid, expired, or unreadable; `false` when fresh
-             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
-             *          non-positive expiration
              */
             [[nodiscard]] bool isExpired() const noexcept;
 
@@ -336,6 +321,10 @@ namespace comm {
                 slot_stride_(slot_stride),
                 slot_index_(slot_index)
             {}
+
+            [[nodiscard]] std::optional<SlotSnapshot<ValueType>> readWithMetaImpl(
+                const osal::MonotonicTimePoint* explicit_now
+            ) const noexcept;
 
             [[nodiscard]] std::optional<ValueType> readIfChangedImpl(
                 std::uint64_t& last_count,
@@ -548,8 +537,7 @@ namespace comm {
          * @param key entry key or local alias
          * @return copied value when present, type-matched, uncontended, and unexpired;
          *         `std::nullopt` otherwise
-         * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
-         *          non-positive expiration
+         * @details queries the monotonic clock lazily only for finite-TTL slots
          */
         template<typename T>
             requires layout::RawPODMessageCpt<T>
@@ -586,8 +574,6 @@ namespace comm {
          * @brief check whether `key` is missing or expired
          * @param key entry key or local alias
          * @return `true` when missing, expired, or unreadable under contention; `false` when fresh
-         * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
-         *          non-positive expiration
          */
         [[nodiscard]] bool isExpired(std::string_view key) const noexcept;
 
@@ -616,11 +602,9 @@ namespace comm {
         /***
          * @brief check whether this segment and all ancestor segments have live active owners
          * @return `true` when every segment in the chain is active, unreplaced, and owner-locked
-         * @details cold-path kernel probe: each segment in the chain queries the owner OFD byte
-         *          lock (`fcntl(F_OFD_GETLK)`) and backing-object replacement
-         *          (`SHM::isBackingReplaced()`: `fstat`, `shm_open`, `fstat`, `close` — up to 5
-         *          system calls per segment) so `SIGKILL`-terminated owners are detected reliably;
-         *          invoke on a low-frequency maintenance cadence outside real-time loops
+         * @details cold-path kernel probe: checks each segment's owner OFD byte lock and
+         *          backing-object identity to detect `SIGKILL`-terminated owners; invoke on a
+         *          low-frequency maintenance cadence outside real-time loops
          */
         [[nodiscard]] bool isSessionOk() const noexcept;
 
@@ -643,106 +627,51 @@ namespace comm {
         [[nodiscard]] std::size_t getSlotCount() const noexcept;
 
     private:
-        /***
-         * @brief zero-allocation typed view binding an `entry_t`, `ctrl_slot_t`, and A/B buffers
-         * @tparam T trivially copyable standard-layout payload type
-         */
         template<typename T>
             requires layout::RawPODMessageCpt<T>
-        class slot_view_t {
-        public:
-            /***
-             * @brief construct view over an existing local entry, control block, and A/B data pair
-             */
-            slot_view_t(const entry_t* entry, ctrl_slot_t* ctrl, std::byte* base_buf) noexcept;
+        [[nodiscard]] static bool matchesEntryType(const entry_t* entry) noexcept;
 
-            /***
-             * @brief verify that the entry is `LocalData` matching `T`'s type ID, size, and
-             *        alignment
-             */
-            [[nodiscard]] bool check() const noexcept;
+        template<typename T>
+            requires layout::RawPODMessageCpt<T>
+        [[nodiscard]] static std::uint64_t writeSlot(
+            ctrl_slot_t* ctrl,
+            std::byte* base_buf,
+            std::uint32_t slot_stride,
+            const T& value,
+            osal::Duration expiration,
+            osal::MonotonicTimePoint now
+        ) noexcept;
 
-            /***
-             * @brief atomically store `value`, `now`, and `expiration` into the inactive buffer
-             *        and advance `count`
-             * @return new monotonic commit count
-             */
-            std::uint64_t
-            write(const T& value, osal::Duration expiration, osal::MonotonicTimePoint now) noexcept;
+        template<typename T>
+            requires layout::RawPODMessageCpt<T>
+        [[nodiscard]] static std::optional<SlotSnapshot<T>> readSlotWithMeta(
+            ctrl_slot_t* ctrl,
+            std::byte* base_buf,
+            std::uint32_t slot_stride,
+            const osal::MonotonicTimePoint* explicit_now
+        ) noexcept;
 
-            /***
-             * @brief store `value`, `now`, and `expiration` into a pre-validated slot without
-             *        touching `entry_t`
-             * @return new monotonic commit count
-             */
-            [[nodiscard]] static std::uint64_t writeUnchecked(
-                ctrl_slot_t* ctrl,
-                std::byte* base_buf,
-                std::uint32_t slot_stride,
-                const T& value,
-                osal::Duration expiration,
-                osal::MonotonicTimePoint now
-            ) noexcept;
-
-            /***
-             * @brief optimistically read a non-expired value snapshot with metadata from a
-             *        pre-validated slot without touching `entry_t`
-             */
-            [[nodiscard]] static std::optional<SlotSnapshot<T>> readWithMetaUnchecked(
-                ctrl_slot_t* ctrl,
-                std::byte* base_buf,
-                std::uint32_t slot_stride,
-                const osal::MonotonicTimePoint* explicit_now
-            ) noexcept;
-
-            /***
-             * @brief optimistically read a non-expired value snapshot with metadata
-             */
-            [[nodiscard]] std::optional<SlotSnapshot<T>> readWithMeta(
-                const osal::MonotonicTimePoint* explicit_now
-            ) const noexcept;
-
-            /***
-             * @brief optimistically read a non-expired value snapshot from the active buffer
-             */
-            [[nodiscard]] std::optional<T> read(
-                const osal::MonotonicTimePoint* explicit_now
-            ) const noexcept;
-
-        private:
-            const entry_t* entry_;
-            ctrl_slot_t* ctrl_;
-            std::byte* base_buf_;
-        };
-
-        /***
-         * @brief internal key-lookup read helper supporting lazy or explicit monotonic timestamps
-         */
         template<typename T>
             requires layout::RawPODMessageCpt<T>
         [[nodiscard]] std::optional<T>
         getImpl(std::string_view key, const osal::MonotonicTimePoint* explicit_now) const noexcept;
 
-        /***
-         * @brief internal expiration-check helper supporting lazy or explicit monotonic timestamps
-         */
         [[nodiscard]] bool isExpiredImpl(
             std::string_view key,
             const osal::MonotonicTimePoint* explicit_now
         ) const noexcept;
 
-        /***
-         * @brief validate and resolve `key` to its target `storage_t` and `entry_t`
-         */
-        template<typename SelfT>
-        [[nodiscard]] static auto resolveValidatedEntry(SelfT& self, std::string_view key);
+        [[nodiscard]] std::pair<storage_t*, const entry_t*> resolveValidSlot(
+            std::string_view key
+        ) const noexcept;
 
-        /***
-         * @brief resolve and type-check `key` on a mutable or const `Blackboard`
-         */
-        template<typename T, typename SelfT>
+        [[nodiscard]] std::pair<storage_t*, const entry_t*> resolveValidatedEntry(
+            std::string_view key
+        ) const;
+
+        template<typename T>
             requires layout::RawPODMessageCpt<std::remove_const_t<T>>
-        [[nodiscard]] static SlotHandle<T> resolveSlot(SelfT& self, std::string_view key);
+        [[nodiscard]] SlotHandle<T> resolveSlot(std::string_view key) const;
 
         /***
          * @brief attach to an existing named blackboard, waiting briefly for header magic

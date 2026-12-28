@@ -54,6 +54,21 @@ TEST(PacketBufferTest, LayoutValidationAndTopicNameEncoding)
 {
     const std::size_t bytes = PacketBuffer::getRegionSize(4, sizeof(LargePacket));
     ASSERT_GT(bytes, PacketBuffer::kControlSize);
+    const std::size_t pool_end =
+        PacketBuffer::kControlSize + MemPool::getTotalSize(4, sizeof(LargePacket));
+    EXPECT_EQ(
+        bytes,
+        mar::utils::alignUp(pool_end, mar::kCacheLineSize) + mar::kCacheLineSize
+            + 4U * sizeof(PacketBuffer::Descriptor)
+    );
+    const std::size_t bytes_two = PacketBuffer::getRegionSize(2, sizeof(LargePacket));
+    const std::size_t pool_end_two =
+        PacketBuffer::kControlSize + MemPool::getTotalSize(2, sizeof(LargePacket));
+    EXPECT_EQ(
+        bytes_two,
+        mar::utils::alignUp(pool_end_two, mar::kCacheLineSize) + mar::kCacheLineSize
+            + 2U * sizeof(PacketBuffer::Descriptor)
+    );
     AlignedBuffer reg(bytes);
 
     EXPECT_THROW(PacketBuffer(nullptr, bytes, 4, sizeof(LargePacket), true), std::invalid_argument);

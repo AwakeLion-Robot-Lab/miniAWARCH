@@ -176,7 +176,6 @@ namespace core {
 
         /***
          * @brief check whether the node is actively running and not executing a transition
-         * @return `true` when `state == LifecycleState::Running && trans_state == LifecycleTransition::None`
          */
         [[nodiscard]] constexpr bool isRunning() const noexcept
         {
@@ -185,7 +184,6 @@ namespace core {
 
         /***
          * @brief check whether a transition callback is currently in progress
-         * @return `true` when `trans_state != LifecycleTransition::None`
          */
         [[nodiscard]] constexpr bool isTransitioning() const noexcept
         {
@@ -194,7 +192,6 @@ namespace core {
 
         /***
          * @brief check whether the snapshot represents `LifecycleState::Faulted`
-         * @return `true` when `state == LifecycleState::Faulted`
          */
         [[nodiscard]] constexpr bool isFaulted() const noexcept
         {
@@ -203,7 +200,6 @@ namespace core {
 
         /***
          * @brief check whether the snapshot represents `LifecycleState::Finished`
-         * @return `true` when `state == LifecycleState::Finished`
          */
         [[nodiscard]] constexpr bool isFinished() const noexcept
         {
@@ -311,7 +307,6 @@ namespace core {
 
         /***
          * @brief check whether the transition completed with `TransitionStatus::Succeeded`
-         * @return `true` when `status == TransitionStatus::Succeeded`
          */
         [[nodiscard]] constexpr bool ok() const noexcept
         {
@@ -432,21 +427,23 @@ namespace core {
         Lifecycle& operator=(Lifecycle&&) = delete;
 
         /***
-         * @brief replace the entire callback table under the transition lock (cold path)
+         * @brief replace the entire callback table under the transition lock
          * @param callbacks new callback table
-         * @throws std::logic_error if invoked re-entrantly from this instance's own callback or observer
+         * @throw std::logic_error if invoked re-entrantly from this instance's own callback or
+         *        observer
          */
         void setCallbacks(Callbacks callbacks);
 
         /***
-         * @brief replace only the post-transition observer under the transition lock (cold path)
+         * @brief replace only the post-transition observer under the transition lock
          * @param observer new observer callback (empty clears the observer)
-         * @throws std::logic_error if invoked re-entrantly from this instance's own callback or observer
+         * @throw std::logic_error if invoked re-entrantly from this instance's own callback or
+         *        observer
          */
         void setTransitionObserver(TransitionObserver observer);
 
         /***
-         * @brief execute `trans` serially under the transition lock (cold path)
+         * @brief execute `trans` serially under the transition lock
          * @param trans requested lifecycle transition
          * @return structured `TransitionResult` capturing status, states, epoch, and callback exceptions
          * @details returns `TransitionStatus::ReentrantCall` without deadlocking if invoked from
@@ -456,7 +453,7 @@ namespace core {
         [[nodiscard]] TransitionResult transition(LifecycleTransition trans);
 
         /***
-         * @brief attempt to execute `trans` without blocking on another active transition (cold path)
+         * @brief attempt to execute `trans` without blocking on another active transition
          * @param trans requested lifecycle transition
          * @return `TransitionStatus::Busy` if another thread holds the transition lock,
          *         `TransitionStatus::ReentrantCall` on same-instance re-entry, or the transition outcome
@@ -465,109 +462,91 @@ namespace core {
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Initialize)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult initialize();
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Start)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult start();
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Stop)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult stop();
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Recover)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult recover();
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Fault)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult fault();
 
         /***
          * @brief convenience wrapper for `transition(LifecycleTransition::Shutdown)`
-         * @return transition outcome
          */
         [[nodiscard]] TransitionResult shutdown();
 
         /***
-         * @brief return the immutable name assigned at construction (hot-path safe)
-         * @return string view backed by this `Lifecycle` instance
+         * @brief return the immutable name assigned at construction
          */
         [[nodiscard]] std::string_view getName() const noexcept;
 
         /***
-         * @brief atomically load a tear-free snapshot with `memory_order_acquire` (hot path)
-         * @return consistent `{state, trans_state, initialized, epoch}` snapshot
+         * @brief atomically load a tear-free `{state, trans_state, initialized, epoch}` snapshot
          */
         [[nodiscard]] LifecycleSnapshot getSnapshot() const noexcept;
 
         /***
-         * @brief load the current primary lifecycle state with `memory_order_acquire` (hot path)
-         * @return current `LifecycleState`
+         * @brief load the current primary lifecycle state
          */
         [[nodiscard]] LifecycleState getState() const noexcept;
 
         /***
-         * @brief load the current orthogonal transition state with `memory_order_acquire` (hot path)
-         * @return active `LifecycleTransition`, or `LifecycleTransition::None` when settled
+         * @brief load the active transition verb, or `LifecycleTransition::None` when settled
          */
         [[nodiscard]] LifecycleTransition getTransState() const noexcept;
 
         /***
-         * @brief check whether the node is actively running and settled (hot path)
-         * @return `true` when `state == Running && trans_state == None`
+         * @brief check whether the node is actively running and settled
          */
         [[nodiscard]] bool isRunning() const noexcept;
 
         /***
-         * @brief check whether any transition callback is currently executing (hot path)
-         * @return `true` when `trans_state != LifecycleTransition::None`
+         * @brief check whether any transition callback is currently executing
          */
         [[nodiscard]] bool isTransitioning() const noexcept;
 
         /***
-         * @brief check whether runtime resources are currently initialized (hot path)
-         * @return `true` after `on_init` succeeds and before `Shutdown` settles to `Finished`
+         * @brief check whether runtime resources are currently initialized
          */
         [[nodiscard]] bool isInitialized() const noexcept;
 
         /***
-         * @brief check whether the current state is `LifecycleState::Faulted` (hot path)
-         * @return `true` when `getState() == LifecycleState::Faulted`
+         * @brief check whether the current state is `LifecycleState::Faulted`
          */
         [[nodiscard]] bool isFaulted() const noexcept;
 
         /***
-         * @brief check whether the current state is `LifecycleState::Finished` (hot path)
-         * @return `true` when `getState() == LifecycleState::Finished`
+         * @brief check whether the current state is `LifecycleState::Finished`
          */
         [[nodiscard]] bool isFinished() const noexcept;
 
         /***
-         * @brief load the monotonic state publication epoch with `memory_order_acquire` (hot path)
-         * @return number of state publications performed since construction
+         * @brief load the monotonic state publication epoch
          */
         [[nodiscard]] std::uint64_t getEpoch() const noexcept;
 
         /***
-         * @brief load the count of completed valid transitions with `memory_order_acquire` (hot path)
-         * @return number of valid transitions that settled
+         * @brief load the count of completed valid transitions
          */
         [[nodiscard]] std::uint64_t getTransitionCount() const noexcept;
 
         /***
-         * @brief load the count of fault events with `memory_order_acquire` (hot path)
-         * @return number of fault entries or callback exceptions recorded since construction
+         * @brief load the count of fault events and callback exceptions recorded since construction
          */
         [[nodiscard]] std::uint64_t getErrorCount() const noexcept;
 
@@ -578,39 +557,13 @@ namespace core {
         [[nodiscard]] TransitionResult executeTransitionLocked(LifecycleTransition trans);
 
         /***
-         * @brief publish `(next_state, next_trans, next_initialized)` and increment epoch with release ordering
+         * @brief publish `(next_state, next_trans, next_initialized)` with release ordering and
+         *        return the new monotonic epoch
          */
-        [[nodiscard]] LifecycleSnapshot publishStateLocked(
+        std::uint64_t publishStateLocked(
             LifecycleState next_state,
             LifecycleTransition next_trans,
             bool next_initialized
-        ) noexcept;
-
-        /***
-         * @brief invoke a boolean callback safely, capturing exceptions
-         * @return `true` if callback returned `true`, `false` if it returned `false` or threw
-         */
-        [[nodiscard]] static bool invokeBoolCallback(
-            const BoolCallback& cb,
-            bool default_ret,
-            std::exception_ptr& out_exception,
-            bool& out_threw
-        ) noexcept;
-
-        /***
-         * @brief invoke a void callback safely, capturing exceptions
-         * @return `true` if callback completed without throwing
-         */
-        [[nodiscard]] static bool
-        invokeVoidCallback(const VoidCallback& cb, std::exception_ptr& out_exception) noexcept;
-
-        /***
-         * @brief invoke `on_error(prev)` safely, capturing exceptions
-         */
-        static void invokeErrorCallback(
-            const ErrorCallback& cb,
-            LifecycleState prev,
-            std::exception_ptr& out_exception
         ) noexcept;
 
         /***
@@ -623,7 +576,7 @@ namespace core {
         /***
          * @brief cold-path transition mutex, name, and callback table isolated from hot reads
          */
-        alignas(utils::kCacheLineSize) mutable std::mutex transition_mtx_;
+        alignas(utils::kCacheLineSize) std::mutex transition_mtx_;
         std::string name_;
         Callbacks callbacks_;
     };

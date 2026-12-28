@@ -744,4 +744,87 @@ TEST(TfTest, CrossProcessOwnerSigkillRecovery)
     EXPECT_TRUE(moved_target.isSessionOk());
 }
 
+TEST(TfTest, LazyClockOverloadsAndSingleClockDefaultPublish)
+{
+    const std::string dyn_name = "tf_lazy_d/" + uniqueTestName("clock");
+    const std::string static_name = "tf_lazy_s/" + uniqueTestName("clock");
+
+    const FullStaticTf::Tree static_init {
+        Joint<ImuLink>(Transform<double> { { 0.1, 0.0, 0.0 }, Rotation<double>::identity() }),
+        Joint<CameraLink>(Transform<double> { { 0.2, 0.0, 0.0 }, Rotation<double>::identity() }),
+        Joint<OpticalLink>(Transform<float> { { 0.0F, 0.0F, 0.3F }, Rotation<float>::identity() })
+    };
+    const FullStaticTf static_tf(static_name, static_init);
+    FullDynamicTf writer(dyn_name);
+    FullDynamicTf reader(dyn_name, SHMOpenMode::OpenExisting);
+    mar::Blackboard inspect(dyn_name, SHMOpenMode::OpenExisting);
+
+    const Transform<double> t_base { { 1.5, -0.5, 0.0 }, Rotation<double>::identity() };
+    writer.setTransform<WorldLink, BaseLink>(t_base);
+    writer.setTransform<BaseLink, GimbalLink>(
+        Translation<double> { 0.0, 0.0, 0.5 },
+        Rotation<double>::identity(),
+        Duration::fromSeconds(30)
+    );
+
+    const auto base_slot = inspect.resolve<StampedTransform<double>>("world->base_link");
+    const auto base_snap = base_slot.readWithMeta();
+    ASSERT_TRUE(base_snap.has_value());
+    EXPECT_EQ(base_snap->value.stamp_ns, base_snap->timestamp_ns);
+    EXPECT_EQ(base_snap->expiration_ns, Duration::max().nanoseconds());
+
+    const auto gimbal_slot = inspect.resolve<StampedTransform<double>>("base_link->gimbal_link");
+    const auto gimbal_snap = gimbal_slot.readWithMeta();
+    ASSERT_TRUE(gimbal_snap.has_value());
+    EXPECT_EQ(gimbal_snap->value.stamp_ns, gimbal_snap->timestamp_ns);
+    EXPECT_EQ(gimbal_snap->expiration_ns, Duration::fromSeconds(30).nanoseconds());
+
+    EXPECT_FALSE((reader.isEdgeExpired<WorldLink, BaseLink>()));
+    EXPECT_FALSE((reader.isEdgeExpired<BaseLink, GimbalLink>()));
+    EXPECT_TRUE((reader.syncEdge<WorldLink, BaseLink>()));
+    EXPECT_TRUE(reader.syncAll());
+
+    const auto local_tf = reader.tryLookupTransform<WorldLink, GimbalLink>();
+    ASSERT_TRUE(local_tf.has_value());
+    EXPECT_NEAR(local_tf->translation.x, 1.5, 1e-12);
+    EXPECT_NEAR(local_tf->translation.z, 0.5, 1e-12);
+
+    const auto local_se3 = reader.tryLookupSE3<WorldLink, GimbalLink>();
+    ASSERT_TRUE(local_se3.has_value());
+    EXPECT_NEAR(local_se3->x(), 1.5, 1e-12);
+
+    const GimbalLink::Pose gimbal_pose(
+        Translation<double> { 0.0, 1.0, 0.0 },
+        Rotation<double>::identity()
+    );
+    const auto world_pose = reader.tryCast<WorldLink>(gimbal_pose);
+    ASSERT_TRUE(world_pose.has_value());
+    EXPECT_NEAR(world_pose->value.translation.y, 0.5, 1e-12);
+
+    const auto cross_tf = tryLookupTransform<WorldLink, OpticalLink>(static_tf, reader);
+    ASSERT_TRUE(cross_tf.has_value());
+    EXPECT_NEAR(cross_tf->translation.x, 1.7, 1e-6);
+    EXPECT_NEAR(cross_tf->translation.z, 0.8, 1e-6);
+
+    const auto cross_se3 = tryLookupSE3<WorldLink, OpticalLink>(static_tf, reader);
+    ASSERT_TRUE(cross_se3.has_value());
+    EXPECT_NEAR(cross_se3->x(), 1.7, 1e-6);
+
+    const OpticalLink::Pose opt_pose(
+        Translation<float> { 0.0F, 0.0F, 0.2F },
+        Rotation<float>::identity()
+    );
+    const auto cast_world = tryCast<WorldLink>(opt_pose, static_tf, reader);
+    ASSERT_TRUE(cast_world.has_value());
+    EXPECT_NEAR(cast_world->value.translation.z, 1.0, 1e-6);
+
+    writer.setTransform<BaseLink, GimbalLink>(
+        Transform<double>::identity().toSE3(),
+        Duration::zero()
+    );
+    EXPECT_TRUE((reader.isEdgeExpired<BaseLink, GimbalLink>()));
+    EXPECT_FALSE((reader.syncEdge<BaseLink, GimbalLink>()));
+    EXPECT_FALSE((tryLookupTransform<WorldLink, OpticalLink>(static_tf, reader).has_value()));
+}
+
 } // namespace

@@ -581,7 +581,25 @@ namespace comm {
         );
 
         /***
-         * @brief publish a POD `Transform` update for edge `ParentT -> ChildT`
+         * @brief publish a POD `Transform` update for edge `ParentT -> ChildT` using a single
+         *        monotonic clock sample for both payload stamp and write time
+         * @tparam ParentT expected parent coordinate frame type
+         * @tparam ChildT managed child coordinate frame type
+         * @param transform new `ParentT -> ChildT` POD transform
+         * @param expiration TTL duration from write time (`Duration::max()` never expires)
+         * @throw std::logic_error called on a moved-from instance
+         * @throw std::system_error per-slot OFD lock held by another instance (`EWOULDBLOCK`)
+         */
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        void setTransform(
+            const typename ChildT::Transform& transform,
+            osal::Duration expiration = osal::Duration::max()
+        )
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+
+        /***
+         * @brief publish a POD `Transform` update for edge `ParentT -> ChildT` with explicit
+         *        timestamps
          * @tparam ParentT expected parent coordinate frame type
          * @tparam ChildT managed child coordinate frame type
          * @param transform new `ParentT -> ChildT` POD transform
@@ -594,32 +612,57 @@ namespace comm {
         template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::Transform& transform,
-            osal::MonotonicTimePoint stamp = osal::MonotonicTimePoint::now(),
+            osal::MonotonicTimePoint stamp,
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
-         * @brief publish a `(Translation, Rotation)` update for edge `ParentT -> ChildT`
+         * @brief publish a `(Translation, Rotation)` update for edge `ParentT -> ChildT` using a
+         *        single monotonic clock sample
          */
         template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::Translation& translation,
             const typename ChildT::Rotation& rotation,
-            osal::MonotonicTimePoint stamp = osal::MonotonicTimePoint::now(),
+            osal::Duration expiration = osal::Duration::max()
+        )
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+
+        /***
+         * @brief publish a `(Translation, Rotation)` update for edge `ParentT -> ChildT` with
+         *        explicit timestamps
+         */
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        void setTransform(
+            const typename ChildT::Translation& translation,
+            const typename ChildT::Rotation& rotation,
+            osal::MonotonicTimePoint stamp,
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
-         * @brief publish a `manif::SE3` update for edge `ParentT -> ChildT`
+         * @brief publish a `manif::SE3` update for edge `ParentT -> ChildT` using a single
+         *        monotonic clock sample
          */
         template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
         void setTransform(
             const typename ChildT::SE3& SE3,
-            osal::MonotonicTimePoint stamp = osal::MonotonicTimePoint::now(),
+            osal::Duration expiration = osal::Duration::max()
+        )
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+
+        /***
+         * @brief publish a `manif::SE3` update for edge `ParentT -> ChildT` with explicit
+         *        timestamps
+         */
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        void setTransform(
+            const typename ChildT::SE3& SE3,
+            osal::MonotonicTimePoint stamp,
             osal::Duration expiration = osal::Duration::max(),
             osal::MonotonicTimePoint write_now = osal::MonotonicTimePoint::now()
         )
@@ -633,34 +676,56 @@ namespace comm {
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
-         * @brief synchronize a single edge from shared memory using count-short-circuit caching and
-         *        unit-rotation validation on update
+         * @brief synchronize a single edge from shared memory using count-short-circuit caching,
+         *        unit-rotation validation on update, and lazy monotonic clock evaluation
+         * @return `true` when the local mirror holds a fresh, unit-normalized, unexpired edge;
+         *         `false` when expired, non-unit, or unreadable under contention
+         * @details skips querying `CLOCK_MONOTONIC` when the edge uses `Duration::max()` or
+         *          non-positive expiration
+         */
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        [[nodiscard]] bool syncEdge() noexcept
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+
+        /***
+         * @brief synchronize a single edge from shared memory evaluated at explicit timestamp `now`
          * @param now monotonic timestamp used for expiration checks
          * @return `true` when the local mirror holds a fresh, unit-normalized, unexpired edge;
          *         `false` when expired, non-unit, or unreadable under contention
          */
         template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
-        [[nodiscard]] bool syncEdge(
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) noexcept
+        [[nodiscard]] bool syncEdge(osal::MonotonicTimePoint now) noexcept
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
-         * @brief synchronize every managed edge from shared memory
+         * @brief synchronize every managed edge from shared memory with lazy clock evaluation
+         * @return `true` when every edge is fresh and unexpired; `false` if any edge failed
+         * @details skips querying `CLOCK_MONOTONIC` when all edges use `Duration::max()`, and
+         *          caches at most one clock reading across finite-TTL edges
+         */
+        [[nodiscard]] bool syncAll() noexcept;
+
+        /***
+         * @brief synchronize every managed edge from shared memory evaluated at `now`
          * @param now monotonic timestamp used for expiration checks
          * @return `true` when every edge is fresh and unexpired; `false` if any edge failed
          */
-        [[nodiscard]] bool syncAll(
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) noexcept;
+        [[nodiscard]] bool syncAll(osal::MonotonicTimePoint now) noexcept;
 
         /***
          * @brief check whether edge `ParentT -> ChildT` is currently expired in shared memory
+         * @details skips querying `CLOCK_MONOTONIC` when the edge uses `Duration::max()` or
+         *          non-positive expiration
          */
         template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
-        [[nodiscard]] bool isEdgeExpired(
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) const noexcept
+        [[nodiscard]] bool isEdgeExpired() const noexcept
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
+
+        /***
+         * @brief check whether edge `ParentT -> ChildT` is expired in shared memory at `now`
+         */
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        [[nodiscard]] bool isEdgeExpired(osal::MonotonicTimePoint now) const noexcept
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         /***
@@ -671,7 +736,18 @@ namespace comm {
         template<tf::LinkCpt FromT, tf::LinkCpt ToT>
             requires tf::ConnectedLinksCpt<FromT, ToT>
         [[nodiscard]] std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
-        tryLookupSE3(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
+        tryLookupSE3() noexcept
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
+
+        /***
+         * @brief lazily synchronize edges along `FromT -> LCA -> ToT` at `now` and compose `SE(3)`
+         * @return composed `manif::SE3` when all path edges are fresh and valid; `std::nullopt`
+         *         otherwise
+         */
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
+        tryLookupSE3(osal::MonotonicTimePoint now) noexcept
             requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
@@ -682,7 +758,19 @@ namespace comm {
         template<tf::LinkCpt FromT, tf::LinkCpt ToT>
             requires tf::ConnectedLinksCpt<FromT, ToT>
         [[nodiscard]] std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
-        tryLookupTransform(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) noexcept
+        tryLookupTransform() noexcept
+            requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
+
+        /***
+         * @brief lazily synchronize edges along `FromT -> LCA -> ToT` at `now` and compose POD
+         *        `Transform`
+         * @return composed POD `Transform` when all path edges are fresh and valid; `std::nullopt`
+         *         otherwise
+         */
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+            requires tf::ConnectedLinksCpt<FromT, ToT>
+        [[nodiscard]] std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
+        tryLookupTransform(osal::MonotonicTimePoint now) noexcept
             requires tf::TreesContainPathCpt<FromT, ToT, Tree>;
 
         /***
@@ -691,14 +779,30 @@ namespace comm {
          *         `std::nullopt` otherwise
          */
         template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
-        [[nodiscard]] std::optional<typename ToT::Pose> tryCast(
-            const PoseT& pose,
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) noexcept
+        [[nodiscard]] std::optional<typename ToT::Pose> tryCast(const PoseT& pose) noexcept
+            requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
+
+        /***
+         * @brief lazily synchronize path edges at `now` and transform a strongly-typed 6-DoF `Pose`
+         * @return transformed pose in `ToT` when all path edges and `pose` are fresh and valid;
+         *         `std::nullopt` otherwise
+         */
+        template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
+        [[nodiscard]] std::optional<typename ToT::Pose>
+        tryCast(const PoseT& pose, osal::MonotonicTimePoint now) noexcept
             requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
     private:
+        friend struct details::transform_access_t;
+
         struct internal_tag_t {};
+
+        template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+        [[nodiscard]] bool syncEdgeLazy(
+            const osal::MonotonicTimePoint* explicit_now,
+            std::optional<osal::MonotonicTimePoint>& cached_now
+        ) noexcept
+            requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
         DynamicTransform(
             internal_tag_t,
@@ -811,8 +915,19 @@ namespace comm {
     /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
 
     /***
+     * @brief compose `T_{From -> To}` as `manif::SE3` across mixed transform sources with lazy
+     *        monotonic clock evaluation
+     * @details skips querying `CLOCK_MONOTONIC` when traversed dynamic edges use `Duration::max()`,
+     *          and caches at most one clock read across finite-TTL path edges
+     */
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
+    [[nodiscard]] std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupSE3(SourceTs&&... sources) noexcept;
+
+    /***
      * @brief compose `T_{From -> To}` as `manif::SE3` across any mix of `StaticTransform`,
-     *        `DynamicTransform`, and local `tf::TransformTree` sources
+     *        `DynamicTransform`, and local `tf::TransformTree` sources at explicit timestamp `now`
      * @tparam FromT reference frame (`p_from = T_{from->to} * p_to`)
      * @tparam ToT target frame
      * @tparam SourceTs participating transform sources (`DynamicTransform` passed non-const so
@@ -828,7 +943,17 @@ namespace comm {
     tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
-     * @brief compose `T_{From -> To}` as POD `tf::Transform` across mixed transform sources
+     * @brief compose `T_{From -> To}` as POD `tf::Transform` across mixed transform sources with
+     *        lazy monotonic clock evaluation
+     */
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
+    [[nodiscard]] std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupTransform(SourceTs&&... sources) noexcept;
+
+    /***
+     * @brief compose `T_{From -> To}` as POD `tf::Transform` across mixed transform sources at
+     *        explicit timestamp `now`
      */
     template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
@@ -836,7 +961,19 @@ namespace comm {
     tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
 
     /***
-     * @brief transform a strongly-typed 6-DoF `Pose` across mixed transform sources
+     * @brief transform a strongly-typed 6-DoF `Pose` across mixed transform sources with lazy
+     *        monotonic clock evaluation
+     * @return transformed pose in `ToT` when every traversed dynamic edge and `pose` are fresh and
+     *         valid; `std::nullopt` otherwise
+     */
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
+    [[nodiscard]] std::optional<typename ToT::Pose>
+    tryCast(const PoseT& pose, SourceTs&&... sources) noexcept;
+
+    /***
+     * @brief transform a strongly-typed 6-DoF `Pose` across mixed transform sources at explicit
+     *        timestamp `now`
      * @return transformed pose in `ToT` when every traversed dynamic edge and `pose` are fresh and
      *         valid; `std::nullopt` otherwise
      */

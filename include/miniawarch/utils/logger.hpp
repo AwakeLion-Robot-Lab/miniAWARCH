@@ -1499,7 +1499,7 @@ namespace utils {
          */
         struct config_slot_t {
             alignas(kCacheLineSize) std::atomic<std::uint32_t> readers { 0 };
-            filter_config_t data {};
+            alignas(kCacheLineSize) filter_config_t data {};
         };
 
         /***
@@ -1522,7 +1522,7 @@ namespace utils {
             alignas(kCacheLineSize) std::atomic<std::uint64_t> critical_completed { 0 };
             alignas(kCacheLineSize) std::atomic<std::uint64_t> flush_seq { 0 };
             alignas(kCacheLineSize) std::atomic<std::uint64_t> submission_state { 0 };
-            std::atomic<bool> running { false };
+            alignas(kCacheLineSize) std::atomic<bool> running { false };
             std::atomic<bool> worker_active { false };
             std::mutex lifecycle_mtx;
             pthread_t worker {};
@@ -1606,19 +1606,19 @@ namespace utils {
         std::unique_ptr<std::array<config_slot_t, 2>> config_slots_;
 
         /***
-         * @brief monotonic sequence generator stamped on accepted events
-         */
-        alignas(kCacheLineSize) std::atomic<std::uint64_t> seq_counter_ { 0 };
-
-        /***
          * @brief async-only queues, worker thread, and counters (`nullptr` in synchronous mode)
          */
         std::unique_ptr<async_state_t> async_state_;
 
         /***
+         * @brief monotonic sequence generator stamped on accepted events
+         */
+        alignas(kCacheLineSize) std::atomic<std::uint64_t> seq_counter_ { 0 };
+
+        /***
          * @brief mutex protecting registration edits to `appenders_`
          */
-        mutable std::mutex appender_list_mtx_;
+        alignas(kCacheLineSize) mutable std::mutex appender_list_mtx_;
 
         /***
          * @brief fixed-capacity table of non-owning appender pointers

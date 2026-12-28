@@ -22,27 +22,13 @@
 namespace mar {
 namespace core {
     namespace details {
-        /* 64-bit packed snapshot layout:
-         *   bits [0..3]   : LifecycleState (4 bits)
-         *   bits [4..7]   : LifecycleTransition trans_state (4 bits)
-         *   bit  [8]      : initialized flag (1 bit)
-         *   bits [9..15]  : reserved (0)
-         *   bits [16..63] : monotonic epoch counter (48 bits)
-         */
         inline constexpr std::uint64_t kStateMask = 0x0FULL;
         inline constexpr unsigned int kTransShift = 4U;
         inline constexpr std::uint64_t kTransMask = 0x0FULL;
-        inline constexpr std::uint64_t kStateAndTransMask = 0xFFULL;
         inline constexpr std::uint64_t kInitializedBit = 1ULL << 8U;
         inline constexpr unsigned int kEpochShift = 16U;
         inline constexpr std::uint64_t kEpochMask = (1ULL << 48U) - 1ULL;
-        inline constexpr std::uint64_t kRunningSettledBits =
-            static_cast<std::uint64_t>(LifecycleState::Running)
-            | (static_cast<std::uint64_t>(LifecycleTransition::None) << kTransShift);
 
-        /***
-         * @brief pack `(state, trans_state, initialized, epoch)` into one 64-bit word
-         */
         [[nodiscard]] constexpr std::uint64_t packLifecycleSnapshot(
             LifecycleState state,
             LifecycleTransition trans_state,
@@ -55,9 +41,6 @@ namespace core {
                 | (initialized ? kInitializedBit : 0ULL) | ((epoch & kEpochMask) << kEpochShift);
         }
 
-        /***
-         * @brief unpack a 64-bit atomic snapshot word into `LifecycleSnapshot`
-         */
         [[nodiscard]] constexpr LifecycleSnapshot unpackLifecycleSnapshot(
             std::uint64_t raw
         ) noexcept
@@ -81,53 +64,18 @@ namespace core {
             "Initial packed lifecycle snapshot must be zero-initialized"
         );
 
-        /***
-         * @brief intrusive thread-local node tracking active `Lifecycle` transitions on this thread
-         */
-        struct lifecycle_reentry_node_t {
-            const void* owner { nullptr };
-            lifecycle_reentry_node_t* prev { nullptr };
-        };
-
-        /***
-         * @brief access the head of the current thread's active-transition list
-         */
-        inline lifecycle_reentry_node_t*& lifecycleReentryHead() noexcept
-        {
-            thread_local lifecycle_reentry_node_t* head = nullptr;
-            return head;
-        }
-
-        /***
-         * @brief check whether `owner` is already executing a callback or observer on this thread
-         */
-        [[nodiscard]] inline bool isLifecycleReentering(const void* owner) noexcept
-        {
-            for (const lifecycle_reentry_node_t* cur = lifecycleReentryHead(); cur != nullptr;
-                 cur = cur->prev)
-            {
-                if (cur->owner == owner)
-                {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        /***
-         * @brief scoped RAII guard registering `owner` in the thread-local active-transition list
-         */
         class lifecycle_reentry_guard_t {
         public:
             explicit lifecycle_reentry_guard_t(const void* owner) noexcept:
-                node_ { owner, lifecycleReentryHead() }
+                owner_(owner),
+                prev_(head())
             {
-                lifecycleReentryHead() = &node_;
+                head() = this;
             }
 
             ~lifecycle_reentry_guard_t() noexcept
             {
-                lifecycleReentryHead() = node_.prev;
+                head() = prev_;
             }
 
             lifecycle_reentry_guard_t(const lifecycle_reentry_guard_t&) = delete;
@@ -135,9 +83,81 @@ namespace core {
             lifecycle_reentry_guard_t(lifecycle_reentry_guard_t&&) = delete;
             lifecycle_reentry_guard_t& operator=(lifecycle_reentry_guard_t&&) = delete;
 
+            [[nodiscard]] static bool isActive(const void* owner) noexcept
+            {
+                for (const lifecycle_reentry_guard_t* cur = head(); cur != nullptr;
+                     cur = cur->prev_)
+                {
+                    if (cur->owner_ == owner)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
         private:
-            lifecycle_reentry_node_t node_;
+            static lifecycle_reentry_guard_t*& head() noexcept
+            {
+                thread_local lifecycle_reentry_guard_t* top = nullptr;
+                return top;
+            }
+
+            const void* owner_ { nullptr };
+            lifecycle_reentry_guard_t* prev_ { nullptr };
         };
+
+        [[nodiscard]] inline TransitionResult makeUnchangedResult(
+            TransitionStatus status,
+            const LifecycleSnapshot& snap,
+            LifecycleTransition trans
+        ) noexcept
+        {
+            return TransitionResult { status, snap.state, snap.state, trans,
+                                      snap.initialized, snap.epoch, {}, {} };
+        }
+
+        [[nodiscard]] inline bool invokeBoolCallback(
+            const Lifecycle::BoolCallback& cb,
+            bool default_ret,
+            std::exception_ptr& out_exception
+        ) noexcept
+        {
+            if (!cb)
+            {
+                return default_ret;
+            }
+            try
+            {
+                return cb();
+            } catch (...)
+            {
+                out_exception = std::current_exception();
+                return false;
+            }
+        }
+
+        template<typename Fn, typename... Args>
+        inline bool invokeVoidCallback(
+            const Fn& cb,
+            std::exception_ptr& out_exception,
+            Args&&... args
+        ) noexcept
+        {
+            if (!cb)
+            {
+                return true;
+            }
+            try
+            {
+                cb(std::forward<Args>(args)...);
+                return true;
+            } catch (...)
+            {
+                out_exception = std::current_exception();
+                return false;
+            }
+        }
     } // namespace details
 
     constexpr bool isValidTransition(LifecycleState from, LifecycleTransition transition) noexcept
@@ -248,68 +268,58 @@ namespace core {
 
     inline void Lifecycle::setCallbacks(Callbacks callbacks)
     {
-        if (details::isLifecycleReentering(this))
+        if (details::lifecycle_reentry_guard_t::isActive(this))
         {
             throw std::logic_error(
                 "Lifecycle::setCallbacks: cannot re-entrantly mutate callbacks from inside a "
                 "lifecycle callback or transition observer"
             );
         }
-        std::unique_lock<std::mutex> lock(transition_mtx_);
+        std::lock_guard<std::mutex> lock(transition_mtx_);
         callbacks_ = std::move(callbacks);
     }
 
     inline void Lifecycle::setTransitionObserver(TransitionObserver observer)
     {
-        if (details::isLifecycleReentering(this))
+        if (details::lifecycle_reentry_guard_t::isActive(this))
         {
             throw std::logic_error(
                 "Lifecycle::setTransitionObserver: cannot re-entrantly mutate observer from inside "
                 "a lifecycle callback or transition observer"
             );
         }
-        std::unique_lock<std::mutex> lock(transition_mtx_);
+        std::lock_guard<std::mutex> lock(transition_mtx_);
         callbacks_.on_transition = std::move(observer);
     }
 
     inline TransitionResult Lifecycle::transition(LifecycleTransition trans)
     {
-        if (details::isLifecycleReentering(this))
+        if (details::lifecycle_reentry_guard_t::isActive(this))
         {
-            const LifecycleSnapshot snap = getSnapshot();
-            return TransitionResult { TransitionStatus::ReentrantCall,
-                                      snap.state,
-                                      snap.state,
-                                      trans,
-                                      snap.initialized,
-                                      snap.epoch,
-                                      {},
-                                      {} };
+            return details::makeUnchangedResult(
+                TransitionStatus::ReentrantCall,
+                getSnapshot(),
+                trans
+            );
         }
-        std::unique_lock<std::mutex> lock(transition_mtx_);
+        std::lock_guard<std::mutex> lock(transition_mtx_);
         return executeTransitionLocked(trans);
     }
 
     inline TransitionResult Lifecycle::tryTransition(LifecycleTransition trans)
     {
-        if (details::isLifecycleReentering(this))
+        if (details::lifecycle_reentry_guard_t::isActive(this))
         {
-            const LifecycleSnapshot snap = getSnapshot();
-            return TransitionResult { TransitionStatus::ReentrantCall,
-                                      snap.state,
-                                      snap.state,
-                                      trans,
-                                      snap.initialized,
-                                      snap.epoch,
-                                      {},
-                                      {} };
+            return details::makeUnchangedResult(
+                TransitionStatus::ReentrantCall,
+                getSnapshot(),
+                trans
+            );
         }
         std::unique_lock<std::mutex> lock(transition_mtx_, std::try_to_lock);
         if (!lock.owns_lock())
         {
-            const LifecycleSnapshot snap = getSnapshot();
-            return TransitionResult { TransitionStatus::Busy, snap.state, snap.state, trans,
-                                      snap.initialized,       snap.epoch, {},         {} };
+            return details::makeUnchangedResult(TransitionStatus::Busy, getSnapshot(), trans);
         }
         return executeTransitionLocked(trans);
     }
@@ -356,48 +366,42 @@ namespace core {
 
     inline LifecycleState Lifecycle::getState() const noexcept
     {
-        return static_cast<LifecycleState>(
-            packed_state_.load(std::memory_order_acquire) & details::kStateMask
-        );
+        return getSnapshot().state;
     }
 
     inline LifecycleTransition Lifecycle::getTransState() const noexcept
     {
-        return static_cast<LifecycleTransition>(
-            (packed_state_.load(std::memory_order_acquire) >> details::kTransShift)
-            & details::kTransMask
-        );
+        return getSnapshot().trans_state;
     }
 
     inline bool Lifecycle::isRunning() const noexcept
     {
-        const std::uint64_t raw = packed_state_.load(std::memory_order_acquire);
-        return (raw & details::kStateAndTransMask) == details::kRunningSettledBits;
+        return getSnapshot().isRunning();
     }
 
     inline bool Lifecycle::isTransitioning() const noexcept
     {
-        return getTransState() != LifecycleTransition::None;
+        return getSnapshot().isTransitioning();
     }
 
     inline bool Lifecycle::isInitialized() const noexcept
     {
-        return (packed_state_.load(std::memory_order_acquire) & details::kInitializedBit) != 0ULL;
+        return getSnapshot().initialized;
     }
 
     inline bool Lifecycle::isFaulted() const noexcept
     {
-        return getState() == LifecycleState::Faulted;
+        return getSnapshot().isFaulted();
     }
 
     inline bool Lifecycle::isFinished() const noexcept
     {
-        return getState() == LifecycleState::Finished;
+        return getSnapshot().isFinished();
     }
 
     inline std::uint64_t Lifecycle::getEpoch() const noexcept
     {
-        return packed_state_.load(std::memory_order_acquire) >> details::kEpochShift;
+        return getSnapshot().epoch;
     }
 
     inline std::uint64_t Lifecycle::getTransitionCount() const noexcept
@@ -410,7 +414,7 @@ namespace core {
         return error_count_.load(std::memory_order_acquire);
     }
 
-    inline LifecycleSnapshot Lifecycle::publishStateLocked(
+    inline std::uint64_t Lifecycle::publishStateLocked(
         LifecycleState next_state,
         LifecycleTransition next_trans,
         bool next_initialized
@@ -422,69 +426,7 @@ namespace core {
         const std::uint64_t next_raw =
             details::packLifecycleSnapshot(next_state, next_trans, next_initialized, next_epoch);
         packed_state_.store(next_raw, std::memory_order_release);
-        return LifecycleSnapshot { next_state, next_trans, next_initialized, {}, next_epoch };
-    }
-
-    inline bool Lifecycle::invokeBoolCallback(
-        const BoolCallback& cb,
-        bool default_ret,
-        std::exception_ptr& out_exception,
-        bool& out_threw
-    ) noexcept
-    {
-        out_threw = false;
-        if (!cb)
-        {
-            return default_ret;
-        }
-        try
-        {
-            return cb();
-        } catch (...)
-        {
-            out_exception = std::current_exception();
-            out_threw = true;
-            return false;
-        }
-    }
-
-    inline bool Lifecycle::invokeVoidCallback(
-        const VoidCallback& cb,
-        std::exception_ptr& out_exception
-    ) noexcept
-    {
-        if (!cb)
-        {
-            return true;
-        }
-        try
-        {
-            cb();
-            return true;
-        } catch (...)
-        {
-            out_exception = std::current_exception();
-            return false;
-        }
-    }
-
-    inline void Lifecycle::invokeErrorCallback(
-        const ErrorCallback& cb,
-        LifecycleState prev,
-        std::exception_ptr& out_exception
-    ) noexcept
-    {
-        if (!cb)
-        {
-            return;
-        }
-        try
-        {
-            cb(prev);
-        } catch (...)
-        {
-            out_exception = std::current_exception();
-        }
+        return next_epoch;
     }
 
     inline TransitionResult Lifecycle::executeTransitionLocked(LifecycleTransition trans)
@@ -494,14 +436,11 @@ namespace core {
 
         if (!isValidTransition(start_snap.state, trans))
         {
-            return TransitionResult { TransitionStatus::InvalidTransition,
-                                      start_snap.state,
-                                      start_snap.state,
-                                      trans,
-                                      start_snap.initialized,
-                                      start_snap.epoch,
-                                      {},
-                                      {} };
+            return details::makeUnchangedResult(
+                TransitionStatus::InvalidTransition,
+                start_snap,
+                trans
+            );
         }
 
         const details::lifecycle_reentry_guard_t reentry_guard(this);
@@ -515,27 +454,29 @@ namespace core {
             result.to = final_state;
             result.initialized = final_init;
             transition_count_.fetch_add(1ULL, std::memory_order_release);
-            const LifecycleSnapshot settled =
-                publishStateLocked(final_state, LifecycleTransition::None, final_init);
-            result.epoch = settled.epoch;
+            result.epoch = publishStateLocked(final_state, LifecycleTransition::None, final_init);
         };
 
         auto enter_fault = [&](LifecycleState error_origin, bool fault_init) {
             error_count_.fetch_add(1ULL, std::memory_order_release);
-            (void)
-                publishStateLocked(LifecycleState::Faulted, LifecycleTransition::Fault, fault_init);
-            invokeErrorCallback(callbacks_.on_error, error_origin, result.error_exception);
+            publishStateLocked(LifecycleState::Faulted, LifecycleTransition::Fault, fault_init);
+            (void)details::invokeVoidCallback(
+                callbacks_.on_error,
+                result.error_exception,
+                error_origin
+            );
             settle(TransitionStatus::Faulted, LifecycleState::Faulted, fault_init);
         };
+
+        if (trans != LifecycleTransition::Fault)
+        {
+            publishStateLocked(start_snap.state, trans, start_snap.initialized);
+        }
 
         switch (trans)
         {
             case LifecycleTransition::Initialize: {
-                (void)publishStateLocked(start_snap.state, LifecycleTransition::Initialize, false);
-                bool threw = false;
-                const bool ok =
-                    invokeBoolCallback(callbacks_.on_init, true, result.exception, threw);
-                if (ok)
+                if (details::invokeBoolCallback(callbacks_.on_init, true, result.exception))
                 {
                     settle(TransitionStatus::Succeeded, LifecycleState::Ready, true);
                 }
@@ -547,15 +488,7 @@ namespace core {
             }
 
             case LifecycleTransition::Start: {
-                (void)publishStateLocked(
-                    start_snap.state,
-                    LifecycleTransition::Start,
-                    start_snap.initialized
-                );
-                bool threw = false;
-                const bool ok =
-                    invokeBoolCallback(callbacks_.on_start, true, result.exception, threw);
-                if (ok)
+                if (details::invokeBoolCallback(callbacks_.on_start, true, result.exception))
                 {
                     settle(
                         TransitionStatus::Succeeded,
@@ -563,7 +496,7 @@ namespace core {
                         start_snap.initialized
                     );
                 }
-                else if (threw)
+                else if (result.exception != nullptr)
                 {
                     enter_fault(start_snap.state, start_snap.initialized);
                 }
@@ -579,12 +512,7 @@ namespace core {
             }
 
             case LifecycleTransition::Stop: {
-                (void)publishStateLocked(
-                    start_snap.state,
-                    LifecycleTransition::Stop,
-                    start_snap.initialized
-                );
-                if (invokeVoidCallback(callbacks_.on_stop, result.exception))
+                if (details::invokeVoidCallback(callbacks_.on_stop, result.exception))
                 {
                     settle(
                         TransitionStatus::Succeeded,
@@ -600,22 +528,14 @@ namespace core {
             }
 
             case LifecycleTransition::Recover: {
-                (void)publishStateLocked(
-                    start_snap.state,
-                    LifecycleTransition::Recover,
-                    start_snap.initialized
-                );
-                bool threw = false;
-                const bool ok =
-                    invokeBoolCallback(callbacks_.on_recover, false, result.exception, threw);
-                if (ok)
+                if (details::invokeBoolCallback(callbacks_.on_recover, false, result.exception))
                 {
                     const LifecycleState target = start_snap.initialized
                         ? LifecycleState::Ready
                         : LifecycleState::Constructed;
                     settle(TransitionStatus::Succeeded, target, start_snap.initialized);
                 }
-                else if (threw)
+                else if (result.exception != nullptr)
                 {
                     error_count_.fetch_add(1ULL, std::memory_order_release);
                     settle(
@@ -641,39 +561,27 @@ namespace core {
             }
 
             case LifecycleTransition::Shutdown: {
-                (void)publishStateLocked(
-                    start_snap.state,
-                    LifecycleTransition::Shutdown,
-                    start_snap.initialized
-                );
-
-                bool had_error = false;
                 if (start_snap.state == LifecycleState::Running)
                 {
-                    if (!invokeVoidCallback(callbacks_.on_stop, result.exception))
-                    {
-                        had_error = true;
-                    }
+                    (void)details::invokeVoidCallback(callbacks_.on_stop, result.exception);
                 }
                 if (start_snap.initialized)
                 {
                     std::exception_ptr& target_slot =
                         (result.exception == nullptr) ? result.exception : result.error_exception;
-                    if (!invokeVoidCallback(callbacks_.on_shutdown, target_slot))
-                    {
-                        had_error = true;
-                    }
+                    (void)details::invokeVoidCallback(callbacks_.on_shutdown, target_slot);
                 }
 
+                const bool had_error = (result.exception != nullptr);
                 if (had_error)
                 {
                     error_count_.fetch_add(1ULL, std::memory_order_release);
-                    settle(TransitionStatus::Faulted, LifecycleState::Finished, false);
                 }
-                else
-                {
-                    settle(TransitionStatus::Succeeded, LifecycleState::Finished, false);
-                }
+                settle(
+                    had_error ? TransitionStatus::Faulted : TransitionStatus::Succeeded,
+                    LifecycleState::Finished,
+                    false
+                );
                 break;
             }
 

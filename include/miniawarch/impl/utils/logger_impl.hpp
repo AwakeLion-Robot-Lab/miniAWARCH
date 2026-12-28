@@ -1531,7 +1531,7 @@ namespace utils {
         auto& slots = *config_slots_;
         while (true)
         {
-            const std::uint32_t idx = active_config_slot_.load(std::memory_order_seq_cst);
+            const std::uint32_t idx = active_config_slot_.load(std::memory_order_relaxed);
             /* seq_cst pairs with updateConfig store/load against ARM64 StoreLoad reordering */
             slots[idx].readers.fetch_add(1U, std::memory_order_seq_cst);
             if (active_config_slot_.load(std::memory_order_seq_cst) == idx)
@@ -1620,7 +1620,7 @@ namespace utils {
                 st.submission_state.fetch_or(kStoppedMask, std::memory_order_release);
             st.running.store(false, std::memory_order_release);
             st.worker_active.store(false, std::memory_order_release);
-            st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.flush_seq.fetch_add(1U, std::memory_order_release);
             st.flush_seq.notify_all();
             throw std::system_error(
                 rc,
@@ -1652,7 +1652,7 @@ namespace utils {
 
             st.running.store(false, std::memory_order_release);
             /* wake worker so it drains remaining items and exits */
-            st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.work_seq.fetch_add(1U, std::memory_order_release);
             st.work_seq.notify_all();
             if (st.worker_joinable)
             {
@@ -1682,9 +1682,11 @@ namespace utils {
                 const std::uint64_t normal_target = st.normal_queue.getWritePosition();
                 const std::uint64_t critical_target = st.critical_queue.getWritePosition();
 
-                while (st.worker_active.load(std::memory_order_acquire))
+                while (true)
                 {
-                    const std::uint64_t fseq = st.flush_seq.load(std::memory_order_seq_cst);
+                    const std::uint64_t fseq = st.flush_seq.load(std::memory_order_acquire);
+                    if (!st.worker_active.load(std::memory_order_acquire))
+                        break;
                     const bool normal_done =
                         st.normal_completed.load(std::memory_order_acquire) >= normal_target;
                     const bool critical_done =
@@ -1693,9 +1695,9 @@ namespace utils {
                         break;
 
                     /* nudge worker in case a producer just finished publishing */
-                    st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+                    st.work_seq.fetch_add(1U, std::memory_order_release);
                     st.work_seq.notify_one();
-                    st.flush_seq.wait(fseq, std::memory_order_seq_cst);
+                    st.flush_seq.wait(fseq, std::memory_order_acquire);
                 }
             }
             else
@@ -1991,8 +1993,8 @@ namespace utils {
             return false;
         }
 
-        /* seq_cst pairs with workerLoop's work_seq load before wait() to prevent lost wakeups */
-        st.work_seq.fetch_add(1U, std::memory_order_seq_cst);
+        /* release pairs with workerLoop's acquire load on work_seq before wait() */
+        st.work_seq.fetch_add(1U, std::memory_order_release);
         st.work_seq.notify_one();
         finishSubmission();
         return true;
@@ -2327,7 +2329,7 @@ namespace utils {
 
         if (processed > 0U)
         {
-            st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+            st.flush_seq.fetch_add(1U, std::memory_order_release);
             st.flush_seq.notify_all();
         }
         return processed;
@@ -2340,7 +2342,7 @@ namespace utils {
 
         while (true)
         {
-            const std::uint64_t seq = st.work_seq.load(std::memory_order_seq_cst);
+            const std::uint64_t seq = st.work_seq.load(std::memory_order_acquire);
             if (drainBatch() > 0U)
                 continue;
 
@@ -2350,12 +2352,12 @@ namespace utils {
                 while (drainBatch() > 0U)
                 {}
                 st.worker_active.store(false, std::memory_order_release);
-                st.flush_seq.fetch_add(1U, std::memory_order_seq_cst);
+                st.flush_seq.fetch_add(1U, std::memory_order_release);
                 st.flush_seq.notify_all();
                 return;
             }
 
-            st.work_seq.wait(seq, std::memory_order_seq_cst);
+            st.work_seq.wait(seq, std::memory_order_acquire);
         }
     }
 

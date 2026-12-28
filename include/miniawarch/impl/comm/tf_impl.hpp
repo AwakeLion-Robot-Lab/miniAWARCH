@@ -506,6 +506,19 @@ namespace comm {
     template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline void DynamicTransform<ChildTs...>::setTransform(
         const typename ChildT::Transform& transform,
+        osal::Duration expiration
+    )
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
+        setTransform<ParentT, ChildT>(transform, now, expiration, now);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline void DynamicTransform<ChildTs...>::setTransform(
+        const typename ChildT::Transform& transform,
         osal::MonotonicTimePoint stamp,
         osal::Duration expiration,
         osal::MonotonicTimePoint write_now
@@ -537,6 +550,25 @@ namespace comm {
     inline void DynamicTransform<ChildTs...>::setTransform(
         const typename ChildT::Translation& translation,
         const typename ChildT::Rotation& rotation,
+        osal::Duration expiration
+    )
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
+        setTransform<ParentT, ChildT>(
+            typename ChildT::Transform { translation, rotation },
+            now,
+            expiration,
+            now
+        );
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline void DynamicTransform<ChildTs...>::setTransform(
+        const typename ChildT::Translation& translation,
+        const typename ChildT::Rotation& rotation,
         osal::MonotonicTimePoint stamp,
         osal::Duration expiration,
         osal::MonotonicTimePoint write_now
@@ -549,6 +581,19 @@ namespace comm {
             expiration,
             write_now
         );
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline void DynamicTransform<ChildTs...>::setTransform(
+        const typename ChildT::SE3& SE3,
+        osal::Duration expiration
+    )
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
+        setTransform<ParentT, ChildT>(ChildT::Transform::fromSE3(SE3), now, expiration, now);
     }
 
     template<tf::ChildLinkCpt... ChildTs>
@@ -582,7 +627,10 @@ namespace comm {
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
-    inline bool DynamicTransform<ChildTs...>::syncEdge(osal::MonotonicTimePoint now) noexcept
+    inline bool DynamicTransform<ChildTs...>::syncEdgeLazy(
+        const osal::MonotonicTimePoint* explicit_now,
+        std::optional<osal::MonotonicTimePoint>& cached_now
+    ) noexcept
         requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         const auto& slot = this->template getSlot<ChildT>();
@@ -596,10 +644,17 @@ namespace comm {
         if (cur_count == meta.count) [[likely]]
         {
             return meta.valid
-                && !details::isExpiredTimestamp(meta.timestamp_ns, meta.expiration_ns, now);
+                && !details::isExpiredTimestampLazy(
+                    meta.timestamp_ns,
+                    meta.expiration_ns,
+                    explicit_now,
+                    cached_now
+                );
         }
 
-        const auto snap = slot.readWithMeta(now);
+        const auto snap = (explicit_now != nullptr)
+            ? slot.readWithMeta(*explicit_now)
+            : (cached_now.has_value() ? slot.readWithMeta(*cached_now) : slot.readWithMeta());
         if (!snap.has_value())
         {
             return false;
@@ -621,11 +676,47 @@ namespace comm {
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline bool DynamicTransform<ChildTs...>::syncEdge() noexcept
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        std::optional<osal::MonotonicTimePoint> cached_now {};
+        return syncEdgeLazy<ParentT, ChildT>(nullptr, cached_now);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline bool DynamicTransform<ChildTs...>::syncEdge(osal::MonotonicTimePoint now) noexcept
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        std::optional<osal::MonotonicTimePoint> cached_now {};
+        return syncEdgeLazy<ParentT, ChildT>(&now, cached_now);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline bool DynamicTransform<ChildTs...>::syncAll() noexcept
+    {
+        std::optional<osal::MonotonicTimePoint> cached_now {};
+        bool all_ok = true;
+        Tree::forEach([this, &cached_now, &all_ok]<typename ParentT, typename ChildT>() {
+            if (!this->template syncEdgeLazy<ParentT, ChildT>(nullptr, cached_now))
+            {
+                all_ok = false;
+            }
+        });
+        return all_ok;
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
     inline bool DynamicTransform<ChildTs...>::syncAll(osal::MonotonicTimePoint now) noexcept
     {
+        std::optional<osal::MonotonicTimePoint> cached_now {};
         bool all_ok = true;
-        Tree::forEach([this, now, &all_ok]<typename ParentT, typename ChildT>() {
-            if (!this->template syncEdge<ParentT, ChildT>(now))
+        Tree::forEach([this, &now, &cached_now, &all_ok]<typename ParentT, typename ChildT>() {
+            if (!this->template syncEdgeLazy<ParentT, ChildT>(&now, cached_now))
             {
                 all_ok = false;
             }
@@ -636,11 +727,31 @@ namespace comm {
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
+    inline bool DynamicTransform<ChildTs...>::isEdgeExpired() const noexcept
+        requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
+    {
+        return this->template getSlot<ChildT>().isExpired();
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT>
     inline bool
     DynamicTransform<ChildTs...>::isEdgeExpired(osal::MonotonicTimePoint now) const noexcept
         requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>
     {
         return this->template getSlot<ChildT>().isExpired(now);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
+    DynamicTransform<ChildTs...>::tryLookupSE3() noexcept
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
+    {
+        return comm::tryLookupSE3<FromT, ToT>(*this);
     }
 
     template<tf::ChildLinkCpt... ChildTs>
@@ -659,10 +770,31 @@ namespace comm {
     template<tf::LinkCpt FromT, tf::LinkCpt ToT>
         requires tf::ConnectedLinksCpt<FromT, ToT>
     inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
+    DynamicTransform<ChildTs...>::tryLookupTransform() noexcept
+        requires tf::TreesContainPathCpt<FromT, ToT, Tree>
+    {
+        return comm::tryLookupTransform<FromT, ToT>(*this);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT>
+        requires tf::ConnectedLinksCpt<FromT, ToT>
+    inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
     DynamicTransform<ChildTs...>::tryLookupTransform(osal::MonotonicTimePoint now) noexcept
         requires tf::TreesContainPathCpt<FromT, ToT, Tree>
     {
         return comm::tryLookupTransform<FromT, ToT>(now, *this);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT>
+    inline std::optional<typename ToT::Pose>
+    DynamicTransform<ChildTs...>::tryCast(const PoseT& pose) noexcept
+        requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>
+    {
+        return comm::tryCast<ToT>(pose, *this);
     }
 
     template<tf::ChildLinkCpt... ChildTs>
@@ -688,6 +820,16 @@ namespace comm {
                 return source.edge_meta_[BaseTransform<ChildTs...>::template kJointIndex<ChildT>]
                     .valid;
             }
+
+            template<tf::LinkCpt ParentT, tf::ChildLinkCpt ChildT, tf::ChildLinkCpt... ChildTs>
+            [[nodiscard]] static bool syncEdgeLazy(
+                DynamicTransform<ChildTs...>& source,
+                const osal::MonotonicTimePoint* explicit_now,
+                std::optional<osal::MonotonicTimePoint>& cached_now
+            ) noexcept
+            {
+                return source.template syncEdgeLazy<ParentT, ChildT>(explicit_now, cached_now);
+            }
         };
 
         template<
@@ -696,7 +838,8 @@ namespace comm {
             TransformSourceCpt HeadSourceT,
             TransformSourceCpt... TailSourceTs>
         [[nodiscard]] inline bool routeSyncValidateEdge(
-            [[maybe_unused]] osal::MonotonicTimePoint now,
+            [[maybe_unused]] const osal::MonotonicTimePoint* explicit_now,
+            [[maybe_unused]] std::optional<osal::MonotonicTimePoint>& cached_now,
             HeadSourceT& head,
             TailSourceTs&... tail
         ) noexcept
@@ -705,7 +848,11 @@ namespace comm {
             {
                 if constexpr (DynamicTransformCpt<HeadSourceT>)
                 {
-                    return head.template syncEdge<ParentT, ChildT>(now);
+                    return transform_access_t::template syncEdgeLazy<ParentT, ChildT>(
+                        head,
+                        explicit_now,
+                        cached_now
+                    );
                 }
                 else if constexpr (StaticTransformCpt<HeadSourceT>)
                 {
@@ -720,7 +867,7 @@ namespace comm {
             }
             else
             {
-                return routeSyncValidateEdge<ParentT, ChildT>(now, tail...);
+                return routeSyncValidateEdge<ParentT, ChildT>(explicit_now, cached_now, tail...);
             }
         }
 
@@ -728,11 +875,15 @@ namespace comm {
             tf::LinkCpt AncestorT,
             tf::LinkCpt TargetT,
             TransformSourceCpt... SourceTs>
-        [[nodiscard]] inline bool
-        syncValidateChain(osal::MonotonicTimePoint now, SourceTs&... sources) noexcept
+        [[nodiscard]] inline bool syncValidateChain(
+            const osal::MonotonicTimePoint* explicit_now,
+            std::optional<osal::MonotonicTimePoint>& cached_now,
+            SourceTs&... sources
+        ) noexcept
         {
             using ParentT = typename tf::Joint<TargetT>::Parent;
-            if (!routeSyncValidateEdge<ParentT, TargetT>(now, sources...)) [[unlikely]]
+            if (!routeSyncValidateEdge<ParentT, TargetT>(explicit_now, cached_now, sources...))
+                [[unlikely]]
             {
                 return false;
             }
@@ -742,7 +893,7 @@ namespace comm {
             }
             else
             {
-                return syncValidateChain<AncestorT, ParentT>(now, sources...);
+                return syncValidateChain<AncestorT, ParentT>(explicit_now, cached_now, sources...);
             }
         }
 
@@ -800,62 +951,139 @@ namespace comm {
                     * edge;
             }
         }
+
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        [[nodiscard]] inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
+        tryLookupTransformImpl(
+            const osal::MonotonicTimePoint* explicit_now,
+            SourceTs&&... sources
+        ) noexcept
+        {
+            using CommonScalar = tf::details::lookup_scalar_t<FromT, ToT>;
+            if constexpr (std::same_as<FromT, ToT>)
+            {
+                return tf::Transform<CommonScalar>::identity();
+            }
+            else
+            {
+                std::optional<osal::MonotonicTimePoint> cached_now {};
+                using LCA = tf::LCAT<FromT, ToT>;
+                if constexpr (!std::same_as<LCA, FromT>)
+                {
+                    if (!syncValidateChain<LCA, FromT>(explicit_now, cached_now, sources...))
+                        [[unlikely]]
+                    {
+                        return std::nullopt;
+                    }
+                }
+                if constexpr (!std::same_as<LCA, ToT>)
+                {
+                    if (!syncValidateChain<LCA, ToT>(explicit_now, cached_now, sources...))
+                        [[unlikely]]
+                    {
+                        return std::nullopt;
+                    }
+                }
+
+                tf::Transform<CommonScalar> result {};
+                if constexpr (std::same_as<LCA, FromT>)
+                {
+                    result = accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
+                }
+                else if constexpr (std::same_as<LCA, ToT>)
+                {
+                    result =
+                        accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...).inverse();
+                }
+                else
+                {
+                    result =
+                        accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...).inverse()
+                        * accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
+                }
+
+                if constexpr (tf::details::kPathNeedsNormalize<FromT, ToT>)
+                {
+                    return result.normalized();
+                }
+                else
+                {
+                    return result;
+                }
+            }
+        }
+
+        template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
+        [[nodiscard]] inline std::optional<typename ToT::Pose> tryCastImpl(
+            const PoseT& pose,
+            const osal::MonotonicTimePoint* explicit_now,
+            SourceTs&&... sources
+        ) noexcept
+        {
+            using FromT = typename PoseT::LinkType;
+            if constexpr (std::same_as<FromT, ToT>)
+            {
+                if (!tf::details::isUnitRotation(pose.value.rotation)) [[unlikely]]
+                {
+                    return std::nullopt;
+                }
+                return pose;
+            }
+            else
+            {
+                using CommonScalar = tf::details::lookup_scalar_t<ToT, FromT>;
+                tf::Transform<CommonScalar> pose_from {};
+                if (!tf::details::tryPromoteTransform<CommonScalar>(pose.value, pose_from))
+                    [[unlikely]]
+                {
+                    return std::nullopt;
+                }
+                const auto t_opt =
+                    tryLookupTransformImpl<ToT, FromT>(explicit_now, sources...);
+                if (!t_opt.has_value()) [[unlikely]]
+                {
+                    return std::nullopt;
+                }
+                const tf::Transform<CommonScalar> pose_to = ((*t_opt) * pose_from).normalized();
+                if constexpr (std::same_as<CommonScalar, typename ToT::Scalar>)
+                {
+                    return typename ToT::Pose(pose_to);
+                }
+                else
+                {
+                    return typename ToT::Pose(pose_to.template cast<typename ToT::Scalar>());
+                }
+            }
+        }
     } // namespace details
+
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
+    [[nodiscard]] inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupTransform(SourceTs&&... sources) noexcept
+    {
+        return details::tryLookupTransformImpl<FromT, ToT>(nullptr, sources...);
+    }
 
     template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
     [[nodiscard]] inline std::optional<tf::Transform<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupTransform(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        using CommonScalar = tf::details::lookup_scalar_t<FromT, ToT>;
-        if constexpr (std::same_as<FromT, ToT>)
-        {
-            return tf::Transform<CommonScalar>::identity();
-        }
-        else
-        {
-            using LCA = tf::LCAT<FromT, ToT>;
-            if constexpr (!std::same_as<LCA, FromT>)
-            {
-                if (!details::syncValidateChain<LCA, FromT>(now, sources...)) [[unlikely]]
-                {
-                    return std::nullopt;
-                }
-            }
-            if constexpr (!std::same_as<LCA, ToT>)
-            {
-                if (!details::syncValidateChain<LCA, ToT>(now, sources...)) [[unlikely]]
-                {
-                    return std::nullopt;
-                }
-            }
+        return details::tryLookupTransformImpl<FromT, ToT>(&now, sources...);
+    }
 
-            tf::Transform<CommonScalar> result {};
-            if constexpr (std::same_as<LCA, FromT>)
-            {
-                result = details::accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
-            }
-            else if constexpr (std::same_as<LCA, ToT>)
-            {
-                result = details::accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...)
-                             .inverse();
-            }
-            else
-            {
-                result = details::accumulateVerifiedTransform<CommonScalar, LCA, FromT>(sources...)
-                             .inverse()
-                    * details::accumulateVerifiedTransform<CommonScalar, LCA, ToT>(sources...);
-            }
-
-            if constexpr (tf::details::kPathNeedsNormalize<FromT, ToT>)
-            {
-                return result.normalized();
-            }
-            else
-            {
-                return result;
-            }
+    template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<FromT, ToT, SourceTs...>
+    [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
+    tryLookupSE3(SourceTs&&... sources) noexcept
+    {
+        const auto tf_opt = details::tryLookupTransformImpl<FromT, ToT>(nullptr, sources...);
+        if (!tf_opt.has_value()) [[unlikely]]
+        {
+            return std::nullopt;
         }
+        return tf::details::toSE3Unchecked(*tf_opt);
     }
 
     template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
@@ -863,7 +1091,7 @@ namespace comm {
     [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        const auto tf_opt = tryLookupTransform<FromT, ToT>(now, sources...);
+        const auto tf_opt = details::tryLookupTransformImpl<FromT, ToT>(&now, sources...);
         if (!tf_opt.has_value()) [[unlikely]]
         {
             return std::nullopt;
@@ -874,41 +1102,17 @@ namespace comm {
     template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] inline std::optional<typename ToT::Pose>
+    tryCast(const PoseT& pose, SourceTs&&... sources) noexcept
+    {
+        return details::tryCastImpl<ToT>(pose, nullptr, sources...);
+    }
+
+    template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
+        requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
+    [[nodiscard]] inline std::optional<typename ToT::Pose>
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        using FromT = typename PoseT::LinkType;
-        if constexpr (std::same_as<FromT, ToT>)
-        {
-            if (!tf::details::isUnitRotation(pose.value.rotation)) [[unlikely]]
-            {
-                return std::nullopt;
-            }
-            return pose;
-        }
-        else
-        {
-            using CommonScalar = tf::details::lookup_scalar_t<ToT, FromT>;
-            tf::Transform<CommonScalar> pose_from {};
-            if (!tf::details::tryPromoteTransform<CommonScalar>(pose.value, pose_from))
-                [[unlikely]]
-            {
-                return std::nullopt;
-            }
-            const auto t_opt = tryLookupTransform<ToT, FromT>(now, sources...);
-            if (!t_opt.has_value()) [[unlikely]]
-            {
-                return std::nullopt;
-            }
-            const tf::Transform<CommonScalar> pose_to = ((*t_opt) * pose_from).normalized();
-            if constexpr (std::same_as<CommonScalar, typename ToT::Scalar>)
-            {
-                return typename ToT::Pose(pose_to);
-            }
-            else
-            {
-                return typename ToT::Pose(pose_to.template cast<typename ToT::Scalar>());
-            }
-        }
+        return details::tryCastImpl<ToT>(pose, &now, sources...);
     }
 } // namespace comm
 } // namespace mar

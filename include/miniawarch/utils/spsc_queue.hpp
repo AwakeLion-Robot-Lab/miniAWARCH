@@ -83,21 +83,19 @@ namespace utils {
         std::aligned_storage_t<sizeof(DataT), alignof(DataT)>* buffer_ = nullptr;
 
         /***
-         * @brief atomic write index
-         * @details wIdx and rIdx in different cache line to avoid false sharing
+         * @brief capacity mask for fast modulo operation (read-only after construction)
+         */
+        const std::size_t mask_;
+
+        /***
+         * @brief atomic write index isolated on its own cache line to prevent false sharing
          */
         alignas(kCacheLineSize) std::atomic<std::size_t> wIdx_;
 
         /***
-         * @brief atomic read index
-         * @details wIdx and rIdx in different cache line to avoid false sharing
+         * @brief atomic read index isolated on its own cache line to prevent false sharing
          */
         alignas(kCacheLineSize) std::atomic<std::size_t> rIdx_;
-
-        /***
-         * @brief capacity mask for fast modulo operation
-         */
-        const std::size_t mask_;
     };
 
 } // namespace utils

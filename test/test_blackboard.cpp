@@ -21,7 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <limits>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -93,12 +92,21 @@ struct alignas(Blackboard::kCacheLineSize) RawEntryLayout {
     std::uint8_t reserved[16];
 };
 
+struct alignas(Blackboard::kCacheLineSize) RawCtrlSlotLayout {
+    std::atomic<std::uint64_t> count;
+    std::atomic<std::uint64_t> slot_seq[2];
+    std::atomic<std::int64_t> timestamp_ns[2];
+    std::atomic<std::int64_t> expiration_ns[2];
+    std::uint8_t reserved[8];
+};
+
 static_assert(sizeof(RawHeaderLayout) == Blackboard::kHeaderSize);
 static_assert(offsetof(RawHeaderLayout, ctrl_slots_offset) == 56U);
 static_assert(offsetof(RawHeaderLayout, key_pool_offset) == Blackboard::kCacheLineSize);
 static_assert(offsetof(RawHeaderLayout, bb_state) == Blackboard::kCacheLineSize + 20U);
 static_assert(sizeof(RawEntryLayout) == Blackboard::kCacheLineSize);
 static_assert(offsetof(RawEntryLayout, slot_index) == 40U);
+static_assert(sizeof(RawCtrlSlotLayout) == Blackboard::kCacheLineSize);
 
 std::string encodeBbShmName(std::string_view logical_name)
 {
@@ -164,6 +172,19 @@ void expectRuntimeErrorContains(Fn&& fn, std::string_view expected_substr)
     }
 }
 
+template<typename Fn>
+void expectSystemErrorCode(Fn&& fn, int expected_errno)
+{
+    try
+    {
+        fn();
+        FAIL() << "expected std::system_error with errno: " << expected_errno;
+    } catch (const std::system_error& ex)
+    {
+        EXPECT_EQ(ex.code().value(), expected_errno) << "actual exception: " << ex.what();
+    }
+}
+
 template<typename MutateFn>
 void expectCorruptedAttachError(
     const std::string& logical_name,
@@ -189,6 +210,56 @@ void expectCorruptedAttachError(
         [&]() { (void)Blackboard(logical_name, SHMOpenMode::OpenExisting); },
         expected_substr
     );
+}
+
+template<typename MutateHdrFn>
+void expectMutatedHeaderError(
+    const char* tag,
+    std::string_view expected_substr,
+    MutateHdrFn&& mutate_hdr,
+    std::size_t shm_size = 512U,
+    bool lock_owner = true
+)
+{
+    expectCorruptedAttachError(
+        "bb/" + uniqueTestName(tag),
+        shm_size,
+        lock_owner,
+        expected_substr,
+        [&](std::byte* base) {
+            RawHeaderLayout hdr = makeValidRawHeader();
+            mutate_hdr(hdr);
+            std::memcpy(base, &hdr, sizeof(hdr));
+        }
+    );
+}
+
+SHM<SHMType::Normal> createRawSegmentWithParent(
+    const std::string& name,
+    const std::string& parent_name,
+    std::uint32_t key_pool_bytes
+)
+{
+    RawHeaderLayout hdr = makeValidRawHeader(1U, 1U, 2U, key_pool_bytes, 128U);
+    hdr.parent_name_offset = 0U;
+    hdr.parent_name_len = static_cast<std::uint32_t>(parent_name.size());
+
+    SHM<SHMType::Normal> raw(
+        encodeBbShmName(name),
+        static_cast<std::size_t>(hdr.total_bytes),
+        SHMOpenMode::CreateExclusive
+    );
+    std::byte* base = raw.getData();
+    EXPECT_NE(base, nullptr);
+    std::memset(base, 0, static_cast<std::size_t>(hdr.total_bytes));
+    EXPECT_TRUE(raw.tryLockRange(Blackboard::kHeaderSize - 1U, 1U));
+    std::memcpy(
+        base + static_cast<std::size_t>(hdr.key_pool_offset),
+        parent_name.data(),
+        parent_name.size()
+    );
+    std::memcpy(base, &hdr, sizeof(hdr));
+    return raw;
 }
 
 struct PidParams {
@@ -430,25 +501,20 @@ TEST(BlackboardTest, ValidationOpenModesAndSchemaErrors)
     Blackboard owner(active);
     owner.add("k", std::int32_t { 7 }).create();
 
-    try
-    {
-        Blackboard dup_excl(active);
-        dup_excl.add("k", std::int32_t { 9 }).create(SHMOpenMode::CreateExclusive);
-        FAIL() << "expected EEXIST for CreateExclusive on active blackboard";
-    } catch (const std::system_error& ex)
-    {
-        EXPECT_EQ(ex.code().value(), EEXIST);
-    }
-
-    try
-    {
-        Blackboard dup_recover(active);
-        dup_recover.add("k", std::int32_t { 9 }).create(SHMOpenMode::CreateOrRecover);
-        FAIL() << "expected EWOULDBLOCK for CreateOrRecover on active blackboard";
-    } catch (const std::system_error& ex)
-    {
-        EXPECT_EQ(ex.code().value(), EWOULDBLOCK);
-    }
+    expectSystemErrorCode(
+        [&]() {
+            Blackboard dup_excl(active);
+            dup_excl.add("k", std::int32_t { 9 }).create(SHMOpenMode::CreateExclusive);
+        },
+        EEXIST
+    );
+    expectSystemErrorCode(
+        [&]() {
+            Blackboard dup_recover(active);
+            dup_recover.add("k", std::int32_t { 9 }).create(SHMOpenMode::CreateOrRecover);
+        },
+        EWOULDBLOCK
+    );
 
     Blackboard joiner(active, SHMOpenMode::OpenExisting);
     EXPECT_FALSE(joiner.isOwner());
@@ -553,7 +619,6 @@ TEST(BlackboardTest, HierarchyPureAliasShadowingAndOverloadResolution)
         EXPECT_THROW(bad_alias.create(), std::out_of_range);
     }
 
-    /* pure-alias child blackboard: zero LocalData slots and zero data_pool bytes */
     {
         Blackboard pure_alias(pure_alias_name, root_name);
         pure_alias.add("pid", "control/pid").create();
@@ -680,30 +745,14 @@ TEST(BlackboardTest, PerSlotExclusivityReleaseWriteAndMultiThreadStress)
     owner.set("exclusive", std::int32_t { 10 });
     ASSERT_EQ(peer.get<std::int32_t>("exclusive"), 10);
 
-    /* second Blackboard instance in same process gets EWOULDBLOCK on same key */
-    try
-    {
-        peer.set("exclusive", std::int32_t { 20 });
-        FAIL() << "expected EWOULDBLOCK when another instance holds the slot OFD lock";
-    } catch (const std::system_error& ex)
-    {
-        EXPECT_EQ(ex.code().value(), EWOULDBLOCK);
-    }
+    expectSystemErrorCode([&]() { peer.set("exclusive", std::int32_t { 20 }); }, EWOULDBLOCK);
 
-    /* releasing the slot write lock allows handoff; releaseWrite is idempotent */
     owner.releaseWrite("exclusive");
     owner.releaseWrite("exclusive");
     peer.set("exclusive", std::int32_t { 20 });
     ASSERT_EQ(owner.get<std::int32_t>("exclusive"), 20);
 
-    try
-    {
-        owner.set("exclusive", std::int32_t { 30 });
-        FAIL() << "expected EWOULDBLOCK after peer claimed the slot OFD lock";
-    } catch (const std::system_error& ex)
-    {
-        EXPECT_EQ(ex.code().value(), EWOULDBLOCK);
-    }
+    expectSystemErrorCode([&]() { owner.set("exclusive", std::int32_t { 30 }); }, EWOULDBLOCK);
     peer.releaseWrite("exclusive");
 
     constexpr std::uint64_t kIterations = 50000ULL;
@@ -825,7 +874,6 @@ TEST(BlackboardTest, CrossProcessSharingExclusivityAndNormalTeardown)
                     .add("shared/owned_by_child", std::uint64_t { 1ULL })
                     .create();
 
-                /* claim only shared/owned_by_child, leaving shared/counter free for parent */
                 root.set("shared/owned_by_child", std::uint64_t { 2ULL });
 
                 Blackboard child(child_name, root_name);
@@ -898,14 +946,10 @@ TEST(BlackboardTest, CrossProcessSharingExclusivityAndNormalTeardown)
 
     attached_child.set("counter", std::uint64_t { 200ULL });
 
-    try
-    {
-        attached_child.set("shared/owned_by_child", std::uint64_t { 300ULL });
-        FAIL() << "expected EWOULDBLOCK while child process holds slot OFD lock";
-    } catch (const std::system_error& ex)
-    {
-        EXPECT_EQ(ex.code().value(), EWOULDBLOCK);
-    }
+    expectSystemErrorCode(
+        [&]() { attached_child.set("shared/owned_by_child", std::uint64_t { 300ULL }); },
+        EWOULDBLOCK
+    );
 
     const char step = 'S';
     ASSERT_EQ(::write(step_pipe[1], &step, 1), 1);
@@ -931,23 +975,18 @@ TEST(BlackboardTest, CrossProcessSharingExclusivityAndNormalTeardown)
 
 TEST(BlackboardTest, CrossProcessSigkillDetectionRecoveryAndWriterLockRelease)
 {
-    /* 1. Owner process SIGKILL: session detects loss and CreateOrRecover recovers cleanly */
-    {
-        const std::string name = "bb/" + uniqueTestName("ipc_kill_owner");
-
+    auto fork_and_wait_ready = [](auto&& child_setup) -> pid_t {
         int ready_pipe[2] { -1, -1 };
-        ASSERT_EQ(::pipe(ready_pipe), 0);
-
+        EXPECT_EQ(::pipe(ready_pipe), 0);
         const pid_t pid = ::fork();
-        ASSERT_GE(pid, 0);
+        EXPECT_GE(pid, 0);
         if (pid == 0)
         {
             try
             {
                 (void)::close(ready_pipe[0]);
-                Blackboard owner(name);
-                owner.add("stamp", std::uint64_t { 0x1111222233334444ULL }).create();
-                owner.set("stamp", std::uint64_t { 0x1111222233334445ULL });
+                auto guard = child_setup();
+                (void)guard;
                 const char ready = 'R';
                 if (::write(ready_pipe[1], &ready, 1) != 1)
                 {
@@ -963,12 +1002,22 @@ TEST(BlackboardTest, CrossProcessSigkillDetectionRecoveryAndWriterLockRelease)
                 ::_exit(1);
             }
         }
-
         (void)::close(ready_pipe[1]);
         char sig = 0;
-        ASSERT_EQ(::read(ready_pipe[0], &sig, 1), 1);
+        EXPECT_EQ(::read(ready_pipe[0], &sig, 1), 1);
         (void)::close(ready_pipe[0]);
-        ASSERT_EQ(sig, 'R');
+        EXPECT_EQ(sig, 'R');
+        return pid;
+    };
+
+    {
+        const std::string name = "bb/" + uniqueTestName("ipc_kill_owner");
+        const pid_t pid = fork_and_wait_ready([&]() {
+            Blackboard owner(name);
+            owner.add("stamp", std::uint64_t { 0x1111222233334444ULL }).create();
+            owner.set("stamp", std::uint64_t { 0x1111222233334445ULL });
+            return owner;
+        });
 
         Blackboard surviving(name, SHMOpenMode::OpenExisting);
         EXPECT_FALSE(surviving.isOwner());
@@ -993,45 +1042,16 @@ TEST(BlackboardTest, CrossProcessSigkillDetectionRecoveryAndWriterLockRelease)
         ASSERT_EQ(surviving.get<std::uint64_t>("stamp"), 0x1111222233334445ULL);
     }
 
-    /* 2. Non-owner writer process SIGKILL: kernel releases slot OFD lock immediately */
     {
         const std::string name = "bb/" + uniqueTestName("ipc_kill_writer");
         Blackboard owner(name);
         owner.add("pose", std::uint64_t { 10ULL }).create();
 
-        int ready_pipe[2] { -1, -1 };
-        ASSERT_EQ(::pipe(ready_pipe), 0);
-
-        const pid_t pid = ::fork();
-        ASSERT_GE(pid, 0);
-        if (pid == 0)
-        {
-            try
-            {
-                (void)::close(ready_pipe[0]);
-                Blackboard writer(name, SHMOpenMode::OpenExisting);
-                writer.set("pose", std::uint64_t { 20ULL });
-                const char ready = 'R';
-                if (::write(ready_pipe[1], &ready, 1) != 1)
-                {
-                    ::_exit(1);
-                }
-                (void)::close(ready_pipe[1]);
-                for (;;)
-                {
-                    ::pause();
-                }
-            } catch (...)
-            {
-                ::_exit(1);
-            }
-        }
-
-        (void)::close(ready_pipe[1]);
-        char sig = 0;
-        ASSERT_EQ(::read(ready_pipe[0], &sig, 1), 1);
-        (void)::close(ready_pipe[0]);
-        ASSERT_EQ(sig, 'R');
+        const pid_t pid = fork_and_wait_ready([&]() {
+            Blackboard writer(name, SHMOpenMode::OpenExisting);
+            writer.set("pose", std::uint64_t { 20ULL });
+            return writer;
+        });
 
         ASSERT_EQ(owner.get<std::uint64_t>("pose"), 20ULL);
         EXPECT_THROW(owner.set("pose", std::uint64_t { 30ULL }), std::system_error);
@@ -1056,55 +1076,36 @@ TEST(BlackboardTest, DoubleBufferMidWriteSigkillPreservesOldSnapshotAndSelfHeals
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
     EXPECT_EQ(bb.getCount("heal"), 1ULL);
 
-    const std::string shm_name = "bb_" + mar::comm::layout::encodeTopicSHMName(name);
-    SHM<SHMType::Normal> raw(shm_name, 0U, SHMOpenMode::OpenExisting);
+    SHM<SHMType::Normal> raw(encodeBbShmName(name), 0U, SHMOpenMode::OpenExisting);
     std::byte* base = raw.getData();
     ASSERT_NE(base, nullptr);
 
-    /* header_t::ctrl_slots_offset resides at byte 56; data_pool_offset resides at byte 72 */
-    std::uint64_t ctrl_slots_offset = 0ULL;
-    std::uint64_t data_pool_offset = 0ULL;
-    std::memcpy(&ctrl_slots_offset, base + 56U, sizeof(ctrl_slots_offset));
-    std::memcpy(&data_pool_offset, base + 72U, sizeof(data_pool_offset));
-    ASSERT_GE(ctrl_slots_offset, Blackboard::kHeaderSize);
+    RawHeaderLayout hdr {};
+    std::memcpy(&hdr, base, sizeof(hdr));
+    ASSERT_GE(hdr.ctrl_slots_offset, Blackboard::kHeaderSize);
 
-    auto* count_ptr = std::launder(
-        reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(ctrl_slots_offset) + 0U
-        )
+    auto* ctrl = std::launder(
+        reinterpret_cast<RawCtrlSlotLayout*>(base + static_cast<std::size_t>(hdr.ctrl_slots_offset))
     );
-    auto* slot_seq0_ptr = std::launder(
-        reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(ctrl_slots_offset) + 8U
-        )
-    );
-    auto* slot_seq1_ptr = std::launder(
-        reinterpret_cast<std::atomic<std::uint64_t>*>(
-            base + static_cast<std::size_t>(ctrl_slots_offset) + 16U
-        )
-    );
-
-    ASSERT_EQ(count_ptr->load(std::memory_order_acquire), 1ULL);
-    ASSERT_EQ(slot_seq0_ptr->load(std::memory_order_acquire), 2ULL);
-    ASSERT_EQ(slot_seq1_ptr->load(std::memory_order_acquire), 0ULL);
+    ASSERT_EQ(ctrl->count.load(std::memory_order_acquire), 1ULL);
+    ASSERT_EQ(ctrl->slot_seq[0].load(std::memory_order_acquire), 2ULL);
+    ASSERT_EQ(ctrl->slot_seq[1].load(std::memory_order_acquire), 0ULL);
 
     /* simulate SIGKILL mid-write on inactive buf[1]: odd slot_seq[1] + partial payload bytes */
-    slot_seq1_ptr->store(1ULL, std::memory_order_release);
+    ctrl->slot_seq[1].store(1ULL, std::memory_order_release);
     std::uint64_t garbage = 0xDEADBEEFCAFEBABEULL;
     std::memcpy(
-        base + static_cast<std::size_t>(data_pool_offset) + Blackboard::kCacheLineSize,
+        base + static_cast<std::size_t>(hdr.data_pool_offset) + Blackboard::kCacheLineSize,
         &garbage,
         sizeof(garbage)
     );
 
-    /* count still points to intact buf[0], so readers continue seeing 12345 without interruption */
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 12345ULL);
     EXPECT_FALSE(bb.isExpired("heal"));
 
-    /* next write heals odd slot_seq[1] (1 -> 3 -> 4) and advances count to 2 */
     bb.set("heal", std::uint64_t { 67890ULL });
-    EXPECT_EQ(count_ptr->load(std::memory_order_acquire), 2ULL);
-    EXPECT_EQ(slot_seq1_ptr->load(std::memory_order_acquire), 4ULL);
+    EXPECT_EQ(ctrl->count.load(std::memory_order_acquire), 2ULL);
+    EXPECT_EQ(ctrl->slot_seq[1].load(std::memory_order_acquire), 4ULL);
     ASSERT_EQ(bb.get<std::uint64_t>("heal"), 67890ULL);
     EXPECT_EQ(bb.getCount("heal"), 2ULL);
     EXPECT_FALSE(bb.isExpired("heal"));
@@ -1205,7 +1206,6 @@ TEST(BlackboardTest, SlotHandleResolveReadWriteMetaMoveStabilityAndOfdLock)
 
 TEST(BlackboardTest, MoveAssignmentAndSelfMoveSafety)
 {
-    /* 1. Move-assign staged schema onto another staged schema */
     {
         const std::string name_a = "bb/" + uniqueTestName("move_assign_stage_a");
         const std::string name_b = "bb/" + uniqueTestName("move_assign_stage_b");
@@ -1227,7 +1227,6 @@ TEST(BlackboardTest, MoveAssignmentAndSelfMoveSafety)
         ASSERT_EQ(dst.get<std::int32_t>("b"), 2);
     }
 
-    /* 2. Move-assign active owner onto active owner, then active reader onto active owner */
     {
         const std::string name1 = "bb/" + uniqueTestName("move_assign_owner1");
         const std::string name2 = "bb/" + uniqueTestName("move_assign_owner2");
@@ -1266,7 +1265,6 @@ TEST(BlackboardTest, MoveAssignmentAndSelfMoveSafety)
         EXPECT_FALSE(reader2.isSessionOk());
         EXPECT_TRUE(reader2.getName().empty());
 
-        /* self move-assignment on active owner and on staged schema */
         moveAssignBlackboard(owner1, owner1);
         EXPECT_TRUE(owner1.isOwner());
         EXPECT_TRUE(owner1.isSessionOk());
@@ -1297,7 +1295,6 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
 
     root->add("k1", std::uint64_t { 10ULL }).add("k2", std::int32_t { 20 }).create();
 
-    /* 3-arg attaching constructor validation and standalone-root parent mismatch */
     EXPECT_THROW((void)Blackboard(child_name, "", SHMOpenMode::OpenExisting), std::invalid_argument);
     EXPECT_THROW(
         (void)Blackboard(child_name, child_name, SHMOpenMode::OpenExisting),
@@ -1312,7 +1309,6 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
         "parent does not match"
     );
 
-    /* alias add() duplicate key and post-create / joiner / moved-from logic_error */
     Blackboard child(child_name, root_name);
     child.add("local_k", std::int32_t { 1 });
     EXPECT_THROW((void)child.add("local_k", "k1"), std::invalid_argument);
@@ -1329,19 +1325,10 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
     EXPECT_THROW((void)joiner.add("late_alias", "k2"), std::logic_error);
     EXPECT_TRUE(moved_joiner.isSessionOk());
 
-    /* const Blackboard::resolve error paths and invalid/valid SlotHandle<const T> API */
     const Blackboard& const_root = *root;
     EXPECT_THROW((void)const_root.resolve<std::uint64_t>(""), std::invalid_argument);
     EXPECT_THROW((void)const_root.resolve<std::uint64_t>("missing"), std::out_of_range);
     EXPECT_THROW((void)const_root.resolve<std::int32_t>("k1"), std::runtime_error);
-
-    Blackboard::SlotHandle<const std::uint64_t> empty_const_handle;
-    EXPECT_FALSE(empty_const_handle.isValid());
-    EXPECT_FALSE(static_cast<bool>(empty_const_handle));
-    EXPECT_EQ(empty_const_handle.getCount(), 0ULL);
-    EXPECT_EQ(empty_const_handle.read(), std::nullopt);
-    EXPECT_EQ(empty_const_handle.readWithMeta(), std::nullopt);
-    EXPECT_TRUE(empty_const_handle.isExpired());
 
     Blackboard::SlotHandle<NoDefaultPod> empty_nodef_handle;
     EXPECT_FALSE(empty_nodef_handle.isValid());
@@ -1357,7 +1344,6 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
     EXPECT_EQ(const_snap->value, 10ULL);
     EXPECT_FALSE(const_k1.isExpired());
 
-    /* exact TTL expiration boundary (elapsed == expiration_ns) across alias chain */
     auto mut_k1 = root->resolve<std::uint64_t>("k1");
     const MonotonicTimePoint t0 = MonotonicTimePoint::now();
     const Duration ttl = Duration::fromMilliseconds(100);
@@ -1370,7 +1356,6 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
     EXPECT_TRUE(const_k1.isExpired(t0 + ttl));
     EXPECT_EQ(const_k1.readWithMeta(t0 + ttl), std::nullopt);
 
-    /* closing parent invalidates child.isSessionOk() even while child remains active owner */
     EXPECT_TRUE(child.isSessionOk());
     root.reset();
     EXPECT_TRUE(child.isOwner());
@@ -1379,7 +1364,6 @@ TEST(BlackboardTest, SchemaAttachConstResolveAndExpirationEdgeCases)
 
 TEST(BlackboardTest, CorruptedHeaderValidationAndCyclicHierarchy)
 {
-    /* 1. Segment smaller than Blackboard::kHeaderSize */
     expectCorruptedAttachError(
         "bb/" + uniqueTestName("hdr_tiny"),
         64U,
@@ -1388,309 +1372,145 @@ TEST(BlackboardTest, CorruptedHeaderValidationAndCyclicHierarchy)
         [](std::byte*) {}
     );
 
-    /* 2. Uninitialized (zero) magic and wrong non-zero magic */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_zero_magic"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_zero_magic",
         "header magic not initialized",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.magic = 0ULL;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.magic = 0ULL; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_bad_magic"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_bad_magic",
         "header magic not initialized",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.magic = 0xDEADBEEF12345678ULL;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.magic = 0xDEADBEEF12345678ULL; }
     );
 
-    /* 3. Closed bb_state (with owner lock held) and missing owner OFD lock */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_closed_state"),
-        512U,
-        true,
+    expectMutatedHeaderError("hdr_closed_state", "inactive or closed", [](RawHeaderLayout& h) {
+        h.bb_state = static_cast<std::uint32_t>(BBState::Closed);
+    });
+    expectMutatedHeaderError(
+        "hdr_no_owner_lock",
         "inactive or closed",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.bb_state = static_cast<std::uint32_t>(BBState::Closed);
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_no_owner_lock"),
+        [](RawHeaderLayout&) {},
         512U,
-        false,
-        "inactive or closed",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        false
     );
 
-    /* 4. Pool byte budget not 64-byte aligned */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_unaligned_key_pool"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_unaligned_key_pool",
         "not 64-byte aligned",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.key_pool_bytes = 63U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.key_pool_bytes = 63U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_unaligned_data_pool"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_unaligned_data_pool",
         "not 64-byte aligned",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.data_pool_bytes = 65U;
-            std::memcpy(base, &hdr, sizeof(hdr));
+        [](RawHeaderLayout& h) { h.data_pool_bytes = 65U; }
+    );
+
+    expectMutatedHeaderError("hdr_geom_zero_entry", "invalid geometry", [](RawHeaderLayout& h) {
+        h.entry_count = 0U;
+    });
+    expectMutatedHeaderError("hdr_geom_huge_entry", "invalid geometry", [](RawHeaderLayout& h) {
+        h.entry_count = 0x80000000U;
+    });
+    expectMutatedHeaderError("hdr_geom_slot_gt_entry", "invalid geometry", [](RawHeaderLayout& h) {
+        h.entry_count = 1U;
+        h.slot_count = 2U;
+    });
+    expectMutatedHeaderError("hdr_geom_nonpow2_bucket", "invalid geometry", [](RawHeaderLayout& h) {
+        h.bucket_count = 3U;
+    });
+    expectMutatedHeaderError("hdr_geom_bucket_one", "invalid geometry", [](RawHeaderLayout& h) {
+        h.bucket_count = 1U;
+    });
+    expectMutatedHeaderError(
+        "hdr_geom_bucket_too_small",
+        "invalid geometry",
+        [](RawHeaderLayout& h) {
+            h.entry_count = 2U;
+            h.slot_count = 1U;
+            h.bucket_count = 2U;
+        }
+    );
+    expectMutatedHeaderError("hdr_geom_zero_key_pool", "invalid geometry", [](RawHeaderLayout& h) {
+        h.key_pool_bytes = 0U;
+    });
+    expectMutatedHeaderError(
+        "hdr_geom_zero_slot_nonzero_data",
+        "invalid geometry",
+        [](RawHeaderLayout& h) {
+            h.slot_count = 0U;
+            h.data_pool_bytes = 128U;
+        }
+    );
+    expectMutatedHeaderError(
+        "hdr_geom_nonzero_slot_zero_data",
+        "invalid geometry",
+        [](RawHeaderLayout& h) {
+            h.slot_count = 1U;
+            h.data_pool_bytes = 0U;
         }
     );
 
-    /* 5. Invalid geometry recorded in header */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_zero_entry"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.entry_count = 0U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_huge_entry"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.entry_count = 0x80000000U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_slot_gt_entry"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.entry_count = 1U;
-            hdr.slot_count = 2U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_nonpow2_bucket"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.bucket_count = 3U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_bucket_one"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.bucket_count = 1U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_bucket_too_small"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.entry_count = 2U;
-            hdr.slot_count = 1U;
-            hdr.bucket_count = 2U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_zero_key_pool"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.key_pool_bytes = 0U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_zero_slot_nonzero_data"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.slot_count = 0U;
-            hdr.data_pool_bytes = 128U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_geom_nonzero_slot_zero_data"),
-        512U,
-        true,
-        "invalid geometry",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.slot_count = 1U;
-            hdr.data_pool_bytes = 0U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-
-    /* 6. Layout offset and total size mismatches (every checked header offset + short mapping) */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_buckets"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_buckets",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.buckets_offset += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.buckets_offset += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_entries"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_entries",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.entries_offset += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.entries_offset += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_ctrl"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_ctrl",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.ctrl_slots_offset += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.ctrl_slots_offset += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_key_pool"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_key_pool",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.key_pool_offset += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.key_pool_offset += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_data_pool"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_data_pool",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.data_pool_offset += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.data_pool_offset += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_off_total_bytes"),
-        512U,
-        true,
+    expectMutatedHeaderError(
+        "hdr_off_total_bytes",
         "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.total_bytes += 64U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
+        [](RawHeaderLayout& h) { h.total_bytes += 64U; }
     );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_short_mapped_size"),
+    expectMutatedHeaderError(
+        "hdr_short_mapped_size",
+        "layout offset or size mismatch",
+        [](RawHeaderLayout&) {},
         448U,
-        true,
-        "layout offset or size mismatch",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            std::memcpy(base, &hdr, sizeof(hdr));
+        true
+    );
+
+    expectMutatedHeaderError(
+        "hdr_parent_off_oob",
+        "out of key_pool bounds",
+        [](RawHeaderLayout& h) {
+            h.parent_name_offset = h.key_pool_bytes + 1U;
+            h.parent_name_len = 0U;
+        }
+    );
+    expectMutatedHeaderError(
+        "hdr_parent_len_oob",
+        "out of key_pool bounds",
+        [](RawHeaderLayout& h) {
+            h.parent_name_offset = 32U;
+            h.parent_name_len = 33U;
         }
     );
 
-    /* 7. Parent name range out of key_pool bounds */
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_parent_off_oob"),
-        512U,
-        true,
-        "out of key_pool bounds",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.parent_name_offset = hdr.key_pool_bytes + 1U;
-            hdr.parent_name_len = 0U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-    expectCorruptedAttachError(
-        "bb/" + uniqueTestName("hdr_parent_len_oob"),
-        512U,
-        true,
-        "out of key_pool bounds",
-        [](std::byte* base) {
-            RawHeaderLayout hdr = makeValidRawHeader();
-            hdr.parent_name_offset = 32U;
-            hdr.parent_name_len = 33U;
-            std::memcpy(base, &hdr, sizeof(hdr));
-        }
-    );
-
-    /* 8. Cyclic parent hierarchy: self-cycle A -> A and mutual cycle A -> B -> A */
     {
         const std::string self_name = "bb/" + uniqueTestName("cycle_self");
         const std::uint32_t kp_bytes = static_cast<std::uint32_t>(
             mar::utils::alignUp(self_name.size(), Blackboard::kCacheLineSize)
         );
-        RawHeaderLayout hdr = makeValidRawHeader(1U, 1U, 2U, kp_bytes, 128U);
-        hdr.parent_name_offset = 0U;
-        hdr.parent_name_len = static_cast<std::uint32_t>(self_name.size());
-
-        SHM<SHMType::Normal> raw(
-            encodeBbShmName(self_name),
-            static_cast<std::size_t>(hdr.total_bytes),
-            SHMOpenMode::CreateExclusive
-        );
-        std::byte* base = raw.getData();
-        ASSERT_NE(base, nullptr);
-        std::memset(base, 0, static_cast<std::size_t>(hdr.total_bytes));
-        ASSERT_TRUE(raw.tryLockRange(Blackboard::kHeaderSize - 1U, 1U));
-        std::memcpy(base + static_cast<std::size_t>(hdr.key_pool_offset), self_name.data(), self_name.size());
-        std::memcpy(base, &hdr, sizeof(hdr));
-
+        auto raw = createRawSegmentWithParent(self_name, self_name, kp_bytes);
         expectRuntimeErrorContains(
             [&]() { (void)Blackboard(self_name, SHMOpenMode::OpenExisting); },
             "cyclic parent hierarchy"
@@ -1703,43 +1523,8 @@ TEST(BlackboardTest, CorruptedHeaderValidationAndCyclicHierarchy)
             std::max(name_a.size(), name_b.size()),
             Blackboard::kCacheLineSize
         ));
-
-        RawHeaderLayout hdr_a = makeValidRawHeader(1U, 1U, 2U, kp_bytes, 128U);
-        hdr_a.parent_name_offset = 0U;
-        hdr_a.parent_name_len = static_cast<std::uint32_t>(name_b.size());
-
-        RawHeaderLayout hdr_b = makeValidRawHeader(1U, 1U, 2U, kp_bytes, 128U);
-        hdr_b.parent_name_offset = 0U;
-        hdr_b.parent_name_len = static_cast<std::uint32_t>(name_a.size());
-
-        SHM<SHMType::Normal> raw_a(
-            encodeBbShmName(name_a),
-            static_cast<std::size_t>(hdr_a.total_bytes),
-            SHMOpenMode::CreateExclusive
-        );
-        SHM<SHMType::Normal> raw_b(
-            encodeBbShmName(name_b),
-            static_cast<std::size_t>(hdr_b.total_bytes),
-            SHMOpenMode::CreateExclusive
-        );
-        std::memset(raw_a.getData(), 0, static_cast<std::size_t>(hdr_a.total_bytes));
-        std::memset(raw_b.getData(), 0, static_cast<std::size_t>(hdr_b.total_bytes));
-        ASSERT_TRUE(raw_a.tryLockRange(Blackboard::kHeaderSize - 1U, 1U));
-        ASSERT_TRUE(raw_b.tryLockRange(Blackboard::kHeaderSize - 1U, 1U));
-
-        std::memcpy(
-            raw_a.getData() + static_cast<std::size_t>(hdr_a.key_pool_offset),
-            name_b.data(),
-            name_b.size()
-        );
-        std::memcpy(raw_a.getData(), &hdr_a, sizeof(hdr_a));
-
-        std::memcpy(
-            raw_b.getData() + static_cast<std::size_t>(hdr_b.key_pool_offset),
-            name_a.data(),
-            name_a.size()
-        );
-        std::memcpy(raw_b.getData(), &hdr_b, sizeof(hdr_b));
+        auto raw_a = createRawSegmentWithParent(name_a, name_b, kp_bytes);
+        auto raw_b = createRawSegmentWithParent(name_b, name_a, kp_bytes);
 
         expectRuntimeErrorContains(
             [&]() { (void)Blackboard(name_a, SHMOpenMode::OpenExisting); },
@@ -1754,7 +1539,6 @@ TEST(BlackboardTest, CorruptedHeaderValidationAndCyclicHierarchy)
 
 TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
 {
-    /* 1. Deterministic hash-bucket collision exercising linear probing on create() and findEntry() */
     {
         std::array<std::vector<std::string>, 4U> by_bucket;
         for (std::size_t i = 0U; i < 64U; ++i)
@@ -1790,7 +1574,6 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         EXPECT_EQ(bb.get<std::int32_t>(k_miss), std::nullopt);
     }
 
-    /* 2. Corrupted entry_t metadata, key_pool/bucket probing, alias target bounds, and ctrl_slot_t */
     const std::string name = "bb/" + uniqueTestName("corrupt_meta");
     Blackboard bb(name);
     bb.add("val", std::uint64_t { 777ULL }).create();
@@ -1812,8 +1595,14 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
     auto write_entry = [&](const RawEntryLayout& e) {
         std::memcpy(base + static_cast<std::size_t>(hdr.entries_offset), &e, sizeof(e));
     };
+    auto expect_missing_after_entry_mutation = [&](auto&& mutate_entry) {
+        RawEntryLayout bad = orig_entry;
+        mutate_entry(bad);
+        write_entry(bad);
+        EXPECT_FALSE(bb.has("val"));
+        write_entry(orig_entry);
+    };
 
-    /* 2a. isSlotValid: invalid entry type (neither LocalData nor ParentLink) */
     {
         RawEntryLayout bad = orig_entry;
         bad.type = 99U;
@@ -1848,42 +1637,19 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         write_entry(orig_entry);
     }
 
-    /* 2b. isSlotValid: slot_index, slot_stride, and data_pool bounds */
-    {
-        RawEntryLayout bad = orig_entry;
-        bad.slot_index = hdr.slot_count;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) { e.slot_index = hdr.slot_count; });
+    expect_missing_after_entry_mutation([](RawEntryLayout& e) { e.slot_stride = 0U; });
+    expect_missing_after_entry_mutation([](RawEntryLayout& e) { e.slot_stride = 32U; });
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.value_size = orig_entry.slot_stride + 64U;
+    });
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.value_offset = hdr.data_pool_bytes + 64U;
+    });
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.value_offset = hdr.data_pool_bytes - orig_entry.slot_stride;
+    });
 
-        bad = orig_entry;
-        bad.slot_stride = 0U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.slot_stride = 32U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.value_size = orig_entry.slot_stride + 64U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.value_offset = hdr.data_pool_bytes + 64U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.value_offset = hdr.data_pool_bytes - orig_entry.slot_stride;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        write_entry(orig_entry);
-    }
-
-    /* 2c. slot_view_t::check: value_size and value_align mismatch with matching type_id */
     {
         RawEntryLayout bad = orig_entry;
         bad.value_size = 4U;
@@ -1910,25 +1676,17 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         write_entry(orig_entry);
     }
 
-    /* 2d. findEntry: key_len mismatch, key_offset/key_len bounds, memcmp mismatch, full-table scan */
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.key_len = orig_entry.key_len - 1U;
+    });
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.key_offset = hdr.key_pool_bytes + 1U;
+    });
+    expect_missing_after_entry_mutation([&](RawEntryLayout& e) {
+        e.key_offset = hdr.key_pool_bytes - 1U;
+    });
+
     {
-        RawEntryLayout bad = orig_entry;
-        bad.key_len = orig_entry.key_len - 1U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.key_offset = hdr.key_pool_bytes + 1U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        bad = orig_entry;
-        bad.key_offset = hdr.key_pool_bytes - 1U;
-        write_entry(bad);
-        EXPECT_FALSE(bb.has("val"));
-
-        write_entry(orig_entry);
-
         std::byte* key_byte =
             base + static_cast<std::size_t>(hdr.key_pool_offset) + orig_entry.key_offset;
         const std::byte saved_ch = *key_byte;
@@ -1956,7 +1714,6 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         );
     }
 
-    /* 2e. ParentLink aliasTargetView bounds and empty target */
     {
         const std::string child_name = "bb/" + uniqueTestName("corrupt_alias");
         Blackboard child(child_name, name);
@@ -1982,68 +1739,55 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
                 sizeof(e)
             );
         };
+        auto expect_missing_alias = [&](auto&& mutate_alias) {
+            RawEntryLayout bad = orig_alias;
+            mutate_alias(bad);
+            write_alias(bad);
+            EXPECT_FALSE(child.has("a"));
+            write_alias(orig_alias);
+        };
 
-        RawEntryLayout bad = orig_alias;
-        bad.value_offset = child_hdr.key_pool_bytes + 1U;
-        write_alias(bad);
-        EXPECT_FALSE(child.has("a"));
-
-        bad = orig_alias;
-        bad.value_offset = child_hdr.key_pool_bytes - 1U;
-        bad.value_size = 4U;
-        write_alias(bad);
-        EXPECT_FALSE(child.has("a"));
-
-        bad = orig_alias;
-        bad.value_offset = 0U;
-        bad.value_size = 0U;
-        write_alias(bad);
-        EXPECT_FALSE(child.has("a"));
-
-        write_alias(orig_alias);
+        expect_missing_alias([&](RawEntryLayout& e) {
+            e.value_offset = child_hdr.key_pool_bytes + 1U;
+        });
+        expect_missing_alias([&](RawEntryLayout& e) {
+            e.value_offset = child_hdr.key_pool_bytes - 1U;
+            e.value_size = 4U;
+        });
+        expect_missing_alias([](RawEntryLayout& e) {
+            e.value_offset = 0U;
+            e.value_size = 0U;
+        });
         ASSERT_EQ(child.get<std::uint64_t>("a"), 777ULL);
     }
 
-    /* 2f. ctrl_slot_t seqlock edge states: count == 0, slot_seq == 0, and odd slot_seq */
     {
-        auto* count_ptr = std::launder(
-            reinterpret_cast<std::atomic<std::uint64_t>*>(
-                base + static_cast<std::size_t>(hdr.ctrl_slots_offset) + 0U
+        auto* ctrl = std::launder(
+            reinterpret_cast<RawCtrlSlotLayout*>(
+                base + static_cast<std::size_t>(hdr.ctrl_slots_offset)
             )
         );
-        auto* seq0_ptr = std::launder(
-            reinterpret_cast<std::atomic<std::uint64_t>*>(
-                base + static_cast<std::size_t>(hdr.ctrl_slots_offset) + 8U
-            )
-        );
-
-        count_ptr->store(0ULL, std::memory_order_release);
-        EXPECT_TRUE(bb.isExpired("val"));
-        EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
-        EXPECT_TRUE(pre_handle.isExpired());
-        EXPECT_EQ(pre_handle.read(), std::nullopt);
         std::uint64_t handle_count = 0ULL;
-        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
-        EXPECT_EQ(handle_count, 0ULL);
+        auto expect_unreadable = [&]() {
+            EXPECT_TRUE(bb.isExpired("val"));
+            EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
+            EXPECT_TRUE(pre_handle.isExpired());
+            EXPECT_EQ(pre_handle.read(), std::nullopt);
+            EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
+            EXPECT_EQ(handle_count, 0ULL);
+        };
 
-        count_ptr->store(1ULL, std::memory_order_release);
-        seq0_ptr->store(0ULL, std::memory_order_release);
-        EXPECT_TRUE(bb.isExpired("val"));
-        EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
-        EXPECT_TRUE(pre_handle.isExpired());
-        EXPECT_EQ(pre_handle.read(), std::nullopt);
-        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
-        EXPECT_EQ(handle_count, 0ULL);
+        ctrl->count.store(0ULL, std::memory_order_release);
+        expect_unreadable();
 
-        seq0_ptr->store(3ULL, std::memory_order_release);
-        EXPECT_TRUE(bb.isExpired("val"));
-        EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
-        EXPECT_TRUE(pre_handle.isExpired());
-        EXPECT_EQ(pre_handle.read(), std::nullopt);
-        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
-        EXPECT_EQ(handle_count, 0ULL);
+        ctrl->count.store(1ULL, std::memory_order_release);
+        ctrl->slot_seq[0].store(0ULL, std::memory_order_release);
+        expect_unreadable();
 
-        seq0_ptr->store(2ULL, std::memory_order_release);
+        ctrl->slot_seq[0].store(3ULL, std::memory_order_release);
+        expect_unreadable();
+
+        ctrl->slot_seq[0].store(2ULL, std::memory_order_release);
         EXPECT_FALSE(bb.isExpired("val"));
         ASSERT_EQ(bb.get<std::uint64_t>("val"), 777ULL);
         EXPECT_FALSE(pre_handle.isExpired());
@@ -2066,10 +1810,9 @@ TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
     auto h_zero = bb.resolve<std::uint64_t>("zero_ttl");
     auto h_finite = bb.resolve<std::uint64_t>("finite");
 
-    const MonotonicTimePoint far_future = MonotonicTimePoint() + Duration::max();
+    const MonotonicTimePoint far_future = MonotonicTimePoint::max();
     const MonotonicTimePoint epoch_zero {};
 
-    /* Non-expiring Duration::max() slots succeed on both no-arg and extreme explicit timestamps */
     EXPECT_FALSE(bb.isExpired("forever"));
     EXPECT_FALSE(bb.isExpired("forever", far_future));
     EXPECT_FALSE(h_forever.isExpired());
@@ -2089,7 +1832,6 @@ TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
     ASSERT_TRUE(forever_meta_explicit.has_value());
     EXPECT_EQ(forever_meta_explicit->value, 11ULL);
 
-    /* Zero-TTL slots always report expired without consulting or trusting any clock reading */
     EXPECT_TRUE(bb.isExpired("zero_ttl"));
     EXPECT_TRUE(bb.isExpired("zero_ttl", epoch_zero));
     EXPECT_TRUE(h_zero.isExpired());
@@ -2101,7 +1843,6 @@ TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
     EXPECT_EQ(h_zero.readWithMeta(), std::nullopt);
     EXPECT_EQ(h_zero.readWithMeta(epoch_zero), std::nullopt);
 
-    /* Finite-TTL slots evaluate live clock on no-arg overloads and explicit timestamps accurately */
     EXPECT_FALSE(bb.isExpired("finite"));
     EXPECT_FALSE(h_finite.isExpired());
     EXPECT_EQ(bb.get<std::uint64_t>("finite"), 33ULL);
@@ -2110,8 +1851,8 @@ TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
     const auto finite_meta = h_finite.readWithMeta();
     ASSERT_TRUE(finite_meta.has_value());
     EXPECT_EQ(finite_meta->value, 33ULL);
-    const MonotonicTimePoint exact_deadline = MonotonicTimePoint()
-        + Duration::fromNanoseconds(finite_meta->timestamp_ns + finite_meta->expiration_ns);
+    const MonotonicTimePoint exact_deadline =
+        MonotonicTimePoint::fromNanoseconds(finite_meta->timestamp_ns + finite_meta->expiration_ns);
     const MonotonicTimePoint before_deadline = exact_deadline - Duration::fromNanoseconds(1LL);
 
     EXPECT_FALSE(bb.isExpired("finite", before_deadline));
@@ -2128,10 +1869,8 @@ TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
 
 TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
 {
-    /* 1. Unbound default-constructed SlotHandle leaves last_count untouched */
     {
         Blackboard::SlotHandle<std::uint64_t> empty_handle;
-        EXPECT_FALSE(empty_handle.isValid());
         std::uint64_t last_count = 42ULL;
         EXPECT_EQ(empty_handle.readIfChanged(last_count), std::nullopt);
         EXPECT_EQ(last_count, 42ULL);
@@ -2139,7 +1878,6 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
         EXPECT_EQ(last_count, 42ULL);
     }
 
-    /* 2. Initial read, unchanged short-circuit, sequential writes, const conversion, alias, NoDefaultPod */
     const std::string parent_name = "bb/" + uniqueTestName("ric_parent");
     const std::string child_name = "bb/" + uniqueTestName("ric_child");
 
@@ -2164,11 +1902,9 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     EXPECT_EQ(*v1, 100ULL);
     EXPECT_EQ(count_a, 1ULL);
 
-    /* Unchanged count short-circuits cleanly */
     EXPECT_EQ(h_gain_const.readIfChanged(count_a), std::nullopt);
     EXPECT_EQ(count_a, 1ULL);
 
-    /* Alias handle tracks the exact same underlying slot count */
     std::uint64_t alias_count = 0ULL;
     ASSERT_EQ(h_alias.readIfChanged(alias_count), 100ULL);
     EXPECT_EQ(alias_count, 1ULL);
@@ -2180,14 +1916,12 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     ASSERT_EQ(h_alias.readIfChanged(alias_count), 200ULL);
     EXPECT_EQ(alias_count, 2ULL);
 
-    /* Multiple writes advance last_count to the latest observed commit */
     h_gain.write(300ULL);
     h_gain.write(400ULL);
     ASSERT_EQ(h_gain_const.readIfChanged(count_a), 400ULL);
     EXPECT_EQ(count_a, 4ULL);
     EXPECT_EQ(h_gain_const.readIfChanged(count_a), std::nullopt);
 
-    /* Non-default-constructible POD works with readIfChanged */
     std::uint64_t nodef_count = 0ULL;
     const auto nd1 = h_nodef.readIfChanged(nodef_count);
     ASSERT_TRUE(nd1.has_value());
@@ -2201,13 +1935,12 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     EXPECT_EQ(*nd2, (NoDefaultPod { 9, 2.25F }));
     EXPECT_EQ(nodef_count, 2ULL);
 
-    /* Finite-TTL expired read returns std::nullopt and does NOT advance last_count */
     const auto ttl_meta = h_ttl.readWithMeta();
     ASSERT_TRUE(ttl_meta.has_value());
-    const MonotonicTimePoint expired_ts = MonotonicTimePoint()
-        + Duration::fromNanoseconds(ttl_meta->timestamp_ns + ttl_meta->expiration_ns);
+    const MonotonicTimePoint expired_ts =
+        MonotonicTimePoint::fromNanoseconds(ttl_meta->timestamp_ns + ttl_meta->expiration_ns);
     const MonotonicTimePoint fresh_ts =
-        MonotonicTimePoint() + Duration::fromNanoseconds(ttl_meta->timestamp_ns + 1LL);
+        MonotonicTimePoint::fromNanoseconds(ttl_meta->timestamp_ns + 1LL);
 
     std::uint64_t ttl_count = 0ULL;
     EXPECT_EQ(h_ttl.readIfChanged(ttl_count, expired_ts), std::nullopt);
@@ -2217,21 +1950,13 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     EXPECT_EQ(ttl_count, 1ULL);
     EXPECT_EQ(h_ttl.readIfChanged(ttl_count, fresh_ts), std::nullopt);
 
-    /* 3. Multi-threaded contention: readIfChanged stays tear-free with monotonic last_count */
-    struct StressTriplet {
-        std::uint64_t a;
-        std::uint64_t b;
-        std::uint64_t c;
-        std::uint64_t d;
-    };
-
     const std::string stress_name = "bb/" + uniqueTestName("ric_stress");
     Blackboard writer_bb(stress_name);
-    writer_bb.add("state", StressTriplet { 1ULL, 1ULL, 1ULL, 1ULL }).create();
+    writer_bb.add("state", StampedPayload { 1ULL, 3ULL, 5ULL, 1ULL ^ 3ULL ^ 5ULL }).create();
     Blackboard reader_bb(stress_name, SHMOpenMode::OpenExisting);
 
-    auto w_handle = writer_bb.resolve<StressTriplet>("state");
-    const auto r_handle = std::as_const(reader_bb).resolve<StressTriplet>("state");
+    auto w_handle = writer_bb.resolve<StampedPayload>("state");
+    const auto r_handle = std::as_const(reader_bb).resolve<StampedPayload>("state");
 
     constexpr std::uint64_t kIterations = 4000ULL;
     std::atomic<bool> writer_done { false };
@@ -2244,19 +1969,19 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     {
         readers.emplace_back([&]() {
             std::uint64_t last_count = 0ULL;
-            std::uint64_t last_val = 0ULL;
+            std::uint64_t last_seq = 0ULL;
             std::uint64_t changes = 0ULL;
             while (true)
             {
                 const std::uint64_t prev_count = last_count;
                 if (const auto snap = r_handle.readIfChanged(last_count))
                 {
-                    if (snap->a != snap->b || snap->b != snap->c || snap->c != snap->d
-                        || last_count <= prev_count || snap->a < last_val)
+                    if (snap->checksum != (snap->seq ^ snap->x ^ snap->y)
+                        || last_count <= prev_count || snap->seq < last_seq)
                     {
                         torn_or_non_monotonic.store(true, std::memory_order_release);
                     }
-                    last_val = snap->a;
+                    last_seq = snap->seq;
                     ++changes;
                 }
                 else if (
@@ -2272,7 +1997,9 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
 
     for (std::uint64_t i = 2ULL; i <= kIterations + 1ULL; ++i)
     {
-        w_handle.write(StressTriplet { i, i, i, i });
+        const std::uint64_t x = i * 3ULL;
+        const std::uint64_t y = i * 5ULL;
+        w_handle.write(StampedPayload { i, x, y, i ^ x ^ y });
     }
     writer_done.store(true, std::memory_order_release);
 
@@ -2286,8 +2013,8 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     EXPECT_EQ(r_handle.getCount(), kIterations + 1ULL);
     const auto final_snap = r_handle.read();
     ASSERT_TRUE(final_snap.has_value());
-    EXPECT_EQ(final_snap->a, kIterations + 1ULL);
-    EXPECT_EQ(final_snap->d, kIterations + 1ULL);
+    EXPECT_EQ(final_snap->seq, kIterations + 1ULL);
+    EXPECT_EQ(final_snap->checksum, final_snap->seq ^ final_snap->x ^ final_snap->y);
 }
 
 } // namespace

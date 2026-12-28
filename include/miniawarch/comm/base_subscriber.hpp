@@ -137,7 +137,6 @@ namespace comm {
 
         /***
          * @brief receive the next available message into `out`
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @param out destination message object
          * @return `true` if a newer message was written to `out`; `false` otherwise
          */
@@ -152,7 +151,6 @@ namespace comm {
 
         /***
          * @brief receive the next available message into `out` and report delivery sequence/gap
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @param out destination message object
          * @param info output telemetry populated when a message is delivered
          * @return `true` if a newer message was written to `out`; `false` otherwise
@@ -170,7 +168,6 @@ namespace comm {
 
         /***
          * @brief receive the next available message by value
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @return received message, or `std::nullopt` when no newer message is available
          */
         template<typename Self = Derived>
@@ -194,7 +191,6 @@ namespace comm {
 
         /***
          * @brief borrow a zero-copy read handle to the next available message when supported
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @return transport-defined optional read-only handle
          */
         template<typename Self = Derived>
@@ -208,7 +204,6 @@ namespace comm {
 
         /***
          * @brief borrow a zero-copy read handle and report delivery sequence/gap
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @param info output telemetry populated when a handle is borrowed
          * @return transport-defined optional read-only handle
          */
@@ -232,7 +227,6 @@ namespace comm {
 
         /***
          * @brief get configured delivery policy when supported by `Derived`
-         * @tparam Self deduced concrete derived type for deferred instantiation
          * @return `ReceivePolicy::Latest` or `ReceivePolicy::Sequential`
          */
         template<typename Self = Derived>
@@ -275,14 +269,12 @@ namespace comm {
         }
 
         /***
-         * @brief probe the publisher and backing object outside the periodic read loop
+         * @brief probe the publisher and backing session outside the periodic read loop
          * @return `true` when attached to a live, unreplaced publisher; `false` when detached or
          *         when the publisher exited or was replaced
-         * @details cold-path kernel probe: for local shared-memory subscribers, this checks the
-         *          publisher OFD byte lock (`fcntl(F_OFD_GETLK)`) and backing-object replacement
-         *          (`SHM::isBackingReplaced()`: `fstat`, `shm_open`, `fstat`, `close` — 5 system
-         *          calls total) so `SIGKILL`-terminated publishers are detected reliably; invoke
-         *          on a low-frequency maintenance cadence outside real-time loops
+         * @details cold-path probe that may execute kernel checks (such as OFD lock queries and
+         *          backing-object identity verification) to detect `SIGKILL`-terminated publishers;
+         *          invoke on a low-frequency maintenance cadence outside real-time loops
          */
         template<typename Self = Derived>
             requires requires(const Self& s) {

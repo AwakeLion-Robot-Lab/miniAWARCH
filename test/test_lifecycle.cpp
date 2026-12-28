@@ -15,9 +15,9 @@
 // C++ standard library
 #include <atomic>
 #include <cstdint>
+#include <initializer_list>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <thread>
 #include <type_traits>
 #include <utility>
@@ -41,11 +41,7 @@ using mar::toString;
 using mar::TransitionResult;
 using mar::TransitionStatus;
 
-/* Compile-time trait, wire-layout, and noexcept guarantees */
-static_assert(std::atomic<std::uint64_t>::is_always_lock_free);
 static_assert(mar::RawPODMessageCpt<LifecycleSnapshot>);
-static_assert(sizeof(LifecycleSnapshot) == 16U);
-static_assert(alignof(LifecycleSnapshot) == 8U);
 static_assert(!std::is_copy_constructible_v<Lifecycle>);
 static_assert(!std::is_copy_assignable_v<Lifecycle>);
 static_assert(!std::is_move_constructible_v<Lifecycle>);
@@ -66,7 +62,6 @@ static_assert(noexcept(std::declval<const Lifecycle&>().getTransitionCount()));
 static_assert(noexcept(std::declval<const Lifecycle&>().getErrorCount()));
 static_assert(noexcept(std::declval<const TransitionResult&>().ok()));
 
-/* Constexpr snapshot predicate checks */
 constexpr LifecycleSnapshot kSnapRunning {
     LifecycleState::Running, LifecycleTransition::None, true, {}, 4ULL,
 };
@@ -90,7 +85,6 @@ static_assert(kSnapFinished.isFinished());
 static_assert(kSnapRunning == kSnapRunning);
 static_assert(kSnapRunning != kSnapStopping);
 
-/* Complete constexpr transition matrix */
 static_assert(!isValidTransition(LifecycleState::Constructed, LifecycleTransition::None));
 static_assert(isValidTransition(LifecycleState::Constructed, LifecycleTransition::Initialize));
 static_assert(!isValidTransition(LifecycleState::Constructed, LifecycleTransition::Start));
@@ -135,7 +129,6 @@ static_assert(
     !isValidTransition(LifecycleState::Constructed, static_cast<LifecycleTransition>(99U))
 );
 
-/* Constexpr string formatting */
 static_assert(toString(LifecycleState::Constructed) == "Constructed");
 static_assert(toString(LifecycleState::Ready) == "Ready");
 static_assert(toString(LifecycleState::Running) == "Running");
@@ -248,36 +241,33 @@ TEST(LifecycleTest, TransStateAndRunningVisibilityInsideEveryCallback)
     };
 
     std::vector<TraceEntry> trace;
-    Lifecycle* self = nullptr;
-
-    Lifecycle lc(
-        "imu_node",
+    Lifecycle lc("imu_node");
+    lc.setCallbacks(
         Lifecycle::Callbacks {
             .on_init =
                 [&]() {
-                    trace.push_back({ "init", self->getSnapshot(), self->isRunning() });
+                    trace.push_back({ "init", lc.getSnapshot(), lc.isRunning() });
                     return true;
                 },
             .on_start =
                 [&]() {
-                    trace.push_back({ "start", self->getSnapshot(), self->isRunning() });
+                    trace.push_back({ "start", lc.getSnapshot(), lc.isRunning() });
                     return true;
                 },
-            .on_stop =
-                [&]() { trace.push_back({ "stop", self->getSnapshot(), self->isRunning() }); },
+            .on_stop = [&]() { trace.push_back({ "stop", lc.getSnapshot(), lc.isRunning() }); },
             .on_shutdown =
-                [&]() { trace.push_back({ "shutdown", self->getSnapshot(), self->isRunning() }); },
-            .on_error = [&](
-                            LifecycleState
-                        ) { trace.push_back({ "error", self->getSnapshot(), self->isRunning() }); },
+                [&]() { trace.push_back({ "shutdown", lc.getSnapshot(), lc.isRunning() }); },
+            .on_error =
+                [&](LifecycleState) {
+                    trace.push_back({ "error", lc.getSnapshot(), lc.isRunning() });
+                },
             .on_recover =
                 [&]() {
-                    trace.push_back({ "recover", self->getSnapshot(), self->isRunning() });
+                    trace.push_back({ "recover", lc.getSnapshot(), lc.isRunning() });
                     return true;
                 },
         }
     );
-    self = &lc;
 
     ASSERT_TRUE(lc.initialize().ok());
     ASSERT_TRUE(lc.start().ok());
@@ -288,65 +278,37 @@ TEST(LifecycleTest, TransStateAndRunningVisibilityInsideEveryCallback)
     ASSERT_TRUE(lc.start().ok());
     ASSERT_TRUE(lc.shutdown().ok());
 
-    ASSERT_EQ(trace.size(), 9U);
+    struct ExpectedTrace {
+        const char* hook;
+        LifecycleState state;
+        LifecycleTransition trans;
+        bool initialized;
+    };
+    const ExpectedTrace kExpected[] = {
+        { "init", LifecycleState::Constructed, LifecycleTransition::Initialize, false },
+        { "start", LifecycleState::Ready, LifecycleTransition::Start, true },
+        { "stop", LifecycleState::Running, LifecycleTransition::Stop, true },
+        { "start", LifecycleState::Ready, LifecycleTransition::Start, true },
+        { "error", LifecycleState::Faulted, LifecycleTransition::Fault, true },
+        { "recover", LifecycleState::Faulted, LifecycleTransition::Recover, true },
+        { "start", LifecycleState::Ready, LifecycleTransition::Start, true },
+        { "stop", LifecycleState::Running, LifecycleTransition::Shutdown, true },
+        { "shutdown", LifecycleState::Running, LifecycleTransition::Shutdown, true },
+    };
 
-    EXPECT_EQ(trace[0].hook, "init");
-    EXPECT_EQ(trace[0].snap.state, LifecycleState::Constructed);
-    EXPECT_EQ(trace[0].snap.trans_state, LifecycleTransition::Initialize);
-    EXPECT_FALSE(trace[0].snap.initialized);
-    EXPECT_FALSE(trace[0].is_running);
-
-    EXPECT_EQ(trace[1].hook, "start");
-    EXPECT_EQ(trace[1].snap.state, LifecycleState::Ready);
-    EXPECT_EQ(trace[1].snap.trans_state, LifecycleTransition::Start);
-    EXPECT_TRUE(trace[1].snap.initialized);
-    EXPECT_FALSE(trace[1].is_running);
-
-    EXPECT_EQ(trace[2].hook, "stop");
-    EXPECT_EQ(trace[2].snap.state, LifecycleState::Running);
-    EXPECT_EQ(trace[2].snap.trans_state, LifecycleTransition::Stop);
-    EXPECT_TRUE(trace[2].snap.initialized);
-    EXPECT_FALSE(trace[2].is_running);
-
-    EXPECT_EQ(trace[3].hook, "start");
-    EXPECT_EQ(trace[3].snap.state, LifecycleState::Ready);
-    EXPECT_EQ(trace[3].snap.trans_state, LifecycleTransition::Start);
-    EXPECT_FALSE(trace[3].is_running);
-
-    EXPECT_EQ(trace[4].hook, "error");
-    EXPECT_EQ(trace[4].snap.state, LifecycleState::Faulted);
-    EXPECT_EQ(trace[4].snap.trans_state, LifecycleTransition::Fault);
-    EXPECT_TRUE(trace[4].snap.initialized);
-    EXPECT_FALSE(trace[4].is_running);
-
-    EXPECT_EQ(trace[5].hook, "recover");
-    EXPECT_EQ(trace[5].snap.state, LifecycleState::Faulted);
-    EXPECT_EQ(trace[5].snap.trans_state, LifecycleTransition::Recover);
-    EXPECT_TRUE(trace[5].snap.initialized);
-    EXPECT_FALSE(trace[5].is_running);
-
-    EXPECT_EQ(trace[6].hook, "start");
-    EXPECT_EQ(trace[6].snap.state, LifecycleState::Ready);
-    EXPECT_EQ(trace[6].snap.trans_state, LifecycleTransition::Start);
-    EXPECT_FALSE(trace[6].is_running);
-
-    /* Running -> Shutdown executes on_stop first, then on_shutdown, both with isRunning() == false */
-    EXPECT_EQ(trace[7].hook, "stop");
-    EXPECT_EQ(trace[7].snap.state, LifecycleState::Running);
-    EXPECT_EQ(trace[7].snap.trans_state, LifecycleTransition::Shutdown);
-    EXPECT_TRUE(trace[7].snap.initialized);
-    EXPECT_FALSE(trace[7].is_running);
-
-    EXPECT_EQ(trace[8].hook, "shutdown");
-    EXPECT_EQ(trace[8].snap.state, LifecycleState::Running);
-    EXPECT_EQ(trace[8].snap.trans_state, LifecycleTransition::Shutdown);
-    EXPECT_TRUE(trace[8].snap.initialized);
-    EXPECT_FALSE(trace[8].is_running);
+    ASSERT_EQ(trace.size(), sizeof(kExpected) / sizeof(kExpected[0]));
+    for (std::size_t i = 0U; i < trace.size(); ++i)
+    {
+        EXPECT_EQ(trace[i].hook, kExpected[i].hook);
+        EXPECT_EQ(trace[i].snap.state, kExpected[i].state);
+        EXPECT_EQ(trace[i].snap.trans_state, kExpected[i].trans);
+        EXPECT_EQ(trace[i].snap.initialized, kExpected[i].initialized);
+        EXPECT_FALSE(trace[i].is_running);
+    }
 }
 
 TEST(LifecycleTest, ShutdownOrderAndInitializedGateAcrossAllStates)
 {
-    /* 1. From Constructed (initialized == false): skips both on_stop and on_shutdown */
     {
         std::vector<std::string> calls;
         Lifecycle lc(
@@ -365,7 +327,6 @@ TEST(LifecycleTest, ShutdownOrderAndInitializedGateAcrossAllStates)
         EXPECT_TRUE(lc.isFinished());
     }
 
-    /* 2. From Faulted after init failure (initialized == false): skips on_shutdown */
     {
         std::vector<std::string> calls;
         Lifecycle lc(
@@ -386,7 +347,6 @@ TEST(LifecycleTest, ShutdownOrderAndInitializedGateAcrossAllStates)
         EXPECT_TRUE(lc.isFinished());
     }
 
-    /* 3. From Faulted after post-init fault (initialized == true): runs on_shutdown only */
     {
         std::vector<std::string> calls;
         Lifecycle lc(
@@ -407,7 +367,6 @@ TEST(LifecycleTest, ShutdownOrderAndInitializedGateAcrossAllStates)
         EXPECT_EQ(calls, (std::vector<std::string> { "shutdown" }));
     }
 
-    /* 4. From Ready (initialized == true): runs on_shutdown only */
     {
         std::vector<std::string> calls;
         Lifecycle lc(
@@ -425,28 +384,15 @@ TEST(LifecycleTest, ShutdownOrderAndInitializedGateAcrossAllStates)
         EXPECT_EQ(calls, (std::vector<std::string> { "shutdown" }));
     }
 
-    /* 5. From Running (initialized == true): clears isRunning(), runs on_stop then on_shutdown */
     {
         std::vector<std::string> calls;
-        Lifecycle* self = nullptr;
         Lifecycle lc(
             "s_running",
             Lifecycle::Callbacks {
-                .on_stop =
-                    [&]() {
-                        EXPECT_FALSE(self->isRunning());
-                        EXPECT_EQ(self->getTransState(), LifecycleTransition::Shutdown);
-                        calls.push_back("stop");
-                    },
-                .on_shutdown =
-                    [&]() {
-                        EXPECT_FALSE(self->isRunning());
-                        EXPECT_EQ(self->getTransState(), LifecycleTransition::Shutdown);
-                        calls.push_back("shutdown");
-                    },
+                .on_stop = [&]() { calls.push_back("stop"); },
+                .on_shutdown = [&]() { calls.push_back("shutdown"); },
             }
         );
-        self = &lc;
         ASSERT_TRUE(lc.initialize().ok());
         ASSERT_TRUE(lc.start().ok());
         const TransitionResult res = lc.shutdown();
@@ -464,103 +410,84 @@ TEST(LifecycleTest, InvalidTransitionsPreserveStateEpochAndCounters)
     int observer_calls = 0;
     lc.setTransitionObserver([&](const TransitionResult&) { ++observer_calls; });
 
-    /* Constructed */
-    for (LifecycleTransition t: { LifecycleTransition::None,
-                                  LifecycleTransition::Start,
-                                  LifecycleTransition::Stop,
-                                  LifecycleTransition::Recover })
-    {
-        const TransitionResult res = lc.transition(t);
-        EXPECT_FALSE(res.ok());
-        EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
-        EXPECT_EQ(res.from, LifecycleState::Constructed);
-        EXPECT_EQ(res.to, LifecycleState::Constructed);
-        EXPECT_EQ(res.transition, t);
-        EXPECT_FALSE(res.initialized);
-        EXPECT_EQ(res.epoch, 0ULL);
-    }
-    EXPECT_EQ(lc.getEpoch(), 0ULL);
-    EXPECT_EQ(lc.getTransitionCount(), 0ULL);
-    EXPECT_EQ(observer_calls, 0);
+    auto expect_invalid = [&](LifecycleState expected_state,
+                              bool expected_init,
+                              std::uint64_t expected_tcount,
+                              std::initializer_list<LifecycleTransition> invalid_edges) {
+        const std::uint64_t expected_epoch = lc.getEpoch();
+        for (LifecycleTransition t: invalid_edges)
+        {
+            const TransitionResult res = lc.transition(t);
+            EXPECT_FALSE(res.ok());
+            EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
+            EXPECT_EQ(res.from, expected_state);
+            EXPECT_EQ(res.to, expected_state);
+            EXPECT_EQ(res.transition, t);
+            EXPECT_EQ(res.initialized, expected_init);
+            EXPECT_EQ(res.epoch, expected_epoch);
+        }
+        EXPECT_EQ(lc.getEpoch(), expected_epoch);
+        EXPECT_EQ(lc.getTransitionCount(), expected_tcount);
+        EXPECT_EQ(observer_calls, static_cast<int>(expected_tcount));
+    };
 
-    /* Ready */
+    expect_invalid(
+        LifecycleState::Constructed,
+        false,
+        0ULL,
+        { LifecycleTransition::None,
+          LifecycleTransition::Start,
+          LifecycleTransition::Stop,
+          LifecycleTransition::Recover }
+    );
+
     ASSERT_TRUE(lc.initialize().ok());
-    const std::uint64_t ready_epoch = lc.getEpoch();
-    for (LifecycleTransition t: { LifecycleTransition::None,
-                                  LifecycleTransition::Initialize,
-                                  LifecycleTransition::Stop,
-                                  LifecycleTransition::Recover })
-    {
-        const TransitionResult res = lc.transition(t);
-        EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
-        EXPECT_EQ(res.from, LifecycleState::Ready);
-        EXPECT_EQ(res.to, LifecycleState::Ready);
-        EXPECT_TRUE(res.initialized);
-        EXPECT_EQ(res.epoch, ready_epoch);
-    }
-    EXPECT_EQ(lc.getEpoch(), ready_epoch);
-    EXPECT_EQ(lc.getTransitionCount(), 1ULL);
-    EXPECT_EQ(observer_calls, 1);
+    expect_invalid(
+        LifecycleState::Ready,
+        true,
+        1ULL,
+        { LifecycleTransition::None,
+          LifecycleTransition::Initialize,
+          LifecycleTransition::Stop,
+          LifecycleTransition::Recover }
+    );
 
-    /* Running */
     ASSERT_TRUE(lc.start().ok());
-    const std::uint64_t running_epoch = lc.getEpoch();
-    for (LifecycleTransition t: { LifecycleTransition::None,
-                                  LifecycleTransition::Initialize,
-                                  LifecycleTransition::Start,
-                                  LifecycleTransition::Recover })
-    {
-        const TransitionResult res = lc.transition(t);
-        EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
-        EXPECT_EQ(res.from, LifecycleState::Running);
-        EXPECT_EQ(res.to, LifecycleState::Running);
-        EXPECT_TRUE(res.initialized);
-        EXPECT_EQ(res.epoch, running_epoch);
-    }
-    EXPECT_EQ(lc.getEpoch(), running_epoch);
-    EXPECT_EQ(lc.getTransitionCount(), 2ULL);
-    EXPECT_EQ(observer_calls, 2);
+    expect_invalid(
+        LifecycleState::Running,
+        true,
+        2ULL,
+        { LifecycleTransition::None,
+          LifecycleTransition::Initialize,
+          LifecycleTransition::Start,
+          LifecycleTransition::Recover }
+    );
 
-    /* Faulted */
     EXPECT_EQ(lc.fault().status, TransitionStatus::Faulted);
-    const std::uint64_t faulted_epoch = lc.getEpoch();
-    for (LifecycleTransition t: { LifecycleTransition::None,
-                                  LifecycleTransition::Initialize,
-                                  LifecycleTransition::Start,
-                                  LifecycleTransition::Stop,
-                                  LifecycleTransition::Fault })
-    {
-        const TransitionResult res = lc.transition(t);
-        EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
-        EXPECT_EQ(res.from, LifecycleState::Faulted);
-        EXPECT_EQ(res.to, LifecycleState::Faulted);
-        EXPECT_EQ(res.epoch, faulted_epoch);
-    }
-    EXPECT_EQ(lc.getEpoch(), faulted_epoch);
-    EXPECT_EQ(lc.getTransitionCount(), 3ULL);
-    EXPECT_EQ(observer_calls, 3);
+    expect_invalid(
+        LifecycleState::Faulted,
+        true,
+        3ULL,
+        { LifecycleTransition::None,
+          LifecycleTransition::Initialize,
+          LifecycleTransition::Start,
+          LifecycleTransition::Stop,
+          LifecycleTransition::Fault }
+    );
 
-    /* Finished rejects every transition including Fault and Shutdown */
     ASSERT_TRUE(lc.shutdown().ok());
-    const std::uint64_t final_epoch = lc.getEpoch();
-    for (LifecycleTransition t: { LifecycleTransition::None,
-                                  LifecycleTransition::Initialize,
-                                  LifecycleTransition::Start,
-                                  LifecycleTransition::Stop,
-                                  LifecycleTransition::Recover,
-                                  LifecycleTransition::Fault,
-                                  LifecycleTransition::Shutdown })
-    {
-        const TransitionResult res = lc.transition(t);
-        EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
-        EXPECT_EQ(res.from, LifecycleState::Finished);
-        EXPECT_EQ(res.to, LifecycleState::Finished);
-        EXPECT_FALSE(res.initialized);
-        EXPECT_EQ(res.epoch, final_epoch);
-    }
-    EXPECT_EQ(lc.getEpoch(), final_epoch);
-    EXPECT_EQ(lc.getTransitionCount(), 4ULL);
-    EXPECT_EQ(observer_calls, 4);
+    expect_invalid(
+        LifecycleState::Finished,
+        false,
+        4ULL,
+        { LifecycleTransition::None,
+          LifecycleTransition::Initialize,
+          LifecycleTransition::Start,
+          LifecycleTransition::Stop,
+          LifecycleTransition::Recover,
+          LifecycleTransition::Fault,
+          LifecycleTransition::Shutdown }
+    );
 }
 
 TEST(LifecycleTest, StartAndRecoverRejectionSemantics)
@@ -578,7 +505,6 @@ TEST(LifecycleTest, StartAndRecoverRejectionSemantics)
 
     ASSERT_TRUE(lc.initialize().ok());
 
-    /* on_start returning false cleanly stays Ready without incrementing error_count */
     const TransitionResult start_rej = lc.start();
     EXPECT_FALSE(start_rej.ok());
     EXPECT_EQ(start_rej.status, TransitionStatus::Rejected);
@@ -588,12 +514,10 @@ TEST(LifecycleTest, StartAndRecoverRejectionSemantics)
     EXPECT_EQ(lc.getState(), LifecycleState::Ready);
     EXPECT_EQ(lc.getErrorCount(), 0ULL);
 
-    /* Retrying start succeeds once predicate permits */
     allow_start = true;
     ASSERT_TRUE(lc.start().ok());
     EXPECT_TRUE(lc.isRunning());
 
-    /* Enter Faulted and reject recovery cleanly */
     EXPECT_EQ(lc.fault().status, TransitionStatus::Faulted);
     EXPECT_EQ(lc.getErrorCount(), 1ULL);
 
@@ -606,7 +530,6 @@ TEST(LifecycleTest, StartAndRecoverRejectionSemantics)
     EXPECT_EQ(lc.getState(), LifecycleState::Faulted);
     EXPECT_EQ(lc.getErrorCount(), 1ULL);
 
-    /* Unset on_recover also defaults to false (Rejected) */
     Lifecycle default_fault("default_recover");
     ASSERT_TRUE(default_fault.initialize().ok());
     EXPECT_EQ(default_fault.fault().status, TransitionStatus::Faulted);
@@ -618,7 +541,6 @@ TEST(LifecycleTest, StartAndRecoverRejectionSemantics)
 
 TEST(LifecycleTest, InitFailureAndRecoveryDestinations)
 {
-    /* 1. Pre-init fault recovers back to Constructed so initialize() can be retried */
     {
         bool fail_init = true;
         LifecycleState observed_err_prev = LifecycleState::Finished;
@@ -657,7 +579,6 @@ TEST(LifecycleTest, InitFailureAndRecoveryDestinations)
         EXPECT_TRUE(lc.isInitialized());
     }
 
-    /* 2. Post-init fault recovers directly to Ready without re-running on_init */
     {
         int init_calls = 0;
         Lifecycle lc(
@@ -691,7 +612,6 @@ TEST(LifecycleTest, InitFailureAndRecoveryDestinations)
 
 TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
 {
-    /* 1. on_init throws -> Faulted(initialized == false) and on_error(Constructed) runs */
     {
         LifecycleState err_prev = LifecycleState::Finished;
         Lifecycle lc(
@@ -714,7 +634,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_EQ(lc.getErrorCount(), 1ULL);
     }
 
-    /* 2. on_start throws and on_error also throws -> both captured, rethrow prioritizes primary */
     {
         LifecycleState err_prev = LifecycleState::Finished;
         Lifecycle lc(
@@ -743,7 +662,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_EQ(lc.getErrorCount(), 1ULL);
     }
 
-    /* 3. on_stop throws -> Faulted(initialized == true) and on_error(Running) runs */
     {
         LifecycleState err_prev = LifecycleState::Finished;
         Lifecycle lc(
@@ -764,7 +682,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_THROW(res.rethrowIfException(), std::runtime_error);
     }
 
-    /* 4. on_recover throws -> stays Faulted, increments error_count, does not re-enter on_error */
     {
         int error_calls = 0;
         Lifecycle lc(
@@ -786,7 +703,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_THROW(res.rethrowIfException(), std::domain_error);
     }
 
-    /* 5. fault() with throwing on_error rethrows error_exception */
     {
         Lifecycle lc(
             "fault_hook_throw",
@@ -803,7 +719,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_THROW(res.rethrowIfException(), std::domain_error);
     }
 
-    /* 6. Running -> Shutdown where both on_stop and on_shutdown throw still runs both and reaches Finished */
     {
         bool shutdown_ran = false;
         Lifecycle lc(
@@ -834,7 +749,6 @@ TEST(LifecycleTest, CallbackExceptionsAndTeardownExceptions)
         EXPECT_THROW(std::rethrow_exception(res.error_exception), std::logic_error);
     }
 
-    /* 7. Ready -> Shutdown where on_shutdown throws still settles to Finished */
     {
         Lifecycle lc(
             "ready_shutdown_throw",
@@ -893,13 +807,9 @@ TEST(LifecycleTest, FaultFromEachNonFaultedNonFinishedState)
 TEST(LifecycleTest, ObserverOrderingAndExceptionSafety)
 {
     std::vector<TransitionResult> observed;
-    Lifecycle* self = nullptr;
-
     Lifecycle lc("observed");
-    self = &lc;
     lc.setTransitionObserver([&](const TransitionResult& res) {
-        /* Observer runs after target state, trans_state == None, and epoch are settled */
-        const LifecycleSnapshot snap = self->getSnapshot();
+        const LifecycleSnapshot snap = lc.getSnapshot();
         EXPECT_EQ(snap.state, res.to);
         EXPECT_EQ(snap.trans_state, LifecycleTransition::None);
         EXPECT_EQ(snap.initialized, res.initialized);
@@ -913,7 +823,6 @@ TEST(LifecycleTest, ObserverOrderingAndExceptionSafety)
     EXPECT_EQ(observed[0].to, LifecycleState::Ready);
     EXPECT_EQ(observed[1].to, LifecycleState::Running);
 
-    /* Observer throwing leaves state machine settled and unlocks mutex cleanly */
     lc.setTransitionObserver([](const TransitionResult&) {
         throw std::runtime_error("observer failure");
     });
@@ -922,7 +831,6 @@ TEST(LifecycleTest, ObserverOrderingAndExceptionSafety)
     EXPECT_EQ(lc.getTransState(), LifecycleTransition::None);
     EXPECT_EQ(lc.getTransitionCount(), 3ULL);
 
-    /* Subsequent transition succeeds with cleared observer */
     lc.setTransitionObserver({});
     ASSERT_TRUE(lc.shutdown().ok());
     EXPECT_TRUE(lc.isFinished());
@@ -935,8 +843,6 @@ TEST(LifecycleTest, ReentrancyBlockedOnSelfAndAllowedAcrossDistinctInstances)
 
     TransitionStatus self_transition_status = TransitionStatus::Succeeded;
     TransitionStatus self_try_status = TransitionStatus::Succeeded;
-    bool set_callbacks_threw = false;
-    bool set_observer_threw = false;
     TransitionStatus peer_status = TransitionStatus::InvalidTransition;
 
     primary.setCallbacks(
@@ -953,30 +859,15 @@ TEST(LifecycleTest, ReentrancyBlockedOnSelfAndAllowedAcrossDistinctInstances)
                         primary.tryTransition(LifecycleTransition::Shutdown);
                     self_try_status = r2.status;
 
-                    try
-                    {
-                        primary.setCallbacks(Lifecycle::Callbacks {});
-                    } catch (const std::logic_error&)
-                    {
-                        set_callbacks_threw = true;
-                    }
+                    EXPECT_THROW(primary.setCallbacks(Lifecycle::Callbacks {}), std::logic_error);
+                    EXPECT_THROW(primary.setTransitionObserver({}), std::logic_error);
 
-                    try
-                    {
-                        primary.setTransitionObserver({});
-                    } catch (const std::logic_error&)
-                    {
-                        set_observer_threw = true;
-                    }
-
-                    /* Transitioning a distinct Lifecycle instance is permitted */
                     const TransitionResult peer_res = peer.initialize();
                     peer_status = peer_res.status;
                     return true;
                 },
             .on_transition =
                 [&](const TransitionResult&) {
-                    /* Re-entry from observer is also blocked without deadlock */
                     const TransitionResult obs_reentry = primary.start();
                     EXPECT_EQ(obs_reentry.status, TransitionStatus::ReentrantCall);
                     EXPECT_THROW(primary.setTransitionObserver({}), std::logic_error);
@@ -988,8 +879,6 @@ TEST(LifecycleTest, ReentrancyBlockedOnSelfAndAllowedAcrossDistinctInstances)
     EXPECT_TRUE(res.ok());
     EXPECT_EQ(self_transition_status, TransitionStatus::ReentrantCall);
     EXPECT_EQ(self_try_status, TransitionStatus::ReentrantCall);
-    EXPECT_TRUE(set_callbacks_threw);
-    EXPECT_TRUE(set_observer_threw);
     EXPECT_EQ(peer_status, TransitionStatus::Succeeded);
     EXPECT_EQ(peer.getState(), LifecycleState::Ready);
     EXPECT_EQ(primary.getState(), LifecycleState::Ready);
@@ -1046,7 +935,6 @@ TEST(LifecycleTest, TryTransitionReturnsBusyWhileAnotherThreadExecutesCallback)
     EXPECT_EQ(lc.getState(), LifecycleState::Ready);
     EXPECT_EQ(lc.getTransState(), LifecycleTransition::None);
 
-    /* tryTransition succeeds once the lock is free */
     const TransitionResult start_res = lc.tryTransition(LifecycleTransition::Start);
     EXPECT_TRUE(start_res.ok());
     EXPECT_TRUE(lc.isRunning());

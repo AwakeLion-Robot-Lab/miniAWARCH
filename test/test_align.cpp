@@ -37,6 +37,8 @@ using mar::utils::roundUpPow2;
 using mar::utils::SPSCQueue;
 
 static_assert(kCacheLineSize == 64U);
+static_assert(alignof(SPSCQueue<int>) == kCacheLineSize);
+static_assert(sizeof(SPSCQueue<int>) == 3U * kCacheLineSize);
 static_assert(!isPow2(0U));
 static_assert(isPow2(1U));
 static_assert(isPow2(2U));
