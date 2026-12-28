@@ -175,6 +175,9 @@ namespace("fosu-awakelion")
                 add_rules("miniawarch.flatbuffers")
                 add_files("test/fbs/*.fbs")
             end
+            if name == "test_ipc_service" then
+                add_deps("miniawarch-comm-msgs")
+            end
             if name:startswith("test_zenoh") then
                 add_deps("miniawarch-comm-web", "miniawarch-comm-msgs")
             end

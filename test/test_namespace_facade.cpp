@@ -126,6 +126,27 @@ static_assert(std::is_same_v<
               mar::comm::ipc::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg>>);
 static_assert(std::is_same_v<mar::ReceivePolicy, mar::comm::ReceivePolicy>);
 static_assert(std::is_same_v<mar::ChannelMode, mar::comm::layout::ChannelMode>);
+static_assert(std::is_same_v<mar::ServiceEmpty, mar::comm::ipc::ServiceEmpty>);
+static_assert(std::is_same_v<mar::ServicePeerInfo, mar::comm::ipc::ServicePeerInfo>);
+static_assert(std::is_same_v<mar::ServiceError, mar::comm::ipc::ServiceError>);
+static_assert(std::is_same_v<mar::RetryConfig, mar::comm::ipc::RetryConfig>);
+static_assert(
+    std::is_same_v<mar::ServiceResult<FacadePodMsg>, mar::comm::ipc::ServiceResult<FacadePodMsg>>
+);
+static_assert(
+    std::is_same_v<mar::PendingCall<FacadePodMsg>, mar::comm::ipc::PendingCall<FacadePodMsg>>
+);
+static_assert(std::is_same_v<
+              mar::ServiceServer<FacadePodMsg, FacadePodMsg>,
+              mar::comm::ipc::ServiceServer<FacadePodMsg, FacadePodMsg>>);
+static_assert(std::is_same_v<
+              mar::ServiceClient<FacadePodMsg, FacadePodMsg>,
+              mar::comm::ipc::ServiceClient<FacadePodMsg, FacadePodMsg>>);
+static_assert(mar::ServicePayloadCpt<FacadePodMsg>);
+static_assert(!mar::ServicePayloadCpt<std::string>);
+static_assert(mar::toString(mar::ServiceError::Timeout) == "Timeout");
+static_assert(mar::isTransientServiceError(mar::ServiceError::NoServer));
+static_assert(!mar::isTransientServiceError(mar::ServiceError::ContractMismatch));
 static_assert(
     mar::RawPODMessageCpt<FacadePodMsg> == mar::comm::layout::RawPODMessageCpt<FacadePodMsg>
 );
@@ -273,6 +294,25 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     ASSERT_TRUE(latest_pair.has_value());
     EXPECT_EQ(std::get<0>(*latest_pair).seq, 4U);
     EXPECT_EQ(std::get<1>(*latest_pair).seq, 3U);
+
+    const std::string svc_name = "facade_svc/" + mar::test::uniqueTestName("echo");
+    mar::ServiceServer<FacadePodMsg, FacadePodMsg> svc_server(svc_name);
+    svc_server.setHandler([](const FacadePodMsg& req) {
+        FacadePodMsg resp = req;
+        resp.value *= 2.0F;
+        return mar::ServiceResult<FacadePodMsg>::ok(resp);
+    });
+    mar::ServiceClient<FacadePodMsg, FacadePodMsg> svc_client(svc_name);
+    auto pending = svc_client.callAsync(
+        FacadePodMsg { 123ULL, 9U, 3.5F },
+        mar::Duration::fromMilliseconds(500)
+    );
+    ASSERT_TRUE(pending.ok());
+    EXPECT_EQ(svc_server.process(), 1U);
+    const auto svc_res = pending.value->wait();
+    ASSERT_TRUE(svc_res.ok());
+    EXPECT_EQ(svc_res.value->seq, 9U);
+    EXPECT_FLOAT_EQ(svc_res.value->value, 7.0F);
 
     /* Core exports */
     mar::Lifecycle lc("facade_node");

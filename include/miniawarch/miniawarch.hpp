@@ -42,6 +42,7 @@
 #include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
+#include "miniawarch/comm/ipc/service.hpp"
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
