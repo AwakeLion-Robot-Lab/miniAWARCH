@@ -282,7 +282,7 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
             res,
             false,
             0U,
-            "seqlock_default_now"
+            "seqlock_lazy_now"
         );
     }
 
@@ -335,6 +335,83 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
     }
 
     {
+        auto slot = root.resolve<Pod64>("state/pose");
+        {
+            volatile std::uint64_t sink = 0U;
+            const auto res = measureLoop(
+                kWarmup,
+                kIters,
+                [&](std::size_t) { return slot.read(); },
+                [&](const auto& got, bool) {
+                    if (!got.has_value())
+                    {
+                        throw std::runtime_error("S5 slot_read_uncontended returned nullopt");
+                    }
+                    sink += got->seq;
+                }
+            );
+            (void)sink;
+            printS5Row(
+                "miniAWARCH_Blackboard",
+                "slot_read_uncontended",
+                res,
+                false,
+                0U,
+                "slot_handle_lazy_now"
+            );
+        }
+
+        {
+            volatile std::uint64_t sink = 0U;
+            std::uint64_t last_count = slot.getCount();
+            const auto res = measureLoop(
+                kWarmup,
+                kIters,
+                [&](std::size_t) { return slot.readIfChanged(last_count); },
+                [&](const auto& got, bool) {
+                    if (got.has_value())
+                    {
+                        throw std::runtime_error("S5 slot_read_if_changed saw unexpected change");
+                    }
+                    sink += last_count;
+                }
+            );
+            (void)sink;
+            printS5Row(
+                "miniAWARCH_Blackboard",
+                "slot_read_if_changed_unchanged",
+                res,
+                false,
+                0U,
+                "slot_handle_count_shortcircuit"
+            );
+        }
+
+        {
+            volatile std::uint64_t sink = 0U;
+            const auto res = measureLoop(
+                kWarmup,
+                kIters,
+                [&](std::size_t i) {
+                    val.seq = i;
+                    return slot.write(val);
+                },
+                [&](std::uint64_t count, bool) { sink += count; }
+            );
+            (void)sink;
+            slot.releaseWrite();
+            printS5Row(
+                "miniAWARCH_Blackboard",
+                "slot_write_overwrite",
+                res,
+                true,
+                0U,
+                "slot_handle_double_buf_ofd"
+            );
+        }
+    }
+
+    {
         Blackboard l1("bench/s5_l1_" + pid_str, root_name);
         l1.add("alias_l1", "state/pose").create();
         Blackboard l2("bench/s5_l2_" + pid_str, "bench/s5_l1_" + pid_str);
@@ -371,7 +448,33 @@ void runMiniAwarchBlackboardSuite(const std::string& exe_path, const std::string
                 res,
                 false,
                 0U,
-                use_cached_now ? "alias_4hop_cached_now" : "alias_4hop_default_now"
+                use_cached_now ? "alias_4hop_cached_now" : "alias_4hop_lazy_now"
+            );
+        }
+
+        {
+            const auto alias_slot = l4.resolve<const Pod64>("alias_l4");
+            volatile std::uint64_t sink = 0U;
+            const auto res = measureLoop(
+                kWarmup,
+                kIters,
+                [&](std::size_t) { return alias_slot.read(); },
+                [&](const auto& got, bool) {
+                    if (!got.has_value())
+                    {
+                        throw std::runtime_error("S5 slot_read_4level_alias returned nullopt");
+                    }
+                    sink += got->seq;
+                }
+            );
+            (void)sink;
+            printS5Row(
+                "miniAWARCH_Blackboard",
+                "slot_read_4level_alias",
+                res,
+                false,
+                0U,
+                "slot_handle_alias_direct"
             );
         }
     }

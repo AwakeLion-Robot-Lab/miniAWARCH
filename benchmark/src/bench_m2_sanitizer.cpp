@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unistd.h>
 #include <vector>
 
@@ -18,6 +19,7 @@
 #include "miniawarch/comm/ipc/subscriber.hpp"
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
+#include "miniawarch/core/lifecycle.hpp"
 
 using mar::bench::NestedFrameT;
 using mar::comm::Blackboard;
@@ -25,6 +27,11 @@ using mar::comm::ReceivePolicy;
 using mar::comm::ipc::Publisher;
 using mar::comm::ipc::Subscriber;
 using mar::comm::layout::RawVariable;
+using mar::core::Lifecycle;
+using mar::core::LifecycleState;
+using mar::core::LifecycleTransition;
+using mar::core::TransitionResult;
+using mar::core::TransitionStatus;
 
 namespace {
 
@@ -155,14 +162,19 @@ int runNestedChild(const std::string& name, SanitizerCoord* c)
 int runBlackboardChild(const std::string& name, SanitizerCoord* c)
 {
     Blackboard reader(name, mar::osal::SHMOpenMode::OpenExisting);
+    const auto slot = reader.resolve<const std::uint64_t>("value");
+    std::uint64_t last_count = 0U;
     c->ready.store(1U, std::memory_order_release);
     const auto deadline = bench::nowNs() + kChildTimeoutNs;
     while (bench::nowNs() < deadline && c->stop.load(std::memory_order_acquire) == 0U)
     {
-        if (const auto val = reader.get<std::uint64_t>("value"); val.has_value())
+        const auto via_key = reader.get<std::uint64_t>("value");
+        const auto via_slot = slot.read();
+        const auto changed = slot.readIfChanged(last_count);
+        if (via_key.has_value() && via_slot.has_value())
         {
             c->verified.fetch_add(1U, std::memory_order_release);
-            if (*val >= 999U)
+            if (*via_slot >= 999U || (changed.has_value() && *changed >= 999U))
             {
                 break;
             }
@@ -312,18 +324,147 @@ void runBlackboard(const std::string& exe, const std::string& name)
     Blackboard board(name);
     const std::uint64_t initial = 0U;
     board.add("value", initial).create();
+    auto slot = board.resolve<std::uint64_t>("value");
     runCaseWithChild(exe, "blackboard", name, [&](SanitizerCoord* c) {
         for (std::uint64_t i = 0U; i < 1000U; ++i)
         {
-            board.set("value", i);
-            if (!board.get<std::uint64_t>("value").has_value())
+            if (i < 500U)
             {
-                throw std::runtime_error("blackboard get failed");
+                board.set("value", i);
+                if (!board.get<std::uint64_t>("value").has_value())
+                {
+                    throw std::runtime_error("blackboard get failed");
+                }
+            }
+            else
+            {
+                (void)slot.write(i);
+                if (!slot.read().has_value())
+                {
+                    throw std::runtime_error("blackboard slot read failed");
+                }
             }
         }
-        board.releaseWrite("value");
+        slot.releaseWrite();
         (void)bench::mem::waitAtomicGe(c->verified, 1U, kVerifyWaitNs);
     });
+}
+
+void runLifecycle()
+{
+    bool allow_init = false;
+    bool allow_start = false;
+    bool throw_on_stop = false;
+    bool trigger_reentry = false;
+    std::size_t observer_calls = 0U;
+    std::size_t shutdown_calls = 0U;
+    TransitionStatus reentry_status = TransitionStatus::Succeeded;
+
+    Lifecycle lc("m2b_lifecycle");
+    Lifecycle::Callbacks cbs {};
+    cbs.on_init = [&]() { return allow_init; };
+    cbs.on_start = [&]() { return allow_start; };
+    cbs.on_stop = [&]() {
+        if (trigger_reentry)
+        {
+            reentry_status = lc.stop().status;
+        }
+        if (throw_on_stop)
+        {
+            throw std::runtime_error("m2b stop fault");
+        }
+    };
+    cbs.on_shutdown = [&]() { ++shutdown_calls; };
+    cbs.on_recover = []() { return true; };
+    lc.setCallbacks(std::move(cbs));
+    lc.setTransitionObserver([&](const TransitionResult&) { ++observer_calls; });
+
+    if (lc.initialize().status != TransitionStatus::Faulted || lc.isInitialized())
+    {
+        throw std::runtime_error("lifecycle init failure check failed");
+    }
+    if (!lc.recover().ok() || lc.getState() != LifecycleState::Constructed)
+    {
+        throw std::runtime_error("lifecycle recover to Constructed failed");
+    }
+
+    allow_init = true;
+    if (!lc.initialize().ok() || !lc.isInitialized())
+    {
+        throw std::runtime_error("lifecycle initialize failed");
+    }
+    if (lc.start().status != TransitionStatus::Rejected || lc.getState() != LifecycleState::Ready)
+    {
+        throw std::runtime_error("lifecycle start refusal check failed");
+    }
+
+    allow_start = true;
+    std::atomic<bool> stop_reader { false };
+    std::atomic<bool> reader_bad { false };
+    std::thread reader([&]() {
+        while (!stop_reader.load(std::memory_order_acquire))
+        {
+            const auto snap = lc.getSnapshot();
+            const bool expected_running = snap.state == LifecycleState::Running
+                && snap.trans_state == LifecycleTransition::None;
+            if (snap.isRunning() != expected_running)
+            {
+                reader_bad.store(true, std::memory_order_release);
+                break;
+            }
+        }
+    });
+
+    if (!lc.start().ok() || !lc.isRunning())
+    {
+        stop_reader.store(true, std::memory_order_release);
+        reader.join();
+        throw std::runtime_error("lifecycle start failed");
+    }
+
+    throw_on_stop = true;
+    trigger_reentry = true;
+    const auto fault_res = lc.stop();
+    if (fault_res.status != TransitionStatus::Faulted || !fault_res.exception
+        || reentry_status != TransitionStatus::ReentrantCall)
+    {
+        stop_reader.store(true, std::memory_order_release);
+        reader.join();
+        throw std::runtime_error("lifecycle fault/reentry check failed");
+    }
+    bool caught = false;
+    try
+    {
+        fault_res.rethrowIfException();
+    }
+    catch (const std::runtime_error&)
+    {
+        caught = true;
+    }
+    if (!caught)
+    {
+        stop_reader.store(true, std::memory_order_release);
+        reader.join();
+        throw std::runtime_error("lifecycle rethrowIfException failed");
+    }
+
+    throw_on_stop = false;
+    trigger_reentry = false;
+    if (!lc.recover().ok() || !lc.start().ok() || !lc.shutdown().ok())
+    {
+        stop_reader.store(true, std::memory_order_release);
+        reader.join();
+        throw std::runtime_error("lifecycle recover/shutdown sequence failed");
+    }
+
+    stop_reader.store(true, std::memory_order_release);
+    reader.join();
+
+    if (reader_bad.load(std::memory_order_acquire) || !lc.isFinished() || shutdown_calls != 1U
+        || observer_calls == 0U || lc.start().status != TransitionStatus::InvalidTransition)
+    {
+        throw std::runtime_error("lifecycle post-shutdown invariant failed");
+    }
 }
 
 } // namespace
@@ -343,11 +484,13 @@ int main(int argc, char** argv)
         runRawPool(argv[0], "bench/m2b_raw_" + suffix);
         runNested(argv[0], "bench/m2b_nested_" + suffix);
         runBlackboard(argv[0], "bench/m2b_bb_" + suffix);
+        runLifecycle();
         const auto after = bench::mem::listShmFiles(prefixes);
         const auto residual = bench::mem::diffShmFiles(before, after);
         const auto residual_bytes = bench::mem::sumShmBytes(residual);
         std::cout << "M2b sanitizer verifier\n"
-                  << "inline_64=PASS\nrawpool_1m=PASS\nserialized_nested4k=PASS\nblackboard=PASS\n"
+                  << "inline_64=PASS\nrawpool_1m=PASS\nserialized_nested4k=PASS\n"
+                  << "blackboard=PASS\nlifecycle=PASS\n"
                   << "shm_residual_bytes=" << residual_bytes << '\n';
         if (!residual.empty())
         {
