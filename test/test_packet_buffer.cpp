@@ -723,4 +723,18 @@ TEST(PacketBufferTest, ConcurrentLatestAndSequentialReadersStress)
     EXPECT_GT(latest_reads.load(std::memory_order_relaxed), 0U);
 }
 
+TEST(PacketBufferTest, InvalidGeometryAndConstructorRejection)
+{
+    EXPECT_EQ(PacketBuffer::getRegionSize(0, 64), 0U);
+    EXPECT_EQ(PacketBuffer::getRegionSize(1, 64), 0U);
+    EXPECT_EQ(PacketBuffer::getRegionSize(3, 64), 0U);
+    EXPECT_EQ(PacketBuffer::getRegionSize(2, 0), 0U);
+    EXPECT_EQ(PacketBuffer::getRegionSize(2, ~std::uint32_t { 0U }), 0U);
+
+    AlignedBuffer reg(4096U);
+    EXPECT_THROW(PacketBuffer(reg.data(), 4096U, 0, 64, true), std::invalid_argument);
+    EXPECT_THROW(PacketBuffer(reg.data(), 4096U, 3, 64, true), std::invalid_argument);
+    EXPECT_THROW(PacketBuffer(reg.data(), 4096U, 2, 0, true), std::invalid_argument);
+}
+
 } // namespace

@@ -13,9 +13,13 @@
 // limitations under the License.
 
 // C++ standard library
+#include <atomic>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <stdexcept>
+#include <thread>
+#include <vector>
 
 // GoogleTest library
 #include <gtest/gtest.h>
@@ -103,6 +107,11 @@ TEST(AlignUtilsTest, PowerOfTwoAndAlignmentBounds)
     EXPECT_EQ(roundUpPow2(kMaxPow2 + 1U), 0U);
     EXPECT_EQ(alignUp(kMaxPow2, kMaxPow2), kMaxPow2);
     EXPECT_EQ(alignUp(kMaxPow2 + 1U, kMaxPow2), 0U);
+    volatile std::size_t rt_val = 16U;
+    volatile std::size_t rt_zero = 0U;
+    volatile std::size_t rt_three = 3U;
+    EXPECT_EQ(alignUp(rt_val, rt_zero), 0U);
+    EXPECT_EQ(alignUp(rt_val, rt_three), 0U);
 }
 
 TEST(AlignUtilsTest, PointerAlignmentCheck)
@@ -150,6 +159,124 @@ TEST(AlignUtilsTest, QueueCapacityRoundingAndValidation)
         (SPSCQueue<int>(std::numeric_limits<std::size_t>::max())),
         std::invalid_argument
     );
+
+    constexpr std::size_t kMaxPow2 = std::size_t { 1 } << (sizeof(std::size_t) * 8U - 1U);
+    EXPECT_THROW((SPSCQueue<std::uint64_t>(kMaxPow2)), std::invalid_argument);
+    EXPECT_THROW((MPMCQueue<std::uint64_t>(kMaxPow2)), std::invalid_argument);
+}
+
+TEST(AlignUtilsTest, SPSCQueueEmptyPopWraparoundSizeAndNonEmptyDestructor)
+{
+    struct TrackedItem {
+        int* dtor_count { nullptr };
+        int value { 0 };
+
+        TrackedItem() = default;
+        TrackedItem(int* counter, int v) noexcept: dtor_count(counter), value(v) {}
+
+        ~TrackedItem() noexcept
+        {
+            if (dtor_count != nullptr)
+            {
+                ++(*dtor_count);
+            }
+        }
+
+        TrackedItem(const TrackedItem&) = default;
+        TrackedItem& operator=(const TrackedItem&) = default;
+    };
+
+    SPSCQueue<int> q(4);
+    int out = -1;
+    EXPECT_FALSE(q.pop(out));
+
+    ASSERT_TRUE(q.push(1));
+    ASSERT_TRUE(q.push(2));
+    ASSERT_TRUE(q.push(3));
+    EXPECT_EQ(q.getSize(), 3U);
+    ASSERT_TRUE(q.pop(out));
+    ASSERT_TRUE(q.pop(out));
+    ASSERT_TRUE(q.push(4));
+    ASSERT_TRUE(q.push(5));
+    EXPECT_EQ(q.getSize(), 3U);
+    ASSERT_TRUE(q.pop(out));
+    EXPECT_EQ(out, 3);
+    ASSERT_TRUE(q.pop(out));
+    EXPECT_EQ(out, 4);
+    ASSERT_TRUE(q.pop(out));
+    EXPECT_EQ(out, 5);
+    EXPECT_FALSE(q.pop(out));
+
+    int dtor_calls = 0;
+    {
+        SPSCQueue<TrackedItem> non_empty(4);
+        ASSERT_TRUE(non_empty.push(&dtor_calls, 10));
+        ASSERT_TRUE(non_empty.push(&dtor_calls, 20));
+        EXPECT_EQ(dtor_calls, 0);
+    }
+    EXPECT_EQ(dtor_calls, 2);
+}
+
+TEST(AlignUtilsTest, MPMCQueueMultiProducerMultiConsumerContention)
+{
+    constexpr std::size_t kProducers = 2U;
+    constexpr std::size_t kConsumers = 4U;
+    constexpr std::uint64_t kPerProducer = 20000ULL;
+    constexpr std::uint64_t kTotalItems = kProducers * kPerProducer;
+
+    MPMCQueue<std::uint64_t> queue(8);
+    std::uint64_t empty_val = 0ULL;
+    EXPECT_FALSE(queue.pop(empty_val));
+
+    std::atomic<std::uint64_t> consumed { 0ULL };
+    std::atomic<std::uint64_t> checksum { 0ULL };
+
+    std::vector<std::thread> consumers;
+    consumers.reserve(kConsumers);
+    for (std::size_t c = 0U; c < kConsumers; ++c)
+    {
+        consumers.emplace_back([&]() {
+            std::uint64_t local_sum = 0ULL;
+            while (consumed.load(std::memory_order_acquire) < kTotalItems)
+            {
+                std::uint64_t v = 0ULL;
+                if (queue.pop(v))
+                {
+                    local_sum += v;
+                    consumed.fetch_add(1ULL, std::memory_order_acq_rel);
+                }
+            }
+            checksum.fetch_add(local_sum, std::memory_order_relaxed);
+        });
+    }
+
+    std::vector<std::thread> producers;
+    producers.reserve(kProducers);
+    for (std::size_t p = 0U; p < kProducers; ++p)
+    {
+        producers.emplace_back([&, p]() {
+            const std::uint64_t base = p * kPerProducer + 1ULL;
+            for (std::uint64_t i = 0ULL; i < kPerProducer; ++i)
+            {
+                while (!queue.push(base + i))
+                {
+                    std::this_thread::yield();
+                }
+            }
+        });
+    }
+
+    for (auto& t: producers)
+    {
+        t.join();
+    }
+    for (auto& t: consumers)
+    {
+        t.join();
+    }
+
+    EXPECT_EQ(consumed.load(std::memory_order_acquire), kTotalItems);
+    EXPECT_EQ(checksum.load(std::memory_order_relaxed), kTotalItems * (kTotalItems + 1ULL) / 2ULL);
 }
 
 } // namespace

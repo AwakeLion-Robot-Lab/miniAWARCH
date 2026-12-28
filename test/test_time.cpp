@@ -130,6 +130,9 @@ TEST(TimeDurationTest, SaturatingArithmeticAndTimespecRoundTrip)
     static_assert(max_d * -2 == min_d);
     static_assert(Duration::fromSeconds(std::numeric_limits<std::int64_t>::max()) == max_d);
 
+    const Duration rt_min = Duration::fromNanoseconds(std::numeric_limits<std::int64_t>::min());
+    EXPECT_EQ(-rt_min, Duration::max());
+
     const std::int64_t samples[] = {
         0,
         1,

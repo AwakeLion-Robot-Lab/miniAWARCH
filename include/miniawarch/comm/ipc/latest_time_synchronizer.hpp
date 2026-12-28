@@ -385,6 +385,12 @@ namespace comm {
                 void clear() noexcept;
 
                 void finishBatch() noexcept;
+
+                /***
+                 * @brief evict cached message when its age at `now_ns` exceeds `max_age`
+                 * @return `true` if a cached message was evicted
+                 */
+                bool pruneIfExpired(std::int64_t now_ns, osal::Duration max_age) noexcept;
             };
 
             /***

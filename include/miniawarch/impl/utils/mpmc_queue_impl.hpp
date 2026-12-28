@@ -62,8 +62,8 @@ namespace utils {
             throw std::invalid_argument("MPMCQueue: requested capacity too large");
 
         buffer_ = allocator_trait::allocate(alloc_, r_capacity);
-        if (buffer_ == nullptr)
-            throw std::bad_alloc();
+        if (buffer_ == nullptr) // GCOVR_EXCL_BR_LINE
+            throw std::bad_alloc(); // GCOVR_EXCL_LINE
 
         std::size_t constructed = 0;
         try

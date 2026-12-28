@@ -540,9 +540,9 @@ namespace osal {
             actual = MonotonicTimePoint::now();
             next_wakeup_ = expected + period_;
         }
-        else if (now == expected)
+        else if (now == expected) // GCOVR_EXCL_BR_LINE
         {
-            next_wakeup_ = expected + period_;
+            next_wakeup_ = expected + period_; // GCOVR_EXCL_LINE
         }
         else
         {

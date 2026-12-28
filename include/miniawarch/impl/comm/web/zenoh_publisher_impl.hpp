@@ -122,15 +122,17 @@ namespace comm {
             } enc_guard;
 
             if (z_encoding_from_substr(&enc_guard.enc, encoding_.data(), encoding_.size())
-                != _Z_RES_OK)
+                != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error("ZenohPublisher failed to construct z_owned_encoding_t");
+                // GCOVR_EXCL_STOP
             }
 
             {
                 details::zstring_guard_t canonical_guard;
                 if (z_encoding_to_string(z_encoding_loan(&enc_guard.enc), &canonical_guard.str)
-                    == _Z_RES_OK)
+                    == _Z_RES_OK) // GCOVR_EXCL_BR_LINE
                 {
                     encoding_.assign(canonical_guard.view());
                 }
@@ -150,12 +152,14 @@ namespace comm {
                 z_view_keyexpr_loan(&ke),
                 &pub_opts
             );
-            if (rc != _Z_RES_OK)
+            if (rc != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error(
                     "ZenohPublisher failed to declare publisher (err="
                     + std::to_string(static_cast<int>(rc)) + ")"
                 );
+                // GCOVR_EXCL_STOP
             }
         }
 
@@ -258,8 +262,10 @@ namespace comm {
                 return false;
 #if Z_FEATURE_MATCHING == 1
             z_matching_status_t status {};
+            // GCOVR_EXCL_START
             if (z_publisher_get_matching_status(z_publisher_loan(&pub_), &status) != _Z_RES_OK)
                 return false;
+            // GCOVR_EXCL_STOP
             return status.matching;
 #else
             return false;

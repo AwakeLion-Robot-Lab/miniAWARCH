@@ -16,6 +16,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -441,6 +442,13 @@ TEST(TfTraitsTest, StatefulTrackableJointForEachModifiedAndDebugUnitAssert)
     EXPECT_EQ(huge.normalized(), Rotation<double>::identity());
     const Rotation<float> huge_f { 0.0F, 1e20F, 0.0F, 0.0F };
     EXPECT_NEAR(huge_f.normalized().x, 1.0F, 1e-6F);
+
+    const Rotation<double> zero_q { 0.0, 0.0, 0.0, 0.0 };
+    EXPECT_EQ(zero_q.normalized(), Rotation<double>::identity());
+    const Rotation<double> nan_q { std::numeric_limits<double>::quiet_NaN(), 0.0, 0.0, 0.0 };
+    EXPECT_EQ(nan_q.normalized(), Rotation<double>::identity());
+    const Rotation<double> inf_q { std::numeric_limits<double>::infinity(), 0.0, 0.0, 0.0 };
+    EXPECT_EQ(inf_q.normalized(), Rotation<double>::identity());
 
 #if !defined(NDEBUG) && !defined(MANIF_NO_DEBUG)
     const Transform<double> invalid_tf { { 0.0, 0.0, 0.0 }, unnorm };

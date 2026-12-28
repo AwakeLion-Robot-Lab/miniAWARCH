@@ -2065,6 +2065,7 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     EXPECT_EQ(layout::getInlineDataOffset(3U, 8U), 0U);
     EXPECT_EQ(layout::getInlineDataOffset(4U, 3U), 0U);
     EXPECT_EQ(layout::getInlineDataOffset(std::numeric_limits<std::size_t>::max(), 8U), 0U);
+    EXPECT_EQ(layout::getInlineDataOffset(std::size_t { 1U } << 61U, 8U), 0U);
     EXPECT_EQ(layout::getInlineRegionSize(3U, 8U, 8U), 0U);
     EXPECT_EQ(layout::getInlineRegionSize(4U, 0U, 8U), 0U);
     EXPECT_EQ(layout::getInlineRegionSize(std::size_t { 1U } << 60U, 1024U, 64U), 0U);
@@ -2094,6 +2095,105 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     PathPlanMsg decoded_plan {};
     EXPECT_FALSE(Serializer<PathPlanMsg>::deserialize({}, decoded_plan));
     EXPECT_EQ(Serializer<PathPlanMsg>::tryView(mar::utils::MemPool::ReadHandle {}), nullptr);
+    EXPECT_FALSE(verifyFlatBuffer<Aligned16Table>({}));
+
+    {
+        mar::comm::FixedSlotAllocator alloc(scratch_slot.data(), 32U);
+        EXPECT_THROW((void)alloc.allocate(64U), mar::comm::details::slot_overflow_error_t);
+        EXPECT_NE(alloc.allocate(16U), nullptr);
+        EXPECT_THROW((void)alloc.allocate(16U), mar::comm::details::slot_overflow_error_t);
+
+        mar::comm::FixedSlotAllocator null_alloc(nullptr, 32U);
+        EXPECT_THROW((void)null_alloc.allocate(8U), mar::comm::details::slot_overflow_error_t);
+    }
+
+    {
+        const std::string topic = uniqueTopic("reconn/unavail");
+        auto pub = std::make_unique<Publisher<SmallImuMsg>>(topic, 4U);
+        Subscriber<SmallImuMsg> sub(topic, ReceivePolicy::Sequential);
+        EXPECT_FALSE(sub.subscribe().has_value());
+
+        ASSERT_TRUE(pub->publish(SmallImuMsg { 10ULL, 1U, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F }));
+        const auto got = sub.subscribe();
+        ASSERT_TRUE(got.has_value());
+        EXPECT_EQ(got->seq, 1U);
+
+        pub.reset();
+        EXPECT_EQ(sub.tryReconnect(), ReconnectStatus::Unavailable);
+        EXPECT_FALSE(sub.isConnected());
+        EXPECT_EQ(sub.getHistoryCapacity(), 0U);
+
+        const std::string shm_name = layout::encodeTopicSHMName(topic);
+        {
+            const std::size_t bytes =
+                layout::getInlineRegionSize(4U, sizeof(SmallImuMsg), alignof(SmallImuMsg));
+            SHM<SHMType::Normal> closed_shm(shm_name, bytes, SHMOpenMode::CreateExclusive);
+            std::memset(closed_shm.getData(), 0, layout::kHeaderSize);
+            auto* hdr = ::new (closed_shm.getData()) layout::TopicHeader {};
+            hdr->magic.store(layout::kMagic, std::memory_order_release);
+            hdr->topic_state.store(layout::TopicState::Closed, std::memory_order_release);
+            EXPECT_EQ(sub.tryReconnect(), ReconnectStatus::Unavailable);
+        }
+
+        const std::string pool_topic = uniqueTopic("reconn/pool_full");
+        auto pool_pub = std::make_unique<Publisher<LargeImageMsg>>(pool_topic, 4U);
+        Subscriber<LargeImageMsg> pool_sub(pool_topic, ReceivePolicy::Sequential);
+        pool_pub.reset();
+        EXPECT_EQ(pool_sub.tryReconnect(), ReconnectStatus::Unavailable);
+        EXPECT_EQ(pool_sub.getHistoryCapacity(), 0U);
+
+        Publisher<LargeImageMsg> pool_pub2(pool_topic, 4U);
+        std::vector<std::unique_ptr<Subscriber<LargeImageMsg>>> fillers;
+        fillers.reserve(mar::utils::MemPool::kMaxReaderOwners);
+        for (std::size_t i = 0; i < mar::utils::MemPool::kMaxReaderOwners; ++i)
+        {
+            fillers.push_back(std::make_unique<Subscriber<LargeImageMsg>>(pool_topic));
+        }
+        EXPECT_EQ(pool_sub.tryReconnect(), ReconnectStatus::Unavailable);
+    }
+
+    {
+        const std::string topic = uniqueTopic("rawvar/short_frame");
+        const std::string shm_name = layout::encodeTopicSHMName(topic);
+        constexpr std::uint32_t kDepth = 4U;
+        constexpr std::uint32_t kCap = 256U;
+        const std::size_t pool_bytes = mar::utils::PacketBuffer::getRegionSize(kDepth, kCap);
+        const std::size_t total_bytes = layout::getPoolTopicRegionSize(pool_bytes);
+        SHM<SHMType::Normal> raw(shm_name, total_bytes, SHMOpenMode::CreateExclusive);
+        ASSERT_TRUE(raw.tryLockRange(layout::kPublisherLockOffset, 1U));
+
+        std::byte* base = raw.getData();
+        std::memset(base, 0, layout::kHeaderSize);
+        auto* hdr = ::new (base) layout::TopicHeader {};
+        using Contract = mar::comm::details::TopicContract<CloudHeader>;
+        hdr->type_size = Contract::typeSize();
+        hdr->type_align = Contract::typeAlign();
+        hdr->depth = kDepth;
+        hdr->type_id = Contract::typeID();
+        hdr->total_bytes = static_cast<std::uint64_t>(total_bytes);
+        hdr->channel_mode = static_cast<std::uint8_t>(ChannelMode::RawPool);
+        hdr->serializer_id = Contract::serializerID();
+        hdr->capacity = kCap;
+        hdr->inline_stride = 0U;
+        hdr->head.store(0ULL, std::memory_order_relaxed);
+        hdr->topic_state.store(layout::TopicState::Active, std::memory_order_relaxed);
+        hdr->active_sub.store(0ULL, std::memory_order_relaxed);
+
+        mar::utils::PacketBuffer pkt(
+            base + layout::getPoolOffset(),
+            total_bytes - layout::getPoolOffset(),
+            kDepth,
+            kCap,
+            true
+        );
+        hdr->magic.store(layout::kMagic, std::memory_order_release);
+
+        Subscriber<CloudHeader> sub(topic, ReceivePolicy::Sequential);
+        auto wh = pkt.tryReserve();
+        ASSERT_TRUE(wh.has_value());
+        ASSERT_TRUE(pkt.commit(std::move(*wh), 4U));
+        EXPECT_FALSE(sub.tryBorrow().has_value());
+    }
 }
 
 } // namespace

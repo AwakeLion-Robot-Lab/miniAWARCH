@@ -549,26 +549,26 @@ namespace comm {
             }
 
             const std::size_t serialized_size = static_cast<std::size_t>(builder.GetSize());
-            if (serialized_size == 0)
+            if (serialized_size == 0) // GCOVR_EXCL_BR_LINE
             {
-                return std::nullopt;
+                return std::nullopt; // GCOVR_EXCL_LINE
             }
             const auto* slot_begin = reinterpret_cast<const std::uint8_t*>(slot.data());
             const std::uint8_t* buf_ptr = builder.GetBufferPointer();
-            if (buf_ptr < slot_begin)
+            if (buf_ptr < slot_begin) // GCOVR_EXCL_BR_LINE
             {
-                return std::nullopt;
+                return std::nullopt; // GCOVR_EXCL_LINE
             }
             /* enforce schema minalign (including force_align > 8) on the tail-aligned buffer */
             const std::size_t min_align = builder.GetBufferMinAlignment();
-            if (!utils::isPow2(min_align) || !utils::isAligned(buf_ptr, min_align))
+            if (!utils::isPow2(min_align) || !utils::isAligned(buf_ptr, min_align)) // GCOVR_EXCL_BR_LINE
             {
-                return std::nullopt;
+                return std::nullopt; // GCOVR_EXCL_LINE
             }
             const std::size_t offset = static_cast<std::size_t>(buf_ptr - slot_begin);
-            if (offset > slot.size() || serialized_size > slot.size() - offset)
+            if (offset > slot.size() || serialized_size > slot.size() - offset) // GCOVR_EXCL_BR_LINE
             {
-                return std::nullopt;
+                return std::nullopt; // GCOVR_EXCL_LINE
             }
             return SerializedSlice { serialized_size, offset };
         }

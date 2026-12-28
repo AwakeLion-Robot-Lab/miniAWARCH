@@ -914,4 +914,29 @@ TEST(LatestTimeSynchronizerTest, PruneReleasesBorrowedFramesWhenAllChannelsStop)
     EXPECT_EQ(p1.getDroppedCount(), 0U);
 }
 
+TEST(LatestTimeSynchronizerTest, PivotTimeoutAllChannelsSingleSampleAndUnsignedClamp)
+{
+    struct HugeUnsignedMsg {
+        std::uint64_t timestamp_ns { 0 };
+        std::uint32_t seq { 0 };
+    };
+
+    LatestTimeSynchronizer<HugeUnsignedMsg, CamMsg> sync;
+    sync.setPivotTimeout(Duration::fromMilliseconds(500));
+    EXPECT_EQ(sync.getPivotTimeout<0>(), Duration::fromMilliseconds(500));
+    EXPECT_EQ(sync.getPivotTimeout<1>(), Duration::fromMilliseconds(500));
+
+    ASSERT_TRUE(sync.push<0>(HugeUnsignedMsg { 10'000'000ULL, 1U }));
+    ASSERT_TRUE(sync.push<1>(CamMsg { 10'000'000LL, 1U }));
+    ASSERT_TRUE(sync.push<1>(CamMsg { 20'000'000LL, 2U }));
+    const auto synced = sync.trySync();
+    ASSERT_TRUE(synced.has_value());
+    EXPECT_EQ(sync.getPivotChannel(), std::optional<std::size_t>(1U));
+
+    ASSERT_TRUE(
+        sync.push<0>(HugeUnsignedMsg { std::numeric_limits<std::uint64_t>::max(), 2U })
+    );
+    EXPECT_EQ(sync.getSize<0>(), 1U);
+}
+
 } // namespace

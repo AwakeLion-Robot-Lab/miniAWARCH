@@ -1681,6 +1681,26 @@ public:
         return lines;
     }
 
+    void setSmallRecvBuffer(int bytes) noexcept
+    {
+        if (listen_fd_ >= 0)
+            (void)::setsockopt(listen_fd_, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+        if (client_fd_ >= 0)
+            (void)::setsockopt(client_fd_, SOL_SOCKET, SO_RCVBUF, &bytes, sizeof(bytes));
+    }
+
+    void resetClient() noexcept
+    {
+        if (client_fd_ >= 0)
+        {
+            struct linger lg { 1, 0 };
+            (void)::setsockopt(client_fd_, SOL_SOCKET, SO_LINGER, &lg, sizeof(lg));
+            (void)::close(client_fd_);
+            client_fd_ = -1;
+        }
+        pending_.clear();
+    }
+
     void closeClient() noexcept
     {
         if (client_fd_ >= 0)
@@ -1948,6 +1968,123 @@ TEST(TCPAppender, AsyncLoggerConcurrentStressOverLoopback)
     }
     EXPECT_EQ(app.getWriteErrors(), 0U);
     EXPECT_EQ(app.getDroppedCount(), 0U);
+}
+
+TEST(TCPAppender, NegativeTimestampPeerResetAndSendTimeoutDrop)
+{
+    {
+        std::array<char, 64> buf {};
+        mar::utils::details::logger_detail::line_builder_t b { buf.data(), buf.size(), 0U };
+        b.appendInt(-12345LL);
+        EXPECT_EQ(std::string_view(buf.data(), b.size), "-12345");
+
+        b.size = 0U;
+        b.appendInt(std::numeric_limits<std::int64_t>::min());
+        EXPECT_EQ(std::string_view(buf.data(), b.size), "-9223372036854775808");
+
+        EXPECT_EQ(mar::utils::details::logger_detail::remainingTimeoutMs(0ULL), 0);
+    }
+
+    {
+        LoopbackTCPServer server;
+        TCPAppender app(
+            "127.0.0.1",
+            server.port(),
+            TCPAppender::Option {
+                .connect_timeout_ms = 100U,
+                .send_timeout_ms = 50U,
+                .reconnect_interval_ms = 5000U,
+                .auto_reconnect = false,
+            }
+        );
+        ASSERT_TRUE(server.acceptClient());
+        EXPECT_TRUE(app.isConnected());
+
+        server.resetClient();
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+        Logger logger("tcp-rst", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        LOG_INFO(logger, "net", "after-rst");
+        EXPECT_FALSE(app.isConnected());
+        EXPECT_GE(app.getWriteErrors(), 1U);
+        EXPECT_GE(app.getDroppedCount(), 1U);
+    }
+
+    {
+        LoopbackTCPServer server;
+        server.setSmallRecvBuffer(4096);
+        TCPAppender app(
+            "127.0.0.1",
+            server.port(),
+            TCPAppender::Option {
+                .connect_timeout_ms = 100U,
+                .send_timeout_ms = 15U,
+                .reconnect_interval_ms = 5000U,
+                .auto_reconnect = false,
+            }
+        );
+        ASSERT_TRUE(server.acceptClient());
+        server.setSmallRecvBuffer(4096);
+        EXPECT_TRUE(app.isConnected());
+
+        Logger logger("tcp-stall", LogLevel::level::VERBOSE, Logger::Option { .async = false });
+        logger.setAppender(&app);
+        const std::string payload(220U, 'X');
+        for (int i = 0; i < 40000 && app.isConnected(); ++i)
+        {
+            logger.log(LogLevel::level::INFO, "stall", payload);
+        }
+        EXPECT_FALSE(app.isConnected());
+        EXPECT_GE(app.getWriteErrors(), 1U);
+        EXPECT_GE(app.getDroppedCount(), 1U);
+    }
+}
+
+TEST(LoggerAsync, ConcurrentSubmitRaceWithStopAndFlush)
+{
+    for (int round = 0; round < 6; ++round)
+    {
+        CaptureAppender cap;
+        Logger logger(
+            "race-stop",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 64U, .critical_capacity = 16U, .async = true }
+        );
+        logger.setAppender(&cap);
+        logger.start();
+
+        std::atomic<bool> go { false };
+        std::atomic<bool> stop_producers { false };
+        std::vector<std::thread> producers;
+        for (int t = 0; t < 4; ++t)
+        {
+            producers.emplace_back([&]() {
+                while (!go.load(std::memory_order_acquire))
+                    std::this_thread::yield();
+                while (!stop_producers.load(std::memory_order_relaxed))
+                {
+                    (void)logger.log(LogLevel::level::INFO, "race", "concurrent submission");
+                }
+            });
+        }
+        std::thread flusher([&]() {
+            while (!go.load(std::memory_order_acquire))
+                std::this_thread::yield();
+            for (int i = 0; i < 20; ++i)
+                logger.flush();
+        });
+
+        go.store(true, std::memory_order_release);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        logger.stop();
+        stop_producers.store(true, std::memory_order_release);
+
+        flusher.join();
+        for (auto& th: producers)
+            th.join();
+        EXPECT_GT(cap.count(), 0U);
+    }
 }
 
 } // namespace

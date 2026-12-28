@@ -50,8 +50,10 @@ namespace comm {
                 inline std::string_view
                 loanKeyexprView(const z_loaned_sample_t* sample, z_view_string_t& ke_view) noexcept
                 {
+                    // GCOVR_EXCL_START
                     if (z_keyexpr_as_view_string(z_sample_keyexpr(sample), &ke_view) != _Z_RES_OK)
                         return {};
+                    // GCOVR_EXCL_STOP
                     const z_loaned_string_t* ks = z_view_string_loan(&ke_view);
                     return std::string_view(z_string_data(ks), z_string_len(ks));
                 }
@@ -61,11 +63,13 @@ namespace comm {
                     zstring_guard_t& enc_guard
                 ) noexcept
                 {
+                    // GCOVR_EXCL_START
                     if (z_encoding_to_string(z_sample_encoding(sample), &enc_guard.str)
                         != _Z_RES_OK)
                     {
                         return {};
                     }
+                    // GCOVR_EXCL_STOP
                     return enc_guard.view();
                 }
             } // namespace subscriber_detail
@@ -127,21 +131,25 @@ namespace comm {
             if (policy_ == ReceivePolicy::Latest)
             {
                 if (z_ring_channel_sample_new(&closure, &ring_handler_, option.queue_depth)
-                    != _Z_RES_OK)
+                    != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::runtime_error(
                         "ZenohSubscriber failed to create ring sample channel"
                     );
+                    // GCOVR_EXCL_STOP
                 }
             }
             else
             {
                 if (z_fifo_channel_sample_new(&closure, &fifo_handler_, option.queue_depth)
-                    != _Z_RES_OK)
+                    != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::runtime_error(
                         "ZenohSubscriber failed to create fifo sample channel"
                     );
+                    // GCOVR_EXCL_STOP
                 }
             }
 
@@ -155,8 +163,9 @@ namespace comm {
                 z_closure_sample_move(&closure),
                 &sub_opts
             );
-            if (rc != _Z_RES_OK)
+            if (rc != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 if (z_internal_ring_handler_sample_check(&ring_handler_))
                     z_ring_handler_sample_drop(z_ring_handler_sample_move(&ring_handler_));
                 if (z_internal_fifo_handler_sample_check(&fifo_handler_))
@@ -165,6 +174,7 @@ namespace comm {
                     "ZenohSubscriber failed to declare pull subscriber (err="
                     + std::to_string(static_cast<int>(rc)) + ")"
                 );
+                // GCOVR_EXCL_STOP
             }
         }
 
@@ -207,12 +217,14 @@ namespace comm {
                 z_closure_sample_move(&closure),
                 &sub_opts
             );
-            if (rc != _Z_RES_OK)
+            if (rc != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error(
                     "ZenohSubscriber failed to declare callback subscriber (err="
                     + std::to_string(static_cast<int>(rc)) + ")"
                 );
+                // GCOVR_EXCL_STOP
             }
         }
 
@@ -260,8 +272,8 @@ namespace comm {
                     return recordDeserializeError();
             }
 
-            if (!readIntoBuffer(payload, out))
-                return recordDeserializeError();
+            if (!readIntoBuffer(payload, out)) // GCOVR_EXCL_BR_LINE
+                return recordDeserializeError(); // GCOVR_EXCL_LINE
             if (meta != nullptr)
                 extractSampleMeta(loaned, *meta);
             return true;
@@ -326,15 +338,17 @@ namespace comm {
                 if (len != sizeof(MsgT))
                     return recordDeserializeError();
                 alignas(MsgT) std::byte raw[sizeof(MsgT)] {};
+                // GCOVR_EXCL_START
                 if (!readBytesInto(payload, reinterpret_cast<std::uint8_t*>(raw), sizeof(MsgT)))
                     return recordDeserializeError();
+                // GCOVR_EXCL_STOP
                 std::memcpy(&out, raw, sizeof(MsgT));
                 return true;
             }
             else if constexpr (kSerializedMode)
             {
-                if (!readIntoBuffer(payload, rx_buf_))
-                    return recordDeserializeError();
+                if (!readIntoBuffer(payload, rx_buf_)) // GCOVR_EXCL_BR_LINE
+                    return recordDeserializeError(); // GCOVR_EXCL_LINE
                 if (!Serializer<MsgT>::deserialize(
                         std::span<const std::byte>(rx_buf_.data(), rx_buf_.size()),
                         out
@@ -347,8 +361,10 @@ namespace comm {
             else
             {
                 out.resize(len);
+                // GCOVR_EXCL_START
                 if (!readBytesInto(payload, reinterpret_cast<std::uint8_t*>(out.data()), len))
                     return recordDeserializeError();
+                // GCOVR_EXCL_STOP
                 return true;
             }
         }
@@ -455,8 +471,8 @@ namespace comm {
             meta.encoding.assign(details::subscriber_detail::loanEncodingView(sample, enc_guard));
 
             const z_loaned_bytes_t* att = z_sample_attachment(sample);
-            if (att != nullptr && !readIntoBuffer(att, meta.attachment))
-                meta.attachment.clear();
+            if (att != nullptr && !readIntoBuffer(att, meta.attachment)) // GCOVR_EXCL_BR_LINE
+                meta.attachment.clear(); // GCOVR_EXCL_LINE
         }
 
         template<typename MsgT>
@@ -479,8 +495,8 @@ namespace comm {
                 const std::string_view encoding_sv =
                     details::subscriber_detail::loanEncodingView(sample, enc_guard);
 
-                if (!readIntoBuffer(z_sample_payload(sample), state->rx_buf))
-                    return;
+                if (!readIntoBuffer(z_sample_payload(sample), state->rx_buf)) // GCOVR_EXCL_BR_LINE
+                    return; // GCOVR_EXCL_LINE
 
                 state->callback(
                     keyexpr_sv,

@@ -252,6 +252,12 @@ namespace comm {
                 void popFront() noexcept;
 
                 /***
+                 * @brief discard leading entries older than `ref_ts - span_ns`
+                 * @return number of entries removed from this channel
+                 */
+                std::size_t pruneLagging(std::int64_t ref_ts, std::uint64_t span_ns) noexcept;
+
+                /***
                  * @brief destroy all buffered entries and reset channel counters
                  */
                 void clear() noexcept;

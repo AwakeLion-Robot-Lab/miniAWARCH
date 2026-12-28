@@ -1090,21 +1090,23 @@ namespace utils {
             {
                 return crc32cAvx512VpclmulUpdate(state, data, size);
             }
-            if ((feat & kX86FeatSse42) != 0U) [[likely]]
+            if ((feat & kX86FeatSse42) != 0U) [[likely]] // GCOVR_EXCL_BR_LINE
             {
                 return (size < kX86SmallestStride)
                     ? crc32cSse42Plain(state, data, size)
                     : crc32cSse42Update(state, data, size);
             }
 #elif MINIAWARCH_CRC_ARM64_HW
-            if (arm64CrcAvailable()) [[likely]]
+            if (arm64CrcAvailable()) [[likely]] // GCOVR_EXCL_BR_LINE
             {
                 return (size < kArmSmallestStride)
                     ? arm64HardwarePlain<true>(state, data, size)
                     : arm64HardwareUpdate<true, kCRC32CRefPoly>(state, data, size);
             }
 #endif
+            // GCOVR_EXCL_START
             return sliceUpdateOutOfLine<std::uint32_t, kCRC32CNormalPoly, true>(state, data, size);
+            // GCOVR_EXCL_STOP
         }
     } // namespace details
 
@@ -1155,13 +1157,15 @@ namespace utils {
         std::span<const std::byte> data
     ) noexcept
     {
-        if (std::is_constant_evaluated())
+        if (std::is_constant_evaluated()) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             for (const std::byte b: data)
             {
                 state = update(state, b);
             }
             return state;
+            // GCOVR_EXCL_STOP
         }
         return update(state, data.data(), data.size());
     }

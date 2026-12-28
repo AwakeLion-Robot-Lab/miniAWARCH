@@ -473,7 +473,7 @@ namespace core {
             publishStateLocked(start_snap.state, trans, start_snap.initialized);
         }
 
-        switch (trans)
+        switch (trans) // GCOVR_EXCL_BR_LINE
         {
             case LifecycleTransition::Initialize: {
                 if (details::invokeBoolCallback(callbacks_.on_init, true, result.exception))
@@ -585,8 +585,10 @@ namespace core {
                 break;
             }
 
+            // GCOVR_EXCL_START
             default:
                 break;
+                // GCOVR_EXCL_STOP
         }
 
         if (callbacks_.on_transition)

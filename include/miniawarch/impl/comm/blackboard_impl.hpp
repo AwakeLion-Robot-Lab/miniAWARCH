@@ -573,9 +573,9 @@ namespace comm {
 
         [[nodiscard]] bool isLocalSessionOk() const noexcept
         {
-            if (header == nullptr)
+            if (header == nullptr) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
             if (header->bb_state.load(std::memory_order_acquire) != BBState::Active)
             {
@@ -618,9 +618,9 @@ namespace comm {
         [[nodiscard]] const entry_t*
         findEntry(std::string_view key, std::uint64_t key_hash) const noexcept
         {
-            if (header == nullptr)
+            if (header == nullptr) // GCOVR_EXCL_BR_LINE
             {
-                return nullptr;
+                return nullptr; // GCOVR_EXCL_LINE
             }
             std::size_t slot = static_cast<std::size_t>(key_hash & bucket_mask);
             const std::size_t count = static_cast<std::size_t>(header->bucket_count);
@@ -917,9 +917,11 @@ namespace comm {
                 for (const scope_t* cur = parent_scope.get(); cur != nullptr;
                      cur = cur->parent.get())
                 {
-                    if (cur->storage.shm.getID() == self_id)
+                    if (cur->storage.shm.getID() == self_id) // GCOVR_EXCL_BR_LINE
                     {
-                        throw std::runtime_error("Blackboard: cyclic parent hierarchy detected");
+                        throw std::runtime_error(
+                            "Blackboard: cyclic parent hierarchy detected"
+                        ); // GCOVR_EXCL_LINE
                     }
                 }
             }

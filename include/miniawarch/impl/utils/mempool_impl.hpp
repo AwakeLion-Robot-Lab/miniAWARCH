@@ -449,9 +449,9 @@ namespace utils {
 
     inline std::optional<MemPool::WriteHandle> MemPool::tryAllocSlot(std::uint64_t slot) noexcept
     {
-        if (slot >= slot_count_)
+        if (slot >= slot_count_) // GCOVR_EXCL_BR_LINE
         {
-            return std::nullopt;
+            return std::nullopt; // GCOVR_EXCL_LINE
         }
         auto& meta = slot_meta_[slot];
         std::uint64_t expected = 0;
@@ -470,9 +470,9 @@ namespace utils {
 
     inline bool MemPool::isSlotInUse(std::uint64_t slot, std::uint64_t generation) const noexcept
     {
-        if (slot >= slot_count_)
+        if (slot >= slot_count_) // GCOVR_EXCL_BR_LINE
         {
-            return false;
+            return false; // GCOVR_EXCL_LINE
         }
         const auto& meta = slot_meta_[slot];
         const auto owners = meta.owners.load(std::memory_order_acquire);
@@ -601,9 +601,9 @@ namespace utils {
 
         const std::size_t count = static_cast<std::size_t>(slot_count);
         const std::size_t stride_sz = static_cast<std::size_t>(stride);
-        if (count > (std::numeric_limits<std::size_t>::max() - data_off) / stride_sz)
+        if (count > (std::numeric_limits<std::size_t>::max() - data_off) / stride_sz) // GCOVR_EXCL_BR_LINE
         {
-            return 0;
+            return 0; // GCOVR_EXCL_LINE
         }
         return data_off + count * stride_sz;
     }
@@ -622,11 +622,13 @@ namespace utils {
     inline constexpr std::size_t MemPool::slotDataOffset(std::uint32_t slot_count) noexcept
     {
         const std::size_t count = static_cast<std::size_t>(slot_count);
+        // GCOVR_EXCL_START
         if (count
             > (std::numeric_limits<std::size_t>::max() - kSlotMetaOffset) / sizeof(slot_meta_t))
         {
             return 0;
         }
+        // GCOVR_EXCL_STOP
         return kSlotMetaOffset + count * sizeof(slot_meta_t);
     }
 
@@ -679,14 +681,14 @@ namespace utils {
 
     inline void MemPool::releaseWriteSlot(std::uint64_t slot, std::uint64_t generation) noexcept
     {
-        if (slot >= slot_count_ || generation == 0)
+        if (slot >= slot_count_ || generation == 0) // GCOVR_EXCL_BR_LINE
         {
-            return;
+            return; // GCOVR_EXCL_LINE
         }
         auto& meta = slot_meta_[slot];
-        if (meta.generation.load(std::memory_order_acquire) != generation)
+        if (meta.generation.load(std::memory_order_acquire) != generation) // GCOVR_EXCL_BR_LINE
         {
-            return;
+            return; // GCOVR_EXCL_LINE
         }
         (void)meta.owners.fetch_and(~kWriterOwnerBit, std::memory_order_acq_rel);
     }

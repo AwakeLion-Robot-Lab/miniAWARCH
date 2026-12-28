@@ -805,4 +805,104 @@ TEST(ZenohLifecycle, EarlySessionCloseAndDestructionSafety)
     EXPECT_FALSE(pull_sub.subscribe(out));
 }
 
+TEST(ZenohValidation, ClientFailureOptionsWrongSizesAndShortRawVariable)
+{
+    {
+        mar::ZenohSession::Option bad_client;
+        bad_client.mode = mar::ZenohMode::Client;
+        bad_client.multicast_scouting = false;
+        EXPECT_THROW((void)mar::ZenohSession(bad_client), std::invalid_argument);
+    }
+
+    {
+        mar::ZenohSession::Option refused_client;
+        refused_client.mode = mar::ZenohMode::Client;
+        refused_client.connect = { "tcp/127.0.0.1:" + std::to_string(pickFreeTCPPort()) };
+        refused_client.multicast_scouting = false;
+        EXPECT_THROW((void)mar::ZenohSession(refused_client), std::runtime_error);
+    }
+
+    {
+        mar::ZenohSession::Option opt = makePeerListenerOption(pickFreeTCPPort());
+        opt.add_timestamp = true;
+        opt.multicast_scouting = true;
+        opt.scouting_timeout_ms = 50U;
+        mar::ZenohSession session(opt);
+        EXPECT_TRUE(session.isOpen());
+        EXPECT_NE(session.loan(), nullptr);
+        EXPECT_NE(session.loanMut(), nullptr);
+    }
+
+    LoopbackSessionPair pair;
+
+    {
+        mar::ZenohPublisher<PODSample>::Option bad_opt;
+        bad_opt.capacity = mar::ZenohPublisher<PODSample>::kMaxPayloadSize + 1U;
+        EXPECT_THROW(
+            (void)mar::ZenohPublisher<PODSample>(
+                *pair.listener,
+                "test/zenoh/" + mar::test::uniqueTestName("badcap"),
+                bad_opt
+            ),
+            std::invalid_argument
+        );
+    }
+
+    {
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("badspan");
+        mar::ZenohPublisher<mar::msg::LogT> fb_pub(*pair.listener, topic + "/fb", 1024U);
+        EXPECT_FALSE(fb_pub.publish(std::span<const std::byte> {}));
+        EXPECT_EQ(fb_pub.getDroppedCount(), 1U);
+
+        mar::ZenohPublisher<PODSample> pod_pub(*pair.listener, topic + "/pod");
+        std::array<std::byte, 3U> short_bytes {};
+        EXPECT_FALSE(pod_pub.publish(std::span<const std::byte>(short_bytes)));
+        EXPECT_EQ(pod_pub.getDroppedCount(), 1U);
+    }
+
+    {
+        const std::string pod_topic = "test/zenoh/" + mar::test::uniqueTestName("podlen");
+        mar::ZenohPublisher<std::vector<std::byte>> raw_pub(*pair.listener, pod_topic);
+        mar::ZenohSubscriber<PODSample> pod_sub(
+            *pair.connector,
+            pod_topic,
+            mar::ZenohSubscriber<PODSample>::Option {
+                .policy = mar::ReceivePolicy::Sequential,
+                .queue_depth = 4U,
+            }
+        );
+        ASSERT_TRUE(waitUntil([&]() { return raw_pub.hasMatchingSubscribers(); }));
+
+        const std::vector<std::byte> bad_len(3U, std::byte { 0x42 });
+        ASSERT_TRUE(raw_pub.publish(bad_len));
+        ASSERT_TRUE(waitUntil([&]() {
+            PODSample sample {};
+            (void)pod_sub.subscribe(sample);
+            return pod_sub.getDeserializeErrorCount() >= 1U;
+        }));
+    }
+
+    {
+        const std::string var_topic = "test/zenoh/" + mar::test::uniqueTestName("varlen");
+        mar::ZenohPublisher<std::vector<std::byte>> raw_pub(*pair.listener, var_topic);
+        mar::ZenohSubscriber<mar::RawVariable<VarHeader>> var_sub(
+            *pair.connector,
+            var_topic,
+            mar::ZenohSubscriber<mar::RawVariable<VarHeader>>::Option {
+                .policy = mar::ReceivePolicy::Sequential,
+                .queue_depth = 4U,
+            }
+        );
+        ASSERT_TRUE(waitUntil([&]() { return raw_pub.hasMatchingSubscribers(); }));
+
+        const std::vector<std::byte> too_short(sizeof(VarHeader) - 1U, std::byte { 0x11 });
+        ASSERT_TRUE(raw_pub.publish(too_short));
+        ASSERT_TRUE(waitUntil([&]() {
+            std::vector<std::byte> out;
+            (void)var_sub.subscribeBytes(out);
+            return var_sub.getDeserializeErrorCount() >= 1U;
+        }));
+    }
+}
+
 } // namespace

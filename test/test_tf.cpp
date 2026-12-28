@@ -824,7 +824,77 @@ TEST(TfTest, LazyClockOverloadsAndSingleClockDefaultPublish)
     );
     EXPECT_TRUE((reader.isEdgeExpired<BaseLink, GimbalLink>()));
     EXPECT_FALSE((reader.syncEdge<BaseLink, GimbalLink>()));
+    EXPECT_FALSE(reader.syncAll());
+    EXPECT_FALSE(reader.syncAll(MonotonicTimePoint::now()));
     EXPECT_FALSE((tryLookupTransform<WorldLink, OpticalLink>(static_tf, reader).has_value()));
+    EXPECT_FALSE((tryLookupSE3<WorldLink, OpticalLink>(static_tf, reader).has_value()));
+}
+
+TEST(TfTest, SameFrameCastCachedClockReuseMovedSyncAndCorruptedStaticPull)
+{
+    const std::string dyn_name = "tf_edge_d/" + uniqueTestName("cov");
+    const std::string static_name = "tf_edge_s/" + uniqueTestName("cov");
+
+    const FullStaticTf::Tree static_init {
+        Joint<ImuLink>(Transform<double>::identity()),
+        Joint<CameraLink>(Transform<double>::identity()),
+        Joint<OpticalLink>(Transform<float>::identity())
+    };
+    const FullStaticTf static_tf(static_name, static_init);
+
+    FullDynamicTf writer(dyn_name);
+    FullDynamicTf reader(dyn_name, SHMOpenMode::OpenExisting);
+
+    writer.setTransform<WorldLink, BaseLink>(
+        Transform<double> { { 1.0, 0.0, 0.0 }, Rotation<double>::identity() },
+        Duration::fromSeconds(30)
+    );
+    writer.setTransform<BaseLink, GimbalLink>(
+        Transform<double> { { 0.0, 2.0, 0.0 }, Rotation<double>::identity() },
+        Duration::fromSeconds(30)
+    );
+    const auto both_tf = reader.tryLookupTransform<WorldLink, GimbalLink>();
+    ASSERT_TRUE(both_tf.has_value());
+    EXPECT_NEAR(both_tf->translation.x, 1.0, 1e-12);
+    EXPECT_NEAR(both_tf->translation.y, 2.0, 1e-12);
+
+    const WorldLink::Pose valid_pose(
+        Translation<double> { 3.0, 4.0, 5.0 },
+        Rotation<double>::identity()
+    );
+    const auto same_ok = tryCast<WorldLink>(valid_pose, static_tf, reader);
+    ASSERT_TRUE(same_ok.has_value());
+    EXPECT_NEAR(same_ok->value.translation.x, 3.0, 1e-12);
+
+    const WorldLink::Pose bad_pose(
+        Translation<double> { 3.0, 4.0, 5.0 },
+        Rotation<double> { 2.0, 0.0, 0.0, 0.0 }
+    );
+    EXPECT_FALSE(tryCast<WorldLink>(bad_pose, static_tf, reader).has_value());
+
+    FullDynamicTf moved(std::move(reader));
+    EXPECT_TRUE(moved.isSessionOk());
+    EXPECT_FALSE((reader.syncEdge<WorldLink, BaseLink>()));
+
+    const std::string expired_static_name = "tf_exp_s/" + uniqueTestName("cov");
+    mar::Blackboard bb(expired_static_name);
+    bb.add(
+        "base_link->imu_link",
+        StampedTransform<double> { Transform<double>::identity(), 0 },
+        Duration::zero()
+    );
+    bb.add(
+        "gimbal_link->camera_link",
+        StampedTransform<double> { Transform<double>::identity(), 0 },
+        Duration::zero()
+    );
+    bb.add(
+        "camera_link->optical_link",
+        StampedTransform<float> { Transform<float>::identity(), 0 },
+        Duration::zero()
+    );
+    bb.create(SHMOpenMode::CreateOrRecover);
+    EXPECT_THROW((FullStaticTf(expired_static_name, SHMOpenMode::OpenExisting)), std::runtime_error);
 }
 
 } // namespace

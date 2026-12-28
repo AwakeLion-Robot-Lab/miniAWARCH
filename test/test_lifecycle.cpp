@@ -1064,4 +1064,34 @@ TEST(LifecycleTest, DestructorNeverInvokesCallbacks)
     EXPECT_EQ(callback_invocations, 2);
 }
 
+TEST(LifecycleTest, SnapshotEqualityChecksEveryField)
+{
+    const LifecycleSnapshot base {
+        LifecycleState::Ready,
+        LifecycleTransition::Start,
+        true,
+        { 0U, 0U, 0U, 0U, 0U },
+        7ULL,
+    };
+
+    LifecycleSnapshot same = base;
+    EXPECT_EQ(base, same);
+
+    LifecycleSnapshot diff_state = base;
+    diff_state.state = LifecycleState::Running;
+    EXPECT_NE(base, diff_state);
+
+    LifecycleSnapshot diff_trans = base;
+    diff_trans.trans_state = LifecycleTransition::None;
+    EXPECT_NE(base, diff_trans);
+
+    LifecycleSnapshot diff_init = base;
+    diff_init.initialized = false;
+    EXPECT_NE(base, diff_init);
+
+    LifecycleSnapshot diff_epoch = base;
+    diff_epoch.epoch = 8ULL;
+    EXPECT_NE(base, diff_epoch);
+}
+
 } // namespace

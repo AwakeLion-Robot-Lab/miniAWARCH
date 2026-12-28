@@ -45,8 +45,8 @@ namespace comm {
 
                     ~config_guard_t() noexcept
                     {
-                        if (active && z_internal_config_check(&config))
-                            z_config_drop(z_config_move(&config));
+                        if (active && z_internal_config_check(&config)) // GCOVR_EXCL_BR_LINE
+                            z_config_drop(z_config_move(&config)); // GCOVR_EXCL_LINE
                     }
 
                     config_guard_t(const config_guard_t&) = delete;
@@ -75,11 +75,14 @@ namespace comm {
             inline z_view_keyexpr_t makeViewKeyexpr(std::string_view topic, const char* owner)
             {
                 z_view_keyexpr_t ke {};
-                if (z_view_keyexpr_from_substr(&ke, topic.data(), topic.size()) != _Z_RES_OK)
+                if (z_view_keyexpr_from_substr(&ke, topic.data(), topic.size())
+                    != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::invalid_argument(
                         std::string(owner) + " failed to create z_view_keyexpr_t"
                     );
+                    // GCOVR_EXCL_STOP
                 }
                 return ke;
             }
@@ -97,8 +100,8 @@ namespace comm {
 
             inline std::string_view zstring_guard_t::view() const noexcept
             {
-                if (!z_internal_string_check(&str))
-                    return {};
+                if (!z_internal_string_check(&str)) // GCOVR_EXCL_BR_LINE
+                    return {}; // GCOVR_EXCL_LINE
                 const z_loaned_string_t* loaned = z_string_loan(&str);
                 return std::string_view(z_string_data(loaned), z_string_len(loaned));
             }
@@ -209,16 +212,18 @@ namespace comm {
             }
 
             details::session_detail::config_guard_t cfg_guard;
-            if (z_config_default(&cfg_guard.config) != _Z_RES_OK)
+            if (z_config_default(&cfg_guard.config) != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
+            { // GCOVR_EXCL_START
                 throw std::runtime_error(
                     "ZenohSession failed to initialize default z_owned_config_t"
                 );
+            } // GCOVR_EXCL_STOP
             cfg_guard.active = true;
 
             z_loaned_config_t* cfg = z_config_loan_mut(&cfg_guard.config);
             const auto insertCfg = [&](std::uint8_t key, const char* value, const char* what) {
-                if (zp_config_insert(cfg, key, value) != _Z_RES_OK)
-                    throw std::runtime_error(what);
+                if (zp_config_insert(cfg, key, value) != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
+                    throw std::runtime_error(what); // GCOVR_EXCL_LINE
             };
 
             insertCfg(

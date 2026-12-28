@@ -408,13 +408,8 @@ namespace osal {
             return 0;
         }
 
-        template<typename Fn, typename... CallArgs>
-        struct thread_launch_context_t {
-            using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
-            using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
-
+        struct thread_launch_handshake_t {
             const ThreadOption* option { nullptr };
-            RawTuple raw_args;
             pthread_mutex_t mtx {};
             pthread_cond_t cv {};
             pid_t tid { 0 };
@@ -423,6 +418,217 @@ namespace osal {
             const char* error_stage { nullptr };
             std::exception_ptr copy_exception {};
             bool ready { false };
+        };
+
+        inline int prepareLaunchedThread(
+            const ThreadOption& opt,
+            pid_t& out_tid,
+            bool& out_invalid_arg,
+            const char*& out_stage
+        ) noexcept
+        {
+            out_tid = static_cast<pid_t>(::syscall(SYS_gettid));
+            int err = 0;
+
+            if (!opt.name.empty())
+            {
+                const int name_rc = ::pthread_setname_np(::pthread_self(), opt.name.c_str());
+                if (name_rc != 0) // GCOVR_EXCL_BR_LINE
+                {
+                    // GCOVR_EXCL_START
+                    err = name_rc;
+                    out_stage = "osal::Thread: pthread_setname_np failed";
+                    // GCOVR_EXCL_STOP
+                }
+            }
+
+            if (err == 0)
+            {
+                err = applyCurrentThreadSchedule(opt, false, out_stage);
+            }
+
+            if (err == 0 && opt.prefault_bytes > 0U)
+            {
+                err = checkAndPrefaultCurrentThread(opt.prefault_bytes, out_invalid_arg, out_stage);
+            }
+
+            return err;
+        }
+
+        inline bool finishLaunchHandshake(
+            thread_launch_handshake_t& hs,
+            pid_t self_tid,
+            int err,
+            bool is_invalid_arg,
+            const char* stage,
+            std::exception_ptr copy_ex
+        ) noexcept
+        {
+            const bool ok = (err == 0 && !copy_ex);
+            /* signal under mtx so parent cannot destroy ctx before pthread_cond_signal returns */
+            (void)::pthread_mutex_lock(&hs.mtx);
+            hs.tid = self_tid;
+            hs.sys_errno = err;
+            hs.invalid_arg = is_invalid_arg;
+            hs.error_stage = stage;
+            hs.copy_exception = std::move(copy_ex);
+            hs.ready = true;
+            (void)::pthread_cond_signal(&hs.cv);
+            (void)::pthread_mutex_unlock(&hs.mtx);
+            return ok;
+        }
+
+        inline void spawnAndWaitPthread(
+            const ThreadOption& option,
+            void* (*entry)(void*),
+            thread_launch_handshake_t& hs,
+            void* raw_ctx,
+            pthread_t& out_handle,
+            pid_t& out_tid
+        )
+        {
+            option.validate();
+
+            pthread_attr_guard_t attr_guard;
+            if (option.stack_size != 0U)
+            {
+                const std::size_t aligned_stack =
+                    roundUpToPage(option.stack_size, pageSizeBytes());
+                const int stack_rc = ::pthread_attr_setstacksize(attr_guard.get(), aligned_stack);
+                if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
+                {
+                    // GCOVR_EXCL_START
+                    throw std::system_error(
+                        stack_rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_attr_setstacksize failed"
+                    );
+                    // GCOVR_EXCL_STOP
+                }
+            }
+
+            if (option.affinity.has_value())
+            {
+                const int aff_rc = ::pthread_attr_setaffinity_np(
+                    attr_guard.get(),
+                    sizeof(cpu_set_t),
+                    &option.affinity->getNativeHandle()
+                );
+                if (aff_rc != 0) // GCOVR_EXCL_BR_LINE
+                {
+                    // GCOVR_EXCL_START
+                    throw std::system_error(
+                        aff_rc,
+                        std::generic_category(),
+                        "osal::Thread: pthread_attr_setaffinity_np failed"
+                    );
+                    // GCOVR_EXCL_STOP
+                }
+            }
+
+            const int inherit_rc =
+                ::pthread_attr_setinheritsched(attr_guard.get(), PTHREAD_EXPLICIT_SCHED);
+            if (inherit_rc != 0) // GCOVR_EXCL_BR_LINE
+            {
+                // GCOVR_EXCL_START
+                throw std::system_error(
+                    inherit_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_attr_setinheritsched failed"
+                );
+                // GCOVR_EXCL_STOP
+            }
+
+            /* pthread_attr_setschedpolicy rejects SCHED_RESET_ON_FORK; trampoline adds it later */
+            const int attr_policy =
+                isRealtimePolicy(option.policy) ? toPosixSchedPolicy(option.policy) : SCHED_OTHER;
+            const int policy_rc = ::pthread_attr_setschedpolicy(attr_guard.get(), attr_policy);
+            if (policy_rc != 0) // GCOVR_EXCL_BR_LINE
+            {
+                // GCOVR_EXCL_START
+                throw std::system_error(
+                    policy_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_attr_setschedpolicy failed"
+                );
+                // GCOVR_EXCL_STOP
+            }
+
+            struct sched_param sp {};
+            sp.sched_priority = isRealtimePolicy(option.policy) ? option.priority : 0;
+            const int param_rc = ::pthread_attr_setschedparam(attr_guard.get(), &sp);
+            if (param_rc != 0) // GCOVR_EXCL_BR_LINE
+            {
+                // GCOVR_EXCL_START
+                throw std::system_error(
+                    param_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_attr_setschedparam failed"
+                );
+                // GCOVR_EXCL_STOP
+            }
+
+            handshake_sync_guard_t sync_guard(hs.mtx, hs.cv);
+
+            pthread_t created {};
+            const int create_rc = ::pthread_create(&created, attr_guard.get(), entry, raw_ctx);
+            if (create_rc != 0)
+            {
+                throw std::system_error(
+                    create_rc,
+                    std::generic_category(),
+                    "osal::Thread: pthread_create failed"
+                );
+            }
+
+            (void)::pthread_mutex_lock(&hs.mtx);
+            while (!hs.ready)
+            {
+                (void)::pthread_cond_wait(&hs.cv, &hs.mtx);
+            }
+            const pid_t child_tid = hs.tid;
+            const int child_errno = hs.sys_errno;
+            const bool child_invalid_arg = hs.invalid_arg;
+            const char* child_stage = hs.error_stage;
+            std::exception_ptr child_copy_ex = std::move(hs.copy_exception);
+            (void)::pthread_mutex_unlock(&hs.mtx);
+
+            if (child_errno != 0 || child_copy_ex)
+            {
+                if (::pthread_join(created, nullptr) != 0) // GCOVR_EXCL_BR_LINE
+                {
+                    std::terminate(); // GCOVR_EXCL_LINE
+                }
+                if (child_copy_ex)
+                {
+                    std::rethrow_exception(child_copy_ex);
+                }
+                if (child_invalid_arg)
+                {
+                    throw std::invalid_argument(
+                        child_stage != nullptr ? child_stage // GCOVR_EXCL_BR_LINE
+                                               : "osal::Thread: invalid startup argument"
+                    );
+                }
+                throw std::system_error(
+                    child_errno,
+                    std::generic_category(),
+                    child_stage != nullptr ? child_stage // GCOVR_EXCL_BR_LINE
+                                           : "osal::Thread: startup configuration failed"
+                );
+            }
+
+            out_handle = created;
+            out_tid = child_tid;
+        }
+
+        template<typename Fn, typename... CallArgs>
+        struct thread_launch_context_t {
+            using RawTuple = std::tuple<Fn&&, CallArgs&&...>;
+            using TaskTuple = std::tuple<std::decay_t<Fn>, std::decay_t<CallArgs>...>;
+
+            thread_launch_handshake_t hs {};
+            RawTuple raw_args;
 
             template<std::size_t... Is>
             void emplaceTask(std::optional<TaskTuple>& dst, std::index_sequence<Is...>)
@@ -444,34 +650,11 @@ namespace osal {
             static void* trampoline(void* raw) noexcept
             {
                 auto* ctx = static_cast<thread_launch_context_t*>(raw);
-                const ThreadOption& opt = *ctx->option;
-
-                const pid_t self_tid = static_cast<pid_t>(::syscall(SYS_gettid));
-                int err = 0;
+                pid_t self_tid = 0;
                 bool is_invalid_arg = false;
                 const char* stage = nullptr;
-
-                if (!opt.name.empty())
-                {
-                    const int name_rc = ::pthread_setname_np(::pthread_self(), opt.name.c_str());
-                    if (name_rc != 0) // GCOVR_EXCL_BR_LINE
-                    {
-                        // GCOVR_EXCL_START
-                        err = name_rc;
-                        stage = "osal::Thread: pthread_setname_np failed";
-                        // GCOVR_EXCL_STOP
-                    }
-                }
-
-                if (err == 0)
-                {
-                    err = applyCurrentThreadSchedule(opt, false, stage);
-                }
-
-                if (err == 0 && opt.prefault_bytes > 0U)
-                {
-                    err = checkAndPrefaultCurrentThread(opt.prefault_bytes, is_invalid_arg, stage);
-                }
+                const int err =
+                    prepareLaunchedThread(*ctx->hs.option, self_tid, is_invalid_arg, stage);
 
                 std::optional<TaskTuple> task;
                 std::exception_ptr copy_ex;
@@ -489,20 +672,14 @@ namespace osal {
                     }
                 }
 
-                const bool ok = (err == 0 && !copy_ex);
-                /* signal under mtx so parent cannot destroy ctx before pthread_cond_signal returns
-                 */
-                (void)::pthread_mutex_lock(&ctx->mtx);
-                ctx->tid = self_tid;
-                ctx->sys_errno = err;
-                ctx->invalid_arg = is_invalid_arg;
-                ctx->error_stage = stage;
-                ctx->copy_exception = std::move(copy_ex);
-                ctx->ready = true;
-                (void)::pthread_cond_signal(&ctx->cv);
-                (void)::pthread_mutex_unlock(&ctx->mtx);
-
-                if (!ok)
+                if (!finishLaunchHandshake(
+                        ctx->hs,
+                        self_tid,
+                        err,
+                        is_invalid_arg,
+                        stage,
+                        std::move(copy_ex)
+                    ))
                 {
                     return nullptr;
                 }
@@ -876,152 +1053,19 @@ namespace osal {
     template<typename Fn, typename... CallArgs>
     inline void Thread::start(const ThreadOption& option, Fn&& fn, CallArgs&&... args)
     {
-        option.validate();
-
-        details::pthread_attr_guard_t attr_guard;
-        if (option.stack_size != 0U)
-        {
-            const std::size_t aligned_stack =
-                details::roundUpToPage(option.stack_size, details::pageSizeBytes());
-            const int stack_rc = ::pthread_attr_setstacksize(attr_guard.get(), aligned_stack);
-            if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
-            {
-                // GCOVR_EXCL_START
-                throw std::system_error(
-                    stack_rc,
-                    std::generic_category(),
-                    "osal::Thread: pthread_attr_setstacksize failed"
-                );
-                // GCOVR_EXCL_STOP
-            }
-        }
-
-        if (option.affinity.has_value())
-        {
-            const int aff_rc = ::pthread_attr_setaffinity_np(
-                attr_guard.get(),
-                sizeof(cpu_set_t),
-                &option.affinity->getNativeHandle()
-            );
-            if (aff_rc != 0) // GCOVR_EXCL_BR_LINE
-            {
-                // GCOVR_EXCL_START
-                throw std::system_error(
-                    aff_rc,
-                    std::generic_category(),
-                    "osal::Thread: pthread_attr_setaffinity_np failed"
-                );
-                // GCOVR_EXCL_STOP
-            }
-        }
-
-        const int inherit_rc =
-            ::pthread_attr_setinheritsched(attr_guard.get(), PTHREAD_EXPLICIT_SCHED);
-        if (inherit_rc != 0) // GCOVR_EXCL_BR_LINE
-        {
-            // GCOVR_EXCL_START
-            throw std::system_error(
-                inherit_rc,
-                std::generic_category(),
-                "osal::Thread: pthread_attr_setinheritsched failed"
-            );
-            // GCOVR_EXCL_STOP
-        }
-
-        /* pthread_attr_setschedpolicy rejects SCHED_RESET_ON_FORK; trampoline adds it later */
-        const int attr_policy =
-            details::isRealtimePolicy(option.policy) ? details::toPosixSchedPolicy(option.policy)
-                                                     : SCHED_OTHER;
-        const int policy_rc = ::pthread_attr_setschedpolicy(attr_guard.get(), attr_policy);
-        if (policy_rc != 0) // GCOVR_EXCL_BR_LINE
-        {
-            // GCOVR_EXCL_START
-            throw std::system_error(
-                policy_rc,
-                std::generic_category(),
-                "osal::Thread: pthread_attr_setschedpolicy failed"
-            );
-            // GCOVR_EXCL_STOP
-        }
-
-        struct sched_param sp {};
-        sp.sched_priority = details::isRealtimePolicy(option.policy) ? option.priority : 0;
-        const int param_rc = ::pthread_attr_setschedparam(attr_guard.get(), &sp);
-        if (param_rc != 0) // GCOVR_EXCL_BR_LINE
-        {
-            // GCOVR_EXCL_START
-            throw std::system_error(
-                param_rc,
-                std::generic_category(),
-                "osal::Thread: pthread_attr_setschedparam failed"
-            );
-            // GCOVR_EXCL_STOP
-        }
-
         using LaunchContext = details::thread_launch_context_t<Fn, CallArgs...>;
         LaunchContext ctx {
-            &option,
+            details::thread_launch_handshake_t { &option },
             std::forward_as_tuple(std::forward<Fn>(fn), std::forward<CallArgs>(args)...),
-            pthread_mutex_t {},
-            pthread_cond_t {},
-            0,
-            0,
-            false,
-            nullptr,
-            nullptr,
-            false,
         };
-        details::handshake_sync_guard_t sync_guard(ctx.mtx, ctx.cv);
-
-        pthread_t created {};
-        const int create_rc =
-            ::pthread_create(&created, attr_guard.get(), &LaunchContext::trampoline, &ctx);
-        if (create_rc != 0)
-        {
-            throw std::system_error(
-                create_rc,
-                std::generic_category(),
-                "osal::Thread: pthread_create failed"
-            );
-        }
-
-        (void)::pthread_mutex_lock(&ctx.mtx);
-        while (!ctx.ready)
-        {
-            (void)::pthread_cond_wait(&ctx.cv, &ctx.mtx);
-        }
-        const pid_t child_tid = ctx.tid;
-        const int child_errno = ctx.sys_errno;
-        const bool child_invalid_arg = ctx.invalid_arg;
-        const char* child_stage = ctx.error_stage;
-        std::exception_ptr child_copy_ex = std::move(ctx.copy_exception);
-        (void)::pthread_mutex_unlock(&ctx.mtx);
-
-        if (child_errno != 0 || child_copy_ex)
-        {
-            if (::pthread_join(created, nullptr) != 0) // GCOVR_EXCL_BR_LINE
-            {
-                std::terminate(); // GCOVR_EXCL_LINE
-            }
-            if (child_copy_ex)
-            {
-                std::rethrow_exception(child_copy_ex);
-            }
-            if (child_invalid_arg)
-            {
-                throw std::invalid_argument(
-                    child_stage != nullptr ? child_stage : "osal::Thread: invalid startup argument"
-                );
-            }
-            throw std::system_error(
-                child_errno,
-                std::generic_category(),
-                child_stage != nullptr ? child_stage : "osal::Thread: startup configuration failed"
-            );
-        }
-
-        handle_ = created;
-        tid_ = child_tid;
+        details::spawnAndWaitPthread(
+            option,
+            &LaunchContext::trampoline,
+            ctx.hs,
+            &ctx,
+            handle_,
+            tid_
+        );
         joinable_ = true;
     }
 

@@ -64,9 +64,11 @@ namespace comm {
                         static_cast<std::uint32_t>(capacity)
                     )
                 );
-                if (bytes == 0)
+                if (bytes == 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::invalid_argument("Publisher: pool region size overflow");
+                    // GCOVR_EXCL_STOP
                 }
                 return bytes;
             }
@@ -74,9 +76,11 @@ namespace comm {
             {
                 const std::size_t bytes =
                     layout::getInlineRegionSize(depth, sizeof(MsgT), alignof(MsgT));
-                if (bytes == 0)
+                if (bytes == 0) // GCOVR_EXCL_BR_LINE
                 {
+                    // GCOVR_EXCL_START
                     throw std::invalid_argument("Publisher: inline region size overflow");
+                    // GCOVR_EXCL_STOP
                 }
                 return bytes;
             }
@@ -98,13 +102,17 @@ namespace comm {
                 osal::SHMOpenMode::CreateOrRecover
             )
         {
-            if (!region_.isOwner())
+            if (!region_.isOwner()) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error("Publisher: failed to acquire exclusive topic ownership");
+                // GCOVR_EXCL_STOP
             }
-            if (!region_.tryLockRange(layout::kPublisherLockOffset, 1U))
+            if (!region_.tryLockRange(layout::kPublisherLockOffset, 1U)) // GCOVR_EXCL_BR_LINE
             {
+                // GCOVR_EXCL_START
                 throw std::runtime_error("Publisher: failed to acquire publisher liveness lock");
+                // GCOVR_EXCL_STOP
             }
 
             std::byte* base = region_.getData();

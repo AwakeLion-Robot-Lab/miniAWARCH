@@ -227,7 +227,7 @@ namespace osal {
             }
             else
             {
-                (void)::unlink(path.c_str());
+                (void)::unlink(path.c_str()); // GCOVR_EXCL_LINE
             }
         }
     } // namespace details

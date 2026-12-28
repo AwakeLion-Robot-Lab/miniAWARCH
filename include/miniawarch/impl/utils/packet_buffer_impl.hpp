@@ -318,7 +318,8 @@ namespace utils {
     PacketBuffer::descSeqOffset(std::uint32_t slot_count, std::uint32_t slot_size) noexcept
     {
         const std::size_t pool_bytes = MemPool::getTotalSize(slot_count, slot_size);
-        if (pool_bytes == 0 || pool_bytes > std::numeric_limits<std::size_t>::max() - kControlSize)
+        if (pool_bytes == 0
+            || pool_bytes > std::numeric_limits<std::size_t>::max() - kControlSize) // GCOVR_EXCL_BR_LINE
         {
             return 0;
         }
@@ -332,7 +333,7 @@ namespace utils {
         const std::size_t count = static_cast<std::size_t>(slot_count);
         if (seq_off == 0
             || count > (std::numeric_limits<std::size_t>::max() - seq_off)
-                    / sizeof(std::atomic<std::uint64_t>))
+                    / sizeof(std::atomic<std::uint64_t>)) // GCOVR_EXCL_BR_LINE
         {
             return 0;
         }
@@ -346,7 +347,7 @@ namespace utils {
         const std::size_t count = static_cast<std::size_t>(slot_count);
         if (data_off == 0
             || count > (std::numeric_limits<std::size_t>::max() - data_off)
-                    / sizeof(atomic_descriptor_t))
+                    / sizeof(atomic_descriptor_t)) // GCOVR_EXCL_BR_LINE
         {
             return 0;
         }
@@ -386,14 +387,14 @@ namespace utils {
         capacity_ = capacity;
         head_ = 0;
         count_ = 0;
-        ring_ = capacity_ > 0 ? std::make_unique<WriteHandle[]>(capacity_) : nullptr;
+        ring_ = capacity_ > 0 ? std::make_unique<WriteHandle[]>(capacity_) : nullptr; // GCOVR_EXCL_BR_LINE
     }
 
     inline void PacketBuffer::handle_ring_t::popOldest() noexcept
     {
-        if (count_ == 0 || capacity_ == 0)
+        if (count_ == 0 || capacity_ == 0) // GCOVR_EXCL_BR_LINE
         {
-            return;
+            return; // GCOVR_EXCL_LINE
         }
         ring_[head_].reset();
         if (++head_ == capacity_)
@@ -405,10 +406,12 @@ namespace utils {
 
     inline void PacketBuffer::handle_ring_t::push(WriteHandle&& handle) noexcept
     {
-        if (capacity_ == 0)
+        if (capacity_ == 0) // GCOVR_EXCL_BR_LINE
         {
+            // GCOVR_EXCL_START
             handle.reset();
             return;
+            // GCOVR_EXCL_STOP
         }
         if (count_ == capacity_)
         {

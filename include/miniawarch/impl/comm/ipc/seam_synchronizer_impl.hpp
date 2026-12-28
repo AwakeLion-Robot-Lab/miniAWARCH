@@ -93,6 +93,24 @@ namespace comm {
 
         template<std::size_t QueueCapacity, typename... MsgTs>
         template<typename MsgT>
+        inline std::size_t
+        SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::pruneLagging(
+            std::int64_t ref_ts,
+            std::uint64_t span_ns
+        ) noexcept
+        {
+            std::size_t removed = 0;
+            while (!empty() && Base::nonNegativeDiffNs(ref_ts, front().timestamp_ns) > span_ns)
+            {
+                popFront();
+                ++discarded;
+                ++removed;
+            }
+            return removed;
+        }
+
+        template<std::size_t QueueCapacity, typename... MsgTs>
+        template<typename MsgT>
         inline void
         SEAMSynchronizer<QueueCapacity, MsgTs...>::channel_queue_t<MsgT>::clear() noexcept
         {
@@ -373,19 +391,7 @@ namespace comm {
         ) noexcept
         {
             std::size_t removed = 0;
-            (
-                [&]() noexcept {
-                    auto& q = std::get<Is>(queues_);
-                    while (!q.empty()
-                           && Base::nonNegativeDiffNs(ref_ts, q.front().timestamp_ns) > span_ns)
-                    {
-                        q.popFront();
-                        ++q.discarded;
-                        ++removed;
-                    }
-                }(),
-                ...
-            );
+            ((removed += std::get<Is>(queues_).pruneLagging(ref_ts, span_ns)), ...);
             return removed;
         }
 

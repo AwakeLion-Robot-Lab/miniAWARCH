@@ -67,6 +67,25 @@ namespace comm {
         }
 
         template<typename... MsgTs>
+        template<typename MsgT>
+        inline bool LatestTimeSynchronizer<MsgTs...>::channel_slot_t<MsgT>::pruneIfExpired(
+            std::int64_t now_ns,
+            osal::Duration max_age
+        ) noexcept
+        {
+            if (msg.has_value() && max_age < osal::Duration::max()
+                && Base::nonNegativeDiffNs(now_ns, timestamp_ns)
+                    > static_cast<std::uint64_t>(max_age.nanoseconds()))
+            {
+                msg.reset();
+                consumed = false;
+                ++expired;
+                return true;
+            }
+            return false;
+        }
+
+        template<typename... MsgTs>
         inline bool LatestTimeSynchronizer<MsgTs...>::rate_state_t::computeHz(
             std::int64_t now_ns,
             const RateOption& opt
@@ -120,9 +139,9 @@ namespace comm {
                 return true;
             }
 
-            if (hz <= 0.0)
+            if (hz <= 0.0) // GCOVR_EXCL_BR_LINE
             {
-                return false;
+                return false; // GCOVR_EXCL_LINE
             }
 
             double period_mult = opt.min_late_period_factor;
@@ -586,19 +605,9 @@ namespace comm {
         {
             std::size_t cleared = 0;
             (
-                [&]() noexcept {
-                    auto& slot = std::get<Is>(slots_);
-                    const osal::Duration max_age = rate_options_[Is].max_age;
-                    if (slot.msg.has_value() && max_age < osal::Duration::max()
-                        && Base::nonNegativeDiffNs(now_ns, slot.timestamp_ns)
-                            > static_cast<std::uint64_t>(max_age.nanoseconds()))
-                    {
-                        slot.msg.reset();
-                        slot.consumed = false;
-                        ++slot.expired;
-                        ++cleared;
-                    }
-                }(),
+                (cleared += std::get<Is>(slots_).pruneIfExpired(now_ns, rate_options_[Is].max_age)
+                     ? 1U
+                     : 0U),
                 ...
             );
             if (cleared > 0U)

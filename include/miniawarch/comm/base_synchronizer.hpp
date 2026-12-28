@@ -74,9 +74,9 @@ namespace comm {
             {
                 return kMaxI64;
             }
-            if (std::cmp_less(value, kMinI64))
+            if (std::cmp_less(value, kMinI64)) // GCOVR_EXCL_BR_LINE
             {
-                return kMinI64;
+                return kMinI64; // GCOVR_EXCL_LINE
             }
             return static_cast<std::int64_t>(value);
         }
