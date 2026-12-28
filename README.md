@@ -49,6 +49,7 @@ Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for re
 #### What it can do
 
 - **Build real-time Linux control loops with header-only C++20 components.**
+- **Manage node startup, standby, fault handling, and teardown with a deterministic five-state lifecycle machine**: real-time loops check active state through wait-free snapshots while initialization-gated shutdown avoids cleaning up half-initialized resources.
 - **Exchange data directly over shared memory between independent processes on one Linux board, with no central broker daemon.**
 - **Serve control loops and recorders from the same topic**: each subscriber reads either the latest frame or consecutive retained history frames in order, matching ROS 2 QoS semantics.
 - **Share typed state data and runtime parameters across processes through a shared-memory blackboard**: real-time threads read values on a lock-free, heap-free path and resolve inherited keys across parent-child blackboards, **enabling live debug parameter tuning**.
@@ -163,7 +164,7 @@ Once integrated through CMake, `xmake`, or `pkg-config`, include `#include "mini
 
 ## Architecture
 
-Solid arrows show active dependencies; dashed arrows mark planned targets.
+Arrows show active target dependencies.
 
 ```mermaid
 flowchart TB
@@ -175,10 +176,10 @@ flowchart TB
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
-    App -.-> Core
-    Core -.-> CommIpc
-    Core -.-> Utils
-    Core -.-> AL
+    App --> Core
+    Core --> CommIpc
+    Core --> Utils
+    Core --> AL
     App --> Msgs
     App --> CommWeb
     App --> CommIpc
@@ -195,7 +196,7 @@ flowchart TB
 | `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, shared blackboards, shared-memory coordinate transforms, and multi-sensor synchronizers. |
 | `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Shallow `zenoh-pico` remote pub/sub wrappers reusing local topic names and borrowed shared-memory slices. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits. |
-| `miniawarch-core` | `include/miniawarch/core/` | Planned runtime layer for node lifecycles, executors, and lock-free parameter updates. |
+| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state node lifecycle management (`Lifecycle`), with node, executor, and atomic parameter update runtimes planned for Phase 2. |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
 
@@ -259,7 +260,7 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 | Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, URDF 1.0 parsing, hardware CRC, and compile-time coordinate transform trees. |
 | Local IPC, remote transport, and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel local pub/sub, FlatBuffers schema generation, shared blackboards, shared-memory coordinate transforms, synchronizers, shallow `zenoh-pico` remote pub/sub, and built-in messages. |
 | Real-time pub/sub, topic bridge, and `examples/` | Phase 1 | Real-time pub/sub wrappers, zero-copy local-to-remote topic bridging, and runnable multi-process demos. |
-| `miniawarch-core` and ReadTheDocs | Phase 2 | Node lifecycle and executor runtime, atomic parameter updates, API reference, and cookbook. |
+| `miniawarch-core` and ReadTheDocs | Phase 2 | Five-state `Lifecycle` state machine ready; `Node`/`Executor` runtime, atomic parameter updates, API reference, and cookbook in Phase 2. |
 | Linux peripheral HAL and ARM64 board bring-up | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi. |
 | 32-bit ARM, RISC-V Linux, and inter-processor communication | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
 | Multi-vendor SoC adapters (`miniAWARCH-plugins`) | Companion repo | Vendor SDK integrations kept outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` and Sophgo `CVI` components. |
@@ -276,6 +277,7 @@ See [.todo](.todo) ([中文](docs/zh_CN.todo)) and [docs/PRD.md](docs/PRD.md) fo
 | [Synchronizer Design](docs/design/comm-synchronizer.md) ([中文](docs/design/comm-synchronizer.zh_CN.md)) | Multi-sensor pipeline authors | Bounded-disparity and latest-time synchronization, pool headroom, and trigger failover.     |
 | [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
 | [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, URDF 1.0 parser, hardware CRC, and coordinate transform trees. |
+| [Core Runtime Design](docs/design/core.md) ([中文](docs/design/core.zh_CN.md))                           | Runtime and node authors      | Five-state `Lifecycle` state machine, wait-free snapshots, teardown gating, re-entrancy protection, and Phase 2 runtime roadmap. |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |

@@ -28,6 +28,7 @@ Document concrete symbols, memory layouts, atomic ordering, OS primitives, and t
 | `docs/design/utils.md` | `docs/design/utils.zh_CN.md` | `include/miniawarch/utils/*`, `impl/utils/*` |
 | `docs/design/comm-ipc.md` | `docs/design/comm-ipc.zh_CN.md` | `miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`, `tools/fbs_traits_gen.cpp` |
 | `docs/design/comm-synchronizer.md` | `docs/design/comm-synchronizer.zh_CN.md` | `comm/base_synchronizer.hpp`, `comm/ipc/seam_synchronizer.hpp`, `latest_time_synchronizer.hpp` |
+| `docs/design/core.md` | `docs/design/core.zh_CN.md` | `include/miniawarch/core/*`, `impl/core/*` |
 | `docs/design/template.md` | `docs/design/template.zh_CN.md` | Canonical structure for proposing new modules or wire-protocol changes |
 
 ## Locked English-Chinese terminology

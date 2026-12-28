@@ -10,13 +10,14 @@ If you are exploring the codebase for the first time, follow the dependency laye
 
 1. [OSAL design](osal.md): shared memory (`shm`), isolated clocks and periodic timers (`time`), `eventfd` and `WaitSet` (`event`), and real-time threads (`thread`).
 2. [Utilities design](utils.md): alignment helpers, lock-free rings, `Seqlock`, `MemPool`, `PacketBuffer`, async `Logger`, `YAMLConfig`, URDF 1.0 parser (`utils/urdf_parser`), hardware-accelerated `CRC`, and compile-time `TransformTree` (`utils/tf_traits`).
-3. [Shared-memory IPC design](comm-ipc.md): the four-part design walkthrough, serializer benchmarks, wire layouts, sequential delivery, process crash recovery, hierarchical blackboards, shared-memory coordinate transforms (`comm/tf`), and remote `zenoh-pico` wrappers (`comm/web`).
+3. [Shared-memory IPC design](comm-ipc.md): the six-part design walkthrough (Part 0 through Part 5), serializer benchmarks, wire layouts, sequential delivery, process crash recovery, hierarchical blackboards, shared-memory coordinate transforms (`comm/tf`), and remote `zenoh-pico` wrappers (`comm/web`).
 4. [Multi-channel synchronizer design](comm-synchronizer.md): `BaseSynchronizer`, `SEAMSynchronizer`, `LatestTimeSynchronizer`, pool headroom reservation, and period-domain failover.
-5. [Design document template](template.md): template for proposing a new core module or wire-protocol revision.
+5. [Core runtime design](core.md): `core/lifecycle` five-state machine, single-word atomic `LifecycleSnapshot`, `initialized` teardown gate, intrusive re-entrancy guard, and planned Phase 2 runtime components.
+6. [Design document template](template.md): template for proposing a new core module or wire-protocol revision.
 
 ## Layer boundaries and dependencies
 
-Solid arrows show active dependencies; dashed arrows mark planned targets. Independent Linux processes can link `miniawarch-comm-ipc` directly without waiting for `miniawarch-core`. Headers under `include/miniawarch/` contain generic Linux mechanisms; board adapters hold vendor SDK calls and pin maps, and downstream applications choose sampling rates, control laws, and recovery intervals.
+Arrows show active target dependencies defined in [xmake.lua](../../xmake.lua). Independent Linux processes can link `miniawarch-comm-ipc` directly without linking `miniawarch-core`. Headers under `include/miniawarch/` contain generic Linux mechanisms; board adapters hold vendor SDK calls and pin maps, and downstream applications choose sampling rates, control laws, and recovery intervals.
 
 ```mermaid
 flowchart TB
@@ -28,10 +29,10 @@ flowchart TB
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
-    App -.-> Core
-    Core -.-> CommIpc
-    Core -.-> Utils
-    Core -.-> AL
+    App --> Core
+    Core --> CommIpc
+    Core --> Utils
+    Core --> AL
     App --> Msgs
     App --> CommWeb
     App --> CommIpc
@@ -56,17 +57,18 @@ Public declarations live under `include/miniawarch/<layer>/`, the unified umbrel
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`, `comm/web/zenoh_publisher.hpp`, `comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | Implemented | [comm-ipc.md](comm-ipc.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`, `comm/amp/transport.hpp`, `comm/amp/publisher.hpp`, `comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | Planned (Phase 4) | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs` | Generated `*_generated.h`, `*_traits.hpp` | Implemented | [comm-ipc.md](comm-ipc.md) |
-| `miniawarch-core` | `core/node.hpp`, `core/rt_node.hpp`, `core/executor.hpp`, `core/lifecycle.hpp` | `impl/core/*_impl.hpp` | Planned (Phase 2) | — |
+| `miniawarch-core` | `core/lifecycle.hpp` | `impl/core/lifecycle_impl.hpp` | Implemented | [core.md](core.md) |
+| `miniawarch-core` (Runtime) | `core/node.hpp`, `core/rt_node.hpp`, `core/executor.hpp` | `impl/core/*_impl.hpp` | Planned (Phase 2) | [core.md](core.md) |
 
 ## Cross-layer invariants
 
 Every implemented module upholds five shared engineering contracts:
 
-- **Real-time hot paths stay lock-free, heap-free, and `noexcept`**: publishing, borrowing, log submission, `WaitSet` polling, CRC calculation, and timer waits perform zero heap allocations and zero mutex locks. Cold-path initialization, config parsing, and contract validation fail immediately with typed exceptions.
-- **64-byte cache-line isolation**: independently updated atomic counters (`head`, `tail`, `dropped`, `SlotMetaTable` entries, `Logger` counters) reside on dedicated `alignas(64)` cache lines (`mar::utils::kCacheLineSize`) to prevent cross-core false sharing.
+- **Real-time hot paths stay lock-free, heap-free, and `noexcept`**: publishing, borrowing, blackboard and transform reads, `Lifecycle::getSnapshot()`/`isRunning()`, log submission, `WaitSet` polling, CRC calculation, and timer waits perform zero heap allocations and zero mutex locks. Cold-path initialization, config parsing, and contract validation fail immediately with typed exceptions.
+- **64-byte cache-line isolation**: independently updated atomic counters (`head`, `tail`, `dropped`, `SlotMetaTable` entries, `Logger` counters, `Lifecycle::packed_state_`) reside on dedicated `alignas(64)` cache lines (`mar::utils::kCacheLineSize`) to prevent cross-core false sharing.
 - **Kernel-backed crash boundaries**: `SHMType::Normal` topics and `Blackboard` segments use Linux Open File Description locks (`F_OFD_SETLK`) on dedicated header and `ctrl_slot_t` bytes so the kernel releases ownership automatically on `SIGKILL`. Always construct `Publisher`, `Subscriber`, and `Blackboard` handles after `fork()` or `exec()` so child processes do not inherit descriptors holding active OFD locks.
 - **Strict attach-time layout validation**: `TopicHeader`, `Blackboard::header_t`, `PacketBuffer`, and `MemPool` validate magic words, layout offsets, type identity, alignment, and region byte size when attaching. Rebuild and restart all processes sharing a segment together after layout changes.
-- **Consistent API and header contracts**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::tf`, and `mar::utils::urdf` aliased as `mar::urdf`) with one-hop leaf re-exports into `mar::` (and into `mar::tf` for `comm/tf.hpp`), built-in FlatBuffers schemas declare `namespace mar.msg;`, public accessors and mutators use explicit `get*` / `set*` prefixes (`osal/time.hpp` keeps `std::chrono`-style time APIs), C++20 `concept` constraints live next to the abstractions they govern, and every header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
+- **Consistent API and header contracts**: public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::core`, `mar::tf`, and `mar::utils::urdf` aliased as `mar::urdf`) with one-hop leaf re-exports into `mar::` (and into `mar::tf` for `comm/tf.hpp`), built-in FlatBuffers schemas declare `namespace mar.msg;`, public accessors and mutators use explicit `get*` / `set*` prefixes (`osal/time.hpp` keeps `std::chrono`-style time APIs), C++20 `concept` constraints live next to the abstractions they govern, and every header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 
 ## Verification strategy
 
@@ -74,7 +76,7 @@ All implemented modules ship automated GoogleTest suites under `test/` sharing [
 
 | Test suite | Covered behavior |
 | --- | --- |
-| [test_align.cpp](../../test/test_align.cpp) | `kCacheLineSize`, `isPow2()`, `isPow2Capacity()`, overflow-safe `alignUp()` and `roundUpPow2()`, `isAligned()`, and queue capacity rounding. |
+| [test_align.cpp](../../test/test_align.cpp) | `kCacheLineSize`, `isPow2()`, `isPow2Capacity()`, overflow-safe `alignUp()` and `roundUpPow2()`, `isAligned()`, queue capacity rounding, and `SPSCQueue` three-cache-line layout invariants. |
 | [test_crc.cpp](../../test/test_crc.cpp) | Compile-time `static_assert` and runtime standard vectors for 8-, 16-, and 32-bit presets; byte-by-byte cross-checks across Slicing-by-8, `SSE4.2`, `PCLMULQDQ`, and `AVX-512` `VPCLMULQDQ`; `combine()`, streaming, asymmetric reflection, and bit-flip sensitivity. |
 | [test_time.cpp](../../test/test_time.cpp) | `Duration` saturation and floating-point bounds, compile-time clock isolation, extreme `timespec` round-trips, `EINTR` retry, `PeriodicTimer` phase grid and overrun skip, `Stopwatch`, and multi-threaded access. |
 | [test_event.cpp](../../test/test_event.cpp) | `Event` coalescing and semaphore modes, `duplicate()`, `adoptFD()`, `SCM_RIGHTS` transfer with `EventTransferHeader`, signal-safe `notify()`, monotonic timed waits, and `WaitSet<MaxEntries>` multiplexing. |
@@ -84,15 +86,16 @@ All implemented modules ship automated GoogleTest suites under `test/` sharing [
 | [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp) | URDF 1.0 version and classic-locale number parsing, `Vector3`/`Rotation` (including gimbal-lock RPY round-trips)/`Color`/`Pose`/`Twist`, full `Model::fromString()`/`fromFile()` link/joint/material/geometry/inertial/mimic wiring with weak parent back-links, fail-fast rejection of malformed XML, duplicate names, undefined references, and cycles, `parseSensor()`/`parseModelState()`, `Logger` routing under tag `"urdf"` and silent `nullptr` mode, and concurrent `const Model` reads. |
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`, `Persistent`, and size-sealed `Anonymous` (`memfd_create`) mappings, `SHMOpenMode`, active-owner `EWOULDBLOCK`, `fork()` sharing, OFD byte locks, and `SIGKILL` replacement keeping old mappings alive. |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64-byte alignment, 24-byte `WriteHandle` and 32-byte `ReadHandle` lifetimes, `(offset, size)` overflow checks, `as<T>()` validation, uncommitted auto-reclaim, 48-bit generation ABA rejection, and multi-threaded stress. |
-| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | Three-cache-line `ControlBlock`, metadata mismatch checks, `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, slice bounds, drop counts, concurrent overwrites, and sequential transient borrow retries. |
-| [test_blackboard.cpp](../../test/test_blackboard.cpp) | Creation-time schema registration (`add()` / `create()`), `OpenExisting` attachment, `resolve()` / `SlotHandle` zero-hash hot paths, move-only semantics, `RawPODMessageCpt` compile-time checks, non-default-constructible POD round-trips, type safety, `getCount()`, monotonic expiration, named parent-child hierarchies up to `kMaxHierarchyDepth`, pure-alias children, per-slot OFD write exclusivity and `releaseWrite()`, multi-threaded concurrent reads/writes, cross-process `fork()` sharing, `SIGKILL` detection and recovery, and double-buffered mid-write crash snapshot preservation and odd-`slot_seq` self-healing. |
+| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | Three-cache-line `ControlBlock`, 64-byte `ring_desc_` alignment across small depths (`slot_count < 8`), metadata mismatch checks, `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, slice bounds, drop counts, concurrent overwrites, and sequential transient borrow retries. |
+| [test_blackboard.cpp](../../test/test_blackboard.cpp) | Creation-time schema registration (`add()` / `create()`), `OpenExisting` attachment, `resolve()` / `SlotHandle` zero-hash hot paths (`readIfChanged()` short-circuit, lazy clock overloads), move-only semantics, `RawPODMessageCpt` compile-time checks, non-default-constructible POD round-trips, type safety, `getCount()`, monotonic expiration, named parent-child hierarchies up to `kMaxHierarchyDepth`, pure-alias children, per-slot OFD write exclusivity and `releaseWrite()`, multi-threaded concurrent reads/writes, cross-process `fork()` sharing, `SIGKILL` detection and recovery, and double-buffered mid-write crash snapshot preservation and odd-`slot_seq` self-healing. |
 | [test_tf_traits.cpp](../../test/test_tf_traits.cpp) | Contiguous POD `Translation`, Hamilton `Rotation`, `Transform`, `StampedTransform`, `BaseJoint`, and `TransformTree` layout invariants (`RawPODMessageCpt`), compile-time `LCAT` and concepts, `manif::SE3` and `Eigen::Isometry` round-trips, typed `Pose` `cast()`, mixed `float`/`double` precision promotion, `TransformTreeView` subset views, stateful/trackable joints, and debug unit-quaternion assertions. |
-| [test_tf.cpp](../../test/test_tf.cpp) | Shared-memory `StaticTransform` and `DynamicTransform` creation, full and subset attachment, move stability, per-edge Linux OFD write-lock isolation and `releaseWrite()` handoff, count-short-circuit `syncEdge()`, path-selective TTL expiration, cross-tree `tryLookupSE3()`/`tryLookupTransform()`/`tryCast()`, and `fork()` multi-writer concurrency plus `SIGKILL` recovery. |
+| [test_tf.cpp](../../test/test_tf.cpp) | Shared-memory `StaticTransform` and `DynamicTransform` creation, full and subset attachment, move stability, per-edge Linux OFD write-lock isolation and `releaseWrite()` handoff, single-clock default `setTransform()`, lazy-clock and explicit-`now` query overloads, count-short-circuit `syncEdge()`, path-selective TTL expiration, cross-tree `tryLookupSE3()`/`tryLookupTransform()`/`tryCast()`, and `fork()` multi-writer concurrency plus `SIGKILL` recovery. |
 | [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` concepts, tri-channel compile-time dispatch, zero-heap `FixedSlotAllocator`, `tryView()`, error counters, `TopicHeader` validation, `fork()` zero-copy IPC, repeated publisher restart reconnection, dead and suspended subscriber cleanup, and sequential gap counts. |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | End-to-end `miniawarch.flatbuffers` rule and `fbs_traits_gen` reflection over `test/fbs/*.fbs` and `miniawarch-comm-msgs`: cross-file includes, `channel_mode_v`, `TypeTag`, `FlatBuffersTableMeta`, `force_align: 16`, empty-field reset on unpack, `TimestampTraits` detection, and multi-process round-trips. |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` concepts, custom `TimestampTraits`, exact and bounded sync, skew pruning, multi-rate matching, move-only handles, stalled inputs, pool headroom caps, two-slot release, and `pollAndSync()`. |
 | [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | Conditional `trySync()`/`syncAll()` for move-only handles, multi-rate upsampling, pivot failover after rate changes and stalls, `RateOption` validation, explicit pivot timeouts, age boundaries, and `pruneExpired()`. |
-| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | Unified umbrella facade header (`miniawarch/miniawarch.hpp`), compile-time and runtime one-hop `mar::` re-exports across OSAL/utils/comm (including `TCPAppender` and `TCPLogFormat`), unified `mar::tf::` local and shared-memory transforms, and `mar::urdf::` alias coexistence with `mar::tf::` (`Link`, `Joint`, `Rotation`). |
+| [test_lifecycle.cpp](../../test/test_lifecycle.cpp) | Five-state `core::Lifecycle` transitions, 16-byte `LifecycleSnapshot` POD invariants, `initialized`-gated `Shutdown` and `Recover`, callback refusal and exception capture (`rethrowIfException()`), transition observers, zero-heap same-instance re-entrancy guards, cross-instance nested transitions, non-blocking `tryTransition()` `Busy` status, destructor zero-callback guarantee, and concurrent lock-free snapshot reads. |
+| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | Unified umbrella facade header (`miniawarch/miniawarch.hpp`), compile-time and runtime one-hop `mar::` re-exports across OSAL/utils/comm/core (including `Lifecycle`, `TCPAppender`, and `TCPLogFormat`), unified `mar::tf::` local and shared-memory transforms, and `mar::urdf::` alias coexistence with `mar::tf::` (`Link`, `Joint`, `Rotation`). |
 | [test_zenoh.cpp](../../test/test_zenoh.cpp) | `miniawarch/miniawarch.hpp` remote facade exports, compile-time `ZenohPayloadType` deduction and `BasePublisher`/`BaseSubscriber` concept checks, `ZenohSession` lifecycle/`loan()`/`getZID()`, dual-session loopback `RawPOD`, FlatBuffers `mar::msg::LogT` (workspace overflow, canonical encoding, corrupt wire bytes), borrowed `MemPool::ReadHandle` zero-deserialization forwarding, `RawVariable`, fragmented `ByteVector`, `UTF8String`, `Latest`/`Sequential` pull modes, wildcard push callbacks, and early session close safety. |
 
 [GitHub Actions](../../.github/workflows/ci.yml) runs `xmake build -g tests` and `xmake test -g tests -v` on `ubuntu-22.04` and `ubuntu-24.04` in `release`, `debug`, and AddressSanitizer + UndefinedBehaviorSanitizer modes on every push and pull request to `main`. Run ThreadSanitizer locally in a supported environment for concurrent changes.

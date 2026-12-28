@@ -27,7 +27,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 Writing fast ring buffers and seqlocks for ARM64 and x86_64 runs into three classic traps: placing producer and consumer indices adjacent in memory triggers continuous cache-line ping-pong; rounding user capacities up to a power of two can overflow `std::size_t` near the upper bit; and calling plain `std::memcpy` inside a seqlock introduces C++20 data races flagged by ThreadSanitizer when a writer overwrites a slot concurrently.
 
-`utils/align.hpp` centralizes `kCacheLineSize = 64` and overflow-checked `isPow2()`, `isPow2Capacity()`, `alignUp()`, `roundUpPow2()`, and `isAligned()`. `SPSCQueue` and `MPMCQueue` place producer and consumer indices on separate `alignas(64)` cache lines and enforce `is_always_lock_free` and `is_nothrow_assignable_v` with `static_assert`. `Seqlock` copies inline payload bytes using relaxed C++20 `std::atomic_ref` transfers and bounds reader retries to 16 attempts.
+`utils/align.hpp` centralizes `kCacheLineSize = 64` and overflow-checked `isPow2()`, `isPow2Capacity()`, `alignUp()`, `roundUpPow2()`, and `isAligned()`. `SPSCQueue` groups its immutable buffer pointer and `mask_` on one cache line ahead of `alignas(64)` `wIdx_` and `rIdx_` (3 cache lines total), while `MPMCQueue` places producer and consumer indices on separate `alignas(64)` cache lines; both enforce `is_always_lock_free` and `is_nothrow_assignable_v` with `static_assert`. `Seqlock` copies inline payload bytes using relaxed C++20 `std::atomic_ref` transfers and bounds reader retries to 16 attempts.
 
 ### `MemPool` and `PacketBuffer`: keeping storage protocol-agnostic and crash-safe
 
@@ -127,20 +127,20 @@ const auto stats = logger.getStats();
 
 - **`utils/align`**: `kCacheLineSize` (64 B), `UnsignedIntegerCpt`-constrained `isPow2()` and `isPow2Capacity()`, overflow-checked `alignUp()` and `roundUpPow2()`, and `isAligned()`.
 - **`MPMCQueue<DataT, Allocator>`**: power-of-2 bounded ring with per-cell atomic sequence tags, cache-line-isolated read/write indices, `getSize()`, and monotonic `getWritePosition()` for flush barriers.
-- **`SPSCQueue<DataT>`**: power-of-2 single-producer single-consumer ring with `std::launder`-guarded aligned storage and `getSize()`.
+- **`SPSCQueue<DataT>`**: power-of-2 single-producer single-consumer ring packing immutable `buffer_`/`mask_` onto cache line 0 ahead of `alignas(64)` `wIdx_` and `rIdx_` (`sizeof == 3 * kCacheLineSize`), with `std::launder`-guarded aligned storage and `getSize()`.
 - **`Seqlock`**: `seqlockWrite()`, `seqlockReadSequential()`, and `seqlockReadLatest()` using `std::atomic_ref` payload copies and up to 16 retry attempts.
 
 ### Shared-memory pool (`utils/mempool`) and packet buffer (`utils/packet_buffer`)
 
 - **`MemPool`**: divides 64-byte-aligned memory into `PoolHeader`, `FreeAllocRing` (rotating `idx`), `SlotMetaTable` (64 B/slot: 48-bit `generation` + 64-bit `owners` bitmap), and `SlotData`. Returns 24-byte `WriteHandle` (`getData()`, `getCapacity()`, `getSlot()`, `getGeneration()`, `as<T>()`) and 32-byte `ReadHandle` (`getData()`, `getSize()`, `getOffset()`, `getSlot()`, `getGeneration()`, `getPoolSlotCount()`, `as<T>()`). Pool metadata getters: `getSlotCount()`, `getSlotSize()`, `getSlotStride()`, `getTotalSize()`, `getAlignedSlotStride()`.
-- **`PacketBuffer`**: three 64-byte cache lines (`ControlBlock`: config, `head`, `dropped`) followed by `MemPool` and trailing `ring_seq_` / `ring_desc_` arrays. Exposes `tryReserve()`, `commit()`, `discard()`, `tryAcquire()`, `getHistoryCapacity()`, `getDroppedCount()`, `getPosition()`, `getSlotSize()`, `getSlotCount()`, `getSlotStride()`, and `getRegionSize()`.
+- **`PacketBuffer`**: three 64-byte cache lines (`ControlBlock`: config, `head`, `dropped`) followed by `MemPool` and trailing `ring_seq_` / `ring_desc_` arrays (`descDataOffset()` aligns `ring_desc_` to `kCacheLineSize` even for `slot_count < 8`). Exposes `tryReserve()`, `commit()`, `discard()`, `tryAcquire()`, `getHistoryCapacity()`, `getDroppedCount()`, `getPosition()`, `getSlotSize()`, `getSlotCount()`, `getSlotStride()`, and `getRegionSize()`.
 
 ### Asynchronous logger (`utils/logger`)
 
 ![miniAWARCH dual-queue async logging pipeline](../assets/diagrams/utils-logger-pipeline.svg)
 
 - Fixed-capacity inline `LogEvent` (monotonic + wall microsecond timestamps, cached PID/TID, source location, sequence, inline `host_`/`tag_`/`msg_`, `isTruncated()`).
-- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, non-blocking POSIX `TCPAppender` (`Option`, `TCPLogFormat::JSONLine` / `PlainText`, pre-resolved multi-address connect, bounded timeouts, rate-limited reconnect, `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`), `hexdump()`, and `AssertHook`.
+- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, cache-line isolation across `config_slot_t::data`, `async_state_t::running`, and `appender_list_mtx_`, `Acquire-Release` wakeup ordering on `work_seq`/`flush_seq` (with Dekker `seq_cst` preserved on `active_config_slot_`/`readers` and `flush()` reading `flush_seq` before checking `worker_active`), page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, non-blocking POSIX `TCPAppender` (`Option`, `TCPLogFormat::JSONLine` / `PlainText`, pre-resolved multi-address connect, bounded timeouts, rate-limited reconnect, `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`), `hexdump()`, and `AssertHook`.
 
 ### YAML configuration (`utils/yaml_parser`)
 
@@ -172,8 +172,8 @@ Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_t
 
 Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
 
-- Alignment/overflow bounds, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
-- `PacketBuffer` cache-line layout, control-block metadata checks, concurrent overwrite retries, and drop accounting.
+- Alignment/overflow bounds, `SPSCQueue` three-cache-line `static_assert` layout, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
+- `PacketBuffer` cache-line layout, 64-byte `ring_desc_` alignment across `slot_count < 8`, control-block metadata checks, concurrent overwrite retries, and drop accounting.
 - Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, rotating file output, and loopback `TCPAppender` (`JSONLine` NDJSON escaping, `PlainText`, offline drop accounting, delayed server start and auto-reconnect, and async concurrent stress).
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.
 - URDF 1.0 version and classic-locale whitespace-trimmed number checks, `Rotation` gimbal-lock RPY round-trips and non-finite/subnormal guards, full `Model::fromString()`/`fromFile()` link/joint/material/geometry/inertial/mimic wiring, repeated inline material deduplication and conflict rejection, weak parent back-link cleanup, fail-fast rejection of malformed XML, duplicates, undefined references, self/cyclic mimic chains, and cyclic link graphs, `parseSensor()`/`parseModelState()`, `Logger` `"urdf"` routing and `nullptr` silence, and concurrent `const Model` reads.

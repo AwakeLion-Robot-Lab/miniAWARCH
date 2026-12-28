@@ -7,7 +7,7 @@ Consult during Step 4 of `miniawarch-design-module`. Style, license headers, inc
 - [ ] Both `include/miniawarch/<layer>/<name>.hpp` and `include/miniawarch/impl/<layer>/<name>_impl.hpp` compile standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`.
 - [ ] Every wire-protocol struct locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` via `static_assert`.
 - [ ] Helpers touching private nested types (`header_t`, `entry_t`, `storage_t`, `scope_t`) live inside nested member scope so no extra `friend` declarations are needed.
-- [ ] Public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`), re-export public leaf symbols one hop into `mar::` (and into `mar::tf` for `comm/tf`), and are added to the unified umbrella header `miniawarch/miniawarch.hpp`.
+- [ ] Public declarations live under root `mar::` (`mar::osal`, `mar::utils`, `mar::comm`, `mar::comm::ipc`, `mar::comm::web`, `mar::core`, `mar::tf`, or `mar::utils::urdf` aliased as `mar::urdf`), re-export public leaf symbols one hop into `mar::` (and into `mar::tf` for `comm/tf`), and are added to the unified umbrella header `miniawarch/miniawarch.hpp`.
 - [ ] Public accessors and mutators follow `CONTRIBUTING.md` (`get*`/`set*`, `osal/time.hpp` `std::chrono`-style exceptions); `try*` is reserved for non-blocking, non-throwing probes returning `bool`, `std::optional<T>`, pointer, or status enum.
 
 ## 2. Build wiring (`xmake.lua`)

@@ -27,7 +27,7 @@
 
 在 ARM64 和 x86_64 上实现高频环形队列与顺序锁，常见三类问题：读写索引紧挨着放会引发多核缓存行反复失效；把容量向上取 2 的幂在接近 `std::size_t` 上界时会发生无符号溢出；顺序锁里直接调用普通 `std::memcpy` 会在并发覆写时构成 C++20 数据竞争并被 ThreadSanitizer 报错。
 
-`utils/align.hpp` 统一提供 `kCacheLineSize = 64` 及带溢出检查的 `isPow2()`、`isPow2Capacity()`、`alignUp()`、`roundUpPow2()` 与 `isAligned()`。`SPSCQueue` 和 `MPMCQueue` 把读写索引分别隔离在独立的 `alignas(64)` 缓存行上，并用 `static_assert` 强制核对 `is_always_lock_free` 与 `is_nothrow_assignable_v`。`Seqlock` 采用 C++20 `std::atomic_ref` 原子复制内联字节，并将单次读取重试上限设为 16 次。
+`utils/align.hpp` 统一提供 `kCacheLineSize = 64` 及带溢出检查的 `isPow2()`、`isPow2Capacity()`、`alignUp()`、`roundUpPow2()` 与 `isAligned()`。`SPSCQueue` 将不变的缓冲区指针与 `mask_` 归组在首条缓存行并置于 `alignas(64)` 的 `wIdx_` 与 `rIdx_` 之前（共占 3 条缓存行），`MPMCQueue` 将读写索引隔离在各自 `alignas(64)` 缓存行上；两者均通过 `static_assert` 强制核对 `is_always_lock_free` 与 `is_nothrow_assignable_v`。`Seqlock` 采用 C++20 `std::atomic_ref` 原子复制内联字节，并将单次读取重试上限设为 16 次。
 
 ### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）：保持底层协议无关并支持崩溃回收
 
@@ -127,20 +127,20 @@ const auto stats = logger.getStats();
 
 - **`utils/align`**：64 字节缓存行常量 `kCacheLineSize`、受 `UnsignedIntegerCpt` 约束的 `isPow2()` 与 `isPow2Capacity()`、带溢出检查的 `alignUp()` 与 `roundUpPow2()` 以及 `isAligned()`。
 - **`MPMCQueue<DataT, Allocator>`**：2 的幂有界多生产者多消费者无锁环，每槽带原子序号，读写索引按 64 字节隔离，提供 `getSize()` 与支持刷新屏障的单调 `getWritePosition()`。
-- **`SPSCQueue<DataT>`**：2 的幂单生产者单消费者无锁环，使用 `std::launder` 保护对齐原始存储并提供 `getSize()`。
+- **`SPSCQueue<DataT>`**：2 的幂单生产者单消费者无锁环，将不变的 `buffer_`/`mask_` 置于首条缓存行并隔离 `alignas(64)` 的 `wIdx_` 与 `rIdx_`（`sizeof == 3 * kCacheLineSize`），使用 `std::launder` 保护对齐原始存储并提供 `getSize()`。
 - **顺序锁 `utils/seqlock`**：`seqlockWrite()`、`seqlockReadSequential()` 与 `seqlockReadLatest()`，通过 `std::atomic_ref` 复制内联数据，单次读取最多重试 16 次。
 
 ### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）
 
 - **`MemPool`**：将 64 字节对齐区域依次划分为 `PoolHeader`、`FreeAllocRing`（轮转起点 `idx`）、`SlotMetaTable`（每槽 64 字节：48 位 `generation` + 64 位 `owners` 位图）与 `SlotData`。提供 24 字节 `WriteHandle`（`getData()`、`getCapacity()`、`getSlot()`、`getGeneration()`、`as<T>()`）与 32 字节 `ReadHandle`（`getData()`、`getSize()`、`getOffset()`、`getSlot()`、`getGeneration()`、`getPoolSlotCount()`、`as<T>()`）。池元信息读取：`getSlotCount()`、`getSlotSize()`、`getSlotStride()`、`getTotalSize()`、`getAlignedSlotStride()`。
-- **`PacketBuffer`**：三条 64 字节缓存行组成 `ControlBlock`（配置、`head`、`dropped`），紧接 `MemPool` 与尾部 `ring_seq_` / `ring_desc_` 数组。提供 `tryReserve()`、`commit()`、`discard()`、`tryAcquire()`、`getHistoryCapacity()`、`getDroppedCount()`、`getPosition()`、`getSlotSize()`、`getSlotCount()`、`getSlotStride()` 与 `getRegionSize()`。
+- **`PacketBuffer`**：三条 64 字节缓存行组成 `ControlBlock`（配置、`head`、`dropped`），紧接 `MemPool` 与尾部 `ring_seq_` / `ring_desc_` 数组（`descDataOffset()` 确保在 `slot_count < 8` 时 `ring_desc_` 仍按 `kCacheLineSize` 边界对齐）。提供 `tryReserve()`、`commit()`、`discard()`、`tryAcquire()`、`getHistoryCapacity()`、`getDroppedCount()`、`getPosition()`、`getSlotSize()`、`getSlotCount()`、`getSlotStride()` 与 `getRegionSize()`。
 
 ### 异步日志（`utils/logger`）
 
 ![miniAWARCH 双队列异步日志流水线](../assets/diagrams/utils-logger-pipeline.zh_CN.svg)
 
 - 定长内联 `LogEvent`（单调与墙上微秒时间戳、缓存 PID/TID、源码位置、序号、内联 `host_`/`tag_`/`msg_`、`isTruncated()`）。
-- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
+- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、`config_slot_t::data` / `async_state_t::running` / `appender_list_mtx_` 按 64 字节缓存行隔离、`work_seq`/`flush_seq` 采用 `Acquire-Release` 唤醒同步（`active_config_slot_`/`readers` 保留 Dekker `seq_cst` 语义，且 `flush()` 先读取 `flush_seq` 再检查 `worker_active`）、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
 
 ### YAML 配置（`utils/yaml_parser`）
 
@@ -172,8 +172,8 @@ const auto stats = logger.getStats();
 
 由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_urdf_parser.cpp](../../test/test_urdf_parser.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
 
-- 对齐与溢出边界、队列并发、48 位代次防 ABA 与零泄漏多线程内存池压力测试。
-- `PacketBuffer` 缓存行布局、控制块元数据校验、并发覆写重试与丢弃计数。
+- 对齐与溢出边界、`SPSCQueue` 三缓存行 `static_assert` 布局、队列并发、48 位代次防 ABA 与零泄漏多线程内存池压力测试。
+- `PacketBuffer` 缓存行布局、小深度（`slot_count < 8`）`ring_desc_` 64 字节对齐、控制块元数据校验、并发覆写重试与丢弃计数。
 - 日志编译期裁剪、关键队列隔离、`sizeof(Logger) <= 512`、同步模式零队列分配、`pthread_getattr_np` 线程内存核验、重入防死锁守卫、文件轮转以及回环 `TCPAppender`（`JSONLine` NDJSON 转义、`PlainText`、离线丢弃统计、服务端延迟启动与自动重连、异步并发压测）。
 - YAML 1.2 锚点别名展开、`VALNIL` 覆写清除、自动内存区整理、原子 `save()` 与多线程 `const` 无锁并发只读。
 - URDF 1.0 版本号与经典区域设置去空白数值校验、`Rotation` 万向锁 RPY 往返与非有限/次正规数防护、`Model::fromString()`/`fromFile()` 完整连杆/关节/材质/几何/惯性/联动解析、重复内联材质复用与冲突拦截、弱引用父连杆释放、畸形 XML/重复名称/未定义引用/自联动与循环联动/环路连杆拓扑快速失败、`parseSensor()`/`parseModelState()`、`Logger` `"urdf"` 标签路由与 `nullptr` 静默以及多线程 `const Model` 并发只读。

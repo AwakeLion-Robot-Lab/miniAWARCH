@@ -10,13 +10,14 @@
 
 1. [OSAL 设计文档](osal.zh_CN.md)：共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）以及实时线程（`thread`）。
 2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器（`utils/urdf_parser`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
-3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：四节完整设计思考、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复、层级共享内存黑板、共享内存坐标变换（`comm/tf`）与远程 `zenoh-pico` 封装（`comm/web`）。
+3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：六节完整设计思考（设计思考零至五）、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复、层级共享内存黑板、共享内存坐标变换（`comm/tf`）与远程 `zenoh-pico` 封装（`comm/web`）。
 4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md)：`BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
-5. [设计文档模板](template.zh_CN.md)：新增核心模块或修改共享内存协议时的设计文档模板。
+5. [核心运行时设计文档](core.zh_CN.md)：`core/lifecycle` 五态生命周期状态机、单字原子快照 `LifecycleSnapshot`、`initialized` 销毁门控、侵入式重入守卫与阶段二运行时组件规划。
+6. [设计文档模板](template.zh_CN.md)：新增核心模块或修改共享内存协议时的设计文档模板。
 
 ## 分层边界与依赖关系
 
-实线表示当前依赖关系，虚线表示规划中的目标。独立 Linux 进程可以直接链接 `miniawarch-comm-ipc` 使用通信能力，无需等待 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
+实线表示 [xmake.lua](../../xmake.lua) 中当前的有效目标依赖关系。独立 Linux 进程可以直接链接 `miniawarch-comm-ipc` 使用通信能力，无需链接 `miniawarch-core`。`include/miniawarch/` 下只放通用 Linux 机制；厂商 SDK 调用与引脚定义放在外部板级适配层，采样频率、控制律和故障恢复周期由下游应用决定。
 
 ```mermaid
 flowchart TB
@@ -28,10 +29,10 @@ flowchart TB
     Utils["miniawarch-utils"]
     AL["miniawarch-al"]
 
-    App -.-> Core
-    Core -.-> CommIpc
-    Core -.-> Utils
-    Core -.-> AL
+    App --> Core
+    Core --> CommIpc
+    Core --> Utils
+    Core --> AL
     App --> Msgs
     App --> CommWeb
     App --> CommIpc
@@ -56,17 +57,18 @@ flowchart TB
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs` | 生成 `*_generated.h`、`*_traits.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
-| `miniawarch-core` | `core/node.hpp`、`core/rt_node.hpp`、`core/executor.hpp`、`core/lifecycle.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | — |
+| `miniawarch-core` | `core/lifecycle.hpp` | `impl/core/lifecycle_impl.hpp` | 已实现 | [core.zh_CN.md](core.zh_CN.md) |
+| `miniawarch-core`（运行时） | `core/node.hpp`、`core/rt_node.hpp`、`core/executor.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | [core.zh_CN.md](core.zh_CN.md) |
 
 ## 跨层硬不变式
 
 所有已实现模块共同遵守五条底层约束：
 
-- **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
-- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器）放在独立的 `alignas(64)` 缓存行（`mar::utils::kCacheLineSize`）上，避免多核伪共享。
+- **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、黑板与坐标变换读取、`Lifecycle::getSnapshot()`/`isRunning()`、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
+- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器、`Lifecycle::packed_state_`）放在独立的 `alignas(64)` 缓存行（`mar::utils::kCacheLineSize`）上，避免多核伪共享。
 - **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `ctrl_slot_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），进程被 `SIGKILL` 强制终止时由内核自动释放。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber` 与 `Blackboard` 句柄，避免子进程继承文件描述符延长锁持有时间。
 - **接入期严格布局校验**：`TopicHeader`、`Blackboard::header_t`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、布局偏移、类型标识、内存对齐与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一段的所有进程。
-- **统一的接口命名与头文件自包含**：公共声明位于根命名空间 `mar::`（`mar::osal`、`mar::utils`、`mar::comm`、`mar::comm::ipc`、`mar::comm::web`、`mar::tf` 以及别名为 `mar::urdf` 的 `mar::utils::urdf`），各叶头文件将公共符号一跳导出至 `mar::`（`comm/tf.hpp` 同时导出至 `mar::tf`），内置 FlatBuffers Schema 声明 `namespace mar.msg;`；公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
+- **统一的接口命名与头文件自包含**：公共声明位于根命名空间 `mar::`（`mar::osal`、`mar::utils`、`mar::comm`、`mar::comm::ipc`、`mar::comm::web`、`mar::core`、`mar::tf` 以及别名为 `mar::urdf` 的 `mar::utils::urdf`），各叶头文件将公共符号一跳导出至 `mar::`（`comm/tf.hpp` 同时导出至 `mar::tf`），内置 FlatBuffers Schema 声明 `namespace mar.msg;`；公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
 
 ## 验证体系
 
@@ -74,7 +76,7 @@ flowchart TB
 
 | 测试套件 | 覆盖内容 |
 | --- | --- |
-| [test_align.cpp](../../test/test_align.cpp) | `kCacheLineSize`、`isPow2()`、`isPow2Capacity()`、带溢出检查的 `alignUp()` 与 `roundUpPow2()`、`isAligned()` 以及队列容量取整校验。 |
+| [test_align.cpp](../../test/test_align.cpp) | `kCacheLineSize`、`isPow2()`、`isPow2Capacity()`、带溢出检查的 `alignUp()` 与 `roundUpPow2()`、`isAligned()`、队列容量取整校验及 `SPSCQueue` 三缓存行布局不变式。 |
 | [test_crc.cpp](../../test/test_crc.cpp) | 8/16/32 位预设的编译期 `static_assert` 与运行期标准向量；`Slicing-by-8`、`SSE4.2`、`PCLMULQDQ` 与 `AVX-512` `VPCLMULQDQ` 逐字节交叉核对；`combine()`、流式接口、非对称反射与单比特翻转敏感性。 |
 | [test_time.cpp](../../test/test_time.cpp) | `Duration` 饱和运算与浮点边界、编译期时钟域隔离、`timespec` 极值双向往返、`EINTR` 重试、`PeriodicTimer` 绝对周期网格与超时跳过、`Stopwatch` 及多线程并发访问。 |
 | [test_event.cpp](../../test/test_event.cpp) | `Event` 合并计数与信号量模式、`duplicate()`、`adoptFD()`、带 `EventTransferHeader` 的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待与 `WaitSet<MaxEntries>` 多路复用。 |
@@ -84,15 +86,16 @@ flowchart TB
 | [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp) | URDF 1.0 版本号与经典区域设置浮点解析、`Vector3`/`Rotation`（含万向锁 RPY 往返）/`Color`/`Pose`/`Twist`、`Model::fromString()`/`fromFile()` 完整连杆/关节/材质/几何/惯性/联动解析与弱引用父连杆回指、畸形 XML/重复名称/未定义引用/环路拓扑快速失败、`parseSensor()`/`parseModelState()`、`Logger` `"urdf"` 标签路由与 `nullptr` 静默以及多线程 `const Model` 并发只读。 |
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`、`Persistent` 与 `memfd_create()` 尺寸封存 `Anonymous` 映射、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁与 `SIGKILL` 崩溃残留恢复且保持旧映射有效。 |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64 字节对齐、24 字节 `WriteHandle` 与 32 字节 `ReadHandle` 生命周期、`(offset, size)` 溢出拦截、`as<T>()` 校验、未提交槽位自动归还、48 位代次防 ABA 以及多线程压力测试。 |
-| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
-| [test_blackboard.cpp](../../test/test_blackboard.cpp) | 创建期静态键表注册（`add()` / `create()`）、`OpenExisting` 附着、`resolve()` 与 `SlotHandle` 无哈希热路径、仅可移动语义、`RawPODMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、`getCount()`、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、纯别名子黑板、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈。 |
+| [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、小深度（`slot_count < 8`）下 `ring_desc_` 64 字节对齐、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |
+| [test_blackboard.cpp](../../test/test_blackboard.cpp) | 创建期静态键表注册（`add()` / `create()`）、`OpenExisting` 附着、`resolve()` 与 `SlotHandle` 无哈希热路径（`readIfChanged()` 短路与惰性时钟重载）、仅可移动语义、`RawPODMessageCpt` 编译期约束、无默认构造函数 POD 读写、类型安全、`getCount()`、单调时钟过期、`kMaxHierarchyDepth` 父子层级链、纯别名子黑板、单槽 OFD 写权互斥与 `releaseWrite()`、多线程并发压测、跨进程 `fork()` 共享、`SIGKILL` 检测恢复以及双缓冲写中崩溃保旧快照与奇数 `slot_seq` 自愈。 |
 | [test_tf_traits.cpp](../../test/test_tf_traits.cpp) | 连续内存 POD `Translation`、Hamilton `Rotation`、`Transform`、`StampedTransform`、`BaseJoint` 与 `TransformTree` 布局不变式（`RawPODMessageCpt`）、编译期 `LCAT` 与概念约束、`manif::SE3` 与 `Eigen::Isometry` 双向往返、强类型 `Pose` `cast()`、`float`/`double` 混合精度提升、`TransformTreeView` 子树视图、状态与脏标记关节及调试模式单位四元数断言。 |
-| [test_tf.cpp](../../test/test_tf.cpp) | 跨进程 `StaticTransform` 与 `DynamicTransform` 创建、全量与子集附着、移动句柄稳定性、按边独立 Linux OFD 写锁与 `releaseWrite()` 交接、计数短路 `syncEdge()`、按路径 TTL 过期判定、跨树联合 `tryLookupSE3()`/`tryLookupTransform()`/`tryCast()` 以及 `fork()` 多写者并发与 `SIGKILL` 崩溃恢复。 |
+| [test_tf.cpp](../../test/test_tf.cpp) | 跨进程 `StaticTransform` 与 `DynamicTransform` 创建、全量与子集附着、移动句柄稳定性、按边独立 Linux OFD 写锁与 `releaseWrite()` 交接、单时钟缺省 `setTransform()`、惰性时钟与显式 `now` 查询重载、计数短路 `syncEdge()`、按路径 TTL 过期判定、跨树联合 `tryLookupSE3()`/`tryLookupTransform()`/`tryCast()` 以及 `fork()` 多写者并发与 `SIGKILL` 崩溃恢复。 |
 | [test_ipc_pubsub.cpp](../../test/test_ipc_pubsub.cpp) | CRTP `BasePublisher`/`BaseSubscriber` 概念、三通道编译期分派、零堆内存 `FixedSlotAllocator`、`tryView()`、错误计数、`TopicHeader` 校验、`fork()` 跨进程零拷贝、发布者反复重启重连、终止与挂起订阅者清理以及顺序读取遗漏统计。 |
 | [test_fbs_pubsub.cpp](../../test/test_fbs_pubsub.cpp) | `miniawarch.flatbuffers` 规则与 `fbs_traits_gen` 端到端测试（覆盖 `test/fbs/*.fbs` 与 `miniawarch-comm-msgs`）：跨文件引用、`channel_mode_v`、`TypeTag`、`FlatBuffersTableMeta`、`force_align: 16`、解包清空旧字段、`TimestampTraits` 自动探测以及多进程往返验证。 |
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |
 | [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | 只移动句柄条件裁剪 `trySync()`/`syncAll()`、多速率零阶保持上采样、降频与停发枢轴切换、`RateOption` 校验、显式枢轴超时、样本年龄边界与 `pruneExpired()`。 |
-| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | 统一聚合门面头文件（`miniawarch/miniawarch.hpp`）、OSAL/utils/comm（含 `TCPAppender` 与 `TCPLogFormat`）在 `mar::` 下的编译期与运行期一跳导出、统一 `mar::tf::` 本地与共享内存坐标变换，以及 `mar::urdf::` 别名与 `mar::tf::`（`Link`、`Joint`、`Rotation`）无冲突共存。 |
+| [test_lifecycle.cpp](../../test/test_lifecycle.cpp) | 五态 `core::Lifecycle` 状态转移、16 字节 `LifecycleSnapshot` POD 布局不变式、受 `initialized` 门控的 `Shutdown` 与 `Recover`、回调拒绝与异常捕获（`rethrowIfException()`）、状态转移观察者、零堆分配同实例重入守卫、跨实例嵌套切换、非阻塞 `tryTransition()` 锁竞争 `Busy` 返回、析构零回调保证及多线程无锁快照读取。 |
+| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | 统一聚合门面头文件（`miniawarch/miniawarch.hpp`）、OSAL/utils/comm/core（含 `Lifecycle`、`TCPAppender` 与 `TCPLogFormat`）在 `mar::` 下的编译期与运行期一跳导出、统一 `mar::tf::` 本地与共享内存坐标变换，以及 `mar::urdf::` 别名与 `mar::tf::`（`Link`、`Joint`、`Rotation`）无冲突共存。 |
 | [test_zenoh.cpp](../../test/test_zenoh.cpp) | `miniawarch/miniawarch.hpp` 远程门面导出、编译期 `ZenohPayloadType` 推导与 `BasePublisher`/`BaseSubscriber` 概念检查、`ZenohSession` 生命周期/`loan()`/`getZID()`、双会话回环 `RawPOD`、FlatBuffers `mar::msg::LogT`（工作区溢出、规范编码、损坏字节校验）、借用 `MemPool::ReadHandle` 零反序列化转发、`RawVariable`、分片 `ByteVector`、`UTF8String`、`Latest`/`Sequential` 拉取策略、通配符回调推送以及会话提前关闭安全。 |
 
 [GitHub Actions](../../.github/workflows/ci.yml) 在每次向 `main` 推送或提交 Pull Request 时，在 `ubuntu-22.04` 和 `ubuntu-24.04` 上运行 `release`、`debug` 与 AddressSanitizer + UndefinedBehaviorSanitizer 三组 `xmake build -g tests` 和 `xmake test -g tests -v`。并发模块变更还需在支持 ThreadSanitizer 的环境中单独验证。
