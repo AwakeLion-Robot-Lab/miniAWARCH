@@ -1823,7 +1823,12 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         EXPECT_EQ(bb.getCount("val"), 0ULL);
         EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
         EXPECT_TRUE(bb.isExpired("val"));
-        EXPECT_EQ(pre_handle.read(), std::nullopt);
+        /* Pre-resolved SlotHandle caches validated stride/index at resolve() time to bypass entry_ */
+        EXPECT_EQ(pre_handle.read(), 777ULL);
+        std::uint64_t cached_count = 0ULL;
+        EXPECT_EQ(pre_handle.readIfChanged(cached_count), 777ULL);
+        EXPECT_EQ(cached_count, 1ULL);
+        EXPECT_EQ(pre_handle.readIfChanged(cached_count), std::nullopt);
 
         expectRuntimeErrorContains(
             [&]() { (void)bb.resolve<std::uint64_t>("val"); },
@@ -2015,20 +2020,274 @@ TEST(BlackboardTest, HashCollisionProbingAndCorruptedEntrySlotMetadata)
         count_ptr->store(0ULL, std::memory_order_release);
         EXPECT_TRUE(bb.isExpired("val"));
         EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
+        EXPECT_TRUE(pre_handle.isExpired());
+        EXPECT_EQ(pre_handle.read(), std::nullopt);
+        std::uint64_t handle_count = 0ULL;
+        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
+        EXPECT_EQ(handle_count, 0ULL);
 
         count_ptr->store(1ULL, std::memory_order_release);
         seq0_ptr->store(0ULL, std::memory_order_release);
         EXPECT_TRUE(bb.isExpired("val"));
         EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
+        EXPECT_TRUE(pre_handle.isExpired());
+        EXPECT_EQ(pre_handle.read(), std::nullopt);
+        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
+        EXPECT_EQ(handle_count, 0ULL);
 
         seq0_ptr->store(3ULL, std::memory_order_release);
         EXPECT_TRUE(bb.isExpired("val"));
         EXPECT_EQ(bb.get<std::uint64_t>("val"), std::nullopt);
+        EXPECT_TRUE(pre_handle.isExpired());
+        EXPECT_EQ(pre_handle.read(), std::nullopt);
+        EXPECT_EQ(pre_handle.readIfChanged(handle_count), std::nullopt);
+        EXPECT_EQ(handle_count, 0ULL);
 
         seq0_ptr->store(2ULL, std::memory_order_release);
         EXPECT_FALSE(bb.isExpired("val"));
         ASSERT_EQ(bb.get<std::uint64_t>("val"), 777ULL);
+        EXPECT_FALSE(pre_handle.isExpired());
+        ASSERT_EQ(pre_handle.read(), 777ULL);
+        ASSERT_EQ(pre_handle.readIfChanged(handle_count), 777ULL);
+        EXPECT_EQ(handle_count, 1ULL);
     }
+}
+
+TEST(BlackboardTest, LazyClockOverloadsAndNonExpiringSlots)
+{
+    const std::string name = "bb/" + uniqueTestName("lazy_clock");
+    Blackboard bb(name);
+    bb.add("forever", std::uint64_t { 11ULL }, Duration::max())
+        .add("zero_ttl", std::uint64_t { 22ULL }, Duration::zero())
+        .add("finite", std::uint64_t { 33ULL }, Duration::fromSeconds(10))
+        .create();
+
+    auto h_forever = bb.resolve<std::uint64_t>("forever");
+    auto h_zero = bb.resolve<std::uint64_t>("zero_ttl");
+    auto h_finite = bb.resolve<std::uint64_t>("finite");
+
+    const MonotonicTimePoint far_future = MonotonicTimePoint() + Duration::max();
+    const MonotonicTimePoint epoch_zero {};
+
+    /* Non-expiring Duration::max() slots succeed on both no-arg and extreme explicit timestamps */
+    EXPECT_FALSE(bb.isExpired("forever"));
+    EXPECT_FALSE(bb.isExpired("forever", far_future));
+    EXPECT_FALSE(h_forever.isExpired());
+    EXPECT_FALSE(h_forever.isExpired(far_future));
+    EXPECT_EQ(bb.get<std::uint64_t>("forever"), 11ULL);
+    EXPECT_EQ(bb.get<std::uint64_t>("forever", far_future), 11ULL);
+    EXPECT_EQ(h_forever.read(), 11ULL);
+    EXPECT_EQ(h_forever.read(far_future), 11ULL);
+
+    const auto forever_meta = h_forever.readWithMeta();
+    ASSERT_TRUE(forever_meta.has_value());
+    EXPECT_EQ(forever_meta->value, 11ULL);
+    EXPECT_EQ(forever_meta->count, 1ULL);
+    EXPECT_EQ(forever_meta->expiration_ns, Duration::max().nanoseconds());
+
+    const auto forever_meta_explicit = h_forever.readWithMeta(far_future);
+    ASSERT_TRUE(forever_meta_explicit.has_value());
+    EXPECT_EQ(forever_meta_explicit->value, 11ULL);
+
+    /* Zero-TTL slots always report expired without consulting or trusting any clock reading */
+    EXPECT_TRUE(bb.isExpired("zero_ttl"));
+    EXPECT_TRUE(bb.isExpired("zero_ttl", epoch_zero));
+    EXPECT_TRUE(h_zero.isExpired());
+    EXPECT_TRUE(h_zero.isExpired(epoch_zero));
+    EXPECT_EQ(bb.get<std::uint64_t>("zero_ttl"), std::nullopt);
+    EXPECT_EQ(bb.get<std::uint64_t>("zero_ttl", epoch_zero), std::nullopt);
+    EXPECT_EQ(h_zero.read(), std::nullopt);
+    EXPECT_EQ(h_zero.read(epoch_zero), std::nullopt);
+    EXPECT_EQ(h_zero.readWithMeta(), std::nullopt);
+    EXPECT_EQ(h_zero.readWithMeta(epoch_zero), std::nullopt);
+
+    /* Finite-TTL slots evaluate live clock on no-arg overloads and explicit timestamps accurately */
+    EXPECT_FALSE(bb.isExpired("finite"));
+    EXPECT_FALSE(h_finite.isExpired());
+    EXPECT_EQ(bb.get<std::uint64_t>("finite"), 33ULL);
+    EXPECT_EQ(h_finite.read(), 33ULL);
+
+    const auto finite_meta = h_finite.readWithMeta();
+    ASSERT_TRUE(finite_meta.has_value());
+    EXPECT_EQ(finite_meta->value, 33ULL);
+    const MonotonicTimePoint exact_deadline = MonotonicTimePoint()
+        + Duration::fromNanoseconds(finite_meta->timestamp_ns + finite_meta->expiration_ns);
+    const MonotonicTimePoint before_deadline = exact_deadline - Duration::fromNanoseconds(1LL);
+
+    EXPECT_FALSE(bb.isExpired("finite", before_deadline));
+    EXPECT_FALSE(h_finite.isExpired(before_deadline));
+    EXPECT_EQ(bb.get<std::uint64_t>("finite", before_deadline), 33ULL);
+    EXPECT_EQ(h_finite.read(before_deadline), 33ULL);
+
+    EXPECT_TRUE(bb.isExpired("finite", exact_deadline));
+    EXPECT_TRUE(h_finite.isExpired(exact_deadline));
+    EXPECT_EQ(bb.get<std::uint64_t>("finite", exact_deadline), std::nullopt);
+    EXPECT_EQ(h_finite.read(exact_deadline), std::nullopt);
+    EXPECT_EQ(h_finite.readWithMeta(exact_deadline), std::nullopt);
+}
+
+TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
+{
+    /* 1. Unbound default-constructed SlotHandle leaves last_count untouched */
+    {
+        Blackboard::SlotHandle<std::uint64_t> empty_handle;
+        EXPECT_FALSE(empty_handle.isValid());
+        std::uint64_t last_count = 42ULL;
+        EXPECT_EQ(empty_handle.readIfChanged(last_count), std::nullopt);
+        EXPECT_EQ(last_count, 42ULL);
+        EXPECT_EQ(empty_handle.readIfChanged(last_count, MonotonicTimePoint::now()), std::nullopt);
+        EXPECT_EQ(last_count, 42ULL);
+    }
+
+    /* 2. Initial read, unchanged short-circuit, sequential writes, const conversion, alias, NoDefaultPod */
+    const std::string parent_name = "bb/" + uniqueTestName("ric_parent");
+    const std::string child_name = "bb/" + uniqueTestName("ric_child");
+
+    Blackboard parent(parent_name);
+    parent.add("gain", std::uint64_t { 100ULL })
+        .add("nodef", NoDefaultPod { 7, 1.5F })
+        .add("ttl_val", std::uint64_t { 500ULL }, Duration::fromSeconds(5))
+        .create();
+
+    Blackboard child(child_name, parent_name);
+    child.add("gain_alias", "gain").create();
+
+    auto h_gain = parent.resolve<std::uint64_t>("gain");
+    const Blackboard::SlotHandle<const std::uint64_t> h_gain_const = h_gain;
+    const auto h_alias = std::as_const(child).resolve<std::uint64_t>("gain_alias");
+    auto h_nodef = parent.resolve<NoDefaultPod>("nodef");
+    auto h_ttl = parent.resolve<std::uint64_t>("ttl_val");
+
+    std::uint64_t count_a = 0ULL;
+    const auto v1 = h_gain_const.readIfChanged(count_a);
+    ASSERT_TRUE(v1.has_value());
+    EXPECT_EQ(*v1, 100ULL);
+    EXPECT_EQ(count_a, 1ULL);
+
+    /* Unchanged count short-circuits cleanly */
+    EXPECT_EQ(h_gain_const.readIfChanged(count_a), std::nullopt);
+    EXPECT_EQ(count_a, 1ULL);
+
+    /* Alias handle tracks the exact same underlying slot count */
+    std::uint64_t alias_count = 0ULL;
+    ASSERT_EQ(h_alias.readIfChanged(alias_count), 100ULL);
+    EXPECT_EQ(alias_count, 1ULL);
+    EXPECT_EQ(h_alias.readIfChanged(alias_count), std::nullopt);
+
+    h_gain.write(200ULL);
+    ASSERT_EQ(h_gain_const.readIfChanged(count_a), 200ULL);
+    EXPECT_EQ(count_a, 2ULL);
+    ASSERT_EQ(h_alias.readIfChanged(alias_count), 200ULL);
+    EXPECT_EQ(alias_count, 2ULL);
+
+    /* Multiple writes advance last_count to the latest observed commit */
+    h_gain.write(300ULL);
+    h_gain.write(400ULL);
+    ASSERT_EQ(h_gain_const.readIfChanged(count_a), 400ULL);
+    EXPECT_EQ(count_a, 4ULL);
+    EXPECT_EQ(h_gain_const.readIfChanged(count_a), std::nullopt);
+
+    /* Non-default-constructible POD works with readIfChanged */
+    std::uint64_t nodef_count = 0ULL;
+    const auto nd1 = h_nodef.readIfChanged(nodef_count);
+    ASSERT_TRUE(nd1.has_value());
+    EXPECT_EQ(*nd1, (NoDefaultPod { 7, 1.5F }));
+    EXPECT_EQ(nodef_count, 1ULL);
+    EXPECT_EQ(h_nodef.readIfChanged(nodef_count), std::nullopt);
+
+    h_nodef.write(NoDefaultPod { 9, 2.25F });
+    const auto nd2 = h_nodef.readIfChanged(nodef_count);
+    ASSERT_TRUE(nd2.has_value());
+    EXPECT_EQ(*nd2, (NoDefaultPod { 9, 2.25F }));
+    EXPECT_EQ(nodef_count, 2ULL);
+
+    /* Finite-TTL expired read returns std::nullopt and does NOT advance last_count */
+    const auto ttl_meta = h_ttl.readWithMeta();
+    ASSERT_TRUE(ttl_meta.has_value());
+    const MonotonicTimePoint expired_ts = MonotonicTimePoint()
+        + Duration::fromNanoseconds(ttl_meta->timestamp_ns + ttl_meta->expiration_ns);
+    const MonotonicTimePoint fresh_ts =
+        MonotonicTimePoint() + Duration::fromNanoseconds(ttl_meta->timestamp_ns + 1LL);
+
+    std::uint64_t ttl_count = 0ULL;
+    EXPECT_EQ(h_ttl.readIfChanged(ttl_count, expired_ts), std::nullopt);
+    EXPECT_EQ(ttl_count, 0ULL);
+
+    ASSERT_EQ(h_ttl.readIfChanged(ttl_count, fresh_ts), 500ULL);
+    EXPECT_EQ(ttl_count, 1ULL);
+    EXPECT_EQ(h_ttl.readIfChanged(ttl_count, fresh_ts), std::nullopt);
+
+    /* 3. Multi-threaded contention: readIfChanged stays tear-free with monotonic last_count */
+    struct StressTriplet {
+        std::uint64_t a;
+        std::uint64_t b;
+        std::uint64_t c;
+        std::uint64_t d;
+    };
+
+    const std::string stress_name = "bb/" + uniqueTestName("ric_stress");
+    Blackboard writer_bb(stress_name);
+    writer_bb.add("state", StressTriplet { 1ULL, 1ULL, 1ULL, 1ULL }).create();
+    Blackboard reader_bb(stress_name, SHMOpenMode::OpenExisting);
+
+    auto w_handle = writer_bb.resolve<StressTriplet>("state");
+    const auto r_handle = std::as_const(reader_bb).resolve<StressTriplet>("state");
+
+    constexpr std::uint64_t kIterations = 4000ULL;
+    std::atomic<bool> writer_done { false };
+    std::atomic<bool> torn_or_non_monotonic { false };
+    std::atomic<std::uint64_t> total_observed_changes { 0ULL };
+
+    std::vector<std::thread> readers;
+    readers.reserve(2U);
+    for (int r = 0; r < 2; ++r)
+    {
+        readers.emplace_back([&]() {
+            std::uint64_t last_count = 0ULL;
+            std::uint64_t last_val = 0ULL;
+            std::uint64_t changes = 0ULL;
+            while (true)
+            {
+                const std::uint64_t prev_count = last_count;
+                if (const auto snap = r_handle.readIfChanged(last_count))
+                {
+                    if (snap->a != snap->b || snap->b != snap->c || snap->c != snap->d
+                        || last_count <= prev_count || snap->a < last_val)
+                    {
+                        torn_or_non_monotonic.store(true, std::memory_order_release);
+                    }
+                    last_val = snap->a;
+                    ++changes;
+                }
+                else if (
+                    writer_done.load(std::memory_order_acquire) && r_handle.getCount() == last_count
+                )
+                {
+                    break;
+                }
+            }
+            total_observed_changes.fetch_add(changes, std::memory_order_relaxed);
+        });
+    }
+
+    for (std::uint64_t i = 2ULL; i <= kIterations + 1ULL; ++i)
+    {
+        w_handle.write(StressTriplet { i, i, i, i });
+    }
+    writer_done.store(true, std::memory_order_release);
+
+    for (std::thread& t: readers)
+    {
+        t.join();
+    }
+
+    EXPECT_FALSE(torn_or_non_monotonic.load(std::memory_order_acquire));
+    EXPECT_GT(total_observed_changes.load(std::memory_order_relaxed), 0ULL);
+    EXPECT_EQ(r_handle.getCount(), kIterations + 1ULL);
+    const auto final_snap = r_handle.read();
+    ASSERT_TRUE(final_snap.has_value());
+    EXPECT_EQ(final_snap->a, kIterations + 1ULL);
+    EXPECT_EQ(final_snap->d, kIterations + 1ULL);
 }
 
 } // namespace

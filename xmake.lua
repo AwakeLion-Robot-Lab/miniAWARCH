@@ -122,6 +122,7 @@ namespace("fosu-awakelion")
     target("miniawarch-core")
         set_kind("headeronly")
         add_rules("miniawarch.install_export")
+        add_deps("miniawarch-al", "miniawarch-utils", "miniawarch-comm-ipc")
         add_includedirs("include", {public = true})
         add_headerfiles(
             "include/(miniawarch/core/*.hpp)",

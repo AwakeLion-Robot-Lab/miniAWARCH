@@ -278,6 +278,11 @@ namespace comm {
          * @brief probe the publisher and backing object outside the periodic read loop
          * @return `true` when attached to a live, unreplaced publisher; `false` when detached or
          *         when the publisher exited or was replaced
+         * @details cold-path kernel probe: for local shared-memory subscribers, this checks the
+         *          publisher OFD byte lock (`fcntl(F_OFD_GETLK)`) and backing-object replacement
+         *          (`SHM::isBackingReplaced()`: `fstat`, `shm_open`, `fstat`, `close` — 5 system
+         *          calls total) so `SIGKILL`-terminated publishers are detected reliably; invoke
+         *          on a low-frequency maintenance cadence outside real-time loops
          */
         template<typename Self = Derived>
             requires requires(const Self& s) {

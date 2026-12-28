@@ -184,9 +184,10 @@ namespace comm {
                 requires(kIsConst && std::same_as<U, ValueType>)
             constexpr SlotHandle(const SlotHandle<U>& other) noexcept:
                 storage_(other.storage_),
-                entry_(other.entry_),
                 ctrl_(other.ctrl_),
-                base_buf_(other.base_buf_)
+                base_buf_(other.base_buf_),
+                slot_stride_(other.slot_stride_),
+                slot_index_(other.slot_index_)
             {}
 
             /***
@@ -195,14 +196,17 @@ namespace comm {
              */
             [[nodiscard]] constexpr bool isValid() const noexcept
             {
-                return storage_ != nullptr && entry_ != nullptr && ctrl_ != nullptr
-                    && base_buf_ != nullptr;
+                return storage_ != nullptr && ctrl_ != nullptr && base_buf_ != nullptr
+                    && slot_stride_ != 0U;
             }
 
             /***
              * @brief boolean conversion delegating to `isValid()`
              */
-            [[nodiscard]] constexpr explicit operator bool() const noexcept { return isValid(); }
+            [[nodiscard]] constexpr explicit operator bool() const noexcept
+            {
+                return isValid();
+            }
 
             /***
              * @brief read the monotonic commit count directly from `ctrl_slot_t`
@@ -212,29 +216,85 @@ namespace comm {
 
             /***
              * @brief lock-free, heap-free direct slot read of a non-expired value snapshot
+             * @return copied value when valid, uncontended, and unexpired; `std::nullopt` otherwise
+             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
+             *          non-positive expiration, and caches a single clock read across seqlock
+             *          retries for finite-TTL slots
+             */
+            [[nodiscard]] std::optional<ValueType> read() const noexcept;
+
+            /***
+             * @brief lock-free, heap-free direct slot read evaluated at explicit timestamp `now`
              * @param now monotonic timestamp used for expiration checks
              * @return copied value when valid, uncontended, and unexpired; `std::nullopt` otherwise
              */
-            [[nodiscard]] std::optional<ValueType>
-            read(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) const noexcept;
+            [[nodiscard]] std::optional<ValueType> read(
+                osal::MonotonicTimePoint now
+            ) const noexcept;
 
             /***
              * @brief read a non-expired value snapshot together with commit count and TTL metadata
+             * @return snapshot with metadata when valid, uncontended, and unexpired;
+             *         `std::nullopt` otherwise
+             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
+             *          non-positive expiration, and caches a single clock read across seqlock
+             *          retries for finite-TTL slots
+             */
+            [[nodiscard]] std::optional<SlotSnapshot<ValueType>> readWithMeta() const noexcept;
+
+            /***
+             * @brief read a non-expired value snapshot and metadata evaluated at timestamp `now`
              * @param now monotonic timestamp used for expiration checks
              * @return snapshot with metadata when valid, uncontended, and unexpired;
              *         `std::nullopt` otherwise
              */
             [[nodiscard]] std::optional<SlotSnapshot<ValueType>> readWithMeta(
-                osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
+                osal::MonotonicTimePoint now
             ) const noexcept;
+
+            /***
+             * @brief read a non-expired value snapshot only when `ctrl_slot_t::count` differs from
+             *        `last_count`
+             * @param last_count caller-maintained commit count (initialize to `0`); updated to the
+             *                   observed snapshot commit count only when a value is returned
+             * @return copied value when valid, changed, uncontended, and unexpired; `std::nullopt`
+             *         otherwise
+             * @details performs a single acquire load on `ctrl_slot_t::count` on the unchanged
+             *          fast path, skipping `slot_seq`, payload loads, and the seqlock acquire
+             *          fence. Intended for parameter-change polling; finite-TTL expiration is not
+             *          re-evaluated while `count` remains unchanged. Skips querying the monotonic
+             *          clock when `expiration_ns` is `Duration::max()`.
+             */
+            [[nodiscard]] std::optional<ValueType> readIfChanged(
+                std::uint64_t& last_count
+            ) const noexcept;
+
+            /***
+             * @brief read a non-expired value snapshot only when `ctrl_slot_t::count` differs from
+             *        `last_count`, evaluating finite TTL against explicit timestamp `now`
+             * @param last_count caller-maintained commit count (initialize to `0`); updated to the
+             *                   observed snapshot commit count only when a value is returned
+             * @param now monotonic timestamp used for expiration checks when changed
+             * @return copied value when valid, changed, uncontended, and unexpired; `std::nullopt`
+             *         otherwise
+             */
+            [[nodiscard]] std::optional<ValueType>
+            readIfChanged(std::uint64_t& last_count, osal::MonotonicTimePoint now) const noexcept;
+
+            /***
+             * @brief check whether this slot is invalid, unreadable, or expired
+             * @return `true` when invalid, expired, or unreadable; `false` when fresh
+             * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
+             *          non-positive expiration
+             */
+            [[nodiscard]] bool isExpired() const noexcept;
 
             /***
              * @brief check whether this slot is invalid, unreadable, or expired at `now`
              * @param now monotonic timestamp used for expiration checks
              * @return `true` when invalid, expired, or unreadable; `false` when fresh
              */
-            [[nodiscard]] bool
-            isExpired(osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()) const noexcept;
+            [[nodiscard]] bool isExpired(osal::MonotonicTimePoint now) const noexcept;
 
             /***
              * @brief atomically store a new payload and TTL into the inactive double buffer
@@ -265,20 +325,28 @@ namespace comm {
 
             constexpr SlotHandle(
                 storage_ptr_t storage,
-                const entry_t* entry,
                 ctrl_slot_t* ctrl,
-                std::byte* base_buf
+                std::byte* base_buf,
+                std::uint32_t slot_stride,
+                std::uint32_t slot_index
             ) noexcept:
                 storage_(storage),
-                entry_(entry),
                 ctrl_(ctrl),
-                base_buf_(base_buf)
+                base_buf_(base_buf),
+                slot_stride_(slot_stride),
+                slot_index_(slot_index)
             {}
 
+            [[nodiscard]] std::optional<ValueType> readIfChangedImpl(
+                std::uint64_t& last_count,
+                const osal::MonotonicTimePoint* explicit_now
+            ) const noexcept;
+
             storage_ptr_t storage_ { nullptr };
-            const entry_t* entry_ { nullptr };
             ctrl_slot_t* ctrl_ { nullptr };
             std::byte* base_buf_ { nullptr };
+            std::uint32_t slot_stride_ { 0U };
+            std::uint32_t slot_index_ { 0U };
 
             friend class Blackboard;
             template<typename U>
@@ -478,16 +546,27 @@ namespace comm {
          * @brief read a non-expired value snapshot without locks or heap allocation
          * @tparam T expected trivially copyable standard-layout payload type
          * @param key entry key or local alias
+         * @return copied value when present, type-matched, uncontended, and unexpired;
+         *         `std::nullopt` otherwise
+         * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
+         *          non-positive expiration
+         */
+        template<typename T>
+            requires layout::RawPODMessageCpt<T>
+        [[nodiscard]] std::optional<T> get(std::string_view key) const noexcept;
+
+        /***
+         * @brief read a non-expired value snapshot evaluated at explicit monotonic timestamp `now`
+         * @tparam T expected trivially copyable standard-layout payload type
+         * @param key entry key or local alias
          * @param now monotonic timestamp used for expiration checks
          * @return copied value when present, type-matched, uncontended, and unexpired;
          *         `std::nullopt` otherwise
          */
         template<typename T>
             requires layout::RawPODMessageCpt<T>
-        [[nodiscard]] std::optional<T> get(
-            std::string_view key,
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) const noexcept;
+        [[nodiscard]] std::optional<T>
+        get(std::string_view key, osal::MonotonicTimePoint now) const noexcept;
 
         /***
          * @brief read the monotonic write count of `key` without copying payload bytes
@@ -504,15 +583,22 @@ namespace comm {
         [[nodiscard]] bool has(std::string_view key) const noexcept;
 
         /***
+         * @brief check whether `key` is missing or expired
+         * @param key entry key or local alias
+         * @return `true` when missing, expired, or unreadable under contention; `false` when fresh
+         * @details skips querying the monotonic clock when the slot uses `Duration::max()` or
+         *          non-positive expiration
+         */
+        [[nodiscard]] bool isExpired(std::string_view key) const noexcept;
+
+        /***
          * @brief check whether `key` is missing or expired at monotonic time `now`
          * @param key entry key or local alias
          * @param now monotonic timestamp used for expiration checks
          * @return `true` when missing, expired, or unreadable under contention; `false` when fresh
          */
-        [[nodiscard]] bool isExpired(
-            std::string_view key,
-            osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now()
-        ) const noexcept;
+        [[nodiscard]] bool
+        isExpired(std::string_view key, osal::MonotonicTimePoint now) const noexcept;
 
         /***
          * @brief check whether this blackboard is attached to a parent blackboard
@@ -530,6 +616,11 @@ namespace comm {
         /***
          * @brief check whether this segment and all ancestor segments have live active owners
          * @return `true` when every segment in the chain is active, unreplaced, and owner-locked
+         * @details cold-path kernel probe: each segment in the chain queries the owner OFD byte
+         *          lock (`fcntl(F_OFD_GETLK)`) and backing-object replacement
+         *          (`SHM::isBackingReplaced()`: `fstat`, `shm_open`, `fstat`, `close` — up to 5
+         *          system calls per segment) so `SIGKILL`-terminated owners are detected reliably;
+         *          invoke on a low-frequency maintenance cadence outside real-time loops
          */
         [[nodiscard]] bool isSessionOk() const noexcept;
 
@@ -576,30 +667,69 @@ namespace comm {
              *        and advance `count`
              * @return new monotonic commit count
              */
-            std::uint64_t write(
+            std::uint64_t
+            write(const T& value, osal::Duration expiration, osal::MonotonicTimePoint now) noexcept;
+
+            /***
+             * @brief store `value`, `now`, and `expiration` into a pre-validated slot without
+             *        touching `entry_t`
+             * @return new monotonic commit count
+             */
+            [[nodiscard]] static std::uint64_t writeUnchecked(
+                ctrl_slot_t* ctrl,
+                std::byte* base_buf,
+                std::uint32_t slot_stride,
                 const T& value,
                 osal::Duration expiration,
                 osal::MonotonicTimePoint now
             ) noexcept;
 
             /***
+             * @brief optimistically read a non-expired value snapshot with metadata from a
+             *        pre-validated slot without touching `entry_t`
+             */
+            [[nodiscard]] static std::optional<SlotSnapshot<T>> readWithMetaUnchecked(
+                ctrl_slot_t* ctrl,
+                std::byte* base_buf,
+                std::uint32_t slot_stride,
+                const osal::MonotonicTimePoint* explicit_now
+            ) noexcept;
+
+            /***
              * @brief optimistically read a non-expired value snapshot with metadata
              */
-            [[nodiscard]] std::optional<SlotSnapshot<T>>
-            readWithMeta(osal::MonotonicTimePoint now) const noexcept;
+            [[nodiscard]] std::optional<SlotSnapshot<T>> readWithMeta(
+                const osal::MonotonicTimePoint* explicit_now
+            ) const noexcept;
 
             /***
              * @brief optimistically read a non-expired value snapshot from the active buffer
              */
-            [[nodiscard]] std::optional<T> read(osal::MonotonicTimePoint now) const noexcept;
+            [[nodiscard]] std::optional<T> read(
+                const osal::MonotonicTimePoint* explicit_now
+            ) const noexcept;
 
         private:
-            [[nodiscard]] std::byte* bufferPtr(std::size_t buf_idx) const noexcept;
-
             const entry_t* entry_;
             ctrl_slot_t* ctrl_;
             std::byte* base_buf_;
         };
+
+        /***
+         * @brief internal key-lookup read helper supporting lazy or explicit monotonic timestamps
+         */
+        template<typename T>
+            requires layout::RawPODMessageCpt<T>
+        [[nodiscard]] std::optional<T>
+        getImpl(std::string_view key, const osal::MonotonicTimePoint* explicit_now) const noexcept;
+
+        /***
+         * @brief internal expiration-check helper supporting lazy or explicit monotonic timestamps
+         */
+        [[nodiscard]] bool isExpiredImpl(
+            std::string_view key,
+            const osal::MonotonicTimePoint* explicit_now
+        ) const noexcept;
 
         /***
          * @brief validate and resolve `key` to its target `storage_t` and `entry_t`

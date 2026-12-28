@@ -148,6 +148,21 @@ static_assert(std::is_same_v<mar::urdf::Rotation, mar::utils::urdf::Rotation>);
 static_assert(!std::is_same_v<mar::urdf::Rotation, mar::tf::Rotation<double>>);
 static_assert(!std::is_same_v<mar::urdf::Joint, mar::tf::Joint<facade_tf_links::SensorLink>>);
 
+/* Direct mar:: one-hop exports match canonical core types and helpers */
+static_assert(std::is_same_v<mar::Lifecycle, mar::core::Lifecycle>);
+static_assert(std::is_same_v<mar::LifecycleSnapshot, mar::core::LifecycleSnapshot>);
+static_assert(std::is_same_v<mar::LifecycleState, mar::core::LifecycleState>);
+static_assert(std::is_same_v<mar::LifecycleTransition, mar::core::LifecycleTransition>);
+static_assert(std::is_same_v<mar::TransitionStatus, mar::core::TransitionStatus>);
+static_assert(std::is_same_v<mar::TransitionResult, mar::core::TransitionResult>);
+static_assert(mar::RawPODMessageCpt<mar::LifecycleSnapshot>);
+static_assert(
+    mar::isValidTransition(mar::LifecycleState::Constructed, mar::LifecycleTransition::Initialize)
+);
+static_assert(mar::toString(mar::LifecycleState::Running) == "Running");
+static_assert(mar::toString(mar::LifecycleTransition::Start) == "Start");
+static_assert(mar::toString(mar::TransitionStatus::Succeeded) == "Succeeded");
+
 constexpr double kPi = 3.14159265358979323846;
 
 mar::tf::Rotation<double> rotZ(double rad) noexcept
@@ -258,6 +273,24 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     ASSERT_TRUE(latest_pair.has_value());
     EXPECT_EQ(std::get<0>(*latest_pair).seq, 4U);
     EXPECT_EQ(std::get<1>(*latest_pair).seq, 3U);
+
+    /* Core exports */
+    mar::Lifecycle lc("facade_node");
+    EXPECT_EQ(lc.getName(), "facade_node");
+    EXPECT_EQ(lc.getState(), mar::LifecycleState::Constructed);
+    EXPECT_EQ(lc.getTransState(), mar::LifecycleTransition::None);
+    const mar::TransitionResult init_res = lc.initialize();
+    EXPECT_TRUE(init_res.ok());
+    EXPECT_EQ(init_res.to, mar::LifecycleState::Ready);
+    const mar::TransitionResult start_res = lc.start();
+    EXPECT_TRUE(start_res.ok());
+    EXPECT_TRUE(lc.isRunning());
+    const mar::LifecycleSnapshot snap = lc.getSnapshot();
+    EXPECT_TRUE(snap.isRunning());
+    EXPECT_TRUE(snap.initialized);
+    const mar::TransitionResult shut_res = lc.shutdown();
+    EXPECT_TRUE(shut_res.ok());
+    EXPECT_TRUE(lc.isFinished());
 }
 
 TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)

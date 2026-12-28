@@ -54,4 +54,7 @@
     #include "miniawarch/comm/web/zenoh_subscriber.hpp"
 #endif
 
+// miniAWARCH Core
+#include "miniawarch/core/lifecycle.hpp"
+
 #endif //! MINIAWARCH__MINIAWARCH_HPP
