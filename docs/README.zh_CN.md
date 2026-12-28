@@ -52,6 +52,7 @@
 - **使用确定性五态生命周期状态机管理节点初始化、待机、故障停机与退出**：实时循环通过无等待快照读取运行状态，初始化门控确保半初始化失败时跳过清理逻辑。
 - **在同一块 Linux 开发板上的独立进程之间通过共享内存直接交换数据，无需常驻中心代理进程。**
 - **用同一个话题同时服务控制循环和录包程序**：每个订阅者可以读取最新一帧，也可以按顺序消费连续保留的历史帧，也就是 ROS 2 的 QoS。
+- **在独立进程之间提供无中心代理进程的本地请求应答服务**：支持同步调用、可选调用、有界指数退避重试与流水线异步调用，服务端与客户端均可直接接入等待集。
 - **通过共享内存黑板在多进程之间共享带类型的状态数据和运行期参数**：实时线程在无锁且零堆内存分配的路径上获取数值，并沿父子黑板层级解析继承的键，**也就是实时的 Debug 调参**。
 - **通过编译期拓扑校验在多进程之间共享静态与动态三维坐标系**：刚体坐标变换树遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定，按边隔离并发写入权限，并在零堆内存分配的路径上完成路径组合查询。
 - **同步多个话题的数据帧，全程零堆内存分配**：同步器可以按固定时间差上限配对多路数据帧，也可以跟踪当前最快的活跃话题，在输入停滞时自动完成故障切换。
@@ -193,7 +194,7 @@ flowchart TB
 | ---------------------- | ------------------------------ | ---------------------------------------------------------------------------------------- |
 | `miniawarch-al`        | `include/miniawarch/osal/`     | 共享内存、单调与墙上时钟、周期定时器、事件等待集与实时线程封装。                         |
 | `miniawarch-utils`     | `include/miniawarch/utils/`    | 对齐工具、硬件加速 CRC、无锁队列与内存池、异步日志（终端、轮转文件与 TCP 流推送）、YAML 1.2 配置、URDF 1.0 解析与编译期坐标变换树。 |
-| `miniawarch-comm-ipc`  | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、层级共享黑板、共享内存坐标变换与多传感器同步器。 |
+| `miniawarch-comm-ipc`  | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、本地请求应答服务、层级共享黑板、共享内存坐标变换与多传感器同步器。 |
 | `miniawarch-comm-web`  | `include/miniawarch/comm/web/` | 基于 `zenoh-pico` 的浅层远程发布订阅封装，复用本地话题名与共享内存借用切片。            |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | 内置 FlatBuffers 消息 Schema，在构建期生成头文件与编译期类型特征。                       |
 | `miniawarch-core`      | `include/miniawarch/core/`     | 确定性五态节点生命周期管理（`Lifecycle`）；节点、执行器调度与无锁参数更新规划于阶段二。 |
@@ -258,7 +259,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | --------------------------------------------------------------------------- | -------- | ------------------------------------------------------------------------------------------------------------ |
 | 系统抽象层（`miniawarch-al`）                                               | 已就绪   | 支持崩溃恢复的共享内存、单调周期定时器、零堆分配事件等待集与实时线程封装。                                   |
 | 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。 |
-| 本地共享内存、远程通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-web`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道本地发布与订阅、FlatBuffers 特征生成、层级共享黑板、共享内存坐标变换、多传感器同步器、浅层 `zenoh-pico` 远程发布订阅与内置标准消息。 |
+| 本地共享内存、远程通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-web`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道本地发布与订阅、本地请求应答服务、FlatBuffers 特征生成、层级共享黑板、共享内存坐标变换、多传感器同步器、浅层 `zenoh-pico` 远程发布订阅与内置标准消息。 |
 | 实时通信、话题桥接与 `examples/`                                            | 阶段一   | 实时发布订阅封装、本地到远程零拷贝话题桥接与可运行多进程示例。                                                |
 | `miniawarch-core` 与文档站                                                  | 阶段二   | 五态生命周期状态机 `Lifecycle` 已就绪；节点与执行器、无锁参数更新通道及 ReadTheDocs 文档站于阶段二交付。      |
 | 通用 Linux 外设驱动与 ARM64 开发板验证                                      | 阶段三   | 通用 Linux `gpio`、`pwm`、`spi` 与 `uart` 驱动，在 SG2002 LicheeRV Nano 与银河派实测。                       |
@@ -273,7 +274,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | ----------------------------------------------------------------------------------------------- | -------------------- | ---------------------------------------------------------------------- |
 | [开发环境配置](DEV_SETUP.zh_CN.md)（[English](DEV_SETUP.md)）                                   | 新手与集成者         | 工具链安装、本机与 `aarch64` 交叉编译、安装导出与实时运行权限配置。    |
 | [设计文档总览](design/README.zh_CN.md)（[English](design/README.md)）                           | 读者与评审者         | 五层架构、完整源码地图、跨层不变式与自动化测试验证矩阵。               |
-| [通信 IPC 设计](design/comm-ipc.zh_CN.md)（[English](design/comm-ipc.md)）                      | 通信层使用者与贡献者 | 设计推演、序列化实测对比、共享内存布局、连续采样、崩溃恢复、层级黑板、共享内存坐标变换与远程 `zenoh-pico` 封装。 |
+| [通信 IPC 设计](design/comm-ipc.zh_CN.md)（[English](design/comm-ipc.md)）                      | 通信层使用者与贡献者 | 设计推演、序列化实测对比、共享内存布局、连续采样、崩溃恢复、本地请求应答服务、层级黑板、共享内存坐标变换与远程 `zenoh-pico` 封装。 |
 | [多通道同步器设计](design/comm-synchronizer.zh_CN.md)（[English](design/comm-synchronizer.md)） | 多传感器融合开发者   | 有界时间差与最新时间同步、池槽位余量保留与枢轴通道超时切换。                             |
 | [OSAL 设计](design/osal.zh_CN.md)（[English](design/osal.md)）                                  | 系统层开发者         | 共享内存、时钟、事件与实时线程的底层设计与实现。                                         |
 | [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。     |
@@ -308,7 +309,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | 固定维度线性代数、三维几何与 Hamilton 四元数运算。                                |
 | [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | 编译期坐标系标签、单父节点关节特征、最近公共祖先遍历、强类型位姿转换与子树视图思路。 |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | 跨语言零拷贝线格式、槽内尾对齐原地构造与运行期缓冲区校验。                        |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | 单调相位锁定周期等待、O(1) 跳过超时周期及计时基础件与调度策略解耦。               |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | 单调相位锁定周期等待、O(1) 跳过超时周期、计时基础件与调度策略解耦，以及无中心代理进程的本地服务调用模式。 |
 | [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` 与 `SO(3)` 李群组合和刚体作用运算。                                       |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | 在线频率估计、枢轴通道故障切换与低频样本零阶保持同步。                            |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | 借出式零拷贝发布、层级话题命名、静态等待集划分及规划中的节点与执行器运行时模型。  |

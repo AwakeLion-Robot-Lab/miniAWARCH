@@ -25,6 +25,7 @@ MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
 阶段二：宿主机框架、数学组件与 ReadTheDocs 文档站:
   ✔ 基于 `eigen 5.0.1` 与 `manif 0.0.5` 实现编译期连续内存 POD 坐标变换树（`utils/tf_traits.hpp`、`impl/utils/tf_traits_impl.hpp`）、预解析 `Blackboard::SlotHandle` 与 `resolve()`，以及跨进程共享内存 `StaticTransform` 与 `DynamicTransform`（`comm/tf.hpp`、`impl/comm/tf_impl.hpp`），并通过 `test_tf_traits.cpp`、`test_tf.cpp` 与 `test_blackboard.cpp` 验证。 @utils @comm @high
   ✔ 实现 `core/lifecycle`（`core/lifecycle.hpp`、`impl/core/lifecycle_impl.hpp`），提供五态生命周期状态机、正交 `trans_state`、16 字节 POD `LifecycleSnapshot`、缓存行隔离单字原子状态、受 `initialized` 门控的关闭与恢复、回调异常捕获及零堆分配同实例重入守卫，并通过 `test_lifecycle.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
+  ✔ 基于 Linux 抽象命名空间 `AF_UNIX` `SOCK_SEQPACKET` 实现无中心代理进程的本地请求应答服务（`comm/ipc/service.hpp`、`impl/comm/ipc/service_impl.hpp`），提供 `ServiceServer`、`ServiceClient`、`PendingCall`、`ServiceResult`、`RetryConfig`、单 `epoll` 等待集集成、携带 `kContractHash` 的 32 字节线缆帧头、POD 分散聚合与 FlatBuffers 预分配工作区、`SO_PEERCRED` 对端凭据及 `SIGKILL` 地址自动回收，并通过 `test_ipc_service.cpp` 与 `test_namespace_facade.cpp` 验证。 @comm @high
   ☐ 实现 `miniawarch-core` 运行时（`node.hpp`、`rt_node.hpp`、`executor.hpp`），组合 `osal`、`utils`、`comm` 与 `core/lifecycle`。 @core @high
   ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
 

@@ -15,7 +15,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 - **Magic publication**: `TopicHeader::magic` (`AWIPC`) and `Blackboard::header_t::magic` (`AWBB`) store last with `memory_order_release` after all geometry, buckets, and slots are initialized and after acquiring the owner OFD lock.
 - **`SIGKILL` vs `SIGSTOP`**: liveness checks rely on kernel-released Linux OFD locks (`F_OFD_SETLK` / `F_OFD_GETLK`), preserving suspended (`SIGSTOP`) readers while reclaiming `SIGKILL`ed owners or subscribers.
 - **Owner's own OFD probe**: Linux `F_OFD_GETLK` returns `F_UNLCK` when probed on the lock holder's own open file description; `isSessionOk()` must gate `isRangeLocked()` on `!shm.isOwner()`.
-- **`fork()` boundary**: flag code or tests constructing `SHM`, `Publisher`, `Subscriber`, or `Blackboard` before `fork()` without `exec()` (inherited fds keep OFD locks held past owner exit).
+- **`fork()` boundary**: flag code or tests constructing `SHM`, `Publisher`, `Subscriber`, `Blackboard`, or `ServiceServer`/`ServiceClient` before `fork()` without `exec()` (inherited fds keep OFD locks or listening sockets held past owner exit).
 - **Surviving handle safety**: `Subscriber::tryReconnect()` keeps detached `session_t` mappings alive while any old `ReadHandle` survives; final release runs outside hot loops.
 - **Mid-write odd-`seq` recovery**: cross-process seqlock writers recover an odd `seq` left by a `SIGKILL`ed writer (`(old_seq & 1) ? old_seq + 2 : old_seq + 1`).
 - **Teardown race**: `CreateOrRecover` falling back to attach on `EWOULDBLOCK` handles the window between `Closed` / unlock and `shm_unlink()`.
@@ -30,7 +30,7 @@ Consult during Step 2 of `miniawarch-rt-review`.
 
 ## Pillar 4: Wire layout, arithmetic, and narrowing
 
-- **Compile-time layout locks**: every shared-memory header and slot metadata struct locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` with `static_assert`.
+- **Compile-time layout locks**: every shared-memory header, slot metadata struct, and IPC wire frame header (`service_frame_header_t`) locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` (where atomic) with `static_assert`.
 - **Overflow-checked sizing**: pool, ring, bucket, and offset math checks overflow before executing (`alignUp` and `roundUpPow2` returning `0`; `off <= max_off && len <= max_off - off`).
 - **32-bit ARM and narrowing**: cast `std::uint64_t` offsets to `std::size_t` only after verifying `mapped_size >= total_bytes`; check `size_t -> uint32_t` and `size_t -> off_t` bounds.
 - **Attach-time hardening**: bounds-check every untrusted offset loaded from `/dev/shm` (`key_offset`, `value_offset`, `parent_name_offset`, `bucket_slot`, `entry_idx`) against pool lengths before dereferencing.

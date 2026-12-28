@@ -11,6 +11,7 @@
 ### 新增
 
 - 支持本地共享内存发布者与订阅者，覆盖小载荷内联传输、定长或变长共享内存帧，以及支持原地校验的 FlatBuffers 表格。
+- 新增无中心代理进程的本地请求应答服务（`comm/ipc/service` 中的 `ServiceServer`、`ServiceClient`、`PendingCall`、`ServiceResult`、`ServiceError`、`RetryConfig`、`ServiceEmpty`、`ServicePeerInfo`、`ServicePayloadCpt` 与 `ServiceSpecCpt`，一跳导出至 `mar::` 并纳入 `miniawarch/miniawarch.hpp`），支持定长 POD 与 FlatBuffers 载荷、编译期契约校验、单描述符 `WaitSet` 集成、同步调用（`call()`）、可选调用（`callOptional()`）、指数退避重试（`callResilient()`）与流水线异步调用（`callAsync()`）、内核鉴权对端凭据查询，以及服务进程终止后自动回收地址（线缆协议与传输细节见[通信 IPC 设计](design/comm-ipc.zh_CN.md)）。
 - 新增基于 `zenoh-pico 1.10.2` 的浅层远程通信封装（`miniawarch-comm-web`，命名空间 `mar::comm::web` 并导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`）：提供 `ZenohSession`、`ZenohPublisher<MsgT>` 与 `ZenohSubscriber<MsgT>`，支持编译期 `ZenohPayloadType` 分派（`FlatBuffers`、`RawPOD`、`RawVariable`、`ByteVector`、`UTF8String`）、覆盖类型值、借用 `MemPool::ReadHandle` 零反序列化转发、精确字节跨度、UTF-8 文本视图及可选附件的统一 `publish()`，以及拉取（`Latest` / `Sequential`）与通配符回调推送模式（详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)）。
 - 在 `utils/logger` 中新增非阻塞 POSIX TCP 远程日志推送输出端（`TCPAppender` 与 `TCPLogFormat`，导出至 `mar::`），支持零堆内存分配 RFC 8259 NDJSON（`JSONLine`）与 `PlainText` 格式化、防对端断开中断进程的低延迟发送、构造期多地址预解析、有界连接与发送超时以及限频自动重连（底层套接字细节见[基础工具层设计](design/utils.zh_CN.md)）。
 - 在 `miniawarch-core` 中新增确定性五态节点生命周期状态机（`Lifecycle`、`LifecycleState`、`LifecycleTransition`、`LifecycleSnapshot`、`TransitionResult`、`TransitionStatus`，命名空间 `mar::core` 并导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`），支持无等待无撕裂快照读取、初始化门控的关闭与恢复、回调异常捕获、状态转移观察者、非阻塞 `tryTransition()` 与零堆分配同实例重入守卫（详见[核心运行时设计](design/core.zh_CN.md)）。
@@ -28,7 +29,7 @@
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
 - 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 涵盖 `Blackboard` `SlotHandle` 直接读、`readIfChanged()`、直接写与 4 层别名句柄；`M0`–`M5` 涵盖针对 `SlotHandle` 与 `Lifecycle` 的 `M2b` Sanitizer 验证）、可复现 Docker 脚本及汇总 SVG 图表。
-- 新增覆盖 OSAL、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存通信、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息、多通道同步器与核心生命周期（`test_lifecycle.cpp`）的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug 及 ASan/UBSan 构建下完成验证。
+- 新增覆盖 OSAL、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存发布订阅与请求应答服务（`test_ipc_pubsub.cpp`、`test_ipc_service.cpp`）、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息、多通道同步器与核心生命周期（`test_lifecycle.cpp`）的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug、覆盖率及 ASan/UBSan 构建下完成验证。
 
 ### 变更
 
@@ -45,6 +46,7 @@
 - 新增共享内存字节范围阻塞加锁 `SHM::lockRange()`，将原始纳秒构造统一为 `fromNanoseconds()` 并为 `Duration` 提供浮点单位访问器，将事件就绪检查统一为 `Event::valid()` 与 `WaitResult::status`。
 - 为 `Blackboard`（`get()`、`isExpired()`、`SlotHandle::read()`、`readWithMeta()`、`readIfChanged()`、`isExpired()`）与 `DynamicTransform`（`syncEdge()`、`syncAll()`、`isEdgeExpired()`、`tryLookupTransform()`、`tryLookupSE3()`、`tryCast()` 与跨树自由函数）提供无参惰性时钟与显式 `now` 双重载，在永不过期与零有效期条目上跳过单调时钟读取，并将缺省 `DynamicTransform::setTransform()` 重载统一为单次单调时钟采样。
 - 优化 `SPSCQueue`、`PacketBuffer` 描述符环、`Logger` 工作线程唤醒与 `Blackboard::SlotHandle` 直接槽位访问的 SMP 缓存行隔离与原子内存序（弱内存序设计推演与布局详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)与[基础工具层设计](design/utils.zh_CN.md)）。
+- 抽离 `osal/thread` 非模板线程启动辅助与 `SEAMSynchronizer`、`LatestTimeSynchronizer` 按通道裁剪辅助，并扩充 OSAL、基础工具、通信与生命周期模块的边界及异常路径单元测试覆盖。
 - 重组文档结构，拆分为[开发环境配置](DEV_SETUP.zh_CN.md)、[产品需求文档](PRD.zh_CN.md)以及覆盖 `osal`、`utils`、`comm-ipc`、`comm-synchronizer` 与 `core` 的模块化[设计文档总览](design/README.zh_CN.md)。
 - 更新 [CONTRIBUTING.md](../CONTRIBUTING.md) 与全仓头文件、工具及测试中的 `#include` 分组注释规范以按外部库逐一标注，统一 `utils` 命名空间简介，调整浅色与深色 Logo 文字对比度，并在致谢中补充 `Eigen`、`FastTF` 与 `manif`。
 

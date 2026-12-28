@@ -94,6 +94,7 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, pre-resolved direct slot handles, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
 | `R-COMM-09` | `comm/tf` | Implemented | Provide shared-memory static and dynamic coordinate transform trees over `comm/blackboard` with per-edge crash-recoverable write isolation, count-short-circuit synchronization, path-selective expiration checks, and cross-tree queries. |
 | `R-COMM-10` | `comm/ipc/rt_*`, `comm/ipc/bridge` | Planned (Phase 1) | Provide real-time pub/sub wrappers and zero-copy local-to-remote topic bridging. |
+| `R-COMM-11` | `comm/ipc/service` | Implemented | Provide broker-free local request/response IPC services supporting fixed POD and FlatBuffers payloads, compile-time contract checks, single-descriptor wait-set integration, synchronous, optional, exponential-backoff resilient, and pipelined asynchronous calls, peer identity queries, and automatic address reclamation after process termination. |
 
 #### Acceptance criteria for process failures and consecutive sampling
 

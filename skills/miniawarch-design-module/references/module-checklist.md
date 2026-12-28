@@ -15,7 +15,7 @@ Consult during Step 4 of `miniawarch-design-module`. Style, license headers, inc
 - [ ] Verify the owning target (`miniawarch-al`, `miniawarch-utils`, `miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`, `miniawarch-core`) exports every new header glob in `add_headerfiles(...)` for `xmake install -o <prefix>`.
 - [ ] Keep global `option(...)` flags scoped to `--target_cpu`, `--sysroot`, and `--static_link`.
 - [ ] Built-in `.fbs` schemas go under `include/miniawarch/comm/msg/` using `namespace mar.msg;` (`miniawarch-comm-msgs` compiles `*_generated.h` and `*_traits.hpp` via `tools/fbs_traits_gen.cpp`).
-- [ ] Test `.fbs` schemas go under `test/fbs/` and require `add_rules("miniawarch.flatbuffers")` on that test target; `test_zenoh*.cpp` automatically links `miniawarch-comm-web` and `miniawarch-comm-msgs`.
+- [ ] Test `.fbs` schemas go under `test/fbs/` and require `add_rules("miniawarch.flatbuffers")` on that test target; `test_ipc_service.cpp` links `miniawarch-comm-msgs`, and `test_zenoh*.cpp` automatically links `miniawarch-comm-web` and `miniawarch-comm-msgs`.
 
 ## 3. GoogleTest coverage (`test/test_<name>.cpp`)
 
