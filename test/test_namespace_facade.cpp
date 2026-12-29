@@ -92,6 +92,58 @@ static_assert(
     std::is_same_v<decltype(&mar::this_thread::getTID), decltype(&mar::osal::this_thread::getTID)>
 );
 
+static_assert(std::is_same_v<mar::UART, mar::hal::UART>);
+static_assert(std::is_same_v<mar::UART::Ptr, std::unique_ptr<mar::hal::UART>>);
+static_assert(std::is_same_v<mar::UARTOption, mar::hal::UARTOption>);
+static_assert(std::is_same_v<mar::UARTParity, mar::hal::UARTParity>);
+static_assert(std::is_same_v<mar::UARTFlushDirection, mar::hal::UARTFlushDirection>);
+static_assert(std::is_same_v<mar::UARTStatus, mar::hal::UARTStatus>);
+static_assert(std::is_same_v<mar::UARTIOResult, mar::hal::UARTIOResult>);
+static_assert(
+    std::is_same_v<decltype(&mar::resolveUSBTTY), decltype(&mar::hal::resolveUSBTTY)>
+);
+static_assert(mar::toString(mar::UARTParity::Even) == "Even");
+static_assert(mar::toString(mar::UARTFlushDirection::Both) == "Both");
+static_assert(mar::toString(mar::UARTStatus::WouldBlock) == "WouldBlock");
+static_assert(std::is_same_v<mar::GPIO, mar::hal::GPIO>);
+static_assert(std::is_same_v<mar::GPIO::Ptr, std::unique_ptr<mar::hal::GPIO>>);
+static_assert(std::is_same_v<mar::GPIOOption, mar::hal::GPIOOption>);
+static_assert(std::is_same_v<mar::GPIODirection, mar::hal::GPIODirection>);
+static_assert(std::is_same_v<mar::GPIOEdge, mar::hal::GPIOEdge>);
+static_assert(std::is_same_v<mar::GPIOBias, mar::hal::GPIOBias>);
+static_assert(std::is_same_v<mar::GPIODrive, mar::hal::GPIODrive>);
+static_assert(std::is_same_v<mar::GPIOEventType, mar::hal::GPIOEventType>);
+static_assert(std::is_same_v<mar::GPIOEvent, mar::hal::GPIOEvent>);
+static_assert(std::is_same_v<mar::GPIOChipInfo, mar::hal::GPIOChipInfo>);
+static_assert(std::is_same_v<mar::GPIOLineInfo, mar::hal::GPIOLineInfo>);
+static_assert(
+    std::is_same_v<decltype(&mar::queryGPIOChipInfo), decltype(&mar::hal::queryGPIOChipInfo)>
+);
+static_assert(
+    std::is_same_v<decltype(&mar::queryGPIOLineInfo), decltype(&mar::hal::queryGPIOLineInfo)>
+);
+static_assert(
+    std::is_same_v<decltype(&mar::findGPIOLineByName), decltype(&mar::hal::findGPIOLineByName)>
+);
+static_assert(mar::toString(mar::GPIODirection::Output) == "Output");
+static_assert(mar::toString(mar::GPIOEdge::Rising) == "Rising");
+static_assert(mar::toString(mar::GPIOBias::PullUp) == "PullUp");
+static_assert(mar::toString(mar::GPIODrive::OpenDrain) == "OpenDrain");
+static_assert(mar::toString(mar::GPIOEventType::FallingEdge) == "FallingEdge");
+static_assert(std::is_same_v<mar::SPI, mar::hal::SPI>);
+static_assert(std::is_same_v<mar::SPI::Ptr, std::unique_ptr<mar::hal::SPI>>);
+static_assert(std::is_same_v<mar::SPIOption, mar::hal::SPIOption>);
+static_assert(std::is_same_v<mar::SPIMode, mar::hal::SPIMode>);
+static_assert(std::is_same_v<mar::SPIBitOrder, mar::hal::SPIBitOrder>);
+static_assert(std::is_same_v<mar::SPITransfer, mar::hal::SPITransfer>);
+static_assert(mar::toString(mar::SPIMode::Mode3) == "Mode3");
+static_assert(mar::toString(mar::SPIBitOrder::LSBFirst) == "LSBFirst");
+static_assert(std::is_same_v<mar::PWM, mar::hal::PWM>);
+static_assert(std::is_same_v<mar::PWM::Ptr, std::unique_ptr<mar::hal::PWM>>);
+static_assert(std::is_same_v<mar::PWMOption, mar::hal::PWMOption>);
+static_assert(std::is_same_v<mar::PWMPolarity, mar::hal::PWMPolarity>);
+static_assert(mar::toString(mar::PWMPolarity::Normal) == "normal");
+
 static_assert(mar::kCacheLineSize == mar::utils::kCacheLineSize);
 static_assert(std::is_same_v<decltype(mar::kCacheLineSize), decltype(mar::utils::kCacheLineSize)>);
 static_assert(std::is_same_v<mar::SPSCQueue<int>, mar::utils::SPSCQueue<int>>);
@@ -239,6 +291,29 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
 
     mar::SHM<mar::SHMType::Normal> shm(mar::test::uniqueTestName("facade_shm"), 4096U);
     EXPECT_NE(shm.getData(), nullptr);
+
+    mar::UART facade_uart;
+    EXPECT_FALSE(facade_uart.isOpen());
+    EXPECT_EQ(facade_uart.getFD(), -1);
+    mar::UARTOption uart_opt {};
+    uart_opt.baud_rate = 2'000'000U;
+    EXPECT_NO_THROW(uart_opt.validate());
+
+    mar::GPIO facade_gpio;
+    EXPECT_FALSE(facade_gpio.isOpen());
+    EXPECT_EQ(facade_gpio.getLineCount(), 0U);
+    mar::GPIOOption gpio_opt {};
+    EXPECT_NO_THROW(gpio_opt.validate());
+
+    mar::SPI facade_spi;
+    EXPECT_FALSE(facade_spi.isOpen());
+    mar::SPIOption spi_opt {};
+    EXPECT_NO_THROW(spi_opt.validate());
+
+    mar::PWM facade_pwm;
+    EXPECT_FALSE(facade_pwm.isOpen());
+    mar::PWMOption pwm_opt {};
+    EXPECT_NO_THROW(pwm_opt.validate());
 
     mar::Logger& root_logger = mar::getLogger();
     EXPECT_EQ(&root_logger, &mar::utils::getLogger());

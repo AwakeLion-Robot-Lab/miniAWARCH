@@ -21,6 +21,12 @@
 #include "miniawarch/osal/thread.hpp"
 #include "miniawarch/osal/time.hpp"
 
+// miniAWARCH HAL
+#include "miniawarch/hal/gpio.hpp"
+#include "miniawarch/hal/pwm.hpp"
+#include "miniawarch/hal/spi.hpp"
+#include "miniawarch/hal/uart.hpp"
+
 // miniAWARCH Utilities
 #include "miniawarch/utils/align.hpp"
 #include "miniawarch/utils/crc.hpp"
