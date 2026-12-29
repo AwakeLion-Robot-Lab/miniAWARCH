@@ -27,11 +27,13 @@ MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 实现 `core/lifecycle`（`core/lifecycle.hpp`、`impl/core/lifecycle_impl.hpp`），提供五态生命周期状态机、正交 `trans_state`、16 字节 POD `LifecycleSnapshot`、缓存行隔离单字原子状态、受 `initialized` 门控的关闭与恢复、回调异常捕获及零堆分配同实例重入守卫，并通过 `test_lifecycle.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
   ✔ 基于 Linux 抽象命名空间 `AF_UNIX` `SOCK_SEQPACKET` 实现无中心代理进程的本地请求应答服务（`comm/ipc/service.hpp`、`impl/comm/ipc/service_impl.hpp`），提供 `ServiceServer`、`ServiceClient`、`PendingCall`、`ServiceResult`、`RetryConfig`、单 `epoll` 等待集集成、携带 `kContractHash` 的 32 字节线缆帧头、POD 分散聚合与 FlatBuffers 预分配工作区、`SO_PEERCRED` 对端凭据及 `SIGKILL` 地址自动回收，并通过 `test_ipc_service.cpp` 与 `test_namespace_facade.cpp` 验证。 @comm @high
   ✔ 实现 `core/node`（`core/node.hpp`、`impl/core/node_impl.hpp`），组合 `core/lifecycle`、有序 `enterSafeState()`/`onError()` 安全停机钩子、零堆分配 `step()` 与 `NodeStats` 耗时统计、层级 `resolveName()`、可选 `YAMLConfig`、可选非持有 `Logger*`、受保护运行时扩展钩子及可选本地进程间 `LifecycleService`（`WaitSet` 集成），并通过 `test_node.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
-  ☐ 实现 `miniawarch-core` 实时执行运行时（`rt_node.hpp`、`executor.hpp`），组合 `osal`、`utils`、`comm` 与 `core/node`。 @core @high
+  ✔ 实现 `core/executor`（`core/executor.hpp`、`impl/core/executor_impl.hpp`）静态多执行组调度与生命周期编排器，支持借用 `Node&` 与转移所有权 `Node::Ptr`、零额外线程内联 `spin()`、多核独立 `osal::Thread` 执行组（`WaitSet` 与支持可选 `spin_tail` 的 `PeriodicTimer`）、显式 `Event` 与原始 fd 触发、非实时维护通道（`LifecycleService`、周期维护回调与 `Supervised` 自驱动巡检）、带回滚两阶段启动、逆序停机、异步信号安全 `requestStop()`、`FaultPolicy` 及按组统计，并通过 `test_executor.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
+  ☐ 实现 `core/rt_node`（`core/rt_node.hpp`、`impl/core/rt_node_impl.hpp`）自驱动实时节点子类，组合 `osal::Thread`、`osal::PeriodicTimer` 与 `core/node`。 @core @high
   ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
 
 阶段三：Linux 外设抽象层与目标开发板验证:
-  ☐ 实现通用 Linux `hal` 驱动（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`），同步完成 ARM64 Cortex-A 目标板适配验证。 @al @medium
+  ✔ 实现零第三方库依赖的通用 Linux `hal` 驱动（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp` 及 `impl/hal/*_impl.hpp`），支持 `WaitSet`/`Executor` 描述符接入，并通过 `test_hal.cpp` 与 `test_namespace_facade.cpp` 验证。 @al @medium
+  ☐ 完成 ARM64 Cortex-A 目标开发板适配与端到端硬件时序实测（SG2002 LicheeRV Nano 与银河派）。 @al @medium
 
 阶段四：架构扩展与异构多核间通信（AMP）:
   ☐ 将工具链与运行时 CI 验证扩展至 32 位 ARM 与 RISC-V Linux 目标平台。 @build @medium

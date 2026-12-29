@@ -9,10 +9,11 @@
 - **单调时钟**：`CLOCK_MONOTONIC`，持续递增且不受 NTP 或手动调整系统时间影响的时钟源。
 - **启动握手**：`Thread` 构造期间的零堆内存分配同步流程，保证构造函数返回前已完成内核 `tid` 采集、线程命名、调度策略、CPU 亲和性绑定与线程内存预触页。
 - **等待集（WaitSet）**：编译期固定容量、零堆内存分配的 `ppoll(2)` 多路复用器，同时监听 `Event` 与任意原始 Linux 文件描述符。
+- **HAL**：硬件抽象层，直接封装标准 Linux 内核外设 uAPI（`termios2`、GPIO 字符设备 v2、`spidev` 与 PWM sysfs），对外提供仅可移动、零第三方库依赖的 RAII C++20 句柄。
 
 ## 概览与问题背景
 
-`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。当前包含四个已实现的 Linux OSAL 模块，声明于 `mar::osal` 并一跳导出至 `mar::`（`mar::this_thread` 为 `mar::osal::this_thread` 的别名）：共享内存（[shm.hpp](../../include/miniawarch/osal/shm.hpp)）、时钟与周期等待（[time.hpp](../../include/miniawarch/osal/time.hpp)）、事件通知与多路等待（[event.hpp](../../include/miniawarch/osal/event.hpp)）以及实时线程（[thread.hpp](../../include/miniawarch/osal/thread.hpp)），由统一聚合门面头文件 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 引入。后续规划在阶段三补充通用 Linux HAL（`gpio`、`pwm`、`spi`、`uart`），在阶段四补充 `osal/rpmsg` 异构多核端点封装。
+`miniawarch-al` 位于整个框架最底层，不依赖任何上层模块。它提供四个位于 `mar::osal` 的 Linux OSAL 模块（共享内存 [shm.hpp](../../include/miniawarch/osal/shm.hpp)、时钟与周期等待 [time.hpp](../../include/miniawarch/osal/time.hpp)、事件通知与多路等待 [event.hpp](../../include/miniawarch/osal/event.hpp)、实时线程 [thread.hpp](../../include/miniawarch/osal/thread.hpp)）以及四个位于 `mar::hal` 的通用 Linux 外设驱动模块（串口 [uart.hpp](../../include/miniawarch/hal/uart.hpp)、字符设备 v2 GPIO [gpio.hpp](../../include/miniawarch/hal/gpio.hpp)、`spidev` 总线 [spi.hpp](../../include/miniawarch/hal/spi.hpp) 与 sysfs PWM [pwm.hpp](../../include/miniawarch/hal/pwm.hpp)），均通过一跳重导出进入 `mar::`（`mar::this_thread` 为 `mar::osal::this_thread` 的别名），并由统一聚合门面头文件 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 引入。阶段四规划补充 `osal/rpmsg` 异构多核端点封装。
 
 ## 设计思考
 
@@ -63,19 +64,30 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 
 析构可汇合 `Thread` 时自动调用 `join()`，自析构调用 `std::terminate()`。`this_thread` 辅助函数和 `lockProcessMemory()` / `unlockProcessMemory()` 为 `main()` 主线程和外部线程提供一致的配置与 `getPageFaultsNum()` 缺页诊断能力。
 
+### 通用 Linux 外设抽象（`hal/`）：零第三方依赖与描述符原生接入
+
+嵌入式 Linux 机器人程序在各类开发板上都会直接操作四类通用外设：高速二进制串口（`UART`）、数字输入输出与边沿中断（`GPIO`）、同步串行传感器与执行器总线（`SPI`）以及硬件定时器通道（`PWM`）。把这四类驱动收拢在 `miniawarch-al` 内部且零额外第三方库依赖，能简化交叉编译并把底层 Linux 文件描述符直接暴露给 `osal::WaitSet` 与 `core::Executor::addFDTrigger()`。
+
+四个真实的 Linux 内核约束直接决定了 `hal/` 的实现方式：
+
+1. **任意波特率与 glibc `<termios.h>` 共存（`hal/uart`）**：下位机飞控、IMU 与电调链路常采用 `1 Mbps`、`2 Mbps`、`3 Mbps` 等非标高波特率，标准 POSIX `cfsetispeed()` 无法表达。Linux 通过 `<asm/termbits.h>` 中的 `TCGETS2`/`TCSETS2`（`BOTHER`）支持任意整数波特率，但 `<asm/termbits.h>` 里的 `struct termios`（`NCCS == 19`）会和 glibc `<termios.h>`（`NCCS == 32`）在纯头文件工程里发生重定义冲突。`impl/hal/uart_impl.hpp` 内置带 `static_assert` 锁定的 44 字节 `kernel_termios2_t` ABI 镜像结构，使调用方无论按何种顺序包含 `<termios.h>` 或 `<pty.h>` 都能正常通过编译。配置阶段强制开启原始二进制模式，并将 `VMIN = 1`、`VTIME = 0`，让 `O_NONBLOCK` 下的 `read(2)` 明确区分接收缓冲为空（`EAGAIN` 映射为 `UARTStatus::WouldBlock`）与对端/USB 断开（`0` / `EIO` / `ENODEV` 映射为 `UARTStatus::Disconnected`）；硬件流控默认关闭以适配无 RTS/CTS 接线的 USB 转串口芯片，默认通过 `TIOCEXCL` 独占串口，并直接扫描 `/sys/class/tty` 按 USB VID/PID 与可选序列号定位设备路径。
+2. **直连 Linux GPIO 字符设备 v2 uAPI（`hal/gpio`）**：Linux 内核已废弃 `/sys/class/gpio`，转向 `/dev/gpiochip*` 字符设备 v2（`<linux/gpio.h>`）。直接调用 `GPIO_V2_GET_LINE_IOCTL`、`GPIO_V2_LINE_GET_VALUES_IOCTL`、`GPIO_V2_LINE_SET_VALUES_IOCTL` 与 `GPIO_V2_LINE_SET_CONFIG_IOCTL`，可单次原子操作最多 64 路引脚位图，支持硬件或内核消抖、上下拉偏置、开漏/开源驱动、低电平有效与 `CLOCK_MONOTONIC` 边沿中断时间戳，且进程异常终止时由内核自动归还引脚归属。请求返回描述符开启 `O_NONBLOCK | FD_CLOEXEC`，使 `GPIO::getFD()` 可直接接入 `WaitSet` 与 `Executor::addFDTrigger()`。
+3. **严格 ISO C++ 下的 `spidev` 批量传输（`hal/spi`）**：内核头文件中的 `SPI_IOC_MESSAGE(N)` 宏展开为 `_IOW(..., char[SPI_MSGSIZE(N)])`，当 `N` 为运行期段数时会在 `-pedantic-errors` 下触发非标准变长数组报错。`impl/hal/spi_impl.hpp` 直接用 `_IOC(_IOC_WRITE, SPI_IOC_MAGIC, 0U, count * sizeof(struct spi_ioc_transfer))` 计算命令号，并用 `static_assert` 与 `SPI_IOC_MESSAGE(1)`、`SPI_IOC_MESSAGE(2)` 交叉锁定；批量传输在内联定长数组（最多 `kMaxBatchTransfers = 16` 段）中组装内核描述符，热路径零堆内存分配。
+4. **预打开 sysfs 描述符与安全写序（`hal/pwm`）**：Linux PWM 通用接口位于 `/sys/class/pwm/pwmchip<N>/pwm<M>`。每拍重复 `open()`/`close()` 会引入额外系统调用与路径查找开销，同时内核 `drivers/pwm/sysfs.c` 在使能状态下拒绝修改极性（`EBUSY`）、在 `period < 当前 duty_cycle` 时返回 `EINVAL`，且写入 `export` 后属性节点与 `udev` 权限是异步就绪的。`PWM::open()` 幂等导出通道并轮询等待 `period`/`duty_cycle`/`enable` 具备读写权限，按安全顺序初始化（先关使能与清零占空比，再写周期与极性，最后设占空比与使能）并长期缓存描述符。热路径用 `std::to_chars()` 在局部变量缓冲中格式化纳秒数并以偏移 `0` 调用 `pwrite(2)`；`setPeriodAndDuty()` 缩小周期时先写占空比、增大周期时先写周期；默认 `disable_on_close = true` 在关闭或析构时自动清零占空比并停用输出。
+
 ## 需求与实时边界
 
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-07`、`R-OSAL-01` 至 `R-OSAL-06`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTID()`/`getCurrentCPU()`/`getPageFaultsNum()`/`yield()` 以及非阻塞 `SHM` OFD 字节锁（`tryLockRange()`、`unlockRange()`、`isRangeLocked()`）。
-- **冷路径（出错即抛出异常）**：`SHM` 构造、`lockRange()` 与 `tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFD()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadOption::validate()`、`this_thread::setOption()`/`getOption()` 与 `lockProcessMemory()`/`unlockProcessMemory()` 在参数错误或系统调用失败时立即抛出类型化异常。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`Duration` 与时间点运算、`sleepUntil()`、`sleepFor()`、`spinUntil()`、`PeriodicTimer::wait()`、`Stopwatch::elapsed()`/`lap()`、`Event::notify()`/`tryWait()`/`wait()`/`waitFor()`/`waitUntil()`/`reset()`、`WaitSet` 注册与等待、`CPUSet` 查询、`this_thread::getTID()`/`getCurrentCPU()`/`getPageFaultsNum()`/`yield()`、非阻塞 `SHM` OFD 字节锁（`tryLockRange()`、`unlockRange()`、`isRangeLocked()`）、`UART::readSome()`/`writeSome()`/`flush()`/`getReadableBytes()`、`GPIO::getValues()`/`setValues()`/`getValue()`/`setValue()`/`readEvent()`/`readEvents()`、`SPI::transfer()`/`transferBatch()`/`write()`/`read()`/`writeThenRead()` 以及 `PWM::setPeriod()`/`setDutyCycle()`/`setDutyRatio()`/`setPeriodAndDuty()`/`setEnabled()`/`setPolarity()`/`getPeriod()`/`getDutyCycle()`/`isEnabled()`/`getPolarity()`。
+- **冷路径（出错即抛出异常）**：`SHM` 构造、`lockRange()` 与 `tryOpenExisting()`、`Event` 构造/`duplicate()`/`adoptFD()`/`sendTo()`/`receiveFrom()`、`Thread` 构造/`join()`、`ThreadOption::validate()`、`this_thread::setOption()`/`getOption()`、`lockProcessMemory()`/`unlockProcessMemory()`、`UART`/`GPIO`/`SPI`/`PWM` 构造与 `open()`、配置 `validate()`、`UART::setOption()`/`setBaudRate()`/`getBaudRate()`、`resolveUSBTTY()`、`GPIO::setConfig()`、`queryGPIOChipInfo()`/`queryGPIOLineInfo()`/`findGPIOLineByName()` 以及 `SPI::setOption()`/`getOption()`/`setMaxSpeedHz()` 在参数错误或系统调用失败时立即抛出类型化异常（同时提供不抛异常的 `tryOpen()` 重连接口并返回 POSIX `errno`）。
 
 ## 使用场景
 
 | 场景 | 前置配置 | 触发动作 | 预期行为 |
 | --- | --- | --- | --- |
 | 零缺页 1 kHz 实时控制线程 | 进程按 [DEV_SETUP.zh_CN.md](../DEV_SETUP.zh_CN.md) 配置 `rtprio` 与 `memlock` 权限，调用 `lockProcessMemory()` 并以 `ThreadOption` 启动绑定核心、512 KiB 空间且完成预触页的 `SCHED_FIFO` `osal::Thread`。 | 线程基于 `PeriodicTimer::fromFrequency(1000.0)` 循环运行。 | 线程构造返回即完全就绪，循环期间 `this_thread::getPageFaultsNum()` 保持不变，`TickInfo::jitter()` 给出精确唤醒偏差。 |
-| 单线程同时等待事件与外设描述符 | `WaitSet<8>` 注册 `osal::Event` 与非阻塞 CAN 套接字描述符。 | 信号处理函数调用 `event.notify()`，或在截止时刻前收到 CAN 帧。 | `waitUntil(deadline)` 返回 `WaitStatus::Ready`，并通过 `WaitResult::events` 快照切片给出就绪项。 |
+| 单线程同时等待事件与外设描述符 | `WaitSet<8>` 或 `Executor::addFDTrigger()` 注册 `osal::Event`、`2 Mbps` `mar::UART` 与边沿触发 `mar::GPIO`。 | 信号处理函数调用 `event.notify()`，或串口字节与硬件边沿在截止时刻前到达。 | `waitUntil(deadline)` 返回 `WaitStatus::Ready`，非阻塞 `readSome()` 与 `readEvents()` 在零堆内存分配路径上读出数据。 |
 
 ## 接口与用法
 
@@ -85,6 +97,10 @@ Linux `eventfd` 契合轻量唤醒需求：内核里只有一个 8 字节计数�
 - [time.hpp](../../include/miniawarch/osal/time.hpp) 与 [time_impl.hpp](../../include/miniawarch/impl/osal/time_impl.hpp)
 - [event.hpp](../../include/miniawarch/osal/event.hpp) 与 [event_impl.hpp](../../include/miniawarch/impl/osal/event_impl.hpp)
 - [thread.hpp](../../include/miniawarch/osal/thread.hpp) 与 [thread_impl.hpp](../../include/miniawarch/impl/osal/thread_impl.hpp)
+- [uart.hpp](../../include/miniawarch/hal/uart.hpp) 与 [uart_impl.hpp](../../include/miniawarch/impl/hal/uart_impl.hpp)
+- [gpio.hpp](../../include/miniawarch/hal/gpio.hpp) 与 [gpio_impl.hpp](../../include/miniawarch/impl/hal/gpio_impl.hpp)
+- [spi.hpp](../../include/miniawarch/hal/spi.hpp) 与 [spi_impl.hpp](../../include/miniawarch/impl/hal/spi_impl.hpp)
+- [pwm.hpp](../../include/miniawarch/hal/pwm.hpp) 与 [pwm_impl.hpp](../../include/miniawarch/impl/hal/pwm_impl.hpp)
 
 ```cpp
 #include "miniawarch/miniawarch.hpp"
@@ -140,16 +156,23 @@ worker.join();
 - `Thread`：支持变参 `Thread(fn, args..., [option])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTID()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
 - `this_thread` 与内存锁定：`setOption()`、`getOption()`、`getTID()`、`getCurrentCPU()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
 
-### 规划模块（阶段三与阶段四）
+### 通用 Linux HAL（`hal/uart`、`hal/gpio`、`hal/spi`、`hal/pwm`）
 
-- **阶段三（`hal/`）**：结合 ARM64 Cortex-A 目标开发板验证，在 `include/miniawarch/hal/` 下实现通用 Linux 外设驱动抽象（`gpio.hpp`、`pwm.hpp`、`spi.hpp`、`uart.hpp`）。
+- **`UART`（`hal/uart`）**：仅可移动 RAII 非阻塞串口（`O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC`，提供 `UART::Ptr`）、`UARTOption`（`baud_rate`、`data_bits` 5..8、`stop_bits` 1..2、`UARTParity`、`hw_flow_control = false`、`exclusive = true`、`low_latency = true`）、`TCGETS2`/`TCSETS2` 任意波特率配置（`setOption()`、`setBaudRate()`、`getBaudRate()`）、`tryOpen()`、返回 `UARTIOResult { bytes, UARTStatus, error_code }` 的 `readSome()`/`writeSome()`、`flush(UARTFlushDirection)`、`drain()`、`getReadableBytes()`、`getFD()` 以及 `resolveUSBTTY(vid, pid, usb_serial, sysfs_tty_root)`。
+- **`GPIO`（`hal/gpio`）**：仅可移动 RAII Linux GPIO v2 线路请求句柄（`kMaxLines = 64`、`kMaxConsumerLength = 31`、`GPIO::Ptr`），支持单线与多线原子 `open()`/`tryOpen()`、`GPIOOption`（`GPIODirection`、`GPIOEdge`、`GPIOBias`、`GPIODrive`、`active_low`、`initial_values`、`debounce_period`、`event_buffer_size`、`consumer`）、运行期 `setConfig()`、零堆位图 `getValues()`/`setValues()` 与按槽位 `getValue()`/`setValue()`、非阻塞 `readEvent()` 与分块循环 `readEvents()`（解码带 `osal::MonotonicTimePoint` 的 `GPIOEvent`）、`getFD()`，以及 `queryGPIOChipInfo()`、`queryGPIOLineInfo()` 与 `findGPIOLineByName()`。
+- **`SPI`（`hal/spi`）**：仅可移动 RAII Linux `spidev` 句柄（`kMaxBatchTransfers = 16`、`SPI::Ptr`），提供 `SPIOption`（`SPIMode::Mode0..Mode3`、`max_speed_hz`、`bits_per_word` 1..32、`SPIBitOrder`、`cs_high`、`no_cs`、`three_wire`、`loopback`）、`setOption()`/`getOption()`/`setMaxSpeedHz()`、`tryOpen()` 及零堆 `SPITransfer` 传输接口（`transfer()`、`transferBatch()`、`write()`、`read()`、`writeThenRead()`）。
+- **`PWM`（`hal/pwm`）**：仅可移动 RAII Linux sysfs PWM 通道句柄（`PWM::Ptr`），提供 `PWMOption`（`period`、`duty_cycle`、`PWMPolarity`、`enabled`、`disable_on_close = true`、`unexport_on_close = false`、`sysfs_root = "/sys/class/pwm"`）、带就绪轮询与安全写序的幂等 `export`，以及基于预打开持久描述符的零堆 `setPeriod()`、`setDutyCycle()`、`setDutyRatio()`、`setPeriodAndDuty()`、`setEnabled()`、`setPolarity()`、`getPeriod()`、`getDutyCycle()`、`isEnabled()` 与 `getPolarity()`。
+
+### 规划模块（阶段四）
+
 - **阶段四（`osal/rpmsg.hpp`）**：封装 Linux 标准 `<linux/rpmsg.h>` 端点，提供非阻塞异构多核报文收发并直接接入 `WaitSet` 多路复用。
 
 ## 验证方案
 
-由 [test_shm.cpp](../../test/test_shm.cpp)、[test_time.cpp](../../test/test_time.cpp)、[test_event.cpp](../../test/test_event.cpp) 与 [test_thread.cpp](../../test/test_thread.cpp) 覆盖：
+由 [test_shm.cpp](../../test/test_shm.cpp)、[test_time.cpp](../../test/test_time.cpp)、[test_event.cpp](../../test/test_event.cpp)、[test_thread.cpp](../../test/test_thread.cpp)、[test_hal.cpp](../../test/test_hal.cpp) 与 [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) 覆盖：
 
 - `SHM`：三种映射模式、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、阻塞与非阻塞 OFD 字节锁以及 `SIGKILL` 崩溃残留恢复与旧映射保活。
 - `Time`：饱和运算、浮点边界、编译期时钟域隔离、`timespec` 极值往返、`EINTR` 重试、`PeriodicTimer` 相位网格与超时跳过、`Stopwatch`。
 - `Event` 与 `WaitSet`：合并与信号量模式、`duplicate()`、`adoptFD()`、带 `EventTransferHeader` 校验的 `SCM_RIGHTS` 跨进程传递、信号安全 `notify()`、单调限时等待及遍历期安全修改注册表。
 - `Thread`：`CPUSet`、`ThreadOption` 参数校验与优先级查询、零堆启动握手、移动交换与自动回收、变参转发与尾随 `ThreadOption`、调度策略与 `SCHED_RESET_ON_FORK`、CPU 亲和性、`this_thread` 查询与 `PageFaultStats` 以及 `lockProcessMemory()`/`unlockProcessMemory()`。
+- `HAL`：仅可移动/`noexcept`/`Ptr` 编译期特征与完备 `toString()`；基于真实 Linux 伪终端（`openpty()`）的 `UART` 全 256 字节原始二进制收发与任意 `termios2` 波特率（`921.6 kbps`、`2 Mbps`、`3 Mbps`）、`WouldBlock` 与对端断开 `Disconnected` 区分、`WaitSet` 与 `Executor::addFDTrigger()` 唤醒、`<termios.h>` 双向包含顺序共存以及真实 sysfs 目录树 `resolveUSBTTY()`；基于真实 POSIX 文件树的 `PWM` 安全顺序更新（`setPeriodAndDuty()` 缩扩周期、`setDutyRatio()`）、`disable_on_close` 策略、无极性文件 `ENOTSUP` 及并发 `export`/`unexport` 生命周期；`GPIO` v2 配置/事件 ABI 编码与元数据/句柄错误路径；`SPI` `mode32`/传输段/无变长数组 `SPI_IOC_MESSAGE(N)` 编码与句柄错误路径。ARM64 实板硬件时序验证仍归属阶段三。

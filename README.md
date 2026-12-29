@@ -6,7 +6,7 @@
   <img alt="miniAWARCH logo" src="docs/assets/logo/logo.svg" width="420" />
 </picture>
 
-*Lightweight C++20 real-time robotics framework for resource-constrained Linux boards*
+*Lightweight C++20 real-time robotics framework for resource-constrained, weakly ordered multi-core Linux boards*
 
 [![CI](https://img.shields.io/github/actions/workflow/status/AwakeLion-Robot-Lab/miniAWARCH/ci.yml?branch=main&style=flat-square&logo=githubactions&logoColor=white&label=&labelColor=2B2B2B)](https://github.com/AwakeLion-Robot-Lab/miniAWARCH/actions/workflows/ci.yml) [![Codecov](https://img.shields.io/codecov/c/github/AwakeLion-Robot-Lab/miniAWARCH/main?style=flat-square&logo=codecov&logoColor=white&label=&labelColor=2B2B2B)](https://codecov.io/gh/AwakeLion-Robot-Lab/miniAWARCH) [![License](https://img.shields.io/badge/-Apache%202.0-0078D4?style=flat-square&logo=apache&logoColor=white&labelColor=2B2B2B)](LICENSE) [![C++20](https://img.shields.io/badge/-C%2B%2B20-005A9E?style=flat-square&logo=cplusplus&logoColor=white&labelColor=2B2B2B)](xmake.lua) [![Platform](https://img.shields.io/badge/-aarch64%20%7C%20x86__64%20Linux-107C10?style=flat-square&logo=linux&logoColor=white&labelColor=2B2B2B)](docs/DEV_SETUP.md) [![Kernel](https://img.shields.io/badge/-PREEMPT__RT-D83B01?style=flat-square&logo=linuxfoundation&logoColor=white&labelColor=2B2B2B)](https://wiki.linuxfoundation.org/realtime/start) [![Build](https://img.shields.io/badge/-xmake%20%3E%3D%202.9.8-0078D4?style=flat-square&logo=data%3Aimage%2Fsvg%2Bxml%3Bbase64%2CPHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI%2BPGRlZnM%2BPGNsaXBQYXRoIGlkPSJjIj48Y2lyY2xlIGN4PSIzMiIgY3k9IjMyIiByPSIyNCIvPjwvY2xpcFBhdGg%2BPC9kZWZzPjxjaXJjbGUgY3g9IjMyIiBjeT0iMzIiIHI9IjI5IiBmaWxsPSJub25lIiBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iNSIvPjxnIGNsaXAtcGF0aD0idXJsKCNjKSI%2BPHBvbHlnb24gcG9pbnRzPSIwLDY0IDY0LDY0IDY0LDU1IDQsMTggMCwxOCIgZmlsbD0iI2ZmZiIgZmlsbC1vcGFjaXR5PSIuNTUiLz48cG9seWdvbiBwb2ludHM9IjY0LDkgNjQsNjQgMCw2NCAwLDQ1IDYwLDgiIGZpbGw9IiNmZmYiIGZpbGwtb3BhY2l0eT0iLjg1Ii8%2BPC9nPjwvc3ZnPg%3D%3D&labelColor=2B2B2B)](xmake.lua)
 
@@ -32,9 +32,12 @@ English | [简体中文](docs/README.zh_CN.md)
   - [Drop it into your own project](#drop-it-into-your-own-project)
 - [Architecture](#architecture)
 - [Benchmarks](#benchmarks)
+  - [Latency and serialization (S1–S5)](#latency-and-serialization-s1s5)
+  - [Memory, leak, and stress (M0–M5)](#memory-leak-and-stress-m0m5)
 - [Roadmap](#roadmap)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
+  - [Contributors](#contributors)
 - [Acknowledgments](#acknowledgments)
 - [License](#license)
 
@@ -42,14 +45,16 @@ English | [简体中文](docs/README.zh_CN.md)
 
 ### What is miniAWARCH?
 
-Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for resource-constrained Linux single-board computers.
+Picture a 1 kHz control loop that runs cleanly on an `x86_64` workstation, yet still gets intermittent sensor data the moment it runs on a multi-core `ARM64` robot board. On weakly ordered SMP hardware, CPU cores reorder memory reads and writes out of sight, and contended cache lines turn quiet concurrency into millisecond jitter.
+
+Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for resource-constrained Linux single-board computers. Every lock-free channel, shared blackboard, and runtime hot path is engineered explicitly around weak-memory-order visibility and cache-line isolation on multi-core SMP hardware; see the [Design Index](docs/design/README.md) for memory-ordering and layout details.
 
 ### What it can and cannot do
 
 #### What it can do
 
-- **Build real-time Linux control loops with header-only C++20 components.**
-- **Compose robotics nodes on a deterministic five-state lifecycle machine**: build nodes via subclassing or callbacks with safety-state hooks, zero-heap periodic stepping and execution timing, hierarchical topic resolution, optional YAML startup config, optional diagnostic logging, and optional local IPC lifecycle control while real-time loops read wait-free state snapshots.
+- **Build real-time Linux control loops with header-only C++20 components, including generic Linux peripheral drivers**: access non-blocking serial ports at arbitrary baud rates (`UART`), character-device digital lines and edge events (`GPIO`), synchronous `SPI` buses, and pre-opened `PWM` channels with zero external library dependencies, wiring serial and GPIO descriptors directly into event wait sets and executors.
+- **Compose and orchestrate robotics nodes on a deterministic five-state lifecycle machine**: build nodes via subclassing or callbacks with safety-state hooks, zero-heap periodic stepping and timing, hierarchical topic resolution, optional YAML startup config, optional diagnostic logging, and optional local IPC lifecycle control; run single-core zero-extra-thread loops or isolated multi-core execution groups with a non-real-time maintenance lane, two-phase startup, reverse-order shutdown, explicit fault containment, and signal-safe stop requests.
 - **Exchange data directly over shared memory between independent processes on one Linux board, with no central broker daemon.**
 - **Serve control loops and recorders from the same topic**: each subscriber reads either the latest frame or consecutive retained history frames in order, matching ROS 2 QoS semantics.
 - **Run local request/response services between independent processes with no central broker daemon**: call services synchronously, with optional fallback, with bounded exponential-backoff retries, or asynchronously in pipelines, and wait on servers or clients directly inside `WaitSet`.
@@ -61,7 +66,7 @@ Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for re
 
 #### What it cannot do
 
-- **Run on Windows, macOS, or bare-metal RTOS targets**: the framework depends directly on Linux shared memory, file locking, and real-time scheduling interfaces. On Windows hosts, develop and test inside WSL2 or a Linux container.
+- **Run on Windows, macOS, or bare-metal RTOS targets**: the framework depends directly on Linux shared memory, file locking, and real-time scheduling interfaces. On Windows hosts, develop and test inside WSL2 or a Linux container. You can still build a serial host-to-MCU communication link using the framework's `uart.hpp` driver.
 - **Guarantee cross-version shared-memory layout compatibility or build with pre-C++20 compilers**: during `0.0.1-alpha`, shared-memory layouts may change between versions. Rebuild and restart all processes sharing a topic or blackboard after any layout change. Building requires a GCC or Clang compiler supporting C++20.
 
 ### Where does it fit?
@@ -192,12 +197,12 @@ flowchart TB
 
 | Target | Header directory | Responsibility |
 | --- | --- | --- |
-| `miniawarch-al` | `include/miniawarch/osal/` | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, and real-time threads. |
+| `miniawarch-al` | `include/miniawarch/osal/`, `include/miniawarch/hal/` | Shared memory, monotonic and wall clocks, periodic timers, event wait sets, real-time threads, and generic Linux peripheral drivers (`UART`, `GPIO`, `SPI`, `PWM`). |
 | `miniawarch-utils` | `include/miniawarch/utils/` | Alignment helpers, hardware-accelerated CRC, lock-free rings and pools, async logging (console, rotating file, TCP streaming), YAML 1.2 config, URDF 1.0 parsing, and compile-time coordinate transform trees. |
 | `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, local request/response services, shared blackboards, shared-memory coordinate transforms, and multi-sensor synchronizers. |
 | `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Shallow `zenoh-pico` remote pub/sub wrappers reusing local topic names and borrowed shared-memory slices. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits. |
-| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state lifecycle management (`Lifecycle`) and composable base node (`Node`) with safety hooks, timing stats, and optional local IPC lifecycle control; `RTNode`, `Executor`, and atomic parameter updates planned for Phase 2. |
+| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state lifecycle management (`Lifecycle`), composable base node (`Node`) with safety hooks, timing stats, and optional local IPC lifecycle control, and multi-group scheduler/orchestrator (`Executor`); `RTNode` and atomic parameter updates planned for Phase 2. |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
 
@@ -257,12 +262,12 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 
 | Scope | Status | Highlights |
 | --- | --- | --- |
-| OS abstraction (`miniawarch-al`) | Ready | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, and real-time threads. |
+| OS and hardware abstraction (`miniawarch-al`) | Ready | Crash-recoverable shared memory, monotonic timers, zero-allocation event wait sets, real-time threads, and generic Linux `uart`, `gpio`, `spi`, and `pwm` drivers. |
 | Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, URDF 1.0 parsing, hardware CRC, and compile-time coordinate transform trees. |
 | Local IPC, remote transport, and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel local pub/sub, local request/response services, FlatBuffers schema generation, shared blackboards, shared-memory coordinate transforms, synchronizers, shallow `zenoh-pico` remote pub/sub, and built-in messages. |
 | Real-time pub/sub, topic bridge, and `examples/` | Phase 1 | Real-time pub/sub wrappers, zero-copy local-to-remote topic bridging, and runnable multi-process demos. |
-| `miniawarch-core` and ReadTheDocs | Phase 2 | Five-state `Lifecycle` machine and base `Node` ready; `RTNode`, `Executor`, atomic parameter updates, API reference, and cookbook in Phase 2. |
-| Linux peripheral HAL and ARM64 board bring-up | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi. |
+| `miniawarch-core` and ReadTheDocs | Phase 2 | Five-state `Lifecycle` machine, base `Node`, and multi-group `Executor` ready; `RTNode`, atomic parameter updates, API reference, and cookbook in Phase 2. |
+| ARM64 board bring-up | Phase 3 | End-to-end hardware timing verification of generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers on SG2002 LicheeRV Nano and Galaxy-Pi. |
 | 32-bit ARM, RISC-V Linux, and inter-processor communication | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
 | Multi-vendor SoC adapters (`miniAWARCH-plugins`) | Companion repo | Vendor SDK integrations kept outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` and Sophgo `CVI` components. |
 
@@ -276,9 +281,9 @@ See [.todo](.todo) ([中文](docs/zh_CN.todo)) and [docs/PRD.md](docs/PRD.md) fo
 | [Design Index](docs/design/README.md) ([中文](docs/design/README.zh_CN.md))                              | Readers and reviewers         | Layer architecture, full header map, cross-layer invariants, and test verification matrix.  |
 | [Comm IPC Design](docs/design/comm-ipc.md) ([中文](docs/design/comm-ipc.zh_CN.md))                       | IPC users and contributors    | Design walkthrough, serializer benchmarks, wire layouts, sequential delivery, recovery, local request/response services, shared blackboards, shared-memory transforms, and remote `zenoh-pico` wrappers. |
 | [Synchronizer Design](docs/design/comm-synchronizer.md) ([中文](docs/design/comm-synchronizer.zh_CN.md)) | Multi-sensor pipeline authors | Bounded-disparity and latest-time synchronization, pool headroom, and trigger failover.     |
-| [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
+| [OSAL and HAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                          | Systems developers            | Shared memory, clocks, events, real-time threads, and generic Linux peripheral driver internals. |
 | [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, URDF 1.0 parser, hardware CRC, and coordinate transform trees. |
-| [Core Runtime Design](docs/design/core.md) ([中文](docs/design/core.zh_CN.md))                           | Runtime and node authors      | Five-state `Lifecycle` state machine, composable `Node` with safety hooks, `step()` timing, optional `LifecycleService`, and Phase 2 runtime roadmap. |
+| [Core Runtime Design](docs/design/core.md) ([中文](docs/design/core.zh_CN.md))                           | Runtime and node authors      | Linux scheduling fundamentals, five-state `Lifecycle` machine, composable `Node`, multi-group `Executor`, and Phase 2 `RTNode` roadmap. |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
@@ -301,18 +306,24 @@ Contributions, bug reports, design discussions, and pull requests are welcome. B
 | Project                                                                     | License          | Inspiration                                                                                               |
 | --------------------------------------------------------------------------- | ---------------- | --------------------------------------------------------------------------------------------------------- |
 | [awakelion-logger](https://github.com/AwakeLion-Robot-Lab/awakelion-logger) | Apache-2.0       | Logger architecture, appender hierarchy, and test timing helpers.                                         |
+| [BehaviorTree.CPP](https://github.com/BehaviorTree/BehaviorTree.CPP)        | MIT              | Scoped parent-child blackboard key resolution and remapping concepts.                                     |
+| [c-periphery](https://github.com/vsergeev/c-periphery)                      | MIT              | Minimal Linux userspace peripheral APIs across GPIO character devices, SPI, PWM sysfs, and serial ports.  |
 | [corsix/fast-crc32](https://github.com/corsix/fast-crc32)                   | MIT / zlib       | Hardware-accelerated `CRC-32C` kernels and parallel CRC combination math.                                 |
 | [DPDK](https://github.com/DPDK/dpdk)                                        | BSD-3-Clause     | Fixed-stride pools, cache-line isolation, and zero-copy buffer handles.                                   |
 | [EasyLogger](https://github.com/armink/EasyLogger)                          | MIT              | Compile-time log stripping, dynamic tag/keyword filters, ANSI formatting, `hexdump`, and log rotation.    |
-| [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | Unified event and descriptor multiplexing in `WaitSet`, plus modular living design docs.                  |
+| [Eclipse iceoryx2](https://github.com/eclipse-iceoryx/iceoryx2)             | Apache-2.0 / MIT | Unified event and descriptor multiplexing in `WaitSet`, shared-memory blackboard design, and modular living design docs. |
 | [Eclipse Zenoh-Pico](https://github.com/eclipse-zenoh/zenoh-pico)           | EPL-2.0 / Apache-2.0 | Lightweight C transport backing remote pub/sub in `miniawarch-comm-web`.                              |
 | [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | Fixed-size linear algebra, 3D geometry, and Hamilton quaternion arithmetic.                               |
 | [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | Compile-time coordinate frame tags, single-parent joint traits, lowest-common-ancestor traversal, typed pose casting, and subset tree views. |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | Cross-language zero-copy wire format, tail-aligned slot encoding, and runtime buffer verification.        |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | Monotonic phase-locked periodic waits with O(1) overrun skipping, policy-free timing primitives, composable node hooks (`init`/`tick`/`enter_safe_state`/`on_error`), and broker-free local service call patterns. |
+| [GoogleTest](https://github.com/google/googletest)                          | BSD-3-Clause     | Unit and multi-process test harness powering all automated verification suites.                           |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | Monotonic phase-locked periodic waits with O(1) overrun skipping, policy-free timing primitives, composable node hooks (`init`/`tick`/`enter_safe_state`/`on_error`), broker-free local service call patterns, and Linux hardware peripheral layering. |
+| [libgpiod](https://git.kernel.org/pub/scm/libs/libgpiod/libgpiod.git/)      | LGPL-2.1-or-later | Linux GPIO character device v2 uAPI line request, runtime reconfiguration, and edge-event patterns.      |
+| [linux-embedded-hal](https://github.com/rust-embedded/linux-embedded-hal)   | Apache-2.0 / MIT | Linux peripheral driver boundaries across GPIO character devices, `spidev`, and sysfs PWM.                |
 | [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` and `SO(3)` Lie-group composition and rigid-body action math.                                     |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | Online rate estimation, trigger failover, and zero-order hold synchronization.                            |
-| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | Loaned zero-copy publishing, hierarchical topics, static wait sets, and planned node/executor model.      |
+| [RapidYAML](https://github.com/biojppm/rapidyaml)                           | MIT              | Fast YAML 1.2 parsing and emission backing `utils/yaml_parser`.                                           |
+| [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | Loaned zero-copy publishing, hierarchical topics, static wait sets, managed lifecycle semantics, and node/executor runtime separation. |
 | [rosidl (ROS 2)](https://github.com/ros2/rosidl)                            | Apache-2.0       | Build-time schema-to-traits code generation.                                                              |
 | [SEAM Synchronizer](https://github.com/tianyiwanggithub/seam_synchronizer)  | BSD-3-Clause     | IEEE RTSS 2023 optimal bounded-disparity multi-channel synchronization ported to zero-allocation C++20.   |
 | [TinyXML-2](https://github.com/leethomason/tinyxml2)                        | zlib             | Lightweight C++ XML DOM parsing backing `utils/urdf_parser`.                                              |

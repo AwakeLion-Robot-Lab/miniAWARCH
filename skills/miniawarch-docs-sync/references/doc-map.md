@@ -24,7 +24,7 @@ Document concrete symbols, memory layouts, atomic ordering, OS primitives, and t
 | English | Simplified Chinese | Owning code areas |
 | --- | --- | --- |
 | `docs/design/README.md` | `docs/design/README.zh_CN.md` | Layer graph, full source map table, cross-layer invariants, GoogleTest verification table |
-| `docs/design/osal.md` | `docs/design/osal.zh_CN.md` | `include/miniawarch/osal/*`, `impl/osal/*`, planned `hal/*` |
+| `docs/design/osal.md` | `docs/design/osal.zh_CN.md` | `include/miniawarch/osal/*`, `impl/osal/*`, `include/miniawarch/hal/*`, `impl/hal/*` |
 | `docs/design/utils.md` | `docs/design/utils.zh_CN.md` | `include/miniawarch/utils/*`, `impl/utils/*` |
 | `docs/design/comm-ipc.md` | `docs/design/comm-ipc.zh_CN.md` | `miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`, `tools/fbs_traits_gen.cpp` |
 | `docs/design/comm-synchronizer.md` | `docs/design/comm-synchronizer.zh_CN.md` | `comm/base_synchronizer.hpp`, `comm/ipc/seam_synchronizer.hpp`, `latest_time_synchronizer.hpp` |
