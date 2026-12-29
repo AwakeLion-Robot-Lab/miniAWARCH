@@ -49,7 +49,7 @@
 #### 可以做什么
 
 - **使用纯头文件 C++20 组件搭建实时 Linux 控制循环。**
-- **使用确定性五态生命周期状态机管理节点初始化、待机、故障停机与退出**：实时循环通过无等待快照读取运行状态，初始化门控确保半初始化失败时跳过清理逻辑。
+- **基于确定性五态生命周期状态机构建机器人节点**：通过继承或回调组合节点，提供安全停机钩子、零堆内存分配的周期步进与耗时统计、层级话题路径解析、可选 YAML 启动配置、可选诊断日志与可选本地进程间生命周期控制服务，实时循环通过无等待快照读取运行状态。
 - **在同一块 Linux 开发板上的独立进程之间通过共享内存直接交换数据，无需常驻中心代理进程。**
 - **用同一个话题同时服务控制循环和录包程序**：每个订阅者可以读取最新一帧，也可以按顺序消费连续保留的历史帧，也就是 ROS 2 的 QoS。
 - **在独立进程之间提供无中心代理进程的本地请求应答服务**：支持同步调用、可选调用、有界指数退避重试与流水线异步调用，服务端与客户端均可直接接入等待集。
@@ -197,7 +197,7 @@ flowchart TB
 | `miniawarch-comm-ipc`  | `include/miniawarch/comm/`     | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、本地请求应答服务、层级共享黑板、共享内存坐标变换与多传感器同步器。 |
 | `miniawarch-comm-web`  | `include/miniawarch/comm/web/` | 基于 `zenoh-pico` 的浅层远程发布订阅封装，复用本地话题名与共享内存借用切片。            |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | 内置 FlatBuffers 消息 Schema，在构建期生成头文件与编译期类型特征。                       |
-| `miniawarch-core`      | `include/miniawarch/core/`     | 确定性五态节点生命周期管理（`Lifecycle`）；节点、执行器调度与无锁参数更新规划于阶段二。 |
+| `miniawarch-core`      | `include/miniawarch/core/`     | 确定性五态生命周期状态机（`Lifecycle`）与可组合基础节点（`Node`），提供安全停机钩子、执行耗时统计与可选本地生命周期控制服务；`RTNode`、`Executor` 与无锁参数更新规划于阶段二。 |
 
 完整头文件清单、内存布局与跨层不变式见[设计文档总览](design/README.zh_CN.md)。
 
@@ -261,7 +261,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | 基础工具层（`miniawarch-utils`）                                            | 已就绪   | 无锁队列、零拷贝共享内存池、双队列异步日志、防断电原子保存 YAML 1.2、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。 |
 | 本地共享内存、远程通信与标准消息（`miniawarch-comm-ipc`、`miniawarch-comm-web`、`miniawarch-comm-msgs`） | 已就绪   | 编译期三通道本地发布与订阅、本地请求应答服务、FlatBuffers 特征生成、层级共享黑板、共享内存坐标变换、多传感器同步器、浅层 `zenoh-pico` 远程发布订阅与内置标准消息。 |
 | 实时通信、话题桥接与 `examples/`                                            | 阶段一   | 实时发布订阅封装、本地到远程零拷贝话题桥接与可运行多进程示例。                                                |
-| `miniawarch-core` 与文档站                                                  | 阶段二   | 五态生命周期状态机 `Lifecycle` 已就绪；节点与执行器、无锁参数更新通道及 ReadTheDocs 文档站于阶段二交付。      |
+| `miniawarch-core` 与文档站                                                  | 阶段二   | 五态生命周期状态机 `Lifecycle` 与基础节点 `Node` 已就绪；`RTNode`、`Executor`、无锁参数更新通道及 ReadTheDocs 文档站于阶段二交付。 |
 | 通用 Linux 外设驱动与 ARM64 开发板验证                                      | 阶段三   | 通用 Linux `gpio`、`pwm`、`spi` 与 `uart` 驱动，在 SG2002 LicheeRV Nano 与银河派实测。                       |
 | 32 位 ARM、RISC-V Linux 与多核间通信                                        | 阶段四   | 扩展目标架构支持，提供 Linux 与协处理器实时核之间的异构多核通信链路。                                        |
 | 多厂商 SoC 适配伴生仓库（`miniAWARCH-plugins`）                             | 伴生规划 | 在核心头文件之外维护芯片厂商 SDK 适配，涵盖瑞芯微 `RK`/`RV` 的 `DMA-BUF` 与 `RGA` 以及算能 `CVI` 组件。      |
@@ -278,7 +278,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | [多通道同步器设计](design/comm-synchronizer.zh_CN.md)（[English](design/comm-synchronizer.md)） | 多传感器融合开发者   | 有界时间差与最新时间同步、池槽位余量保留与枢轴通道超时切换。                             |
 | [OSAL 设计](design/osal.zh_CN.md)（[English](design/osal.md)）                                  | 系统层开发者         | 共享内存、时钟、事件与实时线程的底层设计与实现。                                         |
 | [基础工具层设计](design/utils.zh_CN.md)（[English](design/utils.md)）                           | 系统层开发者         | 无锁环形队列、共享内存池、异步日志、YAML 1.2 配置、URDF 1.0 解析、硬件加速 CRC 与编译期坐标变换树。     |
-| [核心运行时设计](design/core.zh_CN.md)（[English](design/core.md)）                             | 运行时与节点开发者   | 五态生命周期状态机、无等待快照读取、初始化门控清理、重入防护与阶段二运行时规划。                       |
+| [核心运行时设计](design/core.zh_CN.md)（[English](design/core.md)）                             | 运行时与节点开发者   | 五态生命周期状态机、可组合基础节点 `Node`（安全停机钩子、`step()` 耗时统计、可选 `LifecycleService`）与阶段二运行时规划。 |
 | [设计文档模板](design/template.zh_CN.md)（[English](design/template.md)）                       | 新功能作者           | 编写和评审新模块设计文档的参考模板。                                   |
 | [仓库 Agent Skills](../skills/README.md)                                                        | 贡献者与 AI 工具     | 用于源码导读、模块设计、实时代码审查与双语文档同步的仓库内技能集。     |
 | [产品需求文档](PRD.zh_CN.md)（[English](PRD.md)）                                               | 维护者               | 带编号的实时性、各层功能、构建 CI 要求与发布阶段规划。                 |
@@ -309,7 +309,7 @@ docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit mem
 | [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | 固定维度线性代数、三维几何与 Hamilton 四元数运算。                                |
 | [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | 编译期坐标系标签、单父节点关节特征、最近公共祖先遍历、强类型位姿转换与子树视图思路。 |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | 跨语言零拷贝线格式、槽内尾对齐原地构造与运行期缓冲区校验。                        |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | 单调相位锁定周期等待、O(1) 跳过超时周期、计时基础件与调度策略解耦，以及无中心代理进程的本地服务调用模式。 |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | 单调相位锁定周期等待、O(1) 跳过超时周期、计时基础件与调度策略解耦、可组合节点生命周期钩子（`init`/`tick`/`enter_safe_state`/`on_error`），以及无中心代理进程的本地服务调用模式。 |
 | [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` 与 `SO(3)` 李群组合和刚体作用运算。                                       |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | 在线频率估计、枢轴通道故障切换与低频样本零阶保持同步。                            |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | 借出式零拷贝发布、层级话题命名、静态等待集划分及规划中的节点与执行器运行时模型。  |

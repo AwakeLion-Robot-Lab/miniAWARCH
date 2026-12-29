@@ -22,15 +22,15 @@ Consult during Step 2 of `miniawarch-rt-review`.
 
 ## Pillar 3: Real-time hot path and shared-state discipline
 
-- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, `SlotHandle` reads/`readIfChanged()`, post-first-write `Blackboard::set()`/`SlotHandle::write()`, `Lifecycle::getSnapshot()`/`isRunning()`, `WaitSet::wait()`, `Logger` submission, `CRC`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
+- **Zero heap on hot paths**: `publish()`, `tryLoan()`, `tryBorrow()`, `Inline`/`RawPool` `subscribe()`, `Serializer::tryView()`, `Blackboard::get()`/`getCount()`/`has()`/`isExpired()`, `SlotHandle` reads/`readIfChanged()`, post-first-write `Blackboard::set()`/`SlotHandle::write()`, `Lifecycle::getSnapshot()`/`isRunning()`, `Node::step()`/`getStats()`, `WaitSet::wait()`, `Logger` submission, `CRC`, and `PeriodicTimer::wait()` perform zero dynamic allocations.
 - **Shared-state serialization smell**: flag `std::mutex` or blocking `fcntl(F_OFD_SETLKW)` placed on a hot write/read path when single-writer ownership or a cold-path handle lock eliminates per-call locking.
-- **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::ctrl_slot_t` 64 B, double-buffered `data_pool` slots, `SPSCQueue` indices, `PacketBuffer` `ring_desc_`, `Logger` config/async state, and `Lifecycle::packed_state_`) sit on distinct `alignas(64)` cache lines.
+- **False sharing**: independently updated atomics (`head`, `tail`, `dropped`, `TopicHeader` lines 0-3, `Blackboard::header_t` lines 0-1, `Blackboard::ctrl_slot_t` 64 B, double-buffered `data_pool` slots, `SPSCQueue` indices, `PacketBuffer` `ring_desc_`, `Logger` config/async state, `Lifecycle::packed_state_`, and `Node::tick_count_`/`logger_`) sit on distinct `alignas(64)` cache lines.
 - **Bounded memory**: background worker threads bound thread memory explicitly for `mar::osal::lockProcessMemory()` (`mar::lockProcessMemory()`, `mlockall`) compatibility.
 - **Exception discipline**: cold-path errors fail immediately with typed exceptions; `try*` methods stay `noexcept` and `[[nodiscard]]`.
 
 ## Pillar 4: Wire layout, arithmetic, and narrowing
 
-- **Compile-time layout locks**: every shared-memory header, slot metadata struct, and IPC wire frame header (`service_frame_header_t`) locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` (where atomic) with `static_assert`.
+- **Compile-time layout locks**: every shared-memory header, slot metadata struct, and IPC wire frame or service payload (`service_frame_header_t`, `LifecycleSnapshot`, `LifecycleServiceRequest`, `LifecycleServiceResponse`) locks `sizeof`, `alignof`, critical `offsetof`, and `std::atomic<T>::is_always_lock_free` (where atomic) with `static_assert`.
 - **Overflow-checked sizing**: pool, ring, bucket, and offset math checks overflow before executing (`alignUp` and `roundUpPow2` returning `0`; `off <= max_off && len <= max_off - off`).
 - **32-bit ARM and narrowing**: cast `std::uint64_t` offsets to `std::size_t` only after verifying `mapped_size >= total_bytes`; check `size_t -> uint32_t` and `size_t -> off_t` bounds.
 - **Attach-time hardening**: bounds-check every untrusted offset loaded from `/dev/shm` (`key_offset`, `value_offset`, `parent_name_offset`, `bucket_slot`, `entry_idx`) against pool lengths before dereferencing.

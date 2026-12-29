@@ -39,7 +39,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 
 | ID | Area | Engineering requirement |
 | --- | --- | --- |
-| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, coordinate transform lookups, lifecycle snapshot reads, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept` where applicable, with independently updated counters isolated to prevent false sharing. |
+| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, coordinate transform lookups, lifecycle snapshot reads, node step gating and stats, in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept` where applicable, with independently updated counters isolated to prevent false sharing. |
 | `R-RT-02` | Delivery order | Each subscriber maintains its own read position (`Latest` reads the newest commit; `Sequential` drains retained commits in order) and reports publisher drops separately from subscriber skips. |
 | `R-RT-03` | Recovery budget | Run reconnection, terminated-subscriber cleanup, and final detached handle release outside periodic loops; account for failure detection, restart, maintenance cadence, remapping, and first successful read in system timing budgets. |
 | `R-RT-04` | Fail-fast cold paths | Configuration parsing, OS initialization, and attach-time contract checks fail immediately with typed exceptions. |
@@ -113,7 +113,8 @@ Design reference: [docs/design/core.md](design/core.md).
 | ID | Module | Status | Functional requirement |
 | --- | --- | --- | --- |
 | `R-CORE-01` | `core/lifecycle` | Implemented | Provide a deterministic five-state lifecycle machine (`Lifecycle`) with orthogonal transition tracking, tear-free wait-free snapshot reads, initialization-gated teardown and recovery, callback exception capture, non-blocking transition attempts, and same-instance re-entrancy guards. |
-| `R-CORE-02` | `core/node`, `rt_node`, `executor` | Planned (Phase 2) | Compose `osal`, `utils`, `comm`, and `core/lifecycle` into `Node`, `RtNode`, `Executor`, and a lock-free double-buffered atomic parameter distribution channel seeded from `YAMLConfig`. |
+| `R-CORE-02` | `core/node` | Implemented | Provide a shallow virtual-hook base node (`Node`) composing `Lifecycle`, ordered fault safety mitigation (`enterSafeState()` before `onError()`), zero-heap `step()` execution with timing statistics, hierarchical `resolveName()`, optional startup `YAMLConfig`, optional non-owning `Logger*`, and an optional local IPC `LifecycleService`. |
+| `R-CORE-03` | `core/rt_node`, `core/executor` | Planned (Phase 2) | Compose `osal`, `utils`, `comm`, and `core/node` into `RTNode`, `Executor`, and a lock-free double-buffered atomic parameter distribution channel seeded from `YAMLConfig`. |
 
 ## Build, packaging, and verification requirements
 
@@ -128,7 +129,7 @@ Design reference: [docs/design/core.md](design/core.md).
 ## Release roadmap
 
 1. **Phase 1: Communication and infrastructure.** Complete real-time pub/sub wrappers (`rt_publisher`/`rt_subscriber`), zero-copy topic bridging, and runnable `examples/`.
-2. **Phase 2: Host framework and ReadTheDocs.** Build on the implemented `Lifecycle` state machine to deliver `Node`, `RtNode`, `Executor`, lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
+2. **Phase 2: Host framework and ReadTheDocs.** Build on the implemented `Lifecycle` machine and base `Node` to deliver `RTNode`, `Executor`, lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
 3. **Phase 3: Generic Linux HAL and board bring-up.** Implement `hal` (`gpio`, `pwm`, `spi`, `uart`) and complete hardware timing verification on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
 4. **Phase 4: Architecture expansion and inter-processor communication.** Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
 5. **Companion repository (`miniAWARCH-plugins`).** Maintain vendor-specific SoC adapters outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` pipelines and Sophgo `CVI` media and buffer components.

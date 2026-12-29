@@ -39,7 +39,7 @@
 
 | 编号 | 类别 | 具体要求 |
 | --- | --- | --- |
-| `R-RT-01` | 周期热路径 | 发布、订阅、黑板读取、坐标变换查询、生命周期快照读取、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁与零堆内存分配（适用接口标明 `noexcept`），独立更新的计数器相互隔离以避免伪共享。 |
+| `R-RT-01` | 周期热路径 | 发布、订阅、黑板读取、坐标变换查询、生命周期快照读取、节点步进门控与耗时统计、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁与零堆内存分配（适用接口标明 `noexcept`），独立更新的计数器相互隔离以避免伪共享。 |
 | `R-RT-02` | 订阅读取顺序 | 每个订阅者独立维护读取位置（`Latest` 读取最新提交，`Sequential` 按顺序读取保留的历史提交），并将发布者丢弃与订阅者遗漏分开统计。 |
 | `R-RT-03` | 恢复时间预算 | 将重连、异常退出订阅者清理与最后一个旧映射句柄释放安排在周期循环之外，并综合核算故障发现、发布者启动、维护间隔、重新映射与首次读取耗时。 |
 | `R-RT-04` | 冷路径立即失败 | 初始化阶段的配置解析、系统调用与接入期协议校验在出错位置立即抛出类型化异常。 |
@@ -113,7 +113,8 @@
 | 编号 | 模块 | 状态 | 功能需求 |
 | --- | --- | --- | --- |
 | `R-CORE-01` | `core/lifecycle` | 已实现 | 提供确定性五态生命周期状态机（`Lifecycle`），支持正交过渡状态跟踪、无撕裂无等待快照读取、初始化门控的关闭与恢复、回调异常捕获、非阻塞切换尝试及同实例重入守卫。 |
-| `R-CORE-02` | `core/node`、`rt_node`、`executor` | 规划中（阶段二） | 组合 `osal`、`utils`、`comm` 与 `core/lifecycle` 实现 `Node`、`RtNode`、`Executor`，以及启动时从 `YAMLConfig` 灌入的双原子缓冲无锁参数分发通道。 |
+| `R-CORE-02` | `core/node` | 已实现 | 提供浅层虚函数基础节点（`Node`），组合 `Lifecycle`、有序故障安全停机（先 `enterSafeState()` 后 `onError()`）、零堆内存分配的 `step()` 步进与耗时统计、层级路径解析 `resolveName()`、可选启动 `YAMLConfig`、可选非持有 `Logger*` 以及可选本地进程间 `LifecycleService`。 |
+| `R-CORE-03` | `core/rt_node`、`core/executor` | 规划中（阶段二） | 组合 `osal`、`utils`、`comm` 与 `core/node` 实现 `RTNode`、`Executor`，以及启动时从 `YAMLConfig` 灌入初值的双原子缓冲无锁参数分发通道。 |
 
 ## 构建、分发与验证需求
 
@@ -128,7 +129,7 @@
 ## 发布路线图
 
 1. **阶段一（通信与基础设施完善）**：完成实时发布订阅封装（`rt_publisher`/`rt_subscriber`）、共享内存零拷贝话题桥接与可运行 `examples/`。
-2. **阶段二（上位机核心框架与 ReadTheDocs）**：基于已实现的 `Lifecycle` 状态机，补齐 `Node`、`RtNode`、`Executor`、无锁参数更新通道与 ReadTheDocs 文档站。
+2. **阶段二（上位机核心框架与 ReadTheDocs）**：基于已实现的 `Lifecycle` 状态机与基础节点 `Node`，补齐 `RTNode`、`Executor`、无锁参数更新通道与 ReadTheDocs 文档站。
 3. **阶段三（通用 Linux HAL 与开发板验证）**：实现 `hal`（`gpio`、`pwm`、`spi`、`uart`）并在 ARM64 Cortex-A 开发板（SG2002 LicheeRV Nano 与银河派）完成端到端实测。
 4. **阶段四（多架构扩展与多核间通信）**：扩展工具链与运行时验证至 32 位 ARM 与 RISC-V Linux 平台，并补充面向异构多核协处理器的通信支持（`osal/rpmsg` 与 `comm/amp`）。
 5. **伴生仓库（`miniAWARCH-plugins`）**：在核心头文件之外维护多厂商 SoC 适配，涵盖瑞芯微 `RK`/`RV` 系列 `DMA-BUF` 与 `RGA` 管线以及算能 `CVI` 媒体与缓冲组件。

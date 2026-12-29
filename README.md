@@ -49,7 +49,7 @@ Welcome to `miniAWARCH`, a header-only C++20 real-time robotics framework for re
 #### What it can do
 
 - **Build real-time Linux control loops with header-only C++20 components.**
-- **Manage node startup, standby, fault handling, and teardown with a deterministic five-state lifecycle machine**: real-time loops check active state through wait-free snapshots while initialization-gated shutdown avoids cleaning up half-initialized resources.
+- **Compose robotics nodes on a deterministic five-state lifecycle machine**: build nodes via subclassing or callbacks with safety-state hooks, zero-heap periodic stepping and execution timing, hierarchical topic resolution, optional YAML startup config, optional diagnostic logging, and optional local IPC lifecycle control while real-time loops read wait-free state snapshots.
 - **Exchange data directly over shared memory between independent processes on one Linux board, with no central broker daemon.**
 - **Serve control loops and recorders from the same topic**: each subscriber reads either the latest frame or consecutive retained history frames in order, matching ROS 2 QoS semantics.
 - **Run local request/response services between independent processes with no central broker daemon**: call services synchronously, with optional fallback, with bounded exponential-backoff retries, or asynchronously in pipelines, and wait on servers or clients directly inside `WaitSet`.
@@ -197,7 +197,7 @@ flowchart TB
 | `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, local request/response services, shared blackboards, shared-memory coordinate transforms, and multi-sensor synchronizers. |
 | `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Shallow `zenoh-pico` remote pub/sub wrappers reusing local topic names and borrowed shared-memory slices. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas compiled into headers and compile-time traits. |
-| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state node lifecycle management (`Lifecycle`), with node, executor, and atomic parameter update runtimes planned for Phase 2. |
+| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state lifecycle management (`Lifecycle`) and composable base node (`Node`) with safety hooks, timing stats, and optional local IPC lifecycle control; `RTNode`, `Executor`, and atomic parameter updates planned for Phase 2. |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
 
@@ -261,7 +261,7 @@ See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selecti
 | Utilities (`miniawarch-utils`) | Ready | Lock-free queues, zero-copy memory pools, dual-queue async logging, power-loss-safe YAML 1.2 config, URDF 1.0 parsing, hardware CRC, and compile-time coordinate transform trees. |
 | Local IPC, remote transport, and standard messages (`miniawarch-comm-ipc`, `miniawarch-comm-web`, `miniawarch-comm-msgs`) | Ready | Compile-time tri-channel local pub/sub, local request/response services, FlatBuffers schema generation, shared blackboards, shared-memory coordinate transforms, synchronizers, shallow `zenoh-pico` remote pub/sub, and built-in messages. |
 | Real-time pub/sub, topic bridge, and `examples/` | Phase 1 | Real-time pub/sub wrappers, zero-copy local-to-remote topic bridging, and runnable multi-process demos. |
-| `miniawarch-core` and ReadTheDocs | Phase 2 | Five-state `Lifecycle` state machine ready; `Node`/`Executor` runtime, atomic parameter updates, API reference, and cookbook in Phase 2. |
+| `miniawarch-core` and ReadTheDocs | Phase 2 | Five-state `Lifecycle` machine and base `Node` ready; `RTNode`, `Executor`, atomic parameter updates, API reference, and cookbook in Phase 2. |
 | Linux peripheral HAL and ARM64 board bring-up | Phase 3 | Generic Linux `gpio`, `pwm`, `spi`, and `uart` drivers verified on SG2002 LicheeRV Nano and Galaxy-Pi. |
 | 32-bit ARM, RISC-V Linux, and inter-processor communication | Phase 4 | Expanded target architecture support and heterogeneous multi-core links between Linux and companion real-time cores. |
 | Multi-vendor SoC adapters (`miniAWARCH-plugins`) | Companion repo | Vendor SDK integrations kept outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` and Sophgo `CVI` components. |
@@ -278,7 +278,7 @@ See [.todo](.todo) ([中文](docs/zh_CN.todo)) and [docs/PRD.md](docs/PRD.md) fo
 | [Synchronizer Design](docs/design/comm-synchronizer.md) ([中文](docs/design/comm-synchronizer.zh_CN.md)) | Multi-sensor pipeline authors | Bounded-disparity and latest-time synchronization, pool headroom, and trigger failover.     |
 | [OSAL Design](docs/design/osal.md) ([中文](docs/design/osal.zh_CN.md))                                   | Systems developers            | Shared memory, clocks, events, and real-time thread internals.                              |
 | [Utilities Design](docs/design/utils.md) ([中文](docs/design/utils.zh_CN.md))                            | Systems developers            | Lock-free rings, shared memory pools, async logger, YAML 1.2 config, URDF 1.0 parser, hardware CRC, and coordinate transform trees. |
-| [Core Runtime Design](docs/design/core.md) ([中文](docs/design/core.zh_CN.md))                           | Runtime and node authors      | Five-state `Lifecycle` state machine, wait-free snapshots, teardown gating, re-entrancy protection, and Phase 2 runtime roadmap. |
+| [Core Runtime Design](docs/design/core.md) ([中文](docs/design/core.zh_CN.md))                           | Runtime and node authors      | Five-state `Lifecycle` state machine, composable `Node` with safety hooks, `step()` timing, optional `LifecycleService`, and Phase 2 runtime roadmap. |
 | [Design Doc Template](docs/design/template.md) ([中文](docs/design/template.zh_CN.md))                   | Feature authors               | Template for proposing and documenting new modules.                                         |
 | [Agent Skills](skills/README.md)                                                                         | Contributors and AI tools     | Repository skills for exploring, extending, auditing, and documenting the codebase.         |
 | [Product Requirements](docs/PRD.md) ([中文](docs/PRD.zh_CN.md))                                          | Maintainers                   | Numbered real-time, functional, and CI requirements plus release phases.                    |
@@ -309,7 +309,7 @@ Contributions, bug reports, design discussions, and pull requests are welcome. B
 | [Eigen](https://eigen.tuxfamily.org/)                                       | MPL-2.0          | Fixed-size linear algebra, 3D geometry, and Hamilton quaternion arithmetic.                               |
 | [FastTF](https://github.com/qzhhhi/FastTF)                                  | GPL-3.0-only     | Compile-time coordinate frame tags, single-parent joint traits, lowest-common-ancestor traversal, typed pose casting, and subset tree views. |
 | [FlatBuffers](https://github.com/google/flatbuffers)                        | Apache-2.0       | Cross-language zero-copy wire format, tail-aligned slot encoding, and runtime buffer verification.        |
-| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | Monotonic phase-locked periodic waits with O(1) overrun skipping, policy-free timing primitives, and broker-free local service call patterns. |
+| [HORUS](https://github.com/softmata/horus)                                  | Apache-2.0       | Monotonic phase-locked periodic waits with O(1) overrun skipping, policy-free timing primitives, composable node hooks (`init`/`tick`/`enter_safe_state`/`on_error`), and broker-free local service call patterns. |
 | [manif](https://github.com/artivis/manif)                                   | MIT              | `SE(3)` and `SO(3)` Lie-group composition and rigid-body action math.                                     |
 | [message_filters (ROS 2)](https://github.com/ros2/message_filters)          | BSD-3-Clause     | Online rate estimation, trigger failover, and zero-order hold synchronization.                            |
 | [rclcpp](https://github.com/ros2/rclcpp)                                    | Apache-2.0       | Loaned zero-copy publishing, hierarchical topics, static wait sets, and planned node/executor model.      |

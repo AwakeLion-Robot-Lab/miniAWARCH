@@ -12,7 +12,7 @@
 2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器（`utils/urdf_parser`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
 3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：七节完整设计思考（设计思考零至六）、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复、本地请求应答服务（`comm/ipc/service`）、层级共享内存黑板、共享内存坐标变换（`comm/tf`）与远程 `zenoh-pico` 封装（`comm/web`）。
 4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md)：`BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
-5. [核心运行时设计文档](core.zh_CN.md)：`core/lifecycle` 五态生命周期状态机、单字原子快照 `LifecycleSnapshot`、`initialized` 销毁门控、侵入式重入守卫与阶段二运行时组件规划。
+5. [核心运行时设计文档](core.zh_CN.md)：`core/lifecycle` 五态生命周期状态机、单字原子快照 `LifecycleSnapshot`、`initialized` 销毁门控、侵入式重入守卫、`core/node` 可组合基础节点 `Node`（`enterSafeState()`、零堆分配 `step()` 统计与可选本地进程间 `LifecycleService`）及阶段二运行时组件规划。
 6. [设计文档模板](template.zh_CN.md)：新增核心模块或修改共享内存协议时的设计文档模板。
 
 ## 分层边界与依赖关系
@@ -57,15 +57,15 @@ flowchart TB
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs` | 生成 `*_generated.h`、`*_traits.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
-| `miniawarch-core` | `core/lifecycle.hpp` | `impl/core/lifecycle_impl.hpp` | 已实现 | [core.zh_CN.md](core.zh_CN.md) |
-| `miniawarch-core`（运行时） | `core/node.hpp`、`core/rt_node.hpp`、`core/executor.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | [core.zh_CN.md](core.zh_CN.md) |
+| `miniawarch-core` | `core/lifecycle.hpp`、`core/node.hpp` | `impl/core/lifecycle_impl.hpp`、`impl/core/node_impl.hpp` | 已实现 | [core.zh_CN.md](core.zh_CN.md) |
+| `miniawarch-core`（运行时） | `core/rt_node.hpp`、`core/executor.hpp` | `impl/core/*_impl.hpp` | 规划中（阶段二） | [core.zh_CN.md](core.zh_CN.md) |
 
 ## 跨层硬不变式
 
 所有已实现模块共同遵守五条底层约束：
 
-- **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、黑板与坐标变换读取、`Lifecycle::getSnapshot()`/`isRunning()`、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
-- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器、`Lifecycle::packed_state_`）放在独立的 `alignas(64)` 缓存行（`mar::utils::kCacheLineSize`）上，避免多核伪共享。
+- **实时热路径无锁、零堆内存分配、不抛出异常**：发布、借用、黑板与坐标变换读取、`Lifecycle::getSnapshot()`/`isRunning()`、`Node::step()`/`getStats()`、日志提交、`WaitSet` 等待、CRC 计算与周期定时器等待全程不做堆内存分配、不加互斥锁。初始化、配置解析和协议校验在冷路径出错时立即抛出类型化异常。
+- **64 字节缓存行隔离**：独立更新的原子计数器（`head`、`tail`、`dropped`、`SlotMetaTable` 条目、`Logger` 计数器、`Lifecycle::packed_state_`、`Node::tick_count_` 与执行耗时统计）放在独立的 `alignas(64)` 缓存行（`mar::utils::kCacheLineSize`）上，避免多核伪共享。
 - **基于 Linux 内核的崩溃隔离边界**：`SHMType::Normal` 话题与 `Blackboard` 在头部及 `ctrl_slot_t` 专用字节上加 Linux 开放文件描述（OFD）锁（`F_OFD_SETLK`），`comm/ipc/service` 绑定 Linux 抽象命名空间 `AF_UNIX` `SOCK_SEQPACKET` 套接字，进程被 `SIGKILL` 强制终止时由内核自动释放锁与地址。在 `fork()` 或 `exec()` 之后由各进程独立创建 `Publisher`、`Subscriber`、`Blackboard` 与 `ServiceServer`/`ServiceClient` 句柄，避免子进程继承文件描述符延长锁或监听地址的持有时间。
 - **接入期严格布局校验**：`TopicHeader`、`Blackboard::header_t`、`PacketBuffer` 与 `MemPool` 在接入时校验魔数、布局偏移、类型标识、内存对齐与映射总字节数。发生不兼容布局改动时，统一重新编译并重启共享同一段的所有进程。
 - **统一的接口命名与头文件自包含**：公共声明位于根命名空间 `mar::`（`mar::osal`、`mar::utils`、`mar::comm`、`mar::comm::ipc`、`mar::comm::web`、`mar::core`、`mar::tf` 以及别名为 `mar::urdf` 的 `mar::utils::urdf`），各叶头文件将公共符号一跳导出至 `mar::`（`comm/tf.hpp` 同时导出至 `mar::tf`），内置 FlatBuffers Schema 声明 `namespace mar.msg;`；公共属性读取与修改统一使用 `get*` / `set*` 前缀（`osal/time.hpp` 保留 `std::chrono` 风格时间接口），C++20 `concept` 就近定义在所属抽象旁，每个头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。
@@ -96,7 +96,8 @@ flowchart TB
 | [test_seam_synchronizer.cpp](../../test/test_seam_synchronizer.cpp) | CRTP `BaseSynchronizer` 概念、自定义 `TimestampTraits`、精确与有界同步、乱序裁剪、多速率最优配对、只移动句柄、一路停发、池余量留空、双槽释放与 `pollAndSync()`。 |
 | [test_latest_time_synchronizer.cpp](../../test/test_latest_time_synchronizer.cpp) | 只移动句柄条件裁剪 `trySync()`/`syncAll()`、多速率零阶保持上采样、降频与停发枢轴切换、`RateOption` 校验、显式枢轴超时、样本年龄边界与 `pruneExpired()`。 |
 | [test_lifecycle.cpp](../../test/test_lifecycle.cpp) | 五态 `core::Lifecycle` 状态转移、16 字节 `LifecycleSnapshot` POD 布局不变式、受 `initialized` 门控的 `Shutdown` 与 `Recover`、回调拒绝与异常捕获（`rethrowIfException()`）、状态转移观察者、零堆分配同实例重入守卫、跨实例嵌套切换、非阻塞 `tryTransition()` 锁竞争 `Busy` 返回、析构零回调保证及多线程无锁快照读取。 |
-| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | 统一聚合门面头文件（`miniawarch/miniawarch.hpp`）、OSAL/utils/comm/core（含 `ServiceServer`、`ServiceClient`、`PendingCall`、`Lifecycle`、`TCPAppender` 与 `TCPLogFormat`）在 `mar::` 下的编译期与运行期一跳导出、统一 `mar::tf::` 本地与共享内存坐标变换，以及 `mar::urdf::` 别名与 `mar::tf::`（`Link`、`Joint`、`Rotation`）无冲突共存。 |
+| [test_node.cpp](../../test/test_node.cpp) | `Node` 与 `LifecycleService` 线缆载荷编译期契约（8 字节请求 / 24 字节应答）、层级节点名校验与 `resolveName()`、子类与回调驱动生命周期、`onInit()` 与 `onAfterInit()` 失败门控、有序 `enterSafeState()` / `onError()` 执行与异常保留、析构零回调、`step()` 门控、`NodeStats` 耗时统计与异常故障切换、`YAMLConfig` 与 `Logger` 挂载（含按标签覆盖）、直接成员持有 `Publisher` / `Subscriber`、本地与多进程 `fork()` `LifecycleService` + `WaitSet` 控制及多线程并发统计/快照读取。 |
+| [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) | 统一聚合门面头文件（`miniawarch/miniawarch.hpp`）、OSAL/utils/comm/core（含 `ServiceServer`、`ServiceClient`、`PendingCall`、`Lifecycle`、`Node`、`NodeOption`、`NodeStats`、`LifecycleService`、`TCPAppender` 与 `TCPLogFormat`）在 `mar::` 下的编译期与运行期一跳导出、统一 `mar::tf::` 本地与共享内存坐标变换，以及 `mar::urdf::` 别名与 `mar::tf::`（`Link`、`Joint`、`Rotation`）无冲突共存。 |
 | [test_zenoh.cpp](../../test/test_zenoh.cpp) | `miniawarch/miniawarch.hpp` 远程门面导出、编译期 `ZenohPayloadType` 推导与 `BasePublisher`/`BaseSubscriber` 概念检查、`ZenohSession` 生命周期/`loan()`/`getZID()`、双会话回环 `RawPOD`、FlatBuffers `mar::msg::LogT`（工作区溢出、规范编码、损坏字节校验）、借用 `MemPool::ReadHandle` 零反序列化转发、`RawVariable`、分片 `ByteVector`、`UTF8String`、`Latest`/`Sequential` 拉取策略、通配符回调推送以及会话提前关闭安全。 |
 
 [GitHub Actions](../../.github/workflows/ci.yml) 在每次向 `main` 推送或提交 Pull Request 时，在 `ubuntu-22.04` 和 `ubuntu-24.04` 上运行 `release`、`debug` 与 AddressSanitizer + UndefinedBehaviorSanitizer 三组 `xmake build -g tests` 和 `xmake test -g tests -v`。并发模块变更还需在支持 ThreadSanitizer 的环境中单独验证。

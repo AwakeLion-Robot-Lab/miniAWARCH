@@ -10,15 +10,19 @@ English | [简体中文](core.zh_CN.md) | [Design Index](README.md)
 - **Publication `epoch`**: Monotonically incremented 48-bit counter stored inside the packed atomic state word on every state or `trans_state` change.
 - **`initialized` gate**: Boolean bit set only after `on_init` returns `true` and cleared when `Shutdown` settles to `Finished`, governing whether `on_shutdown` runs and whether `Recover` returns to `Ready` or `Constructed`.
 - **Intrusive re-entrancy guard**: Thread-local linked list of stack-allocated frames (`details::lifecycle_reentry_guard_t`) that detects same-instance re-entrant calls without heap allocation.
+- **`Node`**: Shallow virtual-hook base class composing `Lifecycle`, ordered safety mitigation (`enterSafeState()` before `onError()`), gated `step(const osal::TickInfo&)` timing stats (`NodeStats`), hierarchical `resolveName()`, optional `YAMLConfig`, optional non-owning `Logger*`, and optional local IPC `LifecycleService`.
+- **`LifecycleService`**: Local `AF_UNIX` `SOCK_SEQPACKET` service specification (`LifecycleServiceRequest` 8 B, `LifecycleServiceResponse` 24 B) bound on demand under `"<node_name>/lifecycle"` (or an explicit override) for cross-process lifecycle queries and transitions.
 
 ## Overview
 
 `miniawarch-core` composes `miniawarch-al`, `miniawarch-utils`, and `miniawarch-comm-ipc` into structured robotics runtime primitives, aggregated through [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp). Public symbols live in `mar::core` and are re-exported one hop into `mar::`:
 
-- **Implemented**: [core/lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp) and [impl/core/lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp) provide the deterministic five-state `Lifecycle` machine for nodes, executors, and standalone device drivers.
-- **Planned (Phase 2)**: `core/node.hpp`, `core/rt_node.hpp`, `core/executor.hpp`, and a lock-free double-buffered atomic parameter channel seeded from `YAMLConfig`.
+- **Implemented**:
+  - [core/lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp) and [impl/core/lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp) provide the deterministic five-state `Lifecycle` machine for nodes, executors, and standalone device drivers.
+  - [core/node.hpp](../../include/miniawarch/core/node.hpp) and [impl/core/node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp) provide the composable base `Node`, `NodeOption`, `NodeStats`, and optional local IPC `LifecycleService`.
+- **Planned (Phase 2)**: `core/rt_node.hpp` (`RTNode`), `core/executor.hpp` (`Executor`), and a lock-free double-buffered atomic parameter channel seeded from `YAMLConfig`.
 
-The module boundary keeps `core/lifecycle.hpp` strictly generic: `Lifecycle` owns state transitions, tear-free hot-path snapshot reads, initialization gating, callback exception capture, and re-entrancy safety. Hardware power-down actions, actuator zero-torque outputs, communication liveness probes (`isSessionOk()`, `tryReconnect()`), and mission policies live in downstream nodes and board adapters.
+The module boundary keeps `core/lifecycle.hpp` and `core/node.hpp` strictly generic: `Lifecycle` owns state transitions, tear-free hot-path snapshot reads, initialization gating, callback exception capture, and re-entrancy safety; `Node` binds virtual lifecycle hooks, ordered `enterSafeState()` fault mitigation, execution statistics, hierarchical path resolution, and optional config, logger, and lifecycle IPC plumbing. Subclasses own their `Publisher`, `Subscriber`, and `ServiceServer` instances directly as members. Hardware power-down actions, actuator zero-torque outputs, communication liveness probes (`isSessionOk()`, `tryReconnect()`), and mission policies live in downstream nodes and board adapters.
 
 ## Design thinking
 
@@ -57,51 +61,105 @@ A user callback or transition observer that inadvertently calls back into the sa
 
 Every transition callback executes inside a `try/catch (...)` wrapper that records thrown exceptions into `TransitionResult::exception` and `TransitionResult::error_exception` (rethrown on demand via `TransitionResult::rethrowIfException()`), guaranteeing deterministic state settlement even under callback failure.
 
+### Shallow virtual `Node` with direct endpoint ownership and extension hooks
+
+`Node` composes `Lifecycle` behind a single virtual-hook interface (`onInit()`, `onStart()`, `tick(const osal::TickInfo&)`, `onStop()`, `onShutdown()`, `enterSafeState()`, `onError(LifecycleState)`, `onRecover()`, `onTransition(const TransitionResult&)`) alongside a callback constructor (`Node(name, callbacks, on_tick, opt)`) for concise inline nodes. Subclasses declare their `Publisher`, `Subscriber`, `Blackboard`, and `ServiceServer` handles directly as member variables (`std::optional<Publisher<T>>` initialized inside `onInit()` and released inside `onShutdown()`), keeping full access to zero-copy `tryLoan()` / `tryBorrow()`, `tryView()`, and `WaitSet` descriptors.
+
+Derived runtime classes (such as `RTNode`) extend lifecycle transitions through dedicated `protected` Template-Method hooks (`onAfterInit()`, `onBeforeStop()`, `onBeforeError()`, `onBeforeShutdown()`, `onAfterTransition()`, `isSelfDriven()`):
+
+- `onInit()` executes first; only when it returns `true` does `onAfterInit()` run to start derived execution primitives before `Initialize` settles to `Ready`.
+- `onBeforeStop()`, `onBeforeError()`, and `onBeforeShutdown()` execute after `isRunning()` has turned `false` and ahead of user teardown or error hooks.
+- `onAfterTransition()` runs after the state settles and ahead of user `onTransition()`.
+
+### Ordered `enterSafeState()` fault mitigation and exception-safe `step()`
+
+Whenever `Node` enters `Faulted` (from explicit `fault()`, failed `initialize()`, callback exception, or an uncaught exception in `tick()`), `Lifecycle` drops `isRunning()` first and invokes the bridged error callback:
+
+1. `onBeforeError(prev_state)` stops any derived execution machinery.
+2. `enterSafeState()` runs inside a `try/catch (...)` guard so actuator disarming or safe output publication completes first; if `enterSafeState()` throws, the exception pointer is saved.
+3. `onError(prev_state)` runs unconditionally for fault logging or recovery preparation.
+4. Any exception saved from `enterSafeState()` is rethrown so `Lifecycle` records it in `TransitionResult::error_exception`.
+
+`Node::step(const osal::TickInfo& info) noexcept` gates execution on `isRunning()`, invokes `tick(info)`, catches both `std::exception` and non-standard exceptions (logging at `LogLevel::level::ERROR` when a `Logger*` is attached and calling `fault()`), and records monotonic elapsed nanoseconds into cache-line-isolated relaxed atomics (`tick_count_`, `last_tick_ns_`, and CAS-updated `max_tick_ns_`).
+
+### Shared path validation and optional config, logging, and IPC lifecycle service
+
+Node names and `resolveName(path)` delegate hierarchical validation to `comm::layout::validateTopicPath()` (`include/miniawarch/comm/layout.hpp`), enforcing identical path rules across topics, local services, and nodes (`resolveName("state")` yields `"<node_name>/state"`, while `resolveName("/sensors/imu")` yields `"sensors/imu"`).
+
+Optional runtime services stay pay-as-you-go:
+
+- **`YAMLConfig`**: owned via `std::optional<utils::YAMLConfig>` when supplied in `NodeOption::config`; `hasConfig()`, `tryGetConfig()`, and `getConfig()` provide zero-overhead read access.
+- **`Logger*`**: stored in a lock-free `std::atomic<utils::Logger*>` (`nullptr` by default); `Node::log()` loads with `memory_order_acquire` and forwards directly to `Logger::log(lvl, getName(), msg, loc)`, preserving global thresholds and per-tag level overrides.
+- **`LifecycleService`**: bound only when `NodeOption::enable_lifecycle_service == true`, creating a local `comm::ipc::ServiceServer<LifecycleService>` under `"<node_name>/lifecycle"` (or `NodeOption::lifecycle_service_name`). Callers integrate `getLifecycleServiceWaitFD()` into a single `WaitSet` slot and drain pending requests non-blockingly via `processLifecycleService()`.
+
 ## Requirements and real-time boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-08`, `R-CORE-01`.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-04`, `R-RT-08`, `R-CORE-01`, `R-CORE-02`.
 
-- **Hot path (`noexcept`, wait-free, zero heap)**: `getName()`, `getSnapshot()`, `getState()`, `getTransState()`, `isRunning()`, `isTransitioning()`, `isInitialized()`, `isFaulted()`, `isFinished()`, `getEpoch()`, `getTransitionCount()`, `getErrorCount()`, `isValidTransition()`, and `toString()`.
-- **Cold path (mutex-serialized)**: `transition()`, `tryTransition()`, `initialize()`, `start()`, `stop()`, `recover()`, `fault()`, `shutdown()`, `setCallbacks()`, and `setTransitionObserver()`. `tryTransition()` returns `TransitionStatus::Busy` without blocking when another thread holds `transition_mtx_`.
-- **Exception contract**: Transition calls capture callback exceptions into `TransitionResult` and settle the state machine cleanly. `setCallbacks()` and `setTransitionObserver()` throw `std::logic_error` on same-instance re-entry.
+- **Hot path (`noexcept`, lock-free, zero heap)**:
+  - `Lifecycle`: `getName()`, `getSnapshot()`, `getState()`, `getTransState()`, `isRunning()`, `isTransitioning()`, `isInitialized()`, `isFaulted()`, `isFinished()`, `getEpoch()`, `getTransitionCount()`, `getErrorCount()`, `isValidTransition()`, and `toString()`.
+  - `Node`: all forwarded `Lifecycle` queries, `isSafeState()`, `isSelfDriven()`, `step()` (normal running path without throwing), `getStats()`, `resetStats()`, `hasConfig()`, `tryGetConfig()`, `getLogger()`, `setLogger()`, `log()`, `hasLifecycleService()`, `getLifecycleServiceWaitFD()`, `getLifecycleServiceName()`, and `toString(LifecycleCommand)`.
+- **Cold path**:
+  - `Lifecycle`: mutex-serialized `transition()`, `tryTransition()`, `initialize()`, `start()`, `stop()`, `recover()`, `fault()`, `shutdown()`, `setCallbacks()`, and `setTransitionObserver()`. `tryTransition()` returns `TransitionStatus::Busy` without blocking when another thread holds `transition_mtx_`.
+  - `Node`: construction (`NodeOption`, optional `ServiceServer` bind), `resolveName()`, `getConfig()`, `processLifecycleService()`, and forwarded lifecycle transitions.
+- **Exception contract**: Transition calls capture callback exceptions into `TransitionResult` and settle cleanly. `setCallbacks()` and `setTransitionObserver()` throw `std::logic_error` on same-instance re-entry. `Node` throws `std::invalid_argument` on invalid node names or paths, `std::logic_error` in `getConfig()` when no config is attached, and `std::system_error` when an enabled `LifecycleService` fails to bind.
 
 ## Use cases
 
 | Scenario | Setup | Trigger | Expected behavior |
 | --- | --- | --- | --- |
-| Synchronized multi-node startup | All nodes constructed in `Constructed` with resource allocation in `on_init` and output gating in `on_start`. | Coordinator runs `initialize()` across all nodes, verifies `Ready`, then runs `start()`. | Buffers and peripherals initialize before any loop observes `isRunning() == true`. |
-| Half-initialized hardware failure | Device open fails inside `on_init` (returns `false` or throws). | Process teardown calls `shutdown()`. | Node enters `Faulted` (`initialized == false`), executes `on_error(Constructed)`, and `shutdown()` skips `on_shutdown` before settling to `Finished`. |
-| Runtime fault and recovery | Node running at 500 Hz detects link loss or callback exception. | Maintenance tick invokes `fault()`, then `recover()` once hardware resets. | `isRunning()` drops immediately before `on_error(Running)`; successful `on_recover` restores `Ready` (`initialized == true`). |
+| Synchronized multi-node startup | All nodes constructed in `Constructed` with resource allocation in `onInit()` and output gating in `onStart()`. | Coordinator runs `initialize()` across all nodes, verifies `Ready`, then runs `start()`. | Buffers and peripherals initialize before any loop observes `isRunning() == true`. |
+| Half-initialized hardware failure | Device open fails inside `onInit()` or `onAfterInit()` (returns `false` or throws). | Process teardown calls `shutdown()`. | Node enters `Faulted` (`initialized == false`), executes `enterSafeState()` then `onError(Constructed)`, and `shutdown()` skips `onShutdown()` before settling to `Finished`. |
+| Runtime fault and safe-state output | Actuator node owning `Publisher<MotorState>` throws inside `tick()` during `step()`. | `step()` catches the exception and invokes `fault()`. | `isRunning()` drops immediately, `enterSafeState()` publishes a zero-torque frame and sets `isSafeState() == true`, `onError(Running)` executes, and `step()` returns `false`. |
+| Cross-process supervisor control | Worker node enables `NodeOption::enable_lifecycle_service = true` and registers `getLifecycleServiceWaitFD()` in `WaitSet`. | External supervisor sends `Initialize`, `Start`, `Fault`, and `Shutdown` over `ServiceClient<LifecycleService>`. | Each request executes the requested transition and replies with the settled `LifecycleSnapshot`, `TransitionStatus`, and `isSafeState()`. |
 
 ## Usage and public API
 
-Headers: [lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp) and [lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp) (also included via [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)). All public types and functions live in `mar::core` and are re-exported into `mar::`.
+Headers: [lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp), [lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp), [node.hpp](../../include/miniawarch/core/node.hpp), and [node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp) (all included via [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp)). All public types and functions live in `mar::core` and are re-exported into `mar::`.
 
 ```cpp
-#include "miniawarch/core/lifecycle.hpp"
+#include <optional>
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/core/node.hpp"
 
-mar::Lifecycle::Callbacks cbs {};
-cbs.on_init = []() { return true; };
-cbs.on_start = []() { return true; };
-cbs.on_stop = []() {};
-cbs.on_shutdown = []() {};
-cbs.on_error = [](mar::LifecycleState) {};
-cbs.on_recover = []() { return true; };
+struct DriveCmd {
+    float torque { 0.0F };
+};
 
-mar::Lifecycle lc("controller", std::move(cbs));
-if (!lc.initialize().ok() || !lc.start().ok())
-{
-    return 1;
-}
+class ActuatorNode final: public mar::Node {
+public:
+    explicit ActuatorNode(std::string_view name, mar::NodeOption opt = {}):
+        mar::Node(name, std::move(opt))
+    {}
 
-// Hot real-time loop: single wait-free acquire load
-if (const auto snap = lc.getSnapshot(); snap.isRunning())
-{
-    // Execute periodic control step
-}
+protected:
+    bool onInit() override
+    {
+        pub_.emplace(resolveName("cmd"));
+        return true;
+    }
 
-const auto stop_res = lc.shutdown();
-stop_res.rethrowIfException();
+    void tick(const mar::TickInfo&) override
+    {
+        (void)pub_->publish(DriveCmd { 1.5F });
+    }
+
+    void enterSafeState() override
+    {
+        if (pub_.has_value())
+        {
+            (void)pub_->publish(DriveCmd { 0.0F });
+        }
+    }
+
+    void onShutdown() override
+    {
+        pub_.reset();
+    }
+
+private:
+    std::optional<mar::Publisher<DriveCmd>> pub_ {};
+};
 ```
 
 ## Implementation and memory layout
@@ -152,18 +210,38 @@ Locked via `static_assert` for `sizeof == 16`, `alignof == 8`, `std::is_triviall
 | `3..7` | 5 B | `reserved[5]` | Explicit zero-initialized wire padding. |
 | `8..15` | 8 B | `epoch` | Unpacked 48-bit publication counter. |
 
-### Cache-line partitioning inside `Lifecycle`
+### Cache-line partitioning inside `Lifecycle` and `Node`
 
-| Cache line | Members | Access pattern |
-| --- | --- | --- |
-| Hot line (`alignas(64)`) | `packed_state_`, `transition_count_`, `error_count_` | Wait-free `memory_order_acquire` loads from real-time threads; `memory_order_release` stores on transitions. |
-| Cold line (`alignas(64)`) | `transition_mtx_`, `name_`, `callbacks_` | Mutex-serialized cold-path transitions and callback management. |
+| Owner | Cache line | Members | Access pattern |
+| --- | --- | --- | --- |
+| `Lifecycle` | Hot line (`alignas(64)`) | `packed_state_`, `transition_count_`, `error_count_` | Wait-free `memory_order_acquire` loads from real-time threads; `memory_order_release` stores on transitions. |
+| `Lifecycle` | Cold line (`alignas(64)`) | `transition_mtx_`, `name_`, `callbacks_` | Mutex-serialized cold-path transitions and callback management. |
+| `Node` | Hot line (`alignas(64)`) | `tick_count_`, `last_tick_ns_`, `max_tick_ns_`, `logger_` | Relaxed timing updates in `step()` and lock-free `acquire`/`release` logger pointer reads/updates, isolated ahead of `Lifecycle`. |
+| `Node` | Cold members | `lifecycle_` (64-byte aligned internally), `config_`, `user_callbacks_`, `user_tick_`, `lifecycle_service_` | Lifecycle management, immutable startup config, callback table, and optional local IPC service server. |
+
+### `LifecycleService` POD wire layouts
+
+Locked via `static_assert` against `ServicePayloadCpt` and `ServiceSpecCpt` (`kName = "lifecycle"`):
+
+- **`LifecycleServiceRequest`** (`sizeof == 8`, `alignof == 1`):
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0` | 1 B | `command` | `LifecycleCommand` (`GetState = 0`, `Initialize = 1`, `Start = 2`, `Stop = 3`, `Recover = 4`, `Fault = 5`, `Shutdown = 6`). |
+| `1..7` | 7 B | `reserved[7]` | Explicit zero-initialized wire padding. |
+
+- **`LifecycleServiceResponse`** (`sizeof == 24`, `alignof == 8`):
+
+| Offset | Size | Field | Description |
+| --- | --- | --- | --- |
+| `0..15` | 16 B | `snapshot` | Settled `LifecycleSnapshot` observed after serving the command. |
+| `16` | 1 B | `status` | `TransitionStatus` (`Succeeded` for `GetState`). |
+| `17` | 1 B | `safe_state` | Current boolean returned by `Node::isSafeState()`. |
+| `18..23` | 6 B | `reserved[6]` | Explicit zero-initialized wire padding. |
 
 ## Verification
 
-Covered by [test_lifecycle.cpp](../../test/test_lifecycle.cpp), [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp), and [bench_m2_sanitizer.cpp](../../benchmark/src/bench_m2_sanitizer.cpp):
+Covered by [test_lifecycle.cpp](../../test/test_lifecycle.cpp), [test_node.cpp](../../test/test_node.cpp), [test_namespace_facade.cpp](../../test/test_namespace_facade.cpp), and [bench_m2_sanitizer.cpp](../../benchmark/src/bench_m2_sanitizer.cpp):
 
-- Compile-time `static_assert` checks on `LifecycleSnapshot` size/alignment/offsets/`RawPODMessageCpt` compatibility, non-copyable/non-movable `Lifecycle`, `noexcept` destructors and hot getters, and exhaustive `constexpr isValidTransition()` / `toString()` checks.
-- Happy-path lifecycle (`Constructed -> Ready -> Running -> Ready -> Finished`), default no-op callbacks, and `Shutdown` from every non-`Finished` state verifying the `initialized` gate (`on_shutdown` skipped from `Constructed` and failed-init `Faulted`; `on_stop` then `on_shutdown` from `Running`).
-- `on_init` failure/throw, `on_start` refusal (`Rejected`) and throw, `on_stop` throw, explicit `fault()`, `on_error` exception capture into `error_exception`, dual exception capture during `Shutdown`, `rethrowIfException()` precedence, and `on_recover` targeting `Ready` vs `Constructed`.
-- Transition observer ordering, `setCallbacks()` / `setTransitionObserver()` updates, same-instance re-entrancy rejection (`ReentrantCall` / `std::logic_error`), cross-instance nested transitions, destructor zero-callback guarantee, non-blocking `tryTransition()` `Busy` contention, and multi-threaded concurrent snapshot readers verified under GCC Debug, Release, Clang Release, and ASan + LSan + UBSan.
+- **Lifecycle (`test_lifecycle.cpp`)**: compile-time `static_assert` checks on `LifecycleSnapshot` size/alignment/offsets/`RawPODMessageCpt` compatibility, non-copyable/non-movable `Lifecycle`, `noexcept` destructors and hot getters, exhaustive `constexpr isValidTransition()` / `toString()` checks, happy-path transitions, `initialized`-gated `Shutdown` and `Recover`, callback refusal and exception capture (`rethrowIfException()`), transition observer ordering, zero-heap same-instance re-entrancy guards (`ReentrantCall` / `std::logic_error`), cross-instance nested transitions, zero-callback destruction, `tryTransition()` `Busy` contention, and concurrent snapshot readers.
+- **Node (`test_node.cpp`)**: compile-time checks on `Node` traits, lock-free atomics, `LifecycleServiceRequest` / `LifecycleServiceResponse` wire layouts, and `noexcept` queries; hierarchical name validation and `resolveName()`; subclass and callback-driven lifecycles; `onInit()` and `onAfterInit()` failure gating; `enterSafeState()` ordering and exception forwarding into `error_exception`; zero-callback destruction; `step()` gating, `NodeStats` timing, standard and non-standard exception faulting, and voluntary `stop()` inside `tick()`; `YAMLConfig` and `Logger` attachment (including per-tag severity overrides); direct `Publisher` / `Subscriber` member ownership with safe-state zero-torque publishing; local and multi-process `fork()` `LifecycleService` + `WaitSet` control (including duplicate bind rejection and unknown command error handling); and multi-threaded concurrent stats/snapshot readers verified under GCC Debug + `gcovr`, GCC Release, Clang Release, ASan + LSan + UBSan, and TSan.
