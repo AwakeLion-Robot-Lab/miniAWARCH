@@ -330,6 +330,25 @@ namespace hal {
         };
 
         bool exported_now = false;
+        auto rollback_export = [&]() noexcept {
+            if (!exported_now)
+            {
+                return;
+            }
+            int ignored_err = 0;
+            const int rb_fd =
+                details::openWithRetry(unexport_path, O_WRONLY | O_CLOEXEC, ignored_err);
+            if (rb_fd >= 0)
+            {
+                (void)details::writeSysfsInt64(
+                    rb_fd,
+                    static_cast<std::int64_t>(channel),
+                    ignored_err
+                );
+                (void)::close(rb_fd);
+            }
+        };
+
         if (::access(ch_dir, F_OK) != 0)
         {
             char export_path[details::kMaxPWMPathLen + 1U];
@@ -353,13 +372,15 @@ namespace hal {
             }
             exported_now = wrote;
 
-            for (int attempt = 0; attempt < 50 && !attrs_ready(); ++attempt)
+            for (int attempt = 0; attempt < 200 && !attrs_ready(); ++attempt)
             {
                 osal::sleepFor(osal::Duration::fromMilliseconds(1));
             }
             if (!attrs_ready())
             {
-                details::setPWMError(error_code, ::access(ch_dir, F_OK) == 0 ? EACCES : ENOENT);
+                const int ready_err = ::access(ch_dir, F_OK) == 0 ? EACCES : ENOENT;
+                rollback_export();
+                details::setPWMError(error_code, ready_err);
                 return false;
             }
         }
@@ -371,11 +392,24 @@ namespace hal {
         int unexp_fd = -1;
 
         auto fail_cleanup = [&](int fail_err) {
-            details::closeIfValid(unexp_fd);
             details::closeIfValid(pol_fd);
             details::closeIfValid(e_fd);
             details::closeIfValid(d_fd);
             details::closeIfValid(p_fd);
+            if (exported_now && unexp_fd >= 0)
+            {
+                int ignored_err = 0;
+                (void)details::writeSysfsInt64(
+                    unexp_fd,
+                    static_cast<std::int64_t>(channel),
+                    ignored_err
+                );
+            }
+            else
+            {
+                rollback_export();
+            }
+            details::closeIfValid(unexp_fd);
             details::setPWMError(error_code, fail_err);
             return false;
         };
@@ -406,11 +440,27 @@ namespace hal {
             unexp_fd = details::openWithRetry(unexport_path, O_WRONLY | O_CLOEXEC, unexp_err);
         }
 
-        /* Linux pwm sysfs rejects polarity changes while enabled and period < active duty_cycle. */
+        /* Linux pwm_apply_state() rejects enable/duty writes while period == 0 (freshly exported),
+         * and rejects polarity changes while enabled or shrinking period below active duty_cycle. */
+        int read_err = 0;
+        const std::int64_t cur_period_ns = details::readSysfsInt64(p_fd, read_err).value_or(0LL);
+        const std::int64_t cur_duty_ns = details::readSysfsInt64(d_fd, read_err).value_or(0LL);
+        const std::int64_t cur_enable = details::readSysfsInt64(e_fd, read_err).value_or(0LL);
+
         int write_err = 0;
-        if (!details::writeSysfsInt64(e_fd, 0LL, write_err)
-            || !details::writeSysfsInt64(d_fd, 0LL, write_err)
-            || !details::writeSysfsInt64(p_fd, opt.period.nanoseconds(), write_err))
+        if (cur_period_ns > 0LL)
+        {
+            if (cur_enable != 0LL && !details::writeSysfsInt64(e_fd, 0LL, write_err))
+            {
+                return fail_cleanup(write_err);
+            }
+            if (cur_duty_ns > opt.period.nanoseconds()
+                && !details::writeSysfsInt64(d_fd, 0LL, write_err))
+            {
+                return fail_cleanup(write_err);
+            }
+        }
+        if (!details::writeSysfsInt64(p_fd, opt.period.nanoseconds(), write_err))
         {
             return fail_cleanup(write_err);
         }
@@ -431,7 +481,7 @@ namespace hal {
         {
             return fail_cleanup(write_err);
         }
-        if (opt.enabled && !details::writeSysfsInt64(e_fd, 1LL, write_err))
+        if (!details::writeSysfsInt64(e_fd, opt.enabled ? 1LL : 0LL, write_err))
         {
             return fail_cleanup(write_err);
         }

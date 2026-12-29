@@ -35,6 +35,7 @@
 - [性能实测](#性能实测)
   - [延迟与序列化实测（S1–S5）](#延迟与序列化实测s1s5)
   - [内存占用、泄漏与压力实测（M0–M5）](#内存占用泄漏与压力实测m0m5)
+  - [Linux 外设驱动实测（H0–H5）](#linux-外设驱动实测h0h5)
 - [路线图](#路线图)
 - [文档导航](#文档导航)
 - [参与贡献](#参与贡献)
@@ -249,15 +250,36 @@ flowchart TB
   - `M3` `*` 发布者终止恢复耗时在全部传输上统一包含 `100 Hz` 下的 `10` 帧确认窗口，扣除窗口后 `miniAWARCH` 与 `iceoryx2` 净重连均低于 `10 ms`。
   - `M4b` 启用内存锁定需要 `CAP_IPC_LOCK` 与无上限 `memlock` 权限；在 `SCHED_OTHER` 下约 `2.4 GiB` 并发匿名内存压力中，锁定 `12.1 MiB` 使 `1 MiB` 负载的发布者主缺页次数降低 `32.5×`（`2,112 → 65`）、`p99` 从 `2.84 ms` 降至 `1.66 ms` 且零丢帧，`p99.9` 与 `max` 包含宿主机调度抢占。
 
-在任意 `aarch64` 或 `x86_64` Linux 主机上按 [benchmark/README.md](../benchmark/README.md) 复现两套基准测试（完整分项数据表与方法学边界说明亦收录于该文档）：
+### Linux 外设驱动实测（H0–H5）
+
+以下数据直接在裸机 NVIDIA Jetson Orin Nano Super（`aarch64`、Linux `5.15.148-tegra`、`schedutil`、常规 `SCHED_OTHER`、GCC `13.4.0`、提交 `9edc66b`、`v0.0.1-alpha`）上基于真实 `/dev/gpiochip0`、`/dev/spidev0.0`（`10 MHz`）、`/sys/class/pwm/pwmchip0/pwm0` 与 `openpty`（`termios2`）路径测得，对标 `libgpiod v2.3.2`（C 与 C++ 接口）、`c-periphery v2.5.2`、`Asio 1.32.0` 及原始内核接口基线。
+
+![裸机 ARM64 Linux 外设驱动实测](assets/diagrams/hal-benchmark.zh_CN.svg)
+
+| 测试场景 | `miniAWARCH`（`mar::hal`） | `libgpiod v2.3.2`（`C` / `C++`） | `c-periphery v2.5.2` | `Asio 1.32.0` / 常规写法 | 原始内核基线 |
+| --- | --- | --- | --- | --- | --- |
+| **H1d** UART `64 B` 缓冲直读（`p50` / `p99`） | `1.60` / `2.78 µs`（`1` 描述符，`0 B` 堆分配） | — | `3.84` / `4.51 µs`（`2` 次系统调用） | `Asio`：`2.43` / `2.62 µs`（`4` 描述符） | `2.37` / `2.78 µs` |
+| **H1b** UART `1 kHz × 64 B` 唤醒等待（`p50` / `p99`） | `25.0` / `57.2 µs`（`WaitSet`，`1` 描述符） | — | `33.9` / `341 µs`（`select`） | `Asio`：`32.6` / `212 µs`（`epoll`） | `20.8` / `128 µs` |
+| **H2a** GPIO `16` 线原子读取（`p50` · 描述符 · 堆分配） | `33.9 µs` · `1` 描述符 · `0 B` | `C`：`34.1 µs`（`0 B`）· `C++`：`34.1 µs`（`1.22–1.83 MiB`*） | `40.4 µs` · `32` 描述符 · `0 B` | — | `33.9 µs` · `1` 描述符 |
+| **H2c / H2d** GPIO 重配置 / 申请释放（`p50`） | `4.80` / `27.2 µs`（`0 B` 堆分配） | `C`：`4.87` / `57.1 µs` · `C++`：`4.90` / `60.6 µs` | `17.5` / `22.8 µs`（`2` 描述符） | — | `4.80 µs`（`H2c`） |
+| **H3b** SPI `16×16 B` 原子批量传输（`p50` · 堆分配） | `1.08 ms` · `0 B`（较未合批 `7.36 ms` 快 `6.81×`） | — | `1.07 ms` · `0 B`（C99 变长数组） | `calloc`：`1.08 ms` · `500 KiB` | `1.08 ms` · `0 B` |
+| **H4c / H4a** PWM 回读 / 占空比更新（`p50`） | `1.31` / `294 µs`（`0 B`，`4` 描述符） | — | `17.3` / `322 µs`（每次开关文件） | `ofstream`：`332 µs`（`78.1 MiB`*） | `1.25` / `293 µs` |
+| **H5a / H5b** 热路径审计与四外设组合拍（`ASan/LSan/UBSan`） | 四驱动热路径均 `0 B` 堆分配 · 组合拍 `978 µs`（`7` 描述符，零泄漏） | `C++` `4` 线：`31.3–46.9 KiB` / 千次 | `GPIO 4` 线：`8` 描述符 | `ofstream`：`7.81 MiB` / 千次 | — |
+
+- **实测边界说明**：
+  - `*` `libgpiod v2.3.2` C++ 封装即便传入预分配缓冲，每次 `get_values()` 仍产生堆分配（`1` 万次 `16` 线读取分配 `2 万`次 / `1.22 MiB`，返回向量重载分配 `3 万`次 / `1.83 MiB`）；`std::ofstream` 每次打开写出在 `1` 万次 PWM 更新中分配 `78.1 MiB`（千次 `7.81 MiB`）。`miniAWARCH` 全部四类外设驱动热路径均保持 `0 B` 堆分配，并通过 `ASan + LSan + UBSan` 验证。
+  - Jetson Orin Nano Linux `5.15` 下，`pwm-tegra` 驱动的硬件寄存器同步将单次写入底噪限定在约 `293 µs`（`H4a`），预打开描述符消除每次约 `29 µs` 的文件系统开关开销，并在无硬件寄存器等待的 `H4c` 回读路径取得 `13.2×` 提速。单线程串行执行全部四类真实板卡驱动时中位耗时约 `978 µs`（`H5b`），实际工程应通过 `Executor` 将低频 PWM 与多段 SPI 隔离到独立执行组。
+
+在任意 `aarch64` 或 `x86_64` Linux 主机上按 [benchmark/README.md](../benchmark/README.md) 复现全部基准测试（完整分项数据表与方法学边界说明亦收录于该文档）：
 
 ```bash
 docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
 docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
 docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit memlock=-1:-1 -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_memory_benchmarks.sh --phase all
+bash benchmark/run_hal_benchmarks.sh
 ```
 
-共享内存布局、通道选择边界与并发机制详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)。
+共享内存布局、内核外设接口边界与并发机制详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)与[OSAL 与 HAL 设计](design/osal.zh_CN.md)。
 
 ## 路线图
 

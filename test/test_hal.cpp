@@ -964,8 +964,31 @@ TEST(PWMTest, MissingPolarityCorruptReadsAndExportUnexportFlow)
     EXPECT_EQ(mar::test::readFileText(unexp_file), "2\n");
 
     writeFileText(exp_file, "");
+    writeFileText(unexp_file, "");
     EXPECT_FALSE(pwm.tryOpen(1U, 3U, exp_opt, &err));
     EXPECT_EQ(err, ENOENT);
+    EXPECT_EQ(mar::test::readFileText(unexp_file), "3\n");
+
+    const auto prev_active = tmp.path() / "pwmchip0" / "pwm4";
+    writeFileText(prev_active / "period", "20000000\n");
+    writeFileText(prev_active / "duty_cycle", "15000000\n");
+    writeFileText(prev_active / "enable", "1\n");
+    writeFileText(prev_active / "polarity", "normal\n");
+
+    PWMOption shrink_opt {};
+    shrink_opt.sysfs_root = tmp.path().string();
+    shrink_opt.period = Duration::fromMilliseconds(2);
+    shrink_opt.duty_cycle = Duration::fromMilliseconds(1);
+    shrink_opt.polarity = PWMPolarity::Inversed;
+    shrink_opt.enabled = false;
+    shrink_opt.disable_on_close = false;
+    ASSERT_TRUE(pwm.tryOpen(0U, 4U, shrink_opt, &err));
+    EXPECT_EQ(err, 0);
+    EXPECT_EQ(pwm.getPeriod(), Duration::fromMilliseconds(2));
+    EXPECT_EQ(pwm.getDutyCycle(), Duration::fromMilliseconds(1));
+    EXPECT_EQ(pwm.isEnabled(), false);
+    EXPECT_EQ(pwm.getPolarity(), PWMPolarity::Inversed);
+    pwm.close();
 }
 
 TEST(GPIOTest, OptionValidationRejectsInvalidAndConflictingCombinations)

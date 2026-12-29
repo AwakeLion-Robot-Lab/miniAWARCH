@@ -1,6 +1,6 @@
-# miniAWARCH Multi-Framework IPC Benchmarks
+# miniAWARCH Multi-Framework IPC & Linux HAL Benchmarks
 
-Reproducible cross-process IPC benchmark suites comparing `miniAWARCH` against `Eclipse iceoryx2 v0.11.0`, `HORUS v0.4.1`, `ROS 2 Jazzy` (`rmw_fastrtps_cpp`, `rmw_fastrtps_cpp` with Fast DDS DataSharing `LoanedMessage`, and `rmw_cyclonedds_cpp`), and OS baselines (`raw_shm_seqlock`, `AF_UNIX`, `ZeroMQ`, and `pthread_rwlock_shm`).
+Reproducible cross-process IPC benchmark suites comparing `miniAWARCH` against `Eclipse iceoryx2 v0.11.0`, `HORUS v0.4.1`, `ROS 2 Jazzy` (`rmw_fastrtps_cpp`, `rmw_fastrtps_cpp` with Fast DDS DataSharing `LoanedMessage`, and `rmw_cyclonedds_cpp`), and OS baselines (`raw_shm_seqlock`, `AF_UNIX`, `ZeroMQ`, and `pthread_rwlock_shm`), alongside bare-metal Linux peripheral driver (`hal/`) benchmarks comparing `mar::hal` (`UART`, `GPIO`, `SPI`, `PWM`) against `libgpiod v2.3.2`, `c-periphery v2.5.2`, `Asio 1.32.0`, and raw Linux kernel uAPI baselines.
 
 Only benchmark source code, container definitions, and execution scripts are stored in this directory. Generated outputs (`benchmark/results/`) are gitignored; summary charts and reference numbers are published in [README.md](../README.md) and [docs/README.zh_CN.md](../docs/README.zh_CN.md).
 
@@ -201,3 +201,105 @@ Captured on bare-metal **NVIDIA Jetson Orin Nano Super** (`aarch64`, 6× Cortex-
 - **Leak oracle & Linux `SPLIT_RSS_COUNTING` (`M2a`)**: all 12 cells pass the critical-metric OLS leak oracle (`agg_pss_kb`, `pss_anon_kb`, `shm_bytes`, `open_fds`, `threads`), and both `miniAWARCH_ipc` cells record `0.0 KiB/h` (`CI [0.0, 0.0]`) for `agg_pss_kb` and `pss_anon_kb`. On Linux `5.15`, deferred per-thread RSS counter flushes trigger non-critical `agg_vmhwm_kb` flags on four cells (`miniAWARCH_ipc` `64 B`/`1 MiB`, `iceoryx2` `64 B`, `ros2_cyclonedds` `1 MiB`) while `smaps_rollup` `Pss` tracks exact resident pages.
 - **Reconnect confirmation window (`M3c`)**: all transports confirm `10` epoch-tagged post-restart frames at `100 Hz` after each publisher `SIGKILL`, so reported averages (`94.7 ms` in `miniAWARCH`, `100.3 ms` in `iceoryx2`) include the `~90 ms` confirmation window, giving sub-10 ms net reconnection for both `miniAWARCH` and `iceoryx2`.
 - **Concurrent memory pressure under `SCHED_OTHER` (`M4b`)**: `mem_stressor` scales dynamically to `MemAvailable`, reaching `2,179–2,435 MiB` anonymous pressure with `0` OOM kills. Enabling `mlockall(MCL_CURRENT | MCL_FUTURE)` locks `12.1 MiB` (`1 MiB` workload), cutting publisher major page faults by `32.5×` (`2,112 → 65`) and lowering `p99` from `2.84 ms` to `1.66 ms`; `p99.9` and `max` under standard `SCHED_OTHER` include host direct-reclaim and scheduler preemption.
+
+## Linux HAL Peripheral Benchmarks (H0–H5)
+
+### Methodology & Scenarios
+
+The HAL suite (`benchmark/hal/`, driven by [run_hal_benchmarks.py](run_hal_benchmarks.py) and [run_hal_benchmarks.sh](run_hal_benchmarks.sh)) runs directly on bare-metal Linux hardware with real `/dev/gpiochip*`, `/dev/spidev*`, `/sys/class/pwm/pwmchip*`, and Linux `openpty` + `termios2` paths. Cooling-fan and tachometer PWM chips are automatically rejected before any write, and GPIO benchmarking runs read-only unless `--gpio-allow-output` is explicitly passed. All peers (`c-periphery v2.5.2`, `libgpiod v2.3.2` C and C++, standalone `Asio 1.32.0`, plus raw kernel uAPI, `spidev_test`-style `calloc`, and `std::ofstream` baselines) are built from source on the target with `-O3 -mcpu=native`. Every measurement records unfiltered order statistics (`min`, `p50`, `p95`, `p99`, `p99.9`, `max`), exact hot-path heap allocations (`--wrap=malloc/calloc/realloc`), open file descriptor delta, and `getrusage` page-fault/context-switch counters.
+
+| Scenario | Peripheral & Path | Metric & Parameters | Libraries Covered |
+| :--- | :--- | :--- | :--- |
+| **H0: Hardware Provenance** | Board, kernel, governor, compiler, accessible `/dev/*` & `/sys/*` paths | Host environment snapshot (`env_hal.json`) | Host kernel & toolchain |
+| **H1: UART (`H1a`–`H1d`)** | `openpty` + `termios2` (`420 kbps` / `2 Mbps`) | `H1a` PTY RTT (`16..1024 B`), `H1b` `1 kHz × 64 B` paced wait, `H1c` non-blocking empty poll, `H1d` queued `64 B` drain | `miniAWARCH` (`UART` + `WaitSet`), `raw_termios2`, `c-periphery v2.5.2`, `Asio 1.32.0` |
+| **H2: GPIO v2 (`H2a`, `H2c`, `H2d`)** | `/dev/gpiochip0` character device v2 | `H2a` multi-line `GET_VALUES` (`1, 4, 8, 16` lines), `H2c` in-place `active_low` reconfigure, `H2d` open/request/close lifecycle | `miniAWARCH` (`GPIO`), `raw_gpio_v2`, `libgpiod v2.3.2` (C, C++ prealloc, C++ vector), `c-periphery v2.5.2` |
+| **H3: SPI (`H3a`–`H3c`)** | `/dev/spidev0.0` (`10 MHz`) | `H3a` single transfer (`4 B..4 KiB`), `H3b` atomic batch (`2..16 × 16 B`) vs unbatched `N` ioctls, `H3c` `1 kHz` `writeThenRead(1 B + 14 B)` IMU burst | `miniAWARCH` (`SPI` batch & unbatched), `raw_spidev`, `c-periphery v2.5.2`, `spidev_test_calloc` |
+| **H4: PWM (`H4a`–`H4c`)** | `/sys/class/pwm/pwmchip0/pwm0` | `H4a` duty update (`10k` ticks), `H4b` ordered `setPeriodAndDuty()` (`2k` ticks), `H4c` sysfs `get_duty_ns` readback (`5k` reads) | `miniAWARCH` (`PWM`), `raw_pwm_pwrite` / `pread`, `c-periphery v2.5.2`, `naive_pwm_ofstream` |
+| **H5: Audit & Combined Loop (`H5a`–`H5b`)** | All four peripherals together | `H5a` object size, held FDs, and hot-path heap allocations (`1k` calls); `H5b` combined 4-peripheral tick + `ASan/LSan/UBSan` gate | All libraries (`H5a`), `miniAWARCH` (`H5b` & sanitizer) |
+
+### Reproducing Locally (`H0–H5`)
+
+Run on a bare-metal Linux board with read/write access to the target `/dev/gpiochip*`, `/dev/spidev*`, and `/sys/class/pwm/pwmchip*` nodes:
+
+```bash
+bash benchmark/run_hal_benchmarks.sh
+```
+
+Results are written to `benchmark/results/hal/` (`env_hal.json`, `raw_hal_results.csv`, `raw_hal_results.json`, `hal_audit.csv`, `hal_sanitizer.txt`, `local_hal_report.md`).
+
+### Jetson Orin Nano Super Reference Results (`H0`–`H5`)
+
+Captured bare-metal on **NVIDIA Jetson Orin Nano Super** (`aarch64`, 6× Cortex-A78AE across 2×3 clusters, Linux `5.15.148-tegra`, `schedutil` `1.19–1.73 GHz`, standard `SCHED_OTHER`, GCC `13.4.0`, commit `9edc66b`, `v0.0.1-alpha`, real `/dev/gpiochip0`, `/dev/spidev0.0` at `10 MHz`, and `/sys/class/pwm/pwmchip0/pwm0`). All 118 benchmark rows recorded `0` errors and `0` steady-state page faults; `bench_h5_sanitizer` (`ASan + LSan + UBSan`) passed with `0` errors, `0` leaks, and `0 B` hot-path heap allocations.
+
+#### H1: UART (`openpty` + `termios2`)
+
+| Sub-Scenario | Library | `p50` | `p99` | `p99.9` | Throughput (`ops/s`) | Hot Allocs | FDs | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| **H1d** `64 B` buffered drain | `miniAWARCH_uart` | **`1.60 µs`** | `2.78 µs` | `7.27 µs` | `44,269` | `0 B` | `1` | `1` syscall `readSome()` |
+| **H1d** `64 B` buffered drain | `raw_termios2` | `2.37 µs` | `2.78 µs` | `5.22 µs` | `42,425` | `0 B` | `1` | `1` syscall `read()` |
+| **H1d** `64 B` buffered drain | `asio_serial_sync` | `2.43 µs` | `2.62 µs` | `4.16 µs` | `41,898` | `0 B` | `4` | `io_context` + serial fd |
+| **H1d** `64 B` buffered drain | `c_periphery_serial` | `3.84 µs` | `4.51 µs` | `12.9 µs` | `43,845` | `0 B` | `1` | `2` syscalls (`select` + `read`) |
+| **H1b** `1 kHz × 64 B` wait | `raw_termios2` | `20.8 µs` | `128 µs` | `2.12 ms` | `1,000` | `0 B` | `1` | `ppoll` non-blocking |
+| **H1b** `1 kHz × 64 B` wait | `miniAWARCH_uart_waitset` | `25.0 µs` | **`57.2 µs`** | `570 µs` | `1,000` | `0 B` | `1` | `UART` + `WaitSet` |
+| **H1b** `1 kHz × 64 B` wait | `miniAWARCH_uart_event_mux` | `31.3 µs` | `318 µs` | `8.84 ms` | `1,001` | `0 B` | `2` | `WaitSet` (`Event` + `UART` fd) |
+| **H1b** `1 kHz × 64 B` wait | `asio_serial_async` | `32.6 µs` | `212 µs` | `515 µs` | `1,001` | `0 B` | `4` | `Asio 1.32.0` epoll async |
+| **H1b** `1 kHz × 64 B` wait | `c_periphery_serial` | `33.9 µs` | `341 µs` | `2.09 ms` | `1,000` | `0 B` | `1` | `select()` loop |
+| **H1c** empty poll (`420 kbps`) | `miniAWARCH_uart` | `1.63 µs` | `1.70 µs` | `2.21 µs` | `569,761` | `0 B` | `1` | `termios2` arbitrary baud |
+| **H1a** PTY RTT (`64 B` / `1 KiB`) | `miniAWARCH_uart` | `37.7 / 48.4 µs` | `52.1 / 69.7 µs` | `107 / 127 µs` | `25,631 / 19,367` | `0 B` | `1` | Parity with `raw_termios2` (`37.7 / 42.6 µs`) |
+
+#### H2: GPIO v2 (`/dev/gpiochip0`, Input-Only Safe Probe)
+
+| Sub-Scenario | Library | `p50` | `p99` | `p99.9` | Hot Allocs (`calls / bytes`) | FDs | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **H2a** `1` / `4` / `8` / `16` lines | `raw_gpio_v2` | `2.72 / 9.18 / 17.4 / 33.9 µs` | `2.94 / 9.22 / 17.5 / 34.3 µs` | `38.3 µs` (`16L`) | `0 / 0 B` | `1` | `1` atomic `GET_VALUES` ioctl |
+| **H2a** `1` / `4` / `8` / `16` lines | `miniAWARCH_gpio` | **`2.62 / 9.18 / 17.4 / 33.9 µs`** | `2.69 / 9.25 / 17.5 / 36.3 µs` | `47.6 µs` (`16L`) | **`0 / 0 B`** | **`1`** | Matches raw kernel uAPI |
+| **H2a** `1` / `4` / `8` / `16` lines | `libgpiod_c` (`v2.3.2`) | `2.59 / 9.22 / 17.4 / 34.1 µs` | `2.66 / 9.54 / 17.6 / 34.4 µs` | `38.6 µs` (`16L`) | `0 / 0 B` | `1` | C API opaque heap handle |
+| **H2a** `1` / `4` / `8` / `16` lines | `libgpiod_cxx_prealloc` | `2.72 / 9.31 / 17.6 / 34.1 µs` | `2.75 / 9.41 / 17.7 / 34.7 µs` | `39.8 µs` (`16L`) | `20,000 / 1.22 MiB` (`16L`) | `1` | Prealloc overload still allocates `2×/call` |
+| **H2a** `4` / `8` / `16` lines | `libgpiod_cxx_vec` | `9.38 / 17.6 / 34.2 µs` | `9.44 / 17.7 / 34.8 µs` | `40.0 µs` (`16L`) | `30,000 / 1.83 MiB` (`16L`) | `1` | Returns new `std::vector` per call |
+| **H2a** `1` / `4` / `8` / `16` lines | `c_periphery_gpio` | `2.59 / 10.4 / 20.4 / 40.4 µs` | `2.66 / 10.5 / 20.5 / 42.9 µs` | `103 µs` (`16L`) | `0 / 0 B` | `32` (`2N`) | `N` non-atomic single-line ioctls |
+| **H2c** `active_low` reconfigure | `miniAWARCH_gpio` | **`4.80 µs`** | `4.90 µs` | `5.99 µs` | `0 / 0 B` | `1` | In-place `SET_CONFIG` (`3.64×` vs `c-periphery`) |
+| **H2c** `active_low` reconfigure | `libgpiod_c` / `libgpiod_cxx` | `4.87 / 4.90 µs` | `4.93 / 4.90 µs` | `7.88 / 7.01 µs` | `0 / 0 B` | `1` | In-place `SET_CONFIG` |
+| **H2c** `active_low` reconfigure | `c_periphery_gpio` | `17.5 µs` | `20.2 µs` | `103 µs` | `0 / 0 B` | `2` | Closes and reopens line fd |
+| **H2d** open/request/close (`400×`) | `miniAWARCH_gpio` | **`27.2 µs`** | `29.1 µs` | `36.5 µs` | **`0 / 0 B`** | `1` | `2.10×` vs `libgpiod_c`, `2.23×` vs `libgpiod_cxx` |
+| **H2d** open/request/close (`400×`) | `libgpiod_c` / `libgpiod_cxx` | `57.1 / 60.6 µs` | `64.4 / 72.5 µs` | `156 / 316 µs` | `3.2k (686 KiB)` / `9.2k (1.31 MiB)` | `1` | Heap-allocated request objects |
+| **H2d** open/request/close (`400×`) | `c_periphery_gpio` | `22.8 µs` | `24.0 µs` | `30.6 µs` | `400 / 71.9 KiB` | `2` | Holds chip + line fd |
+
+#### H3: SPI (`/dev/spidev0.0` at `10 MHz`)
+
+| Sub-Scenario | Library | `p50` | `p99` | `p99.9` | Throughput (`ops/s`) | Hot Allocs (`calls / bytes`) | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| **H3b** `2×` / `4×` / `8×` / `16×16 B` | `raw_spidev_batch` | `443 / 534 / 715 µs / 1.08 ms` | `979 µs / 1.09 / 1.18 / 1.29 ms` | `1.77 ms` (`16×`) | `938` (`16×`) | `0 / 0 B` | `1` `SPI_IOC_MESSAGE(N)` ioctl |
+| **H3b** `2×` / `4×` / `8×` / `16×16 B` | `miniAWARCH_spi_batch` | **`446 / 533 / 712 µs / 1.08 ms`** | `979 µs / 1.07 / 1.24 / 1.50 ms` | `2.23 ms` (`16×`) | `933` (`16×`) | **`0 / 0 B`** | Inline 16-seg array, **`6.81×`** vs unbatched |
+| **H3b** `2×` / `4×` / `8×` / `16×16 B` | `c_periphery_spi_batch` | `438 / 536 / 707 µs / 1.07 ms` | `1.02 / 1.07 / 1.19 / 1.45 ms` | `1.81 ms` (`16×`) | `942` (`16×`) | `0 / 0 B` | C99 VLA batching |
+| **H3b** `2×` / `4×` / `8×` / `16×16 B` | `spidev_test_calloc_batch` | `449 / 533 / 712 µs / 1.08 ms` | `1.01 / 1.10 / 1.28 / 1.33 ms` | `2.70 ms` (`16×`) | `932` (`16×`) | `1,000 / 500 KiB` (`16×`) | Per-batch `calloc()` |
+| **H3b** `2×` / `4×` / `8×` / `16×16 B` | `miniAWARCH_spi_unbatched` | `770 µs / 1.97 / 1.45 / 7.36 ms` | `1.49 / 2.62 / 5.21 / 9.11 ms` | `10.6 ms` (`16×`) | `159` (`16×`) | `0 / 0 B` | `N` separate ioctls |
+| **H3a** `4 B` / `256 B` / `4 KiB` | `miniAWARCH_spi` | `44.3 / 713 µs / 3.79 ms` | `899 µs / 1.27 / 4.43 ms` | `1.10 / 1.70 / 4.53 ms` | `5,177 / 1,361 / 262` | `0 / 0 B` | Tracks `raw_spidev` (`37.3 / 711 µs / 3.50 ms`) |
+| **H3c** `1 kHz` IMU `1 B + 14 B` | `miniAWARCH_spi` | `258 µs` | `739 µs` | `817 µs` | `1,000` | `0 / 0 B` | `writeThenRead()`, `3` missed ticks on `SCHED_OTHER` |
+
+#### H4: PWM (`/sys/class/pwm/pwmchip0/pwm0`)
+
+| Sub-Scenario | Library | `p50` | `p99` | `p99.9` | Throughput (`ops/s`) | Hot Allocs (`calls / bytes`) | FDs | Notes |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- |
+| **H4c** `get_duty_ns` readback | `raw_pwm_pread` | `1.25 µs` | `1.92 µs` | `2.98 µs` | `613,787` | `0 / 0 B` | `3` | Pre-opened fd `pread(0)` |
+| **H4c** `get_duty_ns` readback | `miniAWARCH_pwm` | **`1.31 µs`** | **`2.02 µs`** | **`2.66 µs`** | `570,744` | **`0 / 0 B`** | `4` | **`13.2×`** vs `c-periphery` |
+| **H4c** `get_duty_ns` readback | `c_periphery_pwm` | `17.3 µs` | `25.3 µs` | `312 µs` | `54,284` | `0 / 0 B` | `0` | `open` + `read` + `close` per call |
+| **H4a** `set_duty_ns` (`10k` ticks) | `raw_pwm_pwrite` | `293 µs` | `439 µs` | `1.05 ms` | `3,346` | `0 / 0 B` | `3` | `1` `pwrite` syscall |
+| **H4a** `set_duty_ns` (`10k` ticks) | `miniAWARCH_pwm` | **`294 µs`** | `471 µs` | `1.09 ms` | `3,318` | **`0 / 0 B`** | `4` | `to_chars` + `pwrite` (`-28.7 µs` vs `c-periphery`) |
+| **H4a** `set_duty_ns` (`10k` ticks) | `c_periphery_pwm` | `322 µs` | `468 µs` | `954 µs` | `3,048` | `0 / 0 B` | `0` | `open` + `write` + `close` per tick |
+| **H4a** `set_duty_ns` (`10k` ticks) | `naive_pwm_ofstream` | `332 µs` | `549 µs` | `1.07 ms` | `2,936` | `10,000 / 78.1 MiB` | `0` | `8 KiB` filebuf churn per tick |
+| **H4b** `setPeriodAndDuty()` (`2k`) | `miniAWARCH_pwm` | **`586 µs`** | `1.12 ms` | `1.48 ms` | `1,665` | **`0 / 0 B`** | `4` | Matches `raw_pwm` (`586 µs`), `-57.7 µs` vs `c-periphery` (`644 µs`) |
+
+#### H5a / H5b: Resource Audit (`1,000` Hot Calls) & Combined 4-Peripheral Tick
+
+| Peripheral | Library | Object Size | Held FDs | Hot Allocs (`calls / bytes`) | Implementation Summary |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| `UART` | `miniAWARCH_uart` / `c-periphery` / `Asio` | `4 B` / `8 B` / `80 B` | `1` / `1` / `4` | `0` / `0` / `0` | `termios2` arbitrary baud vs `termios` vs `io_context` |
+| `GPIO` (`4L`) | `miniAWARCH_gpio` / `libgpiod C` / `libgpiod C++ vec` / `c-periphery` | `16 B` / `8 B` / `8 B` / `32 B` | **`1`** / `1` / `1` / `8` | **`0`** / `0` / `3,000 (46.9 KiB)` / `0` | Single-fd atomic bitmask (`0 B` hot heap) |
+| `SPI` (`4Seg`) | `miniAWARCH_spi` / `c-periphery` / `spidev_test_calloc` | `4 B` / `8 B` / `4 B` | `1` / `1` / `1` | **`0`** / `0` / `1,000 (125 KiB)` | Inline 16-segment array (`0 B` hot heap) |
+| `PWM` | `miniAWARCH_pwm` / `c-periphery` / `std::ofstream` | `56 B` / `8 B` / `520 B` | `4` / `0` / `0` | **`0`** / `0` / `1,000 (7.81 MiB)` | Pre-opened sysfs fds (`0 B` hot heap) |
+
+- **`H5b` Combined 4-Peripheral Loop (`SPI 15 B` + `GPIO 4L` + `UART 32 B` + `PWM` in one thread)**: `p50 = 978 µs`, `p99 = 1.56 ms`, `973.8 Hz` sustained, `0 B` hot allocations, `0/0` page faults, `7` total held FDs, `0` errors. On Tegra Linux `5.15`, `pwm-tegra` `pwrite` (`~293 µs` with `2` voluntary context switches per update) and `spidev0.0` `writeThenRead` (`~258 µs`) place a serialized 4-peripheral tick right at the `1 ms` boundary (`867/1000` missed 1 kHz ticks on `SCHED_OTHER`), showing why slow sysfs PWM or multi-segment SPI I/O should run in a dedicated `Executor` group rather than blocking a 1 kHz IMU thread.
+- **Hardware and methodological boundaries**:
+  - `H1c` empty-poll `c_periphery_serial` (`928 ns`) runs on POSIX `termios` (unable to configure arbitrary `420 kbps`, leaving baud `0`), whereas `miniAWARCH_uart` (`1.63 µs`) and `raw_termios2` (`1.34 µs`) execute real `termios2` `420 kbps` configuration and `read(2)` `EAGAIN` classification.
+  - `H4a` Tegra `pwm-tegra` hardware register/PM synchronization sets a `~293 µs` floor per write (`raw_pwm_pwrite`), so pre-opened descriptors remove the full `~29 µs` per-tick `open`+`close` VFS overhead (`-28.7 µs` on `H4a`, `-57.7 µs` on `H4b`) and yield `13.2×` speedup on `H4c` readback where no hardware register wait occurs.
+  - `H2` runs input-only on `/dev/gpiochip0` (`--gpio-allow-output=false`) to avoid driving floating Jetson 40-pin header nets.

@@ -34,6 +34,7 @@ English | [简体中文](docs/README.zh_CN.md)
 - [Benchmarks](#benchmarks)
   - [Latency and serialization (S1–S5)](#latency-and-serialization-s1s5)
   - [Memory, leak, and stress (M0–M5)](#memory-leak-and-stress-m0m5)
+  - [Linux peripheral drivers (H0–H5)](#linux-peripheral-drivers-h0h5)
 - [Roadmap](#roadmap)
 - [Documentation](#documentation)
 - [Contributing](#contributing)
@@ -248,15 +249,36 @@ Measured on a bare-metal NVIDIA Jetson Orin Nano Super (`aarch64`, 6× Cortex-A7
   - `M3` `*` publisher-kill durations include a uniform `10`-frame confirmation window at `100 Hz` across all transports, giving sub-10 ms net reconnection for `miniAWARCH` and `iceoryx2`.
   - Memory locking (`M4b`) requires `CAP_IPC_LOCK` and unlimited `memlock`; under `~2.4 GiB` concurrent anonymous memory pressure on `SCHED_OTHER`, locking `12.1 MiB` cuts `1 MiB` publisher major page faults by `32.5×` (`2,112 → 65`) and lowers `p99` from `2.84 ms` to `1.66 ms` with `0` drops, while `p99.9` and `max` reflect host scheduler preemption.
 
-Reproduce both benchmark suites on any `aarch64` or `x86_64` Linux host using [benchmark/README.md](benchmark/README.md) (which also lists complete per-scenario tables and methodological notes):
+### Linux peripheral drivers (H0–H5)
+
+Measured directly on bare-metal NVIDIA Jetson Orin Nano Super (`aarch64`, Linux `5.15.148-tegra`, `schedutil`, standard `SCHED_OTHER`, GCC `13.4.0`, commit `9edc66b`, `v0.0.1-alpha`) against `libgpiod v2.3.2` (C and C++), `c-periphery v2.5.2`, `Asio 1.32.0`, and raw Linux kernel uAPI baselines on real `/dev/gpiochip0`, `/dev/spidev0.0` (`10 MHz`), `/sys/class/pwm/pwmchip0/pwm0`, and `openpty` (`termios2`) endpoints.
+
+![Bare-Metal ARM64 Linux HAL Benchmark](docs/assets/diagrams/hal-benchmark.svg)
+
+| Scenario | `miniAWARCH` (`mar::hal`) | `libgpiod v2.3.2` (`C` / `C++`) | `c-periphery v2.5.2` | `Asio 1.32.0` / Naive | Raw kernel uAPI |
+| --- | --- | --- | --- | --- | --- |
+| **H1d** UART `64 B` buffered drain (`p50` / `p99`) | `1.60` / `2.78 µs` (`1` fd, `0 B` alloc) | — | `3.84` / `4.51 µs` (`2` syscalls) | `Asio`: `2.43` / `2.62 µs` (`4` fds) | `2.37` / `2.78 µs` |
+| **H1b** UART `1 kHz × 64 B` paced wait (`p50` / `p99`) | `25.0` / `57.2 µs` (`WaitSet`, `1` fd) | — | `33.9` / `341 µs` (`select`) | `Asio`: `32.6` / `212 µs` (`epoll`) | `20.8` / `128 µs` |
+| **H2a** GPIO `16`-line atomic read (`p50` · FDs · allocs) | `33.9 µs` · `1` fd · `0 B` | `C`: `34.1 µs` (`0 B`) · `C++`: `34.1 µs` (`1.22–1.83 MiB`*) | `40.4 µs` · `32` fds · `0 B` | — | `33.9 µs` · `1` fd |
+| **H2c / H2d** GPIO reconfigure / open-close (`p50`) | `4.80` / `27.2 µs` (`0 B` alloc) | `C`: `4.87` / `57.1 µs` · `C++`: `4.90` / `60.6 µs` | `17.5` / `22.8 µs` (`2` fds) | — | `4.80 µs` (`H2c`) |
+| **H3b** SPI `16×16 B` atomic batch (`p50` · allocs) | `1.08 ms` · `0 B` (`6.81×` vs unbatched `7.36 ms`) | — | `1.07 ms` · `0 B` (C99 VLA) | `calloc`: `1.08 ms` · `500 KiB` | `1.08 ms` · `0 B` |
+| **H4c / H4a** PWM readback / duty update (`p50`) | `1.31` / `294 µs` (`0 B`, `4` fds) | — | `17.3` / `322 µs` (`open/close`) | `ofstream`: `332 µs` (`78.1 MiB`*) | `1.25` / `293 µs` |
+| **H5a / H5b** Audit & 4-peripheral tick (`ASan/LSan/UBSan`) | `0 B` hot allocs across all 4 HALs · `978 µs` `p50` (`7` fds, `0` leaks) | `C++` `4L`: `31.3–46.9 KiB` / `1k` | `GPIO 4L`: `8` fds | `ofstream`: `7.81 MiB` / `1k` | — |
+
+- **Practical boundaries**:
+  - `*` `libgpiod v2.3.2` C++ bindings allocate on every `get_values()` call even when given a preallocated buffer (`20,000` calls / `1.22 MiB` over `10k` `16`-line reads; `30,000` calls / `1.83 MiB` for the vector overload), and `std::ofstream` allocates `78.1 MiB` over `10k` PWM updates (`7.81 MiB` per `1k`); all four `miniAWARCH` HAL drivers keep hot-path heap allocations at `0 B` and pass `ASan + LSan + UBSan`.
+  - On Jetson Orin Nano Linux `5.15`, Tegra `pwm-tegra` register synchronization sets a `~293 µs` write floor (`H4a`), so pre-opened descriptors remove the `~29 µs` per-tick VFS `open`/`close` overhead on writes and deliver `13.2×` faster readback (`H4c`). Combined single-thread 4-peripheral loops (`H5b`, `978 µs` median) therefore belong split across separate `Executor` groups rather than serialized inside one `1 kHz` IMU thread.
+
+Reproduce all benchmark suites on any `aarch64` or `x86_64` Linux host using [benchmark/README.md](benchmark/README.md) (which also lists complete per-scenario tables and methodological notes):
 
 ```bash
 docker build -f benchmark/Dockerfile -t miniawarch-bench:jazzy benchmark/
 docker run --rm --ipc=host --net=host --pid=host -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_benchmarks.sh
 docker run --rm --ipc=host --net=host --pid=host --cap-add=IPC_LOCK --ulimit memlock=-1:-1 -v "$PWD:/work" miniawarch-bench:jazzy bash /work/benchmark/run_memory_benchmarks.sh --phase all
+bash benchmark/run_hal_benchmarks.sh
 ```
 
-See [Comm IPC Design](docs/design/comm-ipc.md) for wire layouts, channel selection boundaries, and concurrency details.
+See [Comm IPC Design](docs/design/comm-ipc.md) and [OSAL and HAL Design](docs/design/osal.md) for wire layouts, kernel uAPI boundaries, and concurrency details.
 
 ## Roadmap
 

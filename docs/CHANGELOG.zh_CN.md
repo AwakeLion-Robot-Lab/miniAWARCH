@@ -31,7 +31,7 @@
 - 新增基于 `tinyxml2 11.0.0` 的仅头文件 URDF 1.0 XML 解析器（`utils/urdf_parser`，命名空间 `mar::utils::urdf`，别名为 `mar::urdf`），提供 `Model::fromString()` 与 `Model::fromFile()`、快速失败树拓扑校验（重复名称、未定义引用、多根与环路）、弱引用父连杆回指、独立 `parsePose()`/`parseTwist()`/`parseSensor()`/`parseModelState()`/`parseDouble()` 辅助函数，以及接入 `mar::utils::Logger`（标签 `"urdf"`）的诊断输出。
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
-- 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 涵盖 `Blackboard` `SlotHandle` 直接读、`readIfChanged()`、直接写与 4 层别名句柄；`M0`–`M5` 涵盖针对 `SlotHandle` 与 `Lifecycle` 的 `M2b` Sanitizer 验证）、可复现 Docker 脚本及汇总 SVG 图表。
+- 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 涵盖 `Blackboard` `SlotHandle` 直接读、`readIfChanged()`、直接写与 4 层别名句柄；`M0`–`M5` 涵盖针对 `SlotHandle` 与 `Lifecycle` 的 `M2b` Sanitizer 验证）及裸机 Linux HAL 外设基准测试套件（`H0`–`H5` 将 `UART`、`GPIO`、`SPI` 与 `PWM` 对标 `libgpiod v2.3.2`、`c-periphery v2.5.2`、`Asio 1.32.0` 与原始内核接口并附带 `ASan/LSan/UBSan` 热路径零堆审计）、可复现脚本及汇总 SVG 图表。
 - 新增覆盖 OSAL、通用 Linux HAL（`test_hal.cpp`）、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存发布订阅与请求应答服务（`test_ipc_pubsub.cpp`、`test_ipc_service.cpp`）、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息、多通道同步器与核心生命周期、基础节点及执行器运行时（`test_lifecycle.cpp`、`test_node.cpp`、`test_executor.cpp`）的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug、覆盖率及 ASan/UBSan 构建下完成验证。
 
 ### 变更
