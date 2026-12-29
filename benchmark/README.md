@@ -93,108 +93,111 @@ Outputs are written to `benchmark/results/memory/` (`env_mem.json`, `m2_sanitize
 
 ### Jetson Orin Nano Super Reference Results (`M0`–`M5`)
 
-Captured on bare-metal **NVIDIA Jetson Orin Nano Super** (`aarch64`, 6× Cortex-A78AE, Linux `5.15.148-tegra`, `schedutil`, `MemTotal = 7.44 GiB`, `SwapTotal = 16.0 GiB`, `/dev/shm = 3.72 GiB`, GCC `13.3.0`, Clang `18.1.3`, `rustc 1.100.1`, commit `84ff07b2`). Kernel probe (`M0`) confirmed full `smaps_rollup` breakdown (`Pss_Anon`, `Pss_File`, `Pss_Shmem`, `SwapPss`, `Locked`), `mlockall(MCL_CURRENT | MCL_FUTURE)` support (`errno = 0`), and absent `/proc/pressure/memory`.
+Captured on bare-metal **NVIDIA Jetson Orin Nano Super** (`aarch64`, 6× Cortex-A78AE, Linux `5.15.148-tegra`, `MAXN_SUPER`, `schedutil` at `1.73 GHz`, `MemTotal = 7.44 GiB`, `SwapTotal = 16.0 GiB`, `/dev/shm = 3.72 GiB`, GCC `13.3.0`, Clang `18.1.3`, `rustc 1.100.1`, commit `9edc66b`, `v0.0.1-alpha`). Kernel probe (`M0`) confirmed full `smaps_rollup` breakdown (`Pss_Anon`, `Pss_File`, `Pss_Shmem`, `SwapPss`, `Locked`), `mlockall(MCL_CURRENT | MCL_FUTURE)` support (`errno = 0`), and absent `/proc/pressure/memory`.
 
 #### M1a: 2-Process Baseline (`64 B`, `active_steady`)
 
 | Transport | Agg. `PSS` (`KiB`) | `Pss_Anon` / `File` / `Shmem` (`KiB`) | `USS` (`KiB`) | `/dev/shm` | Residual | FDs | Threads | `p50` |
 | :--- | ---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `miniAWARCH_ipc` | `2,131` | `520 / 1,607 / 4` | `520` | `832 B` | `0 B` | `12` | `2` | `960 ns` |
-| `miniAWARCH_ipc_mlock` | `4,696` | `1,204 / 3,488 / 4` | `1,204` | `832 B` | `0 B` | `12` | `2` | `384 ns` |
-| `horus` | `1,629` | `300 / 1,311 / 18` | `312` | `9.73 KiB` | `0 B` | `9` | `2` | `1.28 µs` |
-| `iceoryx2` | `3,474` | `1,356 / 2,098 / 20` | `1,356` | `6.70 KiB` | `16 B` | `14` | `2` | `896 ns` |
-| `ros2_cyclonedds` | `19,516` | `7,832 / 11,676 / 8` | `7,960` | `0 B` | `0 B` | `31` | `24` | `141 µs` |
-| `ros2_fastrtps_loan` | `36,237` | `16,712 / 18,221 / 1,304` | `17,884` | `1.30 MiB` | `0 B` | `87` | `31` | `110 µs` |
-| `ros2_fastrtps` | `37,910` | `18,532 / 18,106 / 1,272` | `19,680` | `1.25 MiB` | `0 B` | `87` | `30` | `151 µs` |
+| `miniAWARCH_ipc` | `2,188` | `560 / 1,624 / 4` | `560` | `832 B` | `0 B` | `8` | `2` | `832 ns` |
+| `miniAWARCH_ipc_mlock` | `4,628` | `1,068 / 3,556 / 4` | `1,068` | `832 B` | `0 B` | `8` | `2` | `688 ns` |
+| `horus` | `1,758` | `464 / 1,282 / 12` | `464` | `9.72 KiB` | `0 B` | `8` | `2` | `960 ns` |
+| `iceoryx2` | `3,534` | `1,504 / 2,010 / 20` | `1,504` | `6.70 KiB` | `16 B` | `12` | `2` | `1.89 µs` |
+| `ros2_cyclonedds` | `18,958` | `7,984 / 10,966 / 8` | `8,228` | `8.00 KiB` | `8.00 KiB` | `22` | `24` | `164 µs` |
+| `ros2_fastrtps` | `34,723` | `16,596 / 16,855 / 1,272` | `17,820` | `1.26 MiB` | `8.00 KiB` | `60` | `30` | `199 µs` |
+| `ros2_fastrtps_loan` | `36,922` | `18,696 / 16,922 / 1,304` | `19,900` | `1.28 MiB` | `8.00 KiB` | `60` | `31` | `190 µs` |
 
-#### M1b: Multi-Process Ring Scaling (`256 B` at `N = 2..32`, `64 KiB` at `N = 2..16`)
+#### M1b: Multi-Process `N`-Topic Ring Scaling (`256 B` at `N = 2..32`, `64 KiB` at `N = 2..16`)
 
 | Transport | `256 B` `N=2` `PSS` | `256 B` `N=16` `PSS` | `256 B` `N=32` `PSS` | `256 B` `N=32` `/dev/shm` | `256 B` `N=32` FDs / Threads | `64 KiB` `N=16` `PSS` | `64 KiB` `N=16` `/dev/shm` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `miniAWARCH_ipc` | `2.23 MiB` | `7.66 MiB` | **`12.8 MiB`** | `122 KiB` | `224 / 32` | **`15.7 MiB`** | `8.03 MiB` |
-| `horus` | `1.66 MiB` | `5.01 MiB` | `7.97 MiB` | `1.05 MiB` | `192 / 32` | `139.5 MiB` | `128.0 MiB` |
-| `iceoryx2` | `3.90 MiB` | `18.1 MiB` | `34.0 MiB` | `442 KiB` | `224 / 32` | `18.0 MiB` | `38.1 MiB` |
-| `ros2_cyclonedds` | `21.0 MiB` | `109.9 MiB` | `202.5 MiB` | `0 B` | `601 / 384` | `116.1 MiB` | `0 B` |
-| `ros2_fastrtps` | `35.1 MiB` | `169.8 MiB` | `424.4 MiB` | `20.0 MiB` | `1,767 / 480` | `261.1 MiB` | `9.98 MiB` |
-| `ros2_fastrtps_loan` | `39.4 MiB` | `180.3 MiB` | `447.4 MiB` | `20.6 MiB` | `1,767 / 512` | `257.3 MiB` | `11.4 MiB` |
+| `miniAWARCH_ipc` | `2.37 MiB` | `8.49 MiB` | **`14.5 MiB`** | `122 KiB` | `160 / 32` | **`16.5 MiB`** | `8.03 MiB` |
+| `horus` | `1.92 MiB` | `7.64 MiB` | `13.4 MiB` | `1.05 MiB` | `160 / 32` | `141.1 MiB` | `128.0 MiB` |
+| `iceoryx2` | `4.12 MiB` | `20.3 MiB` | `38.1 MiB` | `442 KiB` | `192 / 32` | `21.3 MiB` | `38.1 MiB` |
+| `ros2_cyclonedds` | `16.1 MiB` | `82.5 MiB` | `200.7 MiB` | `8.00 KiB` | `352 / 384` | `123.6 MiB` | `8.00 KiB` |
+| `ros2_fastrtps` | `28.4 MiB` | `175.3 MiB` | `405.5 MiB` | `20.0 MiB` | `960 / 480` | `260.8 MiB` | `9.99 MiB` |
+| `ros2_fastrtps_loan` | `28.7 MiB` | `177.0 MiB` | `410.4 MiB` | `20.9 MiB` | `960 / 512` | `266.8 MiB` | `27.4 MiB` |
 
 #### M1c: 1-to-N Large-Payload Fan-Out (`4 MiB`, `N = 1, 2, 4, 8` Subscribers)
 
 | Transport | `/dev/shm` `N = 1 → 2 → 4 → 8` | Agg. `PSS` `N = 1 → 2 → 4 → 8` | Residual (`N=8`) | FDs / Threads (`N=8`) |
 | :--- | :--- | :--- | ---: | ---: |
-| `miniAWARCH_ipc` | **`32.0 → 32.0 → 32.0 → 32.1 MiB`** | **`34.1 → 34.9 → 35.6 → 36.5 MiB`** | `0 B` | `54 / 9` |
-| `iceoryx2` | `152 → 224 → 368 → 656 MiB` | `3.39 → 4.54 → 6.64 → 10.4 MiB` | `16 B` | `63 / 9` |
-| `horus` | `1,024 → 1,024 → 1,024 → 1,024 MiB` | `65.7 → 66.0 → 66.6 → 67.1 MiB` | `1,024 MiB` | `54 / 9` |
-| `ros2_fastrtps_loan` | `69.3 → 69.9 → SIGABRT (71.2 MiB res.) → 73.8 MiB` | `41.8 → 52.4 → SIGABRT → 112.3 MiB` | `0 B` (`71.2 MiB` at `N=4`) | `479 / 136` |
-| `ros2_fastrtps` | `1.25 → 1.87 → 3.12 → 5.62 MiB` | `61.8 → 70.4 → 104.5 → 158.8 MiB` | `51.2 KiB` | `419 / 92` |
-| `ros2_cyclonedds` | `0 B` | `50.8 → 80.1 → 199.7 → 170.2 MiB` | `0 B` | `164 / 100` |
+| `miniAWARCH_ipc` | **`32.0 → 32.0 → 32.0 → 32.0 MiB`** | **`34.2 → 34.8 → 35.8 → 37.5 MiB`** | `0 B` | `36 / 9` |
+| `iceoryx2` | `152 → 224 → 368 → 656 MiB` | `7.42 → 8.73 → 11.2 → 15.7 MiB` | `16 B` | `54 / 9` |
+| `horus` | `1,024 → 1,024 → 1,024 → 1,024 MiB` | `81.9 → 82.4 → 83.2 → 84.7 MiB` | `1,024 MiB` | `45 / 9` |
+| `ros2_fastrtps_loan` | `69.3 → 69.9 → 71.2 → 73.8 MiB` | `108.6 → 123.5 → 148.0 → 207.9 MiB` | `8.00 KiB` | `270 / 143` |
+| `ros2_fastrtps` | `1.26 → 1.88 → 3.13 → 5.62 MiB` | `58.6 → 75.5 → 107.8 → 173.4 MiB` | `8.00 KiB` | `270 / 135` |
+| `ros2_cyclonedds` | `8.00 KiB` | `42.1 → 65.0 → 99.0 → 169.4 MiB` | `8.00 KiB` | `99 / 108` |
 
 #### M2a / M2b: 90 s Sustained Soak (`15 s` Warmup + `75 s` Soak) & Sanitizer Gate
 
-`M2b` (`bench_m2_sanitizer`, `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:exitcode=77`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`): `inline_64=PASS`, `rawpool_1m=PASS`, `serialized_nested4k=PASS`, `blackboard=PASS`, `shm_residual_bytes=0`, exit code `0`.
+`M2b` (`bench_m2_sanitizer`, `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1:exitcode=77`, `UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1`): `inline_64=PASS`, `rawpool_1m=PASS`, `serialized_nested4k=PASS`, `blackboard=PASS`, `lifecycle=PASS`, `shm_residual_bytes=0`, exit code `0`.
 
 | Transport | Payload @ Rate | End `PSS` | Post-Warmup Δ`PSS` | OLS `PSS` Slope (`KiB/h`) | `pub_arena` (`KiB`) | `p50` / `p99` | Drops | `/dev/shm` Residual |
 | :--- | :--- | ---: | ---: | ---: | ---: | :--- | ---: | ---: |
-| `miniAWARCH_ipc` | `64 B @ 1000 Hz` | `2.10 MiB` | `0.0 KiB` | **`0.0`** | `132` | `0.86 / 1.15 µs` | `0` | `0 B` |
-| `miniAWARCH_ipc` | `1 MiB @ 100 Hz` | `10.1 MiB` | `+20.0 KiB` (flat `30..90 s`) | `458.9` | `132` | `9.44 / 11.5 µs` | `0` | `0 B` |
-| `iceoryx2` | `64 B @ 1000 Hz` | `3.52 MiB` | `+12.0 KiB` | `59.9` | `-` | `0.90 / 1.41 µs` | `0` | `16 B` |
-| `iceoryx2` | `1 MiB @ 100 Hz` | `3.44 MiB` | `+60.0 KiB` | `2,811.9` | `-` | `0.93 / 1.38 µs` | `0` | `16 B` |
-| `horus` | `64 B @ 1000 Hz` | `1.63 MiB` | `0.0 KiB` | `0.0` | `-` | `0.90 / 2.82 µs` | `0` | `0 B` |
-| `horus` | `1 MiB @ 100 Hz` | `130.7 MiB` | `+2.0 KiB` | `55.5` | `-` | `2.69 / 4.96 µs` | `0` | `1,024 MiB` |
-| `ros2_fastrtps` | `64 B @ 1000 Hz` | `33.8 MiB` | `+4.0 KiB` | `15.0` | `6,332` | `116 / 182 µs` | `91` | `0 B` |
-| `ros2_fastrtps` | `1 MiB @ 100 Hz` | `71.5 MiB` | `0.0 KiB` | `0.0` | `129,480` | `1.56 / 2.23 ms` | `0` | `0 B` |
-| `ros2_fastrtps_loan`* | `64 B @ 1000 Hz` | `37.8 MiB` | `+8.0 KiB` | `30.0` | `6,332` | `107 / 210 µs` | `192` | `0 B` |
-| `ros2_fastrtps_loan`* | `1 MiB @ 100 Hz` | `57.5 MiB` | `0.0 KiB` | `0.0` | `129,480` | `1.36 / 1.84 ms` | `0` | `0 B` |
-| `ros2_cyclonedds` | `64 B @ 1000 Hz` | `21.5 MiB` | `+64.0 KiB` (`R²=0.959`) | `2,228.5` | `4,448` | `89.4 / 181 µs` | `0` | `0 B` |
-| `ros2_cyclonedds` | `1 MiB @ 100 Hz` | `49.7 MiB` (peak `57.4`) | `-824.0 KiB` (oscillating) | `38,236.4` | `18,608` | `2.61 / 4.63 ms` | `131` | `0 B` |
+| `miniAWARCH_ipc` | `64 B @ 1000 Hz` | `2.11 MiB` | `0.0 KiB` | **`0.0`** | `132` | `0.74 / 1.18 µs` | `0` | `0 B` |
+| `miniAWARCH_ipc` | `1 MiB @ 100 Hz` | `10.1 MiB` | `0.0 KiB` | **`0.0`** | `132` | `1.66 / 2.18 µs` | `0` | `0 B` |
+| `iceoryx2` | `64 B @ 1000 Hz` | `3.38 MiB` | `0.0 KiB` | `0.0` | `-` | `1.22 / 1.60 µs` | `0` | `16 B` |
+| `iceoryx2` | `1 MiB @ 100 Hz` | `4.38 MiB` | `0.0 KiB` | `0.0` | `-` | `2.11 / 4.48 µs` | `0` | `16 B` |
+| `horus` | `64 B @ 1000 Hz` | `1.68 MiB` | `0.0 KiB` | `0.0` | `-` | `0.80 / 1.12 µs` | `0` | `0 B` |
+| `horus` | `1 MiB @ 100 Hz` | `130.9 MiB` | `0.0 KiB` | `0.0` | `-` | `2.37 / 4.90 µs` | `0` | `1,024 MiB` |
+| `ros2_fastrtps` | `64 B @ 1000 Hz` | `33.9 MiB` | `0.0 KiB` | `0.0` | `5,792` | `70.2 / 176 µs` | `53` | `8.00 KiB` |
+| `ros2_fastrtps` | `1 MiB @ 100 Hz` | `43.6 MiB` | `-15,194 KiB` (oscillating) | `-56,941.3` | `24,296` | `1.24 / 11.4 ms` | `0` | `8.00 KiB` |
+| `ros2_fastrtps_loan` | `64 B @ 1000 Hz` | `32.1 MiB` | `0.0 KiB` | `0.0` | `5,828` | `80.3 / 163 µs` | `87` | `8.00 KiB` |
+| `ros2_fastrtps_loan` | `1 MiB @ 100 Hz` | `51.5 MiB` | `0.0 KiB` | `0.0` | `6,856` | `177 / 299 µs` | `9` | `8.00 KiB` |
+| `ros2_cyclonedds` | `64 B @ 1000 Hz` | `16.5 MiB` | `+52.0 KiB` (`R²=0.972`) | `2,238.4` | `4,040` | `40.4 / 112 µs` | `0` | `8.00 KiB` |
+| `ros2_cyclonedds` | `1 MiB @ 100 Hz` | `51.9 MiB` | `+364.0 KiB` (oscillating) | `-48,371.3` | `23,580` | `2.55 / 115 ms` | `18` | `8.00 KiB` |
 
 #### M3: Process Churn & `SIGKILL` Crash Recovery (`1 MiB @ 100 Hz`)
 
 | Transport | `M3a` Graceful (`30×`) | `M3b` Mid-Borrow `sub_kill` (`20×`) | `M3c` `pub_kill` (`15×`) | `M3c` Avg / Max Reconnect | Peak `/dev/shm` Residual |
 | :--- | :--- | :--- | :--- | :--- | ---: |
-| `miniAWARCH_ipc` | `30/30 PASS` (`0` starvation) | `20/20 PASS` (`100%` reclaim) | `15/15 PASS` | `44.7 / 46.9 ms` (`5`-frame window) | **`0 B`** |
-| `iceoryx2` | `30/30 PASS` | `20/20 PASS` (`100%` reclaim) | `15/15 PASS` | `97.2 / 98.0 ms` (`10`-frame window) | `16 B` |
-| `horus` | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `-` (see notes) | `1,024 MiB` |
-| `ros2_cyclonedds` | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `158.6 / 204.0 ms` | `0 B` |
-| `ros2_fastrtps` | `30/30 PASS` | **`FAILED` (`0/20`, did not hold msg)** | `15/15 PASS` | `1,960 / 2,946 ms` | `1.25 MiB` |
-| `ros2_fastrtps_loan`* | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `1,769 / 2,949 ms` | `2.25 MiB` |
+| `miniAWARCH_ipc` | `30/30 PASS` (`0` starvation) | `20/20 PASS` (`100%` reclaim) | `15/15 PASS` | `94.7 / 96.5 ms` (`10`-frame window) | **`0 B`** |
+| `iceoryx2` | `30/30 PASS` | `20/20 PASS` (`100%` reclaim) | `15/15 PASS` | `100.3 / 104.3 ms` (`10`-frame window) | `16 B` |
+| `horus` | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `282.7 / 2,755 ms` | `1,024 MiB` |
+| `ros2_cyclonedds` | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `142.5 / 149.3 ms` | `8.00 KiB` |
+| `ros2_fastrtps` | `30/30 PASS` | **`FAILED` (`0/20`, did not hold msg)** | `15/15 PASS` | `738.0 / 3,032 ms` | `4.82 MiB` |
+| `ros2_fastrtps_loan` | `30/30 PASS` | `20/20 PASS` | `15/15 PASS` | `1,014 / 2,943 ms` | `257.8 MiB` |
 
-#### M4a / M4b: Slow Subscriber Backpressure & Concurrent Memory Pressure (`~634–670 MiB` Stressor, `0` OOM Kills)
+#### M4a / M4b: Slow Subscriber Backpressure & Concurrent Memory Pressure (`~2.18–2.44 GiB` Stressor, `0` OOM Kills)
 
-- **`M4a_slow_sub` (`64 B`, `100 ms` delay) peak aggregate `PSS`**: `miniAWARCH_ipc` `2.11 MiB` (`0 B` residual), `horus` `1.65 MiB` (`0 B`), `iceoryx2` `3.48 MiB` (`16 B`), `ros2_cyclonedds` `21.5 MiB` (`0 B`), `ros2_fastrtps` `35.9 MiB` (`0 B`), `ros2_fastrtps_loan`* `37.8 MiB` (`0 B`).
+- **`M4a_slow_sub` (`100 ms` delay) peak aggregate `PSS`**:
+  - `64 B`: `miniAWARCH_ipc_latest` `2.14 MiB` (`p50 366 µs`, `0 B` residual), `miniAWARCH_ipc_seq` `2.14 MiB` (`p50 7.27 ms`, `0 B`), `horus` `1.68 MiB` (`p50 1.42 s`, `0 B`), `iceoryx2` `3.38 MiB` (`p50 15.5 ms`, `16 B`), `ros2_cyclonedds` `17.0 MiB` (`p50 15.6 ms`, `8.00 KiB`), `ros2_fastrtps` `32.3 MiB` (`p50 15.6 ms`, `8.00 KiB`), `ros2_fastrtps_loan` `32.6 MiB` (`p50 15.7 ms`, `8.00 KiB`).
+  - `1 MiB`: `miniAWARCH_ipc_latest` `10.1 MiB` (`p50 2.19 ms`, `0 B` residual), `miniAWARCH_ipc_seq` `10.1 MiB` (`p50 61.4 ms`, `0 B`), `iceoryx2` `20.4 MiB` (`p50 155 ms`, `16 B`), `ros2_fastrtps_loan` `51.9 MiB` (`p50 154 ms`, `8.00 KiB`), `ros2_fastrtps` `62.9 MiB` (`p50 156 ms`, `8.00 KiB`), `ros2_cyclonedds` `72.5 MiB` (`p50 158 ms`, `8.00 KiB`), `horus` `130.9 MiB` (`p50 1.27 s`, `1,024 MiB`).
 - **`M4b_mem_pressure` (`1 MiB @ 100 Hz` & `64 B @ 1000 Hz`)**:
 
-| Transport | Payload | Peak `PSS` | `Locked` | `pub_majflt` | `p50` | `p99` | `p99.9` | `max` | `/dev/shm` Residual |
-| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `miniAWARCH_ipc_mlock` | `1 MiB` | `12.3 MiB` | `12.3 MiB` | **`1`** | `8.83 µs` | **`13.4 µs`** | **`128 µs`** | **`877 µs`** | `0 B` |
-| `miniAWARCH_ipc` | `1 MiB` | `9.78 MiB` | `0 B` | `2,052` | `8.99 µs` | `25.1 µs` | `2.15 ms` | `5.56 ms` | `0 B` |
-| `horus` | `1 MiB` | `130.6 MiB` | `0 B` | `16,641` | `2.66 µs` | `17.3 µs` | `4.30 ms` | `12.6 ms` | `1,024 MiB` |
-| `ros2_fastrtps_loan`* | `1 MiB` | `53.9 MiB` | `0 B` | `0` | `1.45 ms` | `3.04 ms` | `5.89 ms` | `7.98 ms` | `0 B` |
-| `ros2_fastrtps` | `1 MiB` | `69.8 MiB` | `0 B` | `0` | `1.56 ms` | `5.38 ms` | `7.85 ms` | `8.32 ms` | `0 B` |
-| `iceoryx2` | `1 MiB` | `3.29 MiB` | `0 B` | `1` | `0.74 µs` | `51.8 µs` | `7.97 ms` | `9.62 ms` | `16 B` |
-| `ros2_cyclonedds` | `1 MiB` | `62.2 MiB` | `0 B` | `0` | `2.56 ms` | `7.52 ms` | `13.2 ms` | `15.4 ms` | `0 B` |
-| `miniAWARCH_ipc` | `64 B` | `1.77 MiB` | `0 B` | `2` | `352 ns` | `416 ns` | **`896 ns`** | **`109 µs`** | `0 B` |
-| `miniAWARCH_ipc_mlock` | `64 B` | `4.34 MiB` | `4.34 MiB` | `1` | `352 ns` | `416 ns` | `77.2 µs` | `142 µs` | `0 B` |
-| `horus` | `64 B` | `1.39 MiB` | `0 B` | `1` | `736 ns` | `49.9 µs` | `339 µs` | `761 µs` | `0 B` |
-| `iceoryx2` | `64 B` | `3.38 MiB` | `0 B` | `0` | `448 ns` | `65.0 µs` | `3.57 ms` | `8.08 ms` | `16 B` |
-| `ros2_cyclonedds` | `64 B` | `18.8 MiB` | `0 B` | `0` | `82.3 µs` | `329 µs` | `533 µs` | `6.69 ms` | `0 B` |
-| `ros2_fastrtps` | `64 B` | `39.2 MiB` | `0 B` | `0` | `107 µs` | `375 µs` | `1.07 ms` | `8.60 ms` | `0 B` |
+| Transport | Payload | Peak `PSS` | `Locked` | `pub_majflt` | `p50` | `p99` | `p99.9` | `max` | Drops | `/dev/shm` Residual |
+| :--- | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `miniAWARCH_ipc_mlock` | `1 MiB` | `12.1 MiB` | `12.1 MiB` | **`65`** | `1.60 µs` | **`1.66 ms`** | `11.7 ms` | `21.7 ms` | `0` | `0 B` |
+| `miniAWARCH_ipc` | `1 MiB` | `9.80 MiB` | `0 B` | `2,112` | **`1.18 µs`** | `2.84 ms` | `8.02 ms` | `16.4 ms` | `0` | `0 B` |
+| `horus` | `1 MiB` | `130.8 MiB` | `0 B` | `16,694` | `3.30 µs` | `343 µs` | `3.47 ms` | `8.35 ms` | `0` | `1,024 MiB` |
+| `iceoryx2` | `1 MiB` | `5.31 MiB` | `0 B` | `577` | `3.30 µs` | `1.89 ms` | `4.47 ms` | `8.41 ms` | `0` | `16 B` |
+| `ros2_fastrtps_loan` | `1 MiB` | `53.0 MiB` | `0 B` | `177` | `189 µs` | `4.94 ms` | `13.7 ms` | `21.9 ms` | `8` | `8.00 KiB` |
+| `ros2_fastrtps` | `1 MiB` | `61.6 MiB` | `0 B` | `165` | `1.46 ms` | `51.8 ms` | `119 ms` | `123 ms` | `0` | `8.00 KiB` |
+| `ros2_cyclonedds` | `1 MiB` | `58.6 MiB` | `0 B` | `424` | `113 ms` | `189 ms` | `245 ms` | `259 ms` | `445` | `8.00 KiB` |
+| `miniAWARCH_ipc` | `64 B` | `1.80 MiB` | `0 B` | `72` | **`352 ns`** | `3.59 ms` | **`7.16 ms`** | **`14.2 ms`** | `0` | `0 B` |
+| `miniAWARCH_ipc_mlock` | `64 B` | `4.12 MiB` | `4.12 MiB` | `137` | **`352 ns`** | `3.79 ms` | `7.76 ms` | `24.0 ms` | `0` | `0 B` |
+| `horus` | `64 B` | `1.62 MiB` | `0 B` | `64` | `576 ns` | `3.03 ms` | `10.0 ms` | `18.2 ms` | `0` | `0 B` |
+| `iceoryx2` | `64 B` | `3.32 MiB` | `0 B` | `70` | `896 ns` | `6.26 ms` | `13.2 ms` | `16.0 ms` | `31` | `16 B` |
+| `ros2_fastrtps_loan` | `64 B` | `31.6 MiB` | `0 B` | `194` | `93.9 µs` | `8.48 ms` | `14.4 ms` | `26.2 ms` | `68` | `8.00 KiB` |
+| `ros2_cyclonedds` | `64 B` | `16.1 MiB` | `0 B` | `91` | `50.0 µs` | `8.63 ms` | `14.9 ms` | `16.2 ms` | `322` | `8.00 KiB` |
+| `ros2_fastrtps` | `64 B` | `32.9 MiB` | `0 B` | `66` | `78.3 µs` | `12.5 ms` | `25.9 ms` | `41.3 ms` | `140` | `8.00 KiB` |
 
 #### M5a / M5b: Cross-Process `Blackboard` Scaling (`1024` Keys × `2 / 8 / 16` Procs) & `SIGKILL` Recovery
 
 | Transport | `P=2` `PSS` | `P=8` `PSS` | `P=16` `PSS` | `/dev/shm` (+ root) | FDs (`P=16`) | Hot `uordblks` Δ | `p50` / `p99` (`P=16`) | Residual |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: | :--- | ---: |
-| `miniAWARCH_blackboard` | `3.12 MiB` | `4.59 MiB` | **`6.13 MiB`** | `270 KiB` | `64` | `0 B` | `160 / 192 ns` | `0 B` |
-| `pthread_rwlock_shm` | `2.94 MiB` | `4.40 MiB` | `5.96 MiB` | `80.1 KiB` | `49` | `0 B` | `96 / 128 ns` | `0 B` |
-| `iceoryx2_blackboard` | `3.57 MiB` | `6.90 MiB` | `10.9 MiB` | `570 KiB` (+ `25.1 KiB`) | `112` | `0 B` | `64 / 128 ns` | `16 B` |
+| `miniAWARCH_blackboard` | `3.43 MiB` | `5.48 MiB` | **`7.85 MiB`** | `270 KiB` | `64` | `0 B` | `96 / 128 ns` | `0 B` |
+| `pthread_rwlock_shm` | `3.05 MiB` | `5.10 MiB` | `7.48 MiB` | `80.1 KiB` | `48` | `0 B` | `64 / 320 ns` | `0 B` |
+| `iceoryx2_blackboard` | `3.53 MiB` | `6.74 MiB` | `10.5 MiB` | `570 KiB` (+ `25.1 KiB`) | `96` | `0 B` | `64 / 320 ns` | `16 B` |
 
-`M5b` (`miniAWARCH_blackboard`, `20` consecutive writer `SIGKILL` cycles under `fcntl(F_OFD_SETLK)`): `20/20 PASS`, `hot_uordblks_delta_b = 0`, `residual_files = 0`.
+`M5b` (`miniAWARCH_blackboard`, `20` consecutive writer `SIGKILL` cycles under `fcntl(F_OFD_SETLK)`): `20/20 PASS`, `hot_uordblks_delta_b = 0`, `residual_files = 0`, recovery `p50 / p99 = 2.05 / 2.95 ms`.
 
 ### Measurement Notes & Observed Methodological Boundaries
 
-- **Ring topology & wait strategy (`M1b`)**: in the recorded Jetson dataset, `miniAWARCH` (`50 µs` backoff polling, `p50 ≈ 66–95 µs`), `iceoryx2` (busy-yield polling, `p50 ≈ 1.3–21 µs`), and `horus` (`20 Hz` per-hop pacing, `p50 ≈ 50 ms`) ran an `N`-process ring while `ros2_bench` ran a 1-to-`(N-1)` single-topic fan-out across `N` processes. The current `benchmark/ros2_bench/app/src/mem_bench.cpp` implements an `N`-topic `N`-process ring (`topic_i -> topic_(i+1)%N`).
-- **Full-page touching vs. header-only writes (`M1c`, `M2a`, `M4b`)**: in the recorded Jetson dataset, `miniAWARCH` touched every `4 KiB` page of `1 MiB` and `4 MiB` payloads so aggregate `PSS` included resident frame pages (`8 MiB` / `32 MiB`), while `iceoryx2_bench` wrote only the 16-byte header into its `38–656 MiB` `/dev/shm` pools. The current `benchmark/iceoryx2_bench/src/mem_bench.rs` touches every `4 KiB` page before stamping and publishing.
-- **Soak page-in & Linux `SPLIT_RSS_COUNTING` (`M2a`)**: in the recorded Jetson dataset, `miniAWARCH` `1 MiB` `+20 KiB` post-warmup delta came from latency-sample vectors finishing demand-paging by `t = 30.2 s` (`PSS` stayed strictly constant at `10,374 KiB` from `30.2 s` to `89.6 s`), and `iceoryx2` `1 MiB` `+60 KiB` (`R² = 0.9954`) matched `8 B × 100 Hz × 75 s` of untouched sample-vector growth. Current benchmark binaries pre-touch fixed-capacity ring latency buffers before `CASE_READY`. On Linux `5.15`, `VmHWM` reflects deferred per-thread RSS counter flushes while `smaps_rollup` `Pss` tracks exact resident pages.
-- **Fast DDS Loan profile (`M2a`, `M3`, `M4`)**: rows marked `*` in the recorded Jetson dataset ran `ros2_fastrtps_loan` without the Fast DDS DataSharing XML profile environment variables (default SHM transport path); `benchmark/run_memory_benchmarks.py` exports `FASTRTPS_DEFAULT_PROFILES_FILE` for all `ros2_fastrtps_loan` phases and fails fast when `can_loan_messages()` is false.
-- **Reconnect timing window (`M3c`)**: in the recorded Jetson dataset, `miniAWARCH` confirmed post-restart delivery across `5` paced frames (`100 Hz` → `44.7 ms` total, `<10 ms` net reconnection), while `iceoryx2` and `ROS 2` confirmed across `10` paced frames (`97.2 ms` total for `iceoryx2`, `1.77–1.96 s` for `FastDDS`). Current `M3c` benchmark code verifies `10` epoch-tagged post-restart frames across all transports.
-- **Backpressure scope (`M4a`)**: the recorded `M4a` summary ran at `64 B` (`100 ms` subscriber delay) and captured peak `PSS`/`RSS`/`VmHWM` plus `/dev/shm` residual bytes; the default `M4a` sweep covers both `64 B` and `1 MiB` (`--m4a-payloads`).
+- **Ring topology (`M1b`)**: all six transports run an `N`-process, `N`-topic ring (`topic_i -> topic_(i+1)%N`) at `20 Hz` per hop with identical process counts (`N = 2..32` at `256 B`, `N = 2..16` at `64 KiB`).
+- **Page residency & slot recycling (`M1c`, `M2a`, `M4a`, `M4b`)**: both `miniAWARCH` and `iceoryx2` touch every `4 KiB` page of `1 MiB` and `4 MiB` payloads before publishing. `miniAWARCH` `RawPool` cycles through its fixed 8-slot shared-memory ring (`8 MiB` / `32 MiB`), so aggregate `PSS` includes all 8 resident frame slots while `/dev/shm` stays constant across `N = 1..8`. `iceoryx2` allocates subscriber-scaled `/dev/shm` pools (`152 → 656 MiB` at `4 MiB`) and recycles hot slots when subscribers keep up (`Pss_Shmem ≈ 4.1 MiB` in `M1c`), faulting additional pool pages in when subscribers lag (`M4a` `1 MiB` `PSS` rises to `20.4 MiB`).
+- **ROS 2 `/dev/shm` residuals**: every `ROS 2 Jazzy` run leaves two `4,096 B` `lttng-ust-wait-*` tracing files (`8.00 KiB`) in `/dev/shm`, reflected in `shm_residual_bytes`. Under `M3c` publisher `SIGKILL` (`15×`), `ros2_fastrtps` leaves `4.82 MiB` and `ros2_fastrtps_loan` leaves `257.8 MiB` of orphaned Fast DDS shared-memory segments.
+- **Leak oracle & Linux `SPLIT_RSS_COUNTING` (`M2a`)**: all 12 cells pass the critical-metric OLS leak oracle (`agg_pss_kb`, `pss_anon_kb`, `shm_bytes`, `open_fds`, `threads`), and both `miniAWARCH_ipc` cells record `0.0 KiB/h` (`CI [0.0, 0.0]`) for `agg_pss_kb` and `pss_anon_kb`. On Linux `5.15`, deferred per-thread RSS counter flushes trigger non-critical `agg_vmhwm_kb` flags on four cells (`miniAWARCH_ipc` `64 B`/`1 MiB`, `iceoryx2` `64 B`, `ros2_cyclonedds` `1 MiB`) while `smaps_rollup` `Pss` tracks exact resident pages.
+- **Reconnect confirmation window (`M3c`)**: all transports confirm `10` epoch-tagged post-restart frames at `100 Hz` after each publisher `SIGKILL`, so reported averages (`94.7 ms` in `miniAWARCH`, `100.3 ms` in `iceoryx2`) include the `~90 ms` confirmation window, giving sub-10 ms net reconnection for both `miniAWARCH` and `iceoryx2`.
+- **Concurrent memory pressure under `SCHED_OTHER` (`M4b`)**: `mem_stressor` scales dynamically to `MemAvailable`, reaching `2,179–2,435 MiB` anonymous pressure with `0` OOM kills. Enabling `mlockall(MCL_CURRENT | MCL_FUTURE)` locks `12.1 MiB` (`1 MiB` workload), cutting publisher major page faults by `32.5×` (`2,112 → 65`) and lowering `p99` from `2.84 ms` to `1.66 ms`; `p99.9` and `max` under standard `SCHED_OTHER` include host direct-reclaim and scheduler preemption.
