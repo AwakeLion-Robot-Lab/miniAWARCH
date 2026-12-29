@@ -2054,36 +2054,49 @@ TEST(LoggerAsync, ConcurrentSubmitRaceWithStopAndFlush)
         logger.setAppender(&cap);
         logger.start();
 
+        constexpr int kProducerCount = 4;
+        std::atomic<int> ready { 0 };
         std::atomic<bool> go { false };
         std::atomic<bool> stop_producers { false };
+        std::atomic<std::uint64_t> accepted { 0U };
         std::vector<std::thread> producers;
-        for (int t = 0; t < 4; ++t)
+        for (int t = 0; t < kProducerCount; ++t)
         {
             producers.emplace_back([&]() {
+                ready.fetch_add(1, std::memory_order_release);
                 while (!go.load(std::memory_order_acquire))
                     std::this_thread::yield();
                 while (!stop_producers.load(std::memory_order_relaxed))
                 {
-                    (void)logger.log(LogLevel::level::INFO, "race", "concurrent submission");
+                    if (logger.log(LogLevel::level::INFO, "race", "concurrent submission"))
+                        accepted.fetch_add(1U, std::memory_order_relaxed);
                 }
             });
         }
         std::thread flusher([&]() {
+            ready.fetch_add(1, std::memory_order_release);
             while (!go.load(std::memory_order_acquire))
                 std::this_thread::yield();
             for (int i = 0; i < 20; ++i)
                 logger.flush();
         });
 
+        while (ready.load(std::memory_order_acquire) < kProducerCount + 1)
+            std::this_thread::yield();
         go.store(true, std::memory_order_release);
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+
+        while (accepted.load(std::memory_order_relaxed) == 0U)
+            std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
         logger.stop();
         stop_producers.store(true, std::memory_order_release);
 
         flusher.join();
         for (auto& th: producers)
             th.join();
-        EXPECT_GT(cap.count(), 0U);
+        const std::uint64_t total_accepted = accepted.load(std::memory_order_acquire);
+        EXPECT_GT(total_accepted, 0U);
+        EXPECT_EQ(cap.count(), total_accepted);
     }
 }
 
