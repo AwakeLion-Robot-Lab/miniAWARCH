@@ -183,6 +183,14 @@ static_assert(
 static_assert(mar::toString(mar::LifecycleState::Running) == "Running");
 static_assert(mar::toString(mar::LifecycleTransition::Start) == "Start");
 static_assert(mar::toString(mar::TransitionStatus::Succeeded) == "Succeeded");
+static_assert(std::is_same_v<mar::LifecycleCommand, mar::core::LifecycleCommand>);
+static_assert(std::is_same_v<mar::LifecycleServiceRequest, mar::core::LifecycleServiceRequest>);
+static_assert(std::is_same_v<mar::LifecycleServiceResponse, mar::core::LifecycleServiceResponse>);
+static_assert(std::is_same_v<mar::LifecycleService, mar::core::LifecycleService>);
+static_assert(std::is_same_v<mar::NodeStats, mar::core::NodeStats>);
+static_assert(std::is_same_v<mar::NodeOption, mar::core::NodeOption>);
+static_assert(std::is_same_v<mar::Node, mar::core::Node>);
+static_assert(mar::toString(mar::LifecycleCommand::GetState) == "GetState");
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -331,6 +339,15 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     const mar::TransitionResult shut_res = lc.shutdown();
     EXPECT_TRUE(shut_res.ok());
     EXPECT_TRUE(lc.isFinished());
+
+    mar::Node facade_node("facade_node_unit");
+    EXPECT_EQ(facade_node.resolveName("out"), "facade_node_unit/out");
+    ASSERT_TRUE(facade_node.initialize().ok());
+    ASSERT_TRUE(facade_node.start().ok());
+    EXPECT_TRUE(facade_node.step(mar::TickInfo {}));
+    EXPECT_EQ(facade_node.getStats().tick_count, 1ULL);
+    ASSERT_TRUE(facade_node.shutdown().ok());
+    EXPECT_TRUE(facade_node.isFinished());
 }
 
 TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)

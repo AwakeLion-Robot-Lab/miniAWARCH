@@ -57,5 +57,6 @@
 
 // miniAWARCH Core
 #include "miniawarch/core/lifecycle.hpp"
+#include "miniawarch/core/node.hpp"
 
 #endif //! MINIAWARCH__MINIAWARCH_HPP

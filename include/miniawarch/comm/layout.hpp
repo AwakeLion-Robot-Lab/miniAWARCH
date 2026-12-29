@@ -713,6 +713,54 @@ namespace comm {
         }
 
         /***
+         * @brief validate a hierarchical slash-separated path without leading or trailing slashes
+         * @param path candidate path such as `"imu"` or `"robot/sensors/imu"`
+         * @param error_prefix message prefix used when throwing `std::invalid_argument`
+         * @return `path` unchanged when valid
+         * @throw std::invalid_argument empty path, leading/trailing slash, empty segment,
+         *                              dot segment, or unsupported character
+         */
+        [[nodiscard]] inline std::string_view validateTopicPath(
+            std::string_view path,
+            std::string_view error_prefix = "comm::layout: topic"
+        )
+        {
+            if (path.empty() || path.front() == '/' || path.back() == '/')
+            {
+                throw std::invalid_argument(
+                    std::string(error_prefix)
+                    + " must be non-empty without leading or trailing '/'"
+                );
+            }
+
+            std::size_t seg_start = 0U;
+            for (std::size_t i = 0U; i <= path.size(); ++i)
+            {
+                if (i == path.size() || path[i] == '/')
+                {
+                    const std::string_view segment = path.substr(seg_start, i - seg_start);
+                    if (segment.empty() || segment == "." || segment == "..")
+                    {
+                        throw std::invalid_argument(
+                            std::string(error_prefix) + " contains empty or dot path segment"
+                        );
+                    }
+                    for (const char ch: segment)
+                    {
+                        if (!details::isValidTopicChar(ch))
+                        {
+                            throw std::invalid_argument(
+                                std::string(error_prefix) + " contains unsupported character"
+                            );
+                        }
+                    }
+                    seg_start = i + 1U;
+                }
+            }
+            return path;
+        }
+
+        /***
          * @brief validate hierarchical `<namespace>/<topic>` and encode a deterministic SHM name
          * @param topic topic path such as `"imu"` or `"robot/sensors/imu"`
          * @return collision-resistant POSIX-safe name `<sanitized>_<16-hex-fnv1a64>` suitable
@@ -722,37 +770,7 @@ namespace comm {
          */
         [[nodiscard]] inline std::string encodeTopicSHMName(std::string_view topic)
         {
-            if (topic.empty() || topic.front() == '/' || topic.back() == '/')
-            {
-                throw std::invalid_argument(
-                    "comm::layout: topic must be non-empty without leading or trailing '/'"
-                );
-            }
-
-            std::size_t seg_start = 0;
-            for (std::size_t i = 0; i <= topic.size(); ++i)
-            {
-                if (i == topic.size() || topic[i] == '/')
-                {
-                    const std::string_view segment = topic.substr(seg_start, i - seg_start);
-                    if (segment.empty() || segment == "." || segment == "..")
-                    {
-                        throw std::invalid_argument(
-                            "comm::layout: topic contains empty or dot path segment"
-                        );
-                    }
-                    for (const char ch: segment)
-                    {
-                        if (!details::isValidTopicChar(ch))
-                        {
-                            throw std::invalid_argument(
-                                "comm::layout: topic contains unsupported character"
-                            );
-                        }
-                    }
-                    seg_start = i + 1U;
-                }
-            }
+            (void)validateTopicPath(topic);
 
             constexpr std::size_t kMaxPrefixLen = 200;
             const std::size_t prefix_len =
