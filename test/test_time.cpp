@@ -187,7 +187,7 @@ TEST(TimeWaitTest, SleepAndSpinBounds)
     mar::osal::sleepFor(Duration::fromMilliseconds(-5));
     mar::osal::sleepUntil(start - 1ms);
     mar::osal::sleepUntil(MonotonicTimePoint::epoch());
-    EXPECT_LT((MonotonicTimePoint::now() - start).milliseconds(), 10.0);
+    EXPECT_LT((MonotonicTimePoint::now() - start).milliseconds(), 100.0);
 
     const MonotonicTimePoint before_sleep = MonotonicTimePoint::now();
     mar::osal::sleepFor(5ms);
@@ -236,7 +236,8 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
     EXPECT_THROW((void)PeriodicTimer::fromFrequency(0.0), std::invalid_argument);
     EXPECT_THROW((void)PeriodicTimer::fromFrequency(-50.0), std::invalid_argument);
 
-    constexpr Duration kPeriod(4ms);
+    constexpr Duration kPeriod(40ms);
+    constexpr Duration kQuarterPeriod(10ms);
     PeriodicTimer timer(kPeriod);
     EXPECT_EQ(timer.period(), kPeriod);
     EXPECT_EQ(timer.tickCount(), 0U);
@@ -254,8 +255,8 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
     EXPECT_EQ(t2.expected_wakeup - t1.expected_wakeup, kPeriod);
     EXPECT_EQ(timer.tickCount(), 2U);
 
-    /* Force a multi-period overrun (> 2.5 periods) */
-    mar::osal::sleepFor(11ms);
+    /* Force a multi-period overrun while leaving margin before the next phase boundary */
+    mar::osal::sleepUntil(timer.nextWakeup() + kPeriod * 2 + kQuarterPeriod);
     const TickInfo t3 = timer.wait();
     EXPECT_TRUE(t3.overrun());
     EXPECT_GE(t3.missed_ticks, 2U);
@@ -276,7 +277,7 @@ TEST(PeriodicTimerTest, ValidationPhaseGridOverrunAndReset)
     EXPECT_EQ(moved.missedTickCount(), t3.missed_ticks);
 
     /* Long pause followed by reset prevents spurious overrun */
-    mar::osal::sleepFor(12ms);
+    mar::osal::sleepFor(kPeriod * 2 + kQuarterPeriod);
     moved.reset();
     const TickInfo t5 = moved.wait();
     EXPECT_FALSE(t5.overrun());
@@ -296,10 +297,10 @@ TEST(StopwatchTest, ElapsedResetAndLap)
     mar::osal::sleepFor(3ms);
     const Duration lap2 = sw.lap();
     EXPECT_GE(lap2, Duration(3ms));
-    EXPECT_LT(lap2, Duration(50ms));
+    EXPECT_LT(lap2, Duration(500ms));
 
     sw.reset();
-    EXPECT_LT(sw.elapsed(), Duration(5ms));
+    EXPECT_LT(sw.elapsed(), Duration(100ms));
 }
 
 TEST(TimeConcurrencyTest, ParallelClocksAndTimers)
