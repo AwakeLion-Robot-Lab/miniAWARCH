@@ -56,6 +56,7 @@
 #endif
 
 // miniAWARCH Core
+#include "miniawarch/core/executor.hpp"
 #include "miniawarch/core/lifecycle.hpp"
 #include "miniawarch/core/node.hpp"
 

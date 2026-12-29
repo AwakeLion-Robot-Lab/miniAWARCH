@@ -78,7 +78,6 @@ constexpr std::array<std::byte, 9U> kCrcCheckBytes = {
     std::byte { '6' }, std::byte { '7' }, std::byte { '8' }, std::byte { '9' },
 };
 
-/* Direct mar:: one-hop exports match canonical OSAL types */
 static_assert(std::is_same_v<mar::Duration, mar::osal::Duration>);
 static_assert(std::is_same_v<mar::MonotonicTimePoint, mar::osal::MonotonicTimePoint>);
 static_assert(std::is_same_v<mar::PeriodicTimer, mar::osal::PeriodicTimer>);
@@ -93,7 +92,6 @@ static_assert(
     std::is_same_v<decltype(&mar::this_thread::getTID), decltype(&mar::osal::this_thread::getTID)>
 );
 
-/* Direct mar:: one-hop exports match canonical utils types and values */
 static_assert(mar::kCacheLineSize == mar::utils::kCacheLineSize);
 static_assert(std::is_same_v<decltype(mar::kCacheLineSize), decltype(mar::utils::kCacheLineSize)>);
 static_assert(std::is_same_v<mar::SPSCQueue<int>, mar::utils::SPSCQueue<int>>);
@@ -101,6 +99,7 @@ static_assert(std::is_same_v<mar::MPMCQueue<int>, mar::utils::MPMCQueue<int>>);
 static_assert(std::is_same_v<mar::MemPool, mar::utils::MemPool>);
 static_assert(std::is_same_v<mar::PacketBuffer, mar::utils::PacketBuffer>);
 static_assert(std::is_same_v<mar::Logger, mar::utils::Logger>);
+static_assert(std::is_same_v<mar::Logger::Ptr, std::unique_ptr<mar::utils::Logger>>);
 static_assert(std::is_same_v<mar::TCPAppender, mar::utils::TCPAppender>);
 static_assert(std::is_same_v<mar::TCPLogFormat, mar::utils::TCPLogFormat>);
 static_assert(std::is_same_v<decltype(&mar::getLogger), decltype(&mar::utils::getLogger)>);
@@ -110,7 +109,6 @@ static_assert(mar::crc32c(kCrcCheckBytes) == mar::utils::crc32c(kCrcCheckBytes))
 static_assert(mar::crc32c(kCrcCheckBytes) == 0xE3069283U);
 static_assert(mar::CRC32C::compute(kCrcCheckBytes) == 0xE3069283U);
 
-/* Direct mar:: one-hop exports match canonical comm types and concepts */
 static_assert(std::is_same_v<mar::Blackboard, mar::comm::Blackboard>);
 static_assert(
     std::is_same_v<mar::Publisher<FacadePodMsg>, mar::comm::ipc::Publisher<FacadePodMsg>>
@@ -153,7 +151,6 @@ static_assert(
 static_assert(mar::RawPODMessageCpt<FacadePodMsg>);
 static_assert(!mar::RawPODMessageCpt<std::string>);
 
-/* mar::tf:: unifies tf_traits and shared-memory comm::tf primitives */
 static_assert(std::is_same_v<
               mar::tf::StaticTransform<facade_tf_links::SensorLink>,
               mar::comm::StaticTransform<facade_tf_links::SensorLink>>);
@@ -161,7 +158,6 @@ static_assert(std::is_same_v<
               mar::tf::DynamicTransform<facade_tf_links::BaseLink>,
               mar::comm::DynamicTransform<facade_tf_links::BaseLink>>);
 
-/* mar::urdf:: aliases mar::utils::urdf:: and stays distinct from mar::tf:: */
 static_assert(std::is_same_v<mar::urdf::Model, mar::utils::urdf::Model>);
 static_assert(std::is_same_v<mar::urdf::Link, mar::utils::urdf::Link>);
 static_assert(std::is_same_v<mar::urdf::Joint, mar::utils::urdf::Joint>);
@@ -169,7 +165,6 @@ static_assert(std::is_same_v<mar::urdf::Rotation, mar::utils::urdf::Rotation>);
 static_assert(!std::is_same_v<mar::urdf::Rotation, mar::tf::Rotation<double>>);
 static_assert(!std::is_same_v<mar::urdf::Joint, mar::tf::Joint<facade_tf_links::SensorLink>>);
 
-/* Direct mar:: one-hop exports match canonical core types and helpers */
 static_assert(std::is_same_v<mar::Lifecycle, mar::core::Lifecycle>);
 static_assert(std::is_same_v<mar::LifecycleSnapshot, mar::core::LifecycleSnapshot>);
 static_assert(std::is_same_v<mar::LifecycleState, mar::core::LifecycleState>);
@@ -191,6 +186,18 @@ static_assert(std::is_same_v<mar::NodeStats, mar::core::NodeStats>);
 static_assert(std::is_same_v<mar::NodeOption, mar::core::NodeOption>);
 static_assert(std::is_same_v<mar::Node, mar::core::Node>);
 static_assert(mar::toString(mar::LifecycleCommand::GetState) == "GetState");
+static_assert(std::is_same_v<mar::ExecMode, mar::core::ExecMode>);
+static_assert(std::is_same_v<mar::WaitStrategy, mar::core::WaitStrategy>);
+static_assert(std::is_same_v<mar::FaultPolicy, mar::core::FaultPolicy>);
+static_assert(std::is_same_v<mar::ExecGroupOption, mar::core::ExecGroupOption>);
+static_assert(std::is_same_v<mar::NodeExecOption, mar::core::NodeExecOption>);
+static_assert(std::is_same_v<mar::ExecutorOption, mar::core::ExecutorOption>);
+static_assert(std::is_same_v<mar::ExecutorGroupStats, mar::core::ExecutorGroupStats>);
+static_assert(std::is_same_v<mar::Executor, mar::core::Executor>);
+static_assert(std::is_same_v<mar::Executor::Ptr, std::unique_ptr<mar::core::Executor>>);
+static_assert(mar::toString(mar::ExecMode::Periodic) == "Periodic");
+static_assert(mar::toString(mar::WaitStrategy::WaitSet) == "WaitSet");
+static_assert(mar::toString(mar::FaultPolicy::ShutdownAll) == "ShutdownAll");
 
 constexpr double kPi = 3.14159265358979323846;
 
@@ -201,7 +208,6 @@ mar::tf::Rotation<double> rotZ(double rad) noexcept
 
 TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
 {
-    /* OSAL exports */
     EXPECT_EQ(&mar::this_thread::getTID, &mar::osal::this_thread::getTID);
     const pid_t main_tid = mar::this_thread::getTID();
     EXPECT_GT(main_tid, 0);
@@ -234,7 +240,6 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     mar::SHM<mar::SHMType::Normal> shm(mar::test::uniqueTestName("facade_shm"), 4096U);
     EXPECT_NE(shm.getData(), nullptr);
 
-    /* Utils exports */
     mar::Logger& root_logger = mar::getLogger();
     EXPECT_EQ(&root_logger, &mar::utils::getLogger());
 
@@ -267,7 +272,6 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     EXPECT_EQ(mar::crc32c(check_str, 9U), 0xE3069283U);
     EXPECT_EQ(mar::CRC32C::compute(kCrcCheckBytes), 0xE3069283U);
 
-    /* Comm exports */
     mar::Blackboard bb("facade_bb/" + mar::test::uniqueTestName("kv"));
     bb.add("gain", 3.5).create();
     const auto gain = bb.get<double>("gain");
@@ -322,7 +326,6 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     EXPECT_EQ(svc_res.value->seq, 9U);
     EXPECT_FLOAT_EQ(svc_res.value->value, 7.0F);
 
-    /* Core exports */
     mar::Lifecycle lc("facade_node");
     EXPECT_EQ(lc.getName(), "facade_node");
     EXPECT_EQ(lc.getState(), mar::LifecycleState::Constructed);
@@ -348,6 +351,27 @@ TEST(NamespaceFacadeTest, DirectOneHopOsalUtilsAndCommExports)
     EXPECT_EQ(facade_node.getStats().tick_count, 1ULL);
     ASSERT_TRUE(facade_node.shutdown().ok());
     EXPECT_TRUE(facade_node.isFinished());
+
+    mar::Executor facade_exec;
+    std::atomic<int> facade_ticks { 0 };
+    mar::Node exec_node(
+        "facade_exec_node",
+        {},
+        [&facade_ticks, &facade_exec](const mar::TickInfo&) {
+            if (facade_ticks.fetch_add(1, std::memory_order_acq_rel) + 1 >= 2)
+            {
+                facade_exec.requestStop();
+            }
+        }
+    );
+    facade_exec.addNode(
+        exec_node,
+        mar::NodeExecOption { 0U, mar::ExecMode::Periodic, mar::Duration::fromMilliseconds(2), 0 }
+    );
+    facade_exec.spin();
+    EXPECT_GE(facade_ticks.load(std::memory_order_acquire), 2);
+    EXPECT_TRUE(exec_node.isFinished());
+    EXPECT_GE(facade_exec.getGroupStats(0U).cycle_count, 2ULL);
 }
 
 TEST(NamespaceFacadeTest, UnifiedTfLocalAndSharedMemoryExports)

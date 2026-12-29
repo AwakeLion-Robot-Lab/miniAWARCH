@@ -1108,6 +1108,11 @@ namespace utils {
     class Logger {
     public:
         /***
+         * @brief owning smart pointer alias
+         */
+        using Ptr = std::unique_ptr<Logger>;
+
+        /***
          * @brief maximum keyword filter byte length excluding NUL terminator
          */
         static constexpr std::size_t kKeywordCapacity = MINIAWARCH_LOG_KEYWORD_MAX_LEN;
