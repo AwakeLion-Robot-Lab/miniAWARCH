@@ -122,7 +122,8 @@ namespace comm {
             Base(topic),
             session_state_(details::zenoh_session_access_t::getState(session)),
             policy_(option.policy),
-            queue_depth_(option.queue_depth)
+            queue_depth_(option.queue_depth),
+            deferred_node_(std::make_unique<details::deferred_sub_node_t>())
         {
             const z_view_keyexpr_t ke = initAndValidateEndpoint();
 
@@ -203,7 +204,8 @@ namespace comm {
             session_state_(details::zenoh_session_access_t::getState(session)),
             policy_(ReceivePolicy::Sequential),
             callback_mode_(true),
-            callback_state_(std::make_unique<callback_state_t>())
+            callback_state_(std::make_shared<callback_state_t>()),
+            deferred_node_(std::make_unique<details::deferred_sub_node_t>())
         {
             const z_view_keyexpr_t ke = initAndValidateEndpoint();
 
@@ -213,13 +215,14 @@ namespace comm {
             callback_state_->callback = std::move(callback);
             callback_state_->session_state = session_state_.get();
 
+            auto* closure_ctx = new std::shared_ptr<callback_state_t>(callback_state_);
             z_owned_closure_sample_t closure {};
             z_internal_closure_sample_null(&closure);
             (void)z_closure_sample(
                 &closure,
                 &ZenohSubscriber<MsgT>::callbackTrampoline,
-                nullptr,
-                callback_state_.get()
+                &ZenohSubscriber<MsgT>::callbackDropTrampoline,
+                closure_ctx
             );
 
             z_subscriber_options_t sub_opts {};
@@ -255,16 +258,54 @@ namespace comm {
         template<typename MsgT>
         inline ZenohSubscriber<MsgT>::~ZenohSubscriber() noexcept
         {
-            /* undeclare waits for in-flight callbacks before releasing handler/callback/session */
+            const bool on_cb = session_state_ && session_state_->isOnCallbackThread();
+            if (callback_state_)
+            {
+                callback_state_->active.store(false, std::memory_order_release);
+            }
+
             if (z_internal_subscriber_check(&sub_))
             {
-                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
-                if (op.ok() || session_state_->waitUntilClosedIfSafe())
+                if (on_cb)
                 {
-                    (void)z_undeclare_subscriber(z_subscriber_move(&sub_));
+                    z_subscriber_take(&deferred_node_->sub, z_subscriber_move(&sub_));
+                    if (z_internal_ring_handler_sample_check(&ring_handler_))
+                    {
+                        z_ring_handler_sample_take(
+                            &deferred_node_->ring_handler,
+                            z_ring_handler_sample_move(&ring_handler_)
+                        );
+                    }
+                    if (z_internal_fifo_handler_sample_check(&fifo_handler_))
+                    {
+                        z_fifo_handler_sample_take(
+                            &deferred_node_->fifo_handler,
+                            z_fifo_handler_sample_move(&fifo_handler_)
+                        );
+                    }
+                    session_state_->deferUndeclareSubscriber(std::move(deferred_node_));
+                }
+                else
+                {
+                    details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                    if (op.ok())
+                    {
+                        (void)z_undeclare_subscriber(z_subscriber_move(&sub_));
+                        session_state_->drainDeferredOnOpenSession();
+                    }
+                    else
+                    {
+                        session_state_->close();
+                        (void)z_undeclare_subscriber(z_subscriber_move(&sub_));
+                    }
                 }
             }
             dropHandlers();
+            if (callback_state_ && !on_cb)
+            {
+                std::lock_guard<std::mutex> lk(callback_state_->mtx);
+                callback_state_->callback = nullptr;
+            }
             callback_state_.reset();
             session_state_.reset();
         }
@@ -509,11 +550,17 @@ namespace comm {
             if (sample == nullptr || context == nullptr) // GCOVR_EXCL_BR_LINE
                 return; // GCOVR_EXCL_LINE
 
-            auto* state = static_cast<callback_state_t*>(context);
+            std::shared_ptr<callback_state_t> state =
+                *static_cast<std::shared_ptr<callback_state_t>*>(context);
+            if (!state || !state->active.load(std::memory_order_acquire)) // GCOVR_EXCL_BR_LINE
+                return; // GCOVR_EXCL_LINE
+
             details::zenoh_session_state_t::callback_scope_t cb_scope(state->session_state);
             try
             {
                 std::lock_guard<std::mutex> lk(state->mtx);
+                if (!state->active.load(std::memory_order_acquire) || !state->callback)
+                    return;
 
                 z_view_string_t ke_view {};
                 const std::string_view keyexpr_sv =
@@ -534,6 +581,12 @@ namespace comm {
             } catch (...) // GCOVR_EXCL_LINE
             { // GCOVR_EXCL_LINE
             } // GCOVR_EXCL_LINE
+        }
+
+        template<typename MsgT>
+        inline void ZenohSubscriber<MsgT>::callbackDropTrampoline(void* context) noexcept
+        {
+            delete static_cast<std::shared_ptr<callback_state_t>*>(context);
         }
 
     } // namespace web

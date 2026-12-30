@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -219,6 +220,37 @@ namespace comm {
             };
 
             /***
+             * @brief pre-allocated deferred teardown node for a `z_owned_publisher_t`
+             */
+            struct deferred_pub_node_t {
+                z_owned_publisher_t pub {};
+                deferred_pub_node_t* next { nullptr };
+
+                deferred_pub_node_t() noexcept
+                {
+                    z_internal_publisher_null(&pub);
+                }
+            };
+
+            /***
+             * @brief pre-allocated deferred teardown node for a `z_owned_subscriber_t` and its
+             *        optional pull-mode sample handlers
+             */
+            struct deferred_sub_node_t {
+                z_owned_subscriber_t sub {};
+                z_owned_ring_handler_sample_t ring_handler {};
+                z_owned_fifo_handler_sample_t fifo_handler {};
+                deferred_sub_node_t* next { nullptr };
+
+                deferred_sub_node_t() noexcept
+                {
+                    z_internal_subscriber_null(&sub);
+                    z_internal_ring_handler_sample_null(&ring_handler);
+                    z_internal_fifo_handler_sample_null(&fifo_handler);
+                }
+            };
+
+            /***
              * @brief shared reference-counted state holding the underlying `z_owned_session_t`
              * @details keeps C session storage alive while dependent publishers or subscribers
              *          remain constructed even if `ZenohSession` closes or destructs early
@@ -298,6 +330,21 @@ namespace comm {
                  */
                 std::atomic<std::uint8_t> close_phase { kPhaseOpen };
 
+                /***
+                 * @brief mutex protecting deferred undeclare lists and `kPhaseClosed` publication
+                 */
+                std::mutex deferred_mtx {};
+
+                /***
+                 * @brief deferred publisher handles queued when destroyed on a callback thread
+                 */
+                deferred_pub_node_t* deferred_pub_head { nullptr };
+
+                /***
+                 * @brief deferred subscriber handles queued when destroyed on a callback thread
+                 */
+                deferred_sub_node_t* deferred_sub_head { nullptr };
+
                 zenoh_session_state_t() noexcept;
                 ~zenoh_session_state_t() noexcept;
 
@@ -307,7 +354,16 @@ namespace comm {
                 [[nodiscard]] bool isOnCallbackThread() const noexcept;
                 [[nodiscard]] bool tryAcquireOp() const noexcept;
                 void releaseOp() const noexcept;
-                [[nodiscard]] bool waitUntilClosedIfSafe() const noexcept;
+                template<typename NodeT>
+                void deferUndeclare(std::unique_ptr<NodeT> node, NodeT*& head) noexcept;
+                void deferUndeclarePublisher(std::unique_ptr<deferred_pub_node_t> node) noexcept;
+                void deferUndeclareSubscriber(std::unique_ptr<deferred_sub_node_t> node) noexcept;
+                void drainDeferredOnOpenSession() noexcept;
+                static void dropDeferredLists(
+                    deferred_pub_node_t* pubs,
+                    deferred_sub_node_t* subs
+                ) noexcept;
+                void finalizeCloseAndDrainDeferred() noexcept;
                 void close() noexcept;
                 [[nodiscard]] bool isOpen() const noexcept;
                 [[nodiscard]] const z_loaned_session_t* loan() const noexcept;
@@ -419,6 +475,9 @@ namespace comm {
 
             /***
              * @brief idempotently close the underlying `zenoh-pico` session
+             * @details invoking `close()` from inside a push callback marks the session closed
+             *          immediately and defers native `z_close()` until a non-callback `close()`
+             *          or session teardown completes
              */
             void close() noexcept;
 

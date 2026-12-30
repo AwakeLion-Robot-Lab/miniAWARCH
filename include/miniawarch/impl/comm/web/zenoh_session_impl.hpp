@@ -20,6 +20,8 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
+#include <utility>
 
 // POSIX headers
 #include <pthread.h>
@@ -112,7 +114,49 @@ namespace comm {
 
             inline zenoh_session_state_t::~zenoh_session_state_t() noexcept
             {
+                if (isOnCallbackThread())
+                {
+                    (void)op_gate.fetch_or(kCloseBit, std::memory_order_acq_rel);
+                    deferred_pub_node_t* pubs = nullptr;
+                    deferred_sub_node_t* subs = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(deferred_mtx);
+                        pubs = std::exchange(deferred_pub_head, nullptr);
+                        subs = std::exchange(deferred_sub_head, nullptr);
+                    }
+                    z_owned_session_t raw_session {};
+                    z_internal_session_null(&raw_session);
+                    if (z_internal_session_check(&session))
+                    {
+                        z_session_take(&raw_session, z_session_move(&session));
+                    }
+                    if (z_internal_session_check(&raw_session) || pubs != nullptr
+                        || subs != nullptr)
+                    {
+                        std::thread([raw_session, pubs, subs]() mutable noexcept {
+                            if (z_internal_session_check(&raw_session))
+                            {
+                                (void)z_close(z_session_loan_mut(&raw_session), nullptr);
+                            }
+                            dropDeferredLists(pubs, subs);
+                            if (z_internal_session_check(&raw_session))
+                            {
+                                z_session_drop(z_session_move(&raw_session));
+                            }
+                        }).detach();
+                    }
+                    return;
+                }
+
                 close();
+                deferred_pub_node_t* pubs = nullptr;
+                deferred_sub_node_t* subs = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(deferred_mtx);
+                    pubs = std::exchange(deferred_pub_head, nullptr);
+                    subs = std::exchange(deferred_sub_head, nullptr);
+                }
+                dropDeferredLists(pubs, subs);
                 if (z_internal_session_check(&session))
                     z_session_drop(z_session_move(&session));
             }
@@ -166,54 +210,165 @@ namespace comm {
                 }
             }
 
-            inline bool zenoh_session_state_t::waitUntilClosedIfSafe() const noexcept
+            inline void zenoh_session_state_t::dropDeferredLists(
+                deferred_pub_node_t* pubs,
+                deferred_sub_node_t* subs
+            ) noexcept
             {
-                if (isOnCallbackThread())
+                while (pubs != nullptr)
                 {
-                    return close_phase.load(std::memory_order_acquire) == kPhaseClosed;
+                    deferred_pub_node_t* next = pubs->next;
+                    if (z_internal_publisher_check(&pubs->pub))
+                    {
+                        (void)z_undeclare_publisher(z_publisher_move(&pubs->pub));
+                    }
+                    delete pubs;
+                    pubs = next;
                 }
-                while (close_phase.load(std::memory_order_acquire) == kPhaseClosing)
+                while (subs != nullptr)
                 {
-                    close_phase.wait(kPhaseClosing, std::memory_order_acquire);
+                    deferred_sub_node_t* next = subs->next;
+                    if (z_internal_subscriber_check(&subs->sub))
+                    {
+                        (void)z_undeclare_subscriber(z_subscriber_move(&subs->sub));
+                    }
+                    if (z_internal_ring_handler_sample_check(&subs->ring_handler))
+                    {
+                        z_ring_handler_sample_drop(
+                            z_ring_handler_sample_move(&subs->ring_handler)
+                        );
+                    }
+                    if (z_internal_fifo_handler_sample_check(&subs->fifo_handler))
+                    {
+                        z_fifo_handler_sample_drop(
+                            z_fifo_handler_sample_move(&subs->fifo_handler)
+                        );
+                    }
+                    delete subs;
+                    subs = next;
                 }
-                return true;
+            }
+
+            template<typename NodeT>
+            inline void zenoh_session_state_t::deferUndeclare(
+                std::unique_ptr<NodeT> node,
+                NodeT*& head
+            ) noexcept
+            {
+                if (!node) // GCOVR_EXCL_BR_LINE
+                    return; // GCOVR_EXCL_LINE
+                {
+                    std::lock_guard<std::mutex> lk(deferred_mtx);
+                    if (close_phase.load(std::memory_order_acquire) != kPhaseClosed)
+                    {
+                        node->next = head;
+                        head = node.release();
+                        return;
+                    }
+                }
+                if constexpr (std::is_same_v<NodeT, deferred_pub_node_t>)
+                {
+                    dropDeferredLists(node.release(), nullptr);
+                }
+                else
+                {
+                    dropDeferredLists(nullptr, node.release());
+                }
+            }
+
+            inline void zenoh_session_state_t::deferUndeclarePublisher(
+                std::unique_ptr<deferred_pub_node_t> node
+            ) noexcept
+            {
+                deferUndeclare(std::move(node), deferred_pub_head);
+            }
+
+            inline void zenoh_session_state_t::deferUndeclareSubscriber(
+                std::unique_ptr<deferred_sub_node_t> node
+            ) noexcept
+            {
+                deferUndeclare(std::move(node), deferred_sub_head);
+            }
+
+            inline void zenoh_session_state_t::drainDeferredOnOpenSession() noexcept
+            {
+                deferred_pub_node_t* pubs = nullptr;
+                deferred_sub_node_t* subs = nullptr;
+                {
+                    std::lock_guard<std::mutex> lk(deferred_mtx);
+                    pubs = std::exchange(deferred_pub_head, nullptr);
+                    subs = std::exchange(deferred_sub_head, nullptr);
+                }
+                if (pubs != nullptr || subs != nullptr)
+                {
+                    dropDeferredLists(pubs, subs);
+                }
+            }
+
+            inline void zenoh_session_state_t::finalizeCloseAndDrainDeferred() noexcept
+            {
+                for (;;)
+                {
+                    deferred_pub_node_t* pubs = nullptr;
+                    deferred_sub_node_t* subs = nullptr;
+                    {
+                        std::lock_guard<std::mutex> lk(deferred_mtx);
+                        if (deferred_pub_head == nullptr && deferred_sub_head == nullptr)
+                        {
+                            close_phase.store(kPhaseClosed, std::memory_order_release);
+                            break;
+                        }
+                        pubs = std::exchange(deferred_pub_head, nullptr);
+                        subs = std::exchange(deferred_sub_head, nullptr);
+                    }
+                    dropDeferredLists(pubs, subs);
+                }
+                close_phase.notify_all();
             }
 
             inline void zenoh_session_state_t::close() noexcept
             {
                 (void)op_gate.fetch_or(kCloseBit, std::memory_order_acq_rel);
 
-                std::uint8_t expected = kPhaseOpen;
-                if (close_phase.compare_exchange_strong(
-                        expected,
-                        kPhaseClosing,
-                        std::memory_order_acq_rel,
-                        std::memory_order_acquire
-                    ))
+                if (isOnCallbackThread())
                 {
-                    if (isOnCallbackThread())
-                    {
-                        close_phase.store(kPhaseOpen, std::memory_order_release);
-                        close_phase.notify_all();
-                        return;
-                    }
-
-                    std::uint64_t gate = op_gate.load(std::memory_order_acquire);
-                    while ((gate & ~kCloseBit) != 0ULL)
-                    {
-                        op_gate.wait(gate, std::memory_order_acquire);
-                        gate = op_gate.load(std::memory_order_acquire);
-                    }
-                    if (z_internal_session_check(&session))
-                    {
-                        (void)z_close(z_session_loan_mut(&session), nullptr);
-                    }
-                    close_phase.store(kPhaseClosed, std::memory_order_release);
-                    close_phase.notify_all();
                     return;
                 }
 
-                (void)waitUntilClosedIfSafe();
+                std::uint8_t phase = close_phase.load(std::memory_order_acquire);
+                for (;;)
+                {
+                    if (phase == kPhaseClosed)
+                    {
+                        return;
+                    }
+                    if (phase == kPhaseClosing)
+                    {
+                        close_phase.wait(kPhaseClosing, std::memory_order_acquire);
+                        phase = close_phase.load(std::memory_order_acquire);
+                        continue;
+                    }
+                    if (close_phase.compare_exchange_weak(
+                            phase,
+                            kPhaseClosing,
+                            std::memory_order_acq_rel,
+                            std::memory_order_acquire
+                        ))
+                    {
+                        std::uint64_t gate = op_gate.load(std::memory_order_acquire);
+                        while ((gate & ~kCloseBit) != 0ULL)
+                        {
+                            op_gate.wait(gate, std::memory_order_acquire);
+                            gate = op_gate.load(std::memory_order_acquire);
+                        }
+                        if (z_internal_session_check(&session))
+                        {
+                            (void)z_close(z_session_loan_mut(&session), nullptr);
+                        }
+                        finalizeCloseAndDrainDeferred();
+                        return;
+                    }
+                }
             }
 
             inline bool zenoh_session_state_t::isOpen() const noexcept

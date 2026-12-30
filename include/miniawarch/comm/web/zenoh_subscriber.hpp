@@ -57,8 +57,9 @@ namespace comm {
          *              raw bytes (`std::vector<std::byte>`), or UTF-8 text (`std::string`)
          * @details supports both pull mode (ring channel for `ReceivePolicy::Latest` and FIFO
          *          channel for `ReceivePolicy::Sequential`) and direct push callback mode;
-         *          destruction undeclares the subscriber and drains callbacks before releasing
-         *          handler or session state
+         *          external destruction undeclares the subscriber and drains callbacks before
+         *          releasing handler or session state, while destruction on a push-callback
+         *          thread defers undeclare to non-callback teardown
          */
         template<typename MsgT>
         class ZenohSubscriber final: public BaseSubscriber<ZenohSubscriber<MsgT>, MsgT> {
@@ -214,11 +215,12 @@ namespace comm {
             friend class BaseSubscriber<ZenohSubscriber<MsgT>, MsgT>;
 
             /***
-             * @brief heap-allocated callback dispatch context kept alive until undeclare completes
+             * @brief reference-counted callback dispatch context kept alive across in-flight calls
              */
             struct callback_state_t {
                 RawCallback callback {};
                 const details::zenoh_session_state_t* session_state { nullptr };
+                std::atomic<bool> active { true };
                 std::mutex mtx;
                 std::vector<std::byte> rx_buf {};
             };
@@ -313,6 +315,11 @@ namespace comm {
             static void callbackTrampoline(z_loaned_sample_t* sample, void* context) noexcept;
 
             /***
+             * @brief C drop trampoline releasing the heap-allocated shared callback context handle
+             */
+            static void callbackDropTrampoline(void* context) noexcept;
+
+            /***
              * @brief shared reference keeping `z_owned_session_t` storage alive
              */
             std::shared_ptr<details::zenoh_session_state_t> session_state_;
@@ -350,7 +357,12 @@ namespace comm {
             /***
              * @brief callback dispatch context (`nullptr` in pull mode)
              */
-            std::unique_ptr<callback_state_t> callback_state_ {};
+            std::shared_ptr<callback_state_t> callback_state_ {};
+
+            /***
+             * @brief pre-allocated deferred teardown node for callback-thread destruction
+             */
+            std::unique_ptr<details::deferred_sub_node_t> deferred_node_ {};
 
             /***
              * @brief reusable receive scratch buffer for pull-mode FlatBuffers decoding

@@ -967,6 +967,143 @@ TEST(ZenohValidation, ClientFailureOptionsWrongSizesAndShortRawVariable)
         closer.join();
         EXPECT_FALSE(cb_pair.connector->isOpen());
     }
+
+    {
+        LoopbackSessionPair deferred_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("cb_deferred_close");
+        mar::ZenohPublisher<PODSample> pub(*deferred_pair.listener, topic);
+        auto aux_pub = std::make_unique<mar::ZenohPublisher<PODSample>>(
+            *deferred_pair.connector,
+            topic + "/aux"
+        );
+        std::atomic<bool> in_callback { false };
+        std::atomic<bool> allow_exit { false };
+
+        auto sub = std::make_unique<mar::ZenohSubscriber<PODSample>>(
+            *deferred_pair.connector,
+            topic,
+            [&](std::string_view, std::span<const std::byte>, std::string_view) {
+                deferred_pair.connector->close();
+                in_callback.store(true, std::memory_order_release);
+                while (!allow_exit.load(std::memory_order_acquire))
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+        );
+
+        ASSERT_TRUE(waitUntil([&]() { return pub.hasMatchingSubscribers(); }));
+        ASSERT_TRUE(pub.publish(PODSample { 2ULL, 3U, { 1.0F, 2.0F, 3.0F } }));
+        ASSERT_TRUE(waitUntil([&]() { return in_callback.load(std::memory_order_acquire); }));
+
+        std::thread destroyer([&]() {
+            aux_pub.reset();
+            sub.reset();
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(15));
+        allow_exit.store(true, std::memory_order_release);
+        destroyer.join();
+        deferred_pair.connector->close();
+        EXPECT_FALSE(deferred_pair.connector->isOpen());
+    }
+
+    {
+        LoopbackSessionPair self_dtor_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("cb_self_dtor");
+        mar::ZenohPublisher<PODSample> pub(*self_dtor_pair.listener, topic);
+        auto cb_pub = std::make_unique<mar::ZenohPublisher<PODSample>>(
+            *self_dtor_pair.connector,
+            topic + "/pub"
+        );
+        auto cb_pull_sub = std::make_unique<mar::ZenohSubscriber<PODSample>>(
+            *self_dtor_pair.connector,
+            topic + "/pull"
+        );
+        std::atomic<bool> in_callback { false };
+        std::atomic<bool> destroy_now { false };
+        std::unique_ptr<mar::ZenohSubscriber<PODSample>> cb_sub;
+
+        cb_sub = std::make_unique<mar::ZenohSubscriber<PODSample>>(
+            *self_dtor_pair.connector,
+            topic,
+            [&](std::string_view, std::span<const std::byte>, std::string_view) {
+                in_callback.store(true, std::memory_order_release);
+                while (!destroy_now.load(std::memory_order_acquire))
+                {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                cb_pub.reset();
+                cb_pull_sub.reset();
+                cb_sub.reset();
+            }
+        );
+
+        ASSERT_TRUE(waitUntil([&]() { return pub.hasMatchingSubscribers(); }));
+        ASSERT_TRUE(pub.publish(PODSample { 3ULL, 4U, { 4.0F, 5.0F, 6.0F } }));
+        ASSERT_TRUE(waitUntil([&]() { return in_callback.load(std::memory_order_acquire); }));
+
+        std::thread closer([&]() { self_dtor_pair.connector->close(); });
+        ASSERT_TRUE(waitUntil([&]() { return !self_dtor_pair.connector->isOpen(); }));
+        destroy_now.store(true, std::memory_order_release);
+        closer.join();
+        EXPECT_FALSE(self_dtor_pair.connector->isOpen());
+        EXPECT_EQ(cb_sub, nullptr);
+        EXPECT_EQ(cb_pub, nullptr);
+        EXPECT_EQ(cb_pull_sub, nullptr);
+    }
+
+    {
+        LoopbackSessionPair open_self_dtor_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("cb_open_self_dtor");
+        mar::ZenohPublisher<PODSample> pub(*open_self_dtor_pair.listener, topic);
+        std::atomic<bool> destroyed { false };
+        std::unique_ptr<mar::ZenohSubscriber<PODSample>> cb_sub;
+
+        cb_sub = std::make_unique<mar::ZenohSubscriber<PODSample>>(
+            *open_self_dtor_pair.connector,
+            topic,
+            [&](std::string_view, std::span<const std::byte>, std::string_view) {
+                cb_sub.reset();
+                destroyed.store(true, std::memory_order_release);
+            }
+        );
+
+        ASSERT_TRUE(waitUntil([&]() { return pub.hasMatchingSubscribers(); }));
+        ASSERT_TRUE(pub.publish(PODSample { 4ULL, 5U, { 7.0F, 8.0F, 9.0F } }));
+        ASSERT_TRUE(waitUntil([&]() { return destroyed.load(std::memory_order_acquire); }));
+        EXPECT_TRUE(open_self_dtor_pair.connector->isOpen());
+        EXPECT_EQ(cb_sub, nullptr);
+
+        {
+            mar::ZenohPublisher<PODSample> drain_pub(*open_self_dtor_pair.connector, topic + "/d");
+        }
+        ASSERT_TRUE(waitUntil([&]() { return !pub.hasMatchingSubscribers(); }));
+    }
+
+    {
+        LoopbackSessionPair session_self_dtor_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("cb_session_dtor");
+        mar::ZenohPublisher<PODSample> pub(*session_self_dtor_pair.listener, topic);
+        std::atomic<bool> dropped_all { false };
+        std::unique_ptr<mar::ZenohSubscriber<PODSample>> cb_sub;
+
+        cb_sub = std::make_unique<mar::ZenohSubscriber<PODSample>>(
+            *session_self_dtor_pair.connector,
+            topic,
+            [&](std::string_view, std::span<const std::byte>, std::string_view) {
+                cb_sub.reset();
+                session_self_dtor_pair.connector.reset();
+                dropped_all.store(true, std::memory_order_release);
+            }
+        );
+
+        ASSERT_TRUE(waitUntil([&]() { return pub.hasMatchingSubscribers(); }));
+        ASSERT_TRUE(pub.publish(PODSample { 5ULL, 6U, { 1.0F, 2.0F, 3.0F } }));
+        ASSERT_TRUE(waitUntil([&]() { return dropped_all.load(std::memory_order_acquire); }));
+        ASSERT_TRUE(waitUntil([&]() { return !pub.hasMatchingSubscribers(); }));
+        EXPECT_EQ(cb_sub, nullptr);
+        EXPECT_EQ(session_self_dtor_pair.connector, nullptr);
+    }
 }
 
 } // namespace

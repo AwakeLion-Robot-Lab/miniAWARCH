@@ -58,7 +58,8 @@ namespace comm {
             const Option& option
         ):
             Base(topic),
-            session_state_(details::zenoh_session_access_t::getState(session))
+            session_state_(details::zenoh_session_access_t::getState(session)),
+            deferred_node_(std::make_unique<details::deferred_pub_node_t>())
         {
             z_internal_publisher_null(&pub_);
 
@@ -173,10 +174,25 @@ namespace comm {
         {
             if (z_internal_publisher_check(&pub_))
             {
-                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
-                if (op.ok() || session_state_->waitUntilClosedIfSafe())
+                const bool on_cb = session_state_ && session_state_->isOnCallbackThread();
+                if (on_cb)
                 {
-                    (void)z_undeclare_publisher(z_publisher_move(&pub_));
+                    z_publisher_take(&deferred_node_->pub, z_publisher_move(&pub_));
+                    session_state_->deferUndeclarePublisher(std::move(deferred_node_));
+                }
+                else
+                {
+                    details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                    if (op.ok())
+                    {
+                        (void)z_undeclare_publisher(z_publisher_move(&pub_));
+                        session_state_->drainDeferredOnOpenSession();
+                    }
+                    else
+                    {
+                        session_state_->close();
+                        (void)z_undeclare_publisher(z_publisher_move(&pub_));
+                    }
                 }
             }
             session_state_.reset();

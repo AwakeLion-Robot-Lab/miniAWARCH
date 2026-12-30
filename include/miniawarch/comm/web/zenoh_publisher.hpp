@@ -343,6 +343,11 @@ namespace comm {
             z_owned_publisher_t pub_ {};
 
             /***
+             * @brief pre-allocated deferred teardown node for callback-thread destruction
+             */
+            std::unique_ptr<details::deferred_pub_node_t> deferred_node_ {};
+
+            /***
              * @brief effective MIME-style encoding string declared with this publisher
              */
             std::string encoding_ {};
