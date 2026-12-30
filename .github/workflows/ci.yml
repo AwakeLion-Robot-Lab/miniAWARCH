@@ -139,3 +139,200 @@ jobs:
           fail_ci_if_error: false
         env:
           CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
+
+  clang-build-and-test:
+    name: ubuntu-24.04 Clang 18 (${{ matrix.mode }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [release, debug]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 18
+        run: sudo apt-get update && sudo apt-get install -y clang-18
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '2.9.8'
+
+      - name: Cache xmake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake
+          key: ubuntu-24.04-clang18-${{ matrix.mode }}-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
+          restore-keys: |
+            ubuntu-24.04-clang18-${{ matrix.mode }}-
+
+      - name: Configure with Clang 18
+        run: xmake f -m ${{ matrix.mode }} --toolchain=clang --cc=clang-18 --cxx=clang++-18 --ld=clang++-18 -y
+
+      - name: Build tests
+        run: xmake build -g tests
+
+      - name: Run tests
+        run: xmake test -g tests -v
+
+  tsan:
+    name: ubuntu-24.04 (TSan)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '2.9.8'
+
+      - name: Cache xmake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake
+          key: ubuntu-24.04-xmake-tsan-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
+          restore-keys: |
+            ubuntu-24.04-xmake-tsan-
+
+      - name: Configure with TSan
+        run: xmake f -m debug --policies=build.sanitizer.thread -y
+
+      - name: Build tests
+        run: xmake build -g tests
+
+      - name: Run tests
+        env:
+          TSAN_OPTIONS: halt_on_error=1
+        run: setarch $(uname -m) -R xmake test -g tests -v
+
+  aarch64-cross:
+    name: ubuntu-24.04 (aarch64 cross-compile)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install aarch64 GNU cross toolchain
+        run: sudo apt-get update && sudo apt-get install -y g++-aarch64-linux-gnu
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '2.9.8'
+
+      - name: Cache xmake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake
+          key: ubuntu-24.04-xmake-aarch64-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
+          restore-keys: |
+            ubuntu-24.04-xmake-aarch64-
+
+      - name: Configure for aarch64
+        run: xmake f -p cross -a arm64 --sdk=/usr --cross=aarch64-linux-gnu- -m release -y
+
+      - name: Build tests for aarch64
+        run: xmake build -g tests
+
+  headers-interop-and-install:
+    name: ubuntu-24.04 (Headers, GCC/Clang Interop, Install Smoke)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Clang 18, CMake, and pkg-config
+        run: sudo apt-get update && sudo apt-get install -y clang-18 cmake pkg-config
+
+      - name: Set up xmake
+        uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: '2.9.8'
+
+      - name: Cache xmake packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake
+          key: ubuntu-24.04-xmake-release-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
+          restore-keys: |
+            ubuntu-24.04-xmake-release-
+
+      - name: Configure and install to local prefix
+        run: |
+          xmake f -m release -y
+          xmake build fosu-awakelion::miniawarch-comm-msgs
+          xmake install -o build/ci_install
+
+      - name: Verify zero empty installed headers
+        run: |
+          empty_headers="$(find build/ci_install/include -type f -empty)"
+          if [ -n "$empty_headers" ]; then
+            echo "Found empty installed headers:"
+            echo "$empty_headers"
+            exit 1
+          fi
+
+      - name: Verify standalone header compilation (GCC and Clang)
+        run: |
+          pkg_inc_flags="$(find ~/.xmake/packages -maxdepth 6 -type d \( -name include -o -name eigen3 \) | sed 's/^/-isystem /' | tr '\n' ' ')"
+          for hdr in $(find build/ci_install/include/miniawarch -type f \( -name '*.hpp' -o -name '*.h' \) | sort); do
+            g++ -std=c++20 -DZENOH_LINUX -pedantic-errors -Wall -Wextra -Werror -Ibuild/ci_install/include $pkg_inc_flags -x c++ -fsyntax-only "$hdr"
+            clang++-18 -std=c++20 -DZENOH_LINUX -pedantic-errors -Wall -Wextra -Werror -Ibuild/ci_install/include $pkg_inc_flags -x c++ -fsyntax-only "$hdr"
+          done
+
+      - name: Verify GCC and Clang cross-compiler IPC contract interop
+        run: |
+          pkg_inc_flags="$(find ~/.xmake/packages -maxdepth 6 -type d \( -name include -o -name eigen3 \) | sed 's/^/-isystem /' | tr '\n' ' ')"
+          mkdir -p build/ci_interop
+          cat <<'EOF' > build/ci_interop/pub.cpp
+          #include <miniawarch/comm/ipc/publisher.hpp>
+          #include <miniawarch/comm/ipc/service.hpp>
+          #include <miniawarch/comm/msg/log_traits.hpp>
+          #include <miniawarch/comm/msg/tf_traits.hpp>
+          #include <miniawarch/comm/tf.hpp>
+          #include <miniawarch/core/node.hpp>
+          #include <cstdio>
+          int main() {
+              std::printf("%llu %llu %llu %llu %llu\n",
+                  static_cast<unsigned long long>(mar::comm::details::TopicContract<mar::msg::LogT>::typeID()),
+                  static_cast<unsigned long long>(mar::comm::details::TopicContract<mar::msg::TransformBatchT>::typeID()),
+                  static_cast<unsigned long long>(mar::comm::layout::getTypeID<mar::tf::StampedTransform<double>>()),
+                  static_cast<unsigned long long>(mar::comm::layout::getTypeID<mar::comm::ipc::ServiceEmpty>()),
+                  static_cast<unsigned long long>(mar::comm::ipc::ServiceServer<mar::core::LifecycleService>::kContractHash));
+              return 0;
+          }
+          EOF
+          g++ -std=c++20 -O2 -Ibuild/ci_install/include $pkg_inc_flags build/ci_interop/pub.cpp -o build/ci_interop/gcc_ids -lpthread -lrt
+          clang++-18 -std=c++20 -O2 -Ibuild/ci_install/include $pkg_inc_flags build/ci_interop/pub.cpp -o build/ci_interop/clang_ids -lpthread -lrt
+          gcc_out="$(./build/ci_interop/gcc_ids)"
+          clang_out="$(./build/ci_interop/clang_ids)"
+          echo "GCC:   $gcc_out"
+          echo "Clang: $clang_out"
+          test "$gcc_out" = "$clang_out"
+
+      - name: Verify CMake and pkg-config downstream consumption
+        run: |
+          PKG_CONFIG_PATH="$PWD/build/ci_install/lib/pkgconfig" pkg-config --validate miniawarch-al miniawarch-utils miniawarch-comm-ipc miniawarch-comm-msgs miniawarch-comm-web miniawarch-core
+          pc_flags="$(PKG_CONFIG_PATH="$PWD/build/ci_install/lib/pkgconfig" pkg-config --cflags --libs miniawarch-al)"
+          mkdir -p build/ci_consumer
+          cat <<'EOF' > build/ci_consumer/main.cpp
+          #include <miniawarch/osal/event.hpp>
+          int main() {
+              mar::osal::Event ev;
+              return ev.notify() && ev.tryWait().has_value() ? 0 : 1;
+          }
+          EOF
+          g++ build/ci_consumer/main.cpp $pc_flags -o build/ci_consumer/pc_smoke
+          ./build/ci_consumer/pc_smoke
+          cat <<'EOF' > build/ci_consumer/CMakeLists.txt
+          cmake_minimum_required(VERSION 3.20)
+          project(miniawarch_consumer LANGUAGES CXX)
+          find_package(miniAWARCH REQUIRED COMPONENTS miniawarch-al)
+          add_executable(cmake_smoke main.cpp)
+          target_link_libraries(cmake_smoke PRIVATE miniAWARCH::miniawarch-al)
+          EOF
+          cmake -S build/ci_consumer -B build/ci_consumer/build -DCMAKE_PREFIX_PATH="$PWD/build/ci_install"
+          cmake --build build/ci_consumer/build
+          ./build/ci_consumer/build/cmake_smoke
