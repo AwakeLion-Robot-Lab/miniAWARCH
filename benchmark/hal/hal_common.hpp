@@ -14,6 +14,7 @@
 #include <iomanip>
 #include <iostream>
 #include <new>
+#include <sched.h>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -159,6 +160,32 @@ inline void doNotOptimize(const T& value) noexcept
     asm volatile("" : : "r,m"(value) : "memory");
 }
 
+inline void warmUpCpuFreq(std::uint64_t duration_ms = 250ULL) noexcept
+{
+    const std::uint64_t deadline = bench::nowNs() + duration_ms * 1'000'000ULL;
+    std::uint64_t acc = 0x9E3779B97F4A7C15ULL;
+    while (bench::nowNs() < deadline)
+    {
+        for (int i = 0; i < 1024; ++i)
+        {
+            acc = acc * 6364136223846793005ULL + 1442695040888963407ULL;
+        }
+        doNotOptimize(acc);
+    }
+}
+
+inline void enableSchedFifoOrThrow(int priority = 50)
+{
+    struct sched_param sp {};
+    sp.sched_priority = priority;
+    if (::sched_setscheduler(0, SCHED_FIFO, &sp) != 0)
+    {
+        throw std::runtime_error(
+            std::string("sched_setscheduler(SCHED_FIFO) failed: ") + std::strerror(errno)
+        );
+    }
+}
+
 inline int countOpenFDs()
 {
     DIR* dir = ::opendir("/proc/self/fd");
@@ -244,6 +271,75 @@ inline std::vector<std::uint32_t> parseU32List(const std::string& csv)
     return out;
 }
 
+struct InterleavedAccum {
+    std::vector<std::uint64_t> samples;
+    AllocSnap alloc {};
+    bench::RusageSnap ru {};
+    std::uint64_t elapsed_ns { 0ULL };
+    std::uint64_t errors { 0ULL };
+};
+
+template<typename SetupFn, typename MeasureFn, typename VerifyFn>
+inline void accumulateTimedRound(
+    InterleavedAccum& acc,
+    std::size_t warmup,
+    std::size_t iters,
+    SetupFn&& setup,
+    MeasureFn&& measure,
+    VerifyFn&& verify
+)
+{
+    for (std::size_t i = 0U; i < warmup; ++i)
+    {
+        setup(i);
+        const auto warm_out = measure(i);
+        doNotOptimize(warm_out);
+    }
+    const bench::RusageSnap ru_start = bench::readRusage();
+    const std::uint64_t t0 = bench::nowNs();
+    AllocScope alloc_scope;
+    for (std::size_t i = 0U; i < iters; ++i)
+    {
+        setup(i);
+        const std::uint64_t s0 = bench::nowNs();
+        const auto outcome = measure(i);
+        const std::uint64_t s1 = bench::nowNs();
+        if (!verify(outcome))
+        {
+            ++acc.errors;
+        }
+        acc.samples.push_back(s1 - s0);
+    }
+    const AllocSnap a = alloc_scope.stop();
+    const std::uint64_t t1 = bench::nowNs();
+    const bench::RusageSnap ru_delta = bench::diffRusage(ru_start, bench::readRusage());
+    acc.alloc.calls += a.calls;
+    acc.alloc.bytes += a.bytes;
+    acc.elapsed_ns += (t1 - t0);
+    acc.ru.minflt += ru_delta.minflt;
+    acc.ru.majflt += ru_delta.majflt;
+    acc.ru.nvcsw += ru_delta.nvcsw;
+    acc.ru.nivcsw += ru_delta.nivcsw;
+}
+
+template<typename CaseContainer, typename RoundRunner>
+inline void runAlternatingRounds(
+    CaseContainer& cases,
+    std::size_t rounds,
+    RoundRunner&& run_round
+)
+{
+    for (std::size_t r = 0U; r < rounds; ++r)
+    {
+        const bool rev = (r & 1U) != 0U;
+        for (std::size_t k = 0U; k < cases.size(); ++k)
+        {
+            auto& c = cases[rev ? (cases.size() - 1U - k) : k];
+            run_round(r, c);
+        }
+    }
+}
+
 struct HalCsvRow {
     std::string scenario;
     std::string peripheral;
@@ -294,7 +390,8 @@ inline void printHalCsvRow(const HalCsvRow& r)
 inline void printAuditRow(
     std::string_view peripheral,
     std::string_view library,
-    std::size_t object_bytes,
+    std::size_t handle_bytes,
+    AllocSnap ctor_alloc,
     int fd_delta,
     std::uint64_t hot_iters,
     AllocSnap hot_alloc,
@@ -304,7 +401,9 @@ inline void printAuditRow(
     std::cout << "AUDIT,"
               << peripheral << ","
               << library << ","
-              << object_bytes << ","
+              << handle_bytes << ","
+              << ctor_alloc.calls << ","
+              << ctor_alloc.bytes << ","
               << fd_delta << ","
               << hot_iters << ","
               << hot_alloc.calls << ","

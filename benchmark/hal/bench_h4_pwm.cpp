@@ -638,6 +638,7 @@ int main(int argc, char** argv)
     try
     {
         bench::pinToCore(0);
+        bench::hal::warmUpCpuFreq(250ULL);
         const std::uint32_t chip =
             static_cast<std::uint32_t>(bench::hal::argU64(argc, argv, "--chip", 0U));
         const std::uint32_t channel =

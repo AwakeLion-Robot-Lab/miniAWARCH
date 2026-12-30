@@ -1181,35 +1181,38 @@ fn write_bfbs_file() -> Result<FilePath, Box<dyn std::error::Error>> {
     Ok(FilePath::new(p.to_string_lossy().as_bytes())?)
 }
 
+fn make_nested_4k_samples() -> [[Vec3; 32]; 4] {
+    std::array::from_fn(|c| {
+        std::array::from_fn(|s| Vec3::new((c as f32) + 0.1, (s as f32) * 0.25, -1.5))
+    })
+}
+
 fn build_nested_4k<'a, A: flatbuffers::Allocator + 'a>(
     builder: &mut flatbuffers::FlatBufferBuilder<'a, A>,
     seq: u64,
     send_ns: u64,
+    chunk_samples: &[[Vec3; 32]; 4],
     blob_data: &[u8],
 ) -> flatbuffers::WIPOffset<NestedFrame<'a>> {
-    let mut chunk_offsets = Vec::with_capacity(4);
-    for c in 0u32..4 {
-        let label = match c {
-            0 => builder.create_string("imu_lidar_chunk_0"),
-            1 => builder.create_string("imu_lidar_chunk_1"),
-            2 => builder.create_string("imu_lidar_chunk_2"),
-            _ => builder.create_string("imu_lidar_chunk_3"),
-        };
-        let mut samples = [Vec3::new(0.0, 0.0, 0.0); 32];
-        for (s, item) in samples.iter_mut().enumerate() {
-            *item = Vec3::new((c as f32) + 0.1, (s as f32) * 0.25, -1.5);
-        }
-        let samples_vec = builder.create_vector(&samples);
-        let chunk = SensorChunk::create(
-            builder,
-            &SensorChunkArgs {
-                sensor_id: c + 1,
-                label: Some(label),
-                samples: Some(samples_vec),
-            },
-        );
-        chunk_offsets.push(chunk);
-    }
+    const LABELS: [&str; 4] = [
+        "imu_lidar_chunk_0",
+        "imu_lidar_chunk_1",
+        "imu_lidar_chunk_2",
+        "imu_lidar_chunk_3",
+    ];
+    let chunk_offsets: [flatbuffers::WIPOffset<SensorChunk<'a>>; 4] =
+        std::array::from_fn(|c| {
+            let label = builder.create_string(LABELS[c]);
+            let samples_vec = builder.create_vector(&chunk_samples[c]);
+            SensorChunk::create(
+                builder,
+                &SensorChunkArgs {
+                    sensor_id: (c as u32) + 1,
+                    label: Some(label),
+                    samples: Some(samples_vec),
+                },
+            )
+        });
     let chunks_vec = builder.create_vector(&chunk_offsets);
     let frame_id = builder.create_string("sensor_fusion_frame_4kb");
     let blob_vec = builder.create_vector(blob_data);
@@ -1327,8 +1330,9 @@ fn run_s4_flatbuffer_subscriber(
 
     // Symmetric SubReadOnly microbenchmark: flatbuffers::root::<NestedFrame> verification + read
     let mut fbb = flatbuffers::FlatBufferBuilder::with_capacity(8192);
+    let chunk_samples = make_nested_4k_samples();
     let blob_data = vec![0x5Au8; 2048];
-    let root = build_nested_4k(&mut fbb, 1, 1735020000000000, &blob_data);
+    let root = build_nested_4k(&mut fbb, 1, 1735020000000000, &chunk_samples, &blob_data);
     fbb.finish(root, Some("BNST"));
     let wire = fbb.finished_data().to_vec();
 
@@ -1409,10 +1413,11 @@ fn run_s4_flatbuffer_publisher(
         .allocation_strategy(AllocationStrategy::PowerOfTwo)
         .create()?;
 
+    let chunk_samples = make_nested_4k_samples();
     let blob_data = vec![0x5Au8; 2048];
     {
         let mut fbb = flatbuffers::FlatBufferBuilder::with_capacity(8192);
-        let root = build_nested_4k(&mut fbb, 1, 1735020000000000, &blob_data);
+        let root = build_nested_4k(&mut fbb, 1, 1735020000000000, &chunk_samples, &blob_data);
         fbb.finish(root, Some("BNST"));
         coord
             .get()
@@ -1434,7 +1439,7 @@ fn run_s4_flatbuffer_publisher(
         let t0 = now_ns();
         let mut sample = pub_ep.loan_flatbuffer()?;
         let builder = sample.flatbuffer_builder();
-        let root = build_nested_4k(builder, i, t0, &blob_data);
+        let root = build_nested_4k(builder, i, t0, &chunk_samples, &blob_data);
         sample.assume_init(root).send()?;
         while coord.get().ack[0].value.load(Ordering::Acquire) < i {
             std::hint::spin_loop();

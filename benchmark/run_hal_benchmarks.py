@@ -53,7 +53,9 @@ CSV_FIELDS = (
 AUDIT_FIELDS = (
     "peripheral",
     "library",
-    "object_bytes",
+    "handle_bytes",
+    "ctor_alloc_calls",
+    "ctor_alloc_bytes",
     "fd_delta",
     "hot_iters",
     "alloc_calls",
@@ -525,16 +527,17 @@ def generate_markdown_report(
     if audit_rows:
         lines.extend(
             [
-                "## H5a — Handle Footprint, Live FDs & Hot-Path Heap Audit (1,000 Iterations)",
+                "## H5a — Handle Footprint, Ctor Heap, Live FDs & Hot-Path Heap Audit (1,000 Iterations)",
                 "",
-                "| Peripheral | Library | `sizeof` (B) | Live FDs | Hot Iters | Alloc Calls | Alloc Bytes | Notes |",
-                "| :--- | :--- | ---: | ---: | ---: | ---: | ---: | :--- |",
+                "| Peripheral | Library | Handle `sizeof` (B) | Ctor Allocs (calls/B) | Live FDs | Hot Iters | Hot Allocs (calls/B) | Notes |",
+                "| :--- | :--- | ---: | :---: | ---: | ---: | :---: | :--- |",
             ]
         )
         for a in audit_rows:
             lines.append(
-                f"| `{a['peripheral']}` | `{a['library']}` | {a['object_bytes']} | {a['fd_delta']} "
-                f"| {a['hot_iters']} | {a['alloc_calls']} | {a['alloc_bytes']} | `{a['feature_note']}` |"
+                f"| `{a['peripheral']}` | `{a['library']}` | {a['handle_bytes']} "
+                f"| {a['ctor_alloc_calls']}/{a['ctor_alloc_bytes']} | {a['fd_delta']} "
+                f"| {a['hot_iters']} | {a['alloc_calls']}/{a['alloc_bytes']} | `{a['feature_note']}` |"
             )
         lines.append("")
 
@@ -558,6 +561,7 @@ def main() -> None:
     parser.add_argument("--pwm-chip", type=int, default=None)
     parser.add_argument("--pwm-channel", type=int, default=0)
     parser.add_argument("--scratch-dir", default=None)
+    parser.add_argument("--fifo", action="store_true")
     parser.add_argument("--skip-sanitizer", action="store_true")
     args = parser.parse_args()
 
@@ -579,6 +583,12 @@ def main() -> None:
         safe_pwm,
         args.gpio_allow_output,
     )
+    if env["scaling_governor"] not in ("performance", "unavailable"):
+        print(
+            f"NOTE: scaling_governor={env['scaling_governor']} "
+            "(lock clocks via jetson_clocks or performance governor for locked-clock runs)",
+            flush=True,
+        )
 
     if args.skip_build:
         build_dir = scratch / "hal_build"
@@ -611,7 +621,10 @@ def main() -> None:
         return out
 
     # H1: UART (PTY)
-    capture_bench("H1 UART (PTY RTT, 1 kHz Paced WaitSet/Executor, EmptyPoll)", [str(bins["h1"])])
+    h1_cmd = [str(bins["h1"])]
+    if args.fifo:
+        h1_cmd.append("--fifo")
+    capture_bench("H1 UART (PTY RTT, 1 kHz Paced WaitSet/Executor, EmptyPoll)", h1_cmd)
 
     # H2: GPIO v2
     if os.access(args.gpio_chip, os.R_OK | os.W_OK):
@@ -632,15 +645,18 @@ def main() -> None:
 
     # H3: SPI
     if os.access(args.spi_device, os.R_OK | os.W_OK):
+        h3_cmd = [
+            str(bins["h3"]),
+            "--device",
+            args.spi_device,
+            "--speed-hz",
+            str(args.spi_speed_hz),
+        ]
+        if args.fifo:
+            h3_cmd.append("--fifo")
         capture_bench(
             f"H3 SPI ({args.spi_device} @ {args.spi_speed_hz} Hz)",
-            [
-                str(bins["h3"]),
-                "--device",
-                args.spi_device,
-                "--speed-hz",
-                str(args.spi_speed_hz),
-            ],
+            h3_cmd,
         )
     else:
         print(f"SKIP H3: {args.spi_device} not accessible", flush=True)
@@ -673,7 +689,10 @@ def main() -> None:
         "--pwm-channel",
         str(args.pwm_channel),
     ]
-    capture_bench("H5 HAL Audit & Combined 1 kHz Control Loop", [str(bins["h5"]), *h5_args])
+    h5_cmd = [str(bins["h5"]), *h5_args]
+    if args.fifo:
+        h5_cmd.append("--fifo")
+    capture_bench("H5 HAL Audit & Combined 1 kHz Control Loop", h5_cmd)
 
     sanitizer_status = "SKIPPED"
     if not args.skip_sanitizer:

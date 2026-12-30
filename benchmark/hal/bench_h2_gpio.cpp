@@ -102,8 +102,20 @@ struct gpiod_line_request* openLibgpiodC(
         gpiod_line_settings_set_output_value(settings, GPIOD_LINE_VALUE_INACTIVE);
     }
     gpiod_request_config_set_consumer(req_cfg, "bench_gpiod_c");
-    std::vector<unsigned int> offs(offsets.begin(), offsets.end());
-    if (gpiod_line_config_add_line_settings(line_cfg, offs.data(), offs.size(), settings) != 0)
+    std::array<unsigned int, 64U> offs {};
+    if (offsets.size() > offs.size())
+    {
+        gpiod_request_config_free(req_cfg);
+        gpiod_line_config_free(line_cfg);
+        gpiod_line_settings_free(settings);
+        gpiod_chip_close(chip);
+        throw std::runtime_error("openLibgpiodC: offsets exceed 64");
+    }
+    for (std::size_t i = 0U; i < offsets.size(); ++i)
+    {
+        offs[i] = static_cast<unsigned int>(offsets[i]);
+    }
+    if (gpiod_line_config_add_line_settings(line_cfg, offs.data(), offsets.size(), settings) != 0)
     {
         gpiod_request_config_free(req_cfg);
         gpiod_line_config_free(line_cfg);
@@ -136,14 +148,21 @@ gpiod::line_request openLibgpiodCxx(
     {
         settings.set_output_value(gpiod::line::value::INACTIVE);
     }
-    gpiod::line::offsets offs;
-    offs.reserve(offsets.size());
-    for (const std::uint32_t o : offsets)
-    {
-        offs.push_back(o);
-    }
     gpiod::line_config line_cfg;
-    line_cfg.add_line_settings(offs, settings);
+    if (offsets.size() == 1U)
+    {
+        line_cfg.add_line_settings(gpiod::line::offset(offsets[0]), settings);
+    }
+    else
+    {
+        gpiod::line::offsets offs;
+        offs.reserve(offsets.size());
+        for (const std::uint32_t o : offsets)
+        {
+            offs.push_back(o);
+        }
+        line_cfg.add_line_settings(offs, settings);
+    }
     return chip.prepare_request()
         .set_consumer("bench_gpiod_cxx")
         .set_line_config(line_cfg)
@@ -948,6 +967,7 @@ int main(int argc, char** argv)
     try
     {
         bench::pinToCore(0);
+        bench::hal::warmUpCpuFreq(250ULL);
         const std::string chip_path =
             bench::hal::argString(argc, argv, "--chip", "/dev/gpiochip0");
         const std::string lines_csv = bench::hal::argString(

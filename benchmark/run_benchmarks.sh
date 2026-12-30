@@ -97,15 +97,17 @@ CXX_COMMON=(
 "${CXX_COMMON[@]}" "$BENCH_ROOT/src/bench_s4_serialized.cpp" -o "$BUILD_DIR/bench_s4_serialized" -lpthread -lrt
 "${CXX_COMMON[@]}" "$BENCH_ROOT/src/bench_s5_blackboard.cpp" -o "$BUILD_DIR/bench_s5_blackboard" -lpthread -lrt
 
-echo "=== [3/6] Building Eclipse iceoryx2 v0.11.0 peer benchmark (Rust --release) ==="
+RUST_NATIVE_FLAGS="-C target-cpu=native${RUSTFLAGS:+ $RUSTFLAGS}"
+
+echo "=== [3/6] Building Eclipse iceoryx2 v0.11.0 peer benchmark (Rust --release, target-cpu=native) ==="
 IOX2_STATUS="FAILED"
-if (cd "$BENCH_ROOT/iceoryx2_bench" && cargo build --release 2>&1 | tee "$SCRATCH/iceoryx2_build.log"); then
+if (cd "$BENCH_ROOT/iceoryx2_bench" && RUSTFLAGS="$RUST_NATIVE_FLAGS" cargo build --release 2>&1 | tee "$SCRATCH/iceoryx2_build.log"); then
     IOX2_STATUS="BUILT"
 fi
 
-echo "=== [4/6] Building HORUS v0.4.1 peer benchmark (Rust --release) ==="
+echo "=== [4/6] Building HORUS v0.4.1 peer benchmark (Rust --release, target-cpu=native) ==="
 HORUS_STATUS="FAILED"
-if (cd "$BENCH_ROOT/horus_bench" && cargo build --release 2>&1 | tee "$SCRATCH/horus_build.log"); then
+if (cd "$BENCH_ROOT/horus_bench" && RUSTFLAGS="$RUST_NATIVE_FLAGS" cargo build --release 2>&1 | tee "$SCRATCH/horus_build.log"); then
     HORUS_STATUS="BUILT"
 fi
 

@@ -151,7 +151,9 @@ void runH5aAudit(
         const int fd0 = countOpenFDs();
         mar::UARTOption opt {};
         opt.baud_rate = 2'000'000U;
+        AllocScope ctor_scope;
         mar::UART uart(pty.slave_path, opt);
+        const AllocSnap ctor_alloc = ctor_scope.stop();
         const int fds = countOpenFDs() - fd0;
         std::array<std::byte, 64U> buf {};
         AllocScope scope;
@@ -160,17 +162,19 @@ void runH5aAudit(
             const auto r = uart.readSome(buf);
             doNotOptimize(r);
         }
-        printAuditRow("UART", "miniAWARCH_uart", sizeof(mar::UART), fds, kIters, scope.stop(),
-                      "termios2_arbitrary_baud_O_NONBLOCK");
+        printAuditRow("UART", "miniAWARCH_uart", sizeof(mar::UART), ctor_alloc, fds, kIters,
+                      scope.stop(), "termios2_arbitrary_baud_O_NONBLOCK");
     }
     {
         PtyPair pty;
         const int fd0 = countOpenFDs();
+        AllocScope ctor_scope;
         serial_t* ser = serial_new();
         if (ser == nullptr || serial_open(ser, pty.slave_path.c_str(), 115200U) < 0)
         {
             throw std::runtime_error("audit c-periphery serial_open failed");
         }
+        const AllocSnap ctor_alloc = ctor_scope.stop();
         const int fds = countOpenFDs() - fd0;
         std::array<std::uint8_t, 64U> buf {};
         AllocScope scope;
@@ -179,16 +183,18 @@ void runH5aAudit(
             const int n = serial_read(ser, buf.data(), buf.size(), 0);
             doNotOptimize(n);
         }
-        printAuditRow("UART", "c_periphery_serial", sizeof(void*), fds, kIters, scope.stop(),
-                      "heap_handle_termios_std_baud_select");
+        printAuditRow("UART", "c_periphery_serial", sizeof(void*), ctor_alloc, fds, kIters,
+                      scope.stop(), "opaque_ptr_plus_ctor_heap_termios_std_baud_select");
         serial_close(ser);
         serial_free(ser);
     }
     {
         PtyPair pty;
         const int fd0 = countOpenFDs();
+        AllocScope ctor_scope;
         asio::io_context ioc;
         asio::serial_port port(ioc, pty.slave_path);
+        const AllocSnap ctor_alloc = ctor_scope.stop();
         const int fds = countOpenFDs() - fd0;
         std::array<std::byte, 16U> tx {};
         std::array<std::byte, 16U> rx {};
@@ -199,7 +205,7 @@ void runH5aAudit(
             asio::error_code ec;
             asio::read(port, asio::buffer(rx.data(), rx.size()), ec);
         }
-        printAuditRow("UART", "asio_serial_port", sizeof(asio::serial_port), fds, 200U,
+        printAuditRow("UART", "asio_serial_port", sizeof(asio::serial_port), ctor_alloc, fds, 200U,
                       scope.stop(), "io_context_epoll_fd_plus_port_fd");
         port.close();
     }
@@ -212,7 +218,9 @@ void runH5aAudit(
             const int fd0 = countOpenFDs();
             mar::GPIOOption opt {};
             opt.direction = mar::GPIODirection::Input;
+            AllocScope ctor_scope;
             mar::GPIO g(gpio_chip, offs, opt);
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             std::uint64_t bits = 0ULL;
             AllocScope scope;
@@ -221,21 +229,23 @@ void runH5aAudit(
                 (void)g.getValues(bits, 0xFULL);
                 doNotOptimize(bits);
             }
-            printAuditRow("GPIO_4L", "miniAWARCH_gpio", sizeof(mar::GPIO), fds, kIters,
+            printAuditRow("GPIO_4L", "miniAWARCH_gpio", sizeof(mar::GPIO), ctor_alloc, fds, kIters,
                           scope.stop(), "1_fd_1_ioctl_bitmask");
         }
         {
             const int fd0 = countOpenFDs();
+            std::array<unsigned int, 4U> uoffs { offs[0], offs[1], offs[2], offs[3] };
+            AllocScope ctor_scope;
             struct gpiod_chip* chip = gpiod_chip_open(gpio_chip.c_str());
             struct gpiod_line_settings* st = gpiod_line_settings_new();
             struct gpiod_line_config* lc = gpiod_line_config_new();
             gpiod_line_settings_set_direction(st, GPIOD_LINE_DIRECTION_INPUT);
-            std::array<unsigned int, 4U> uoffs { offs[0], offs[1], offs[2], offs[3] };
             gpiod_line_config_add_line_settings(lc, uoffs.data(), 4U, st);
             struct gpiod_line_request* req = gpiod_chip_request_lines(chip, nullptr, lc);
             gpiod_line_config_free(lc);
             gpiod_line_settings_free(st);
             gpiod_chip_close(chip);
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             std::array<enum gpiod_line_value, 4U> vals {};
             AllocScope scope;
@@ -244,19 +254,22 @@ void runH5aAudit(
                 (void)gpiod_line_request_get_values(req, vals.data());
                 doNotOptimize(vals[0]);
             }
-            printAuditRow("GPIO_4L", "libgpiod_c", sizeof(void*), fds, kIters, scope.stop(),
-                          "v2.3.2_C_opaque_heap_handle_1_fd");
+            printAuditRow("GPIO_4L", "libgpiod_c", sizeof(void*), ctor_alloc, fds, kIters,
+                          scope.stop(), "v2.3.2_C_opaque_ptr_plus_ctor_heap_1_fd");
             gpiod_line_request_release(req);
         }
         {
             const int fd0 = countOpenFDs();
+            const gpiod::line::offsets cxx_offs { offs[0], offs[1], offs[2], offs[3] };
+            AllocScope ctor_scope;
             gpiod::chip chip(gpio_chip);
             gpiod::line_settings st;
             st.set_direction(gpiod::line::direction::INPUT);
             gpiod::line_config lc;
-            lc.add_line_settings(gpiod::line::offsets { offs[0], offs[1], offs[2], offs[3] }, st);
+            lc.add_line_settings(cxx_offs, st);
             auto req = chip.prepare_request().set_line_config(lc).do_request();
             chip.close();
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             gpiod::line::values buf(4U);
             {
@@ -266,8 +279,9 @@ void runH5aAudit(
                     req.get_values(buf);
                     doNotOptimize(buf[0]);
                 }
-                printAuditRow("GPIO_4L", "libgpiod_cxx_prealloc", sizeof(gpiod::line_request), fds,
-                              kIters, scope.stop(), "v2.3.2_CXX_prealloc_vector_overload");
+                printAuditRow("GPIO_4L", "libgpiod_cxx_prealloc", sizeof(gpiod::line_request),
+                              ctor_alloc, fds, kIters, scope.stop(),
+                              "v2.3.2_CXX_prealloc_vector_overload");
             }
             {
                 AllocScope scope;
@@ -276,13 +290,15 @@ void runH5aAudit(
                     auto v = req.get_values();
                     doNotOptimize(v[0]);
                 }
-                printAuditRow("GPIO_4L", "libgpiod_cxx_vec", sizeof(gpiod::line_request), fds,
-                              kIters, scope.stop(), "v2.3.2_CXX_returns_new_vector_per_call");
+                printAuditRow("GPIO_4L", "libgpiod_cxx_vec", sizeof(gpiod::line_request),
+                              ctor_alloc, fds, kIters, scope.stop(),
+                              "v2.3.2_CXX_returns_new_vector_per_call");
             }
         }
         {
             const int fd0 = countOpenFDs();
             std::array<gpio_t*, 4U> hs {};
+            AllocScope ctor_scope;
             for (std::size_t i = 0U; i < 4U; ++i)
             {
                 hs[i] = gpio_new();
@@ -291,6 +307,7 @@ void runH5aAudit(
                     throw std::runtime_error("audit c-periphery gpio_open failed");
                 }
             }
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             AllocScope scope;
             for (std::uint64_t i = 0U; i < kIters; ++i)
@@ -302,8 +319,8 @@ void runH5aAudit(
                     doNotOptimize(v);
                 }
             }
-            printAuditRow("GPIO_4L", "c_periphery_gpio", sizeof(void*) * 4U, fds, kIters,
-                          scope.stop(), "v2.5.2_holds_chip_plus_line_2N_fds_N_ioctls");
+            printAuditRow("GPIO_4L", "c_periphery_gpio", sizeof(void*) * 4U, ctor_alloc, fds,
+                          kIters, scope.stop(), "v2.5.2_holds_chip_plus_line_2N_fds_N_ioctls");
             for (auto* h : hs)
             {
                 gpio_close(h);
@@ -321,7 +338,9 @@ void runH5aAudit(
             const int fd0 = countOpenFDs();
             mar::SPIOption opt {};
             opt.max_speed_hz = 10'000'000U;
+            AllocScope ctor_scope;
             mar::SPI spi(spi_dev, opt);
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             const std::array<mar::SPITransfer, 4U> batch {
                 mar::SPITransfer { tx[0], rx[0] },
@@ -335,16 +354,18 @@ void runH5aAudit(
                 (void)spi.transferBatch(batch);
                 doNotOptimize(rx[0][0]);
             }
-            printAuditRow("SPI_4Seg", "miniAWARCH_spi", sizeof(mar::SPI), fds, kIters,
+            printAuditRow("SPI_4Seg", "miniAWARCH_spi", sizeof(mar::SPI), ctor_alloc, fds, kIters,
                           scope.stop(), "inline_stack_16seg_zero_heap");
         }
         {
             const int fd0 = countOpenFDs();
+            AllocScope ctor_scope;
             spi_t* spi = spi_new();
             if (spi == nullptr || spi_open(spi, spi_dev.c_str(), 0U, 10'000'000U) < 0)
             {
                 throw std::runtime_error("audit c-periphery spi_open failed");
             }
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             std::array<spi_msg_t, 4U> msgs {};
             for (std::size_t i = 0U; i < 4U; ++i)
@@ -359,14 +380,16 @@ void runH5aAudit(
                 (void)spi_transfer_advanced(spi, msgs.data(), 4U);
                 doNotOptimize(rx[0][0]);
             }
-            printAuditRow("SPI_4Seg", "c_periphery_spi", sizeof(void*), fds, kIters, scope.stop(),
-                          "v2.5.2_C99_VLA_batch");
+            printAuditRow("SPI_4Seg", "c_periphery_spi", sizeof(void*), ctor_alloc, fds, kIters,
+                          scope.stop(), "v2.5.2_opaque_ptr_plus_ctor_heap_C99_VLA_batch");
             spi_close(spi);
             spi_free(spi);
         }
         {
             const int fd0 = countOpenFDs();
+            AllocScope ctor_scope;
             const int fd = ::open(spi_dev.c_str(), O_RDWR | O_CLOEXEC);
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             const unsigned long req = mar::hal::details::spiMessageIoctl(4U);
             AllocScope scope;
@@ -384,8 +407,8 @@ void runH5aAudit(
                 (void)::ioctl(fd, req, tr);
                 std::free(tr);
             }
-            printAuditRow("SPI_4Seg", "spidev_test_calloc", sizeof(int), fds, kIters, scope.stop(),
-                          "calloc_per_batch_128B");
+            printAuditRow("SPI_4Seg", "spidev_test_calloc", sizeof(int), ctor_alloc, fds, kIters,
+                          scope.stop(), "calloc_per_batch_128B");
             ::close(fd);
         }
     }
@@ -403,7 +426,9 @@ void runH5aAudit(
             opt.enabled = false;
             opt.disable_on_close = true;
             opt.unexport_on_close = true;
+            AllocScope ctor_scope;
             mar::PWM pwm(pwm_chip, pwm_channel, opt);
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             AllocScope scope;
             for (std::uint64_t i = 0U; i < kIters; ++i)
@@ -412,26 +437,36 @@ void runH5aAudit(
                     mar::Duration::fromNanoseconds(1'000'000LL + static_cast<std::int64_t>(i * 1000U))
                 );
             }
-            printAuditRow("PWM", "miniAWARCH_pwm", sizeof(mar::PWM), fds, kIters, scope.stop(),
-                          "preopened_fds_pwrite_zero_heap");
+            printAuditRow("PWM", "miniAWARCH_pwm", sizeof(mar::PWM), ctor_alloc, fds, kIters,
+                          scope.stop(), "preopened_fds_pwrite_zero_heap");
         }
         ensurePwmUnexported(pwm_chip, pwm_channel);
         {
             const int fd0 = countOpenFDs();
+            AllocScope ctor_scope;
             pwm_t* p = pwm_new();
             if (p == nullptr || pwm_open(p, pwm_chip, pwm_channel) < 0
                 || pwm_set_period_ns(p, 20'000'000ULL) < 0)
             {
                 throw std::runtime_error("audit c-periphery pwm init failed");
             }
+            const AllocSnap ctor_alloc = ctor_scope.stop();
             const int fds = countOpenFDs() - fd0;
             AllocScope scope;
             for (std::uint64_t i = 0U; i < kIters; ++i)
             {
                 (void)pwm_set_duty_cycle_ns(p, 1'000'000ULL + i * 1000ULL);
             }
-            printAuditRow("PWM", "c_periphery_pwm", sizeof(void*), fds, kIters, scope.stop(),
-                          "v2.5.2_0_held_fds_open_write_close_every_tick");
+            printAuditRow(
+                "PWM",
+                "c_periphery_pwm",
+                sizeof(void*),
+                ctor_alloc,
+                fds,
+                kIters,
+                scope.stop(),
+                "v2.5.2_opaque_ptr_plus_ctor_heap_open_write_close_every_tick"
+            );
             pwm_close(p);
             pwm_free(p);
         }
@@ -451,8 +486,8 @@ void runH5aAudit(
                 std::ofstream ofs(duty_path);
                 ofs << (1'000'000ULL + i * 1000ULL) << '\n';
             }
-            printAuditRow("PWM", "naive_pwm_ofstream", sizeof(std::ofstream), 0, kIters,
-                          scope.stop(), "std_ofstream_open_write_close_per_tick");
+            printAuditRow("PWM", "naive_pwm_ofstream", sizeof(std::ofstream), AllocSnap {}, 0,
+                          kIters, scope.stop(), "std_ofstream_open_write_close_per_tick");
         }
         ensurePwmUnexported(pwm_chip, pwm_channel);
     }
@@ -464,7 +499,8 @@ void runH5bCombined1kHzLoop(
     const std::string& spi_dev,
     std::uint32_t pwm_chip,
     std::uint32_t pwm_channel,
-    std::size_t ticks
+    std::size_t ticks,
+    bool use_fifo
 )
 {
     PtyPair pty;
@@ -642,7 +678,8 @@ void runH5bCombined1kHzLoop(
     row.fd_delta = fd_delta;
     row.ru = bench::diffRusage(ru_start, ru_end);
     row.errors = 0U;
-    row.note = "missed_ticks=" + std::to_string(missed);
+    row.note = "missed_ticks=" + std::to_string(missed)
+        + (use_fifo ? ";sched=fifo" : ";sched=other");
     printHalCsvRow(row);
 }
 
@@ -653,6 +690,16 @@ int main(int argc, char** argv)
     try
     {
         bench::pinToCore(0);
+        const bool sanitizer_mode = bench::hal::hasArg(argc, argv, "--sanitizer");
+        const bool use_fifo = bench::hal::hasArg(argc, argv, "--fifo");
+        if (use_fifo && !sanitizer_mode)
+        {
+            bench::hal::enableSchedFifoOrThrow(50);
+        }
+        if (!sanitizer_mode)
+        {
+            bench::hal::warmUpCpuFreq(250ULL);
+        }
         const std::string gpio_chip =
             bench::hal::argString(argc, argv, "--gpio-chip", "/dev/gpiochip0");
         const std::string gpio_lines_csv =
@@ -665,7 +712,6 @@ int main(int argc, char** argv)
             static_cast<std::uint32_t>(bench::hal::argU64(argc, argv, "--pwm-channel", 0U));
         const std::size_t ticks =
             static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--ticks", 1000U));
-        const bool sanitizer_mode = bench::hal::hasArg(argc, argv, "--sanitizer");
 
         const std::vector<std::uint32_t> gpio_lines = bench::hal::parseU32List(gpio_lines_csv);
         verifySafePwmChip(pwm_chip);
@@ -680,7 +726,8 @@ int main(int argc, char** argv)
                 spi_dev,
                 pwm_chip,
                 pwm_channel,
-                sanitizer_mode ? 200U : ticks
+                sanitizer_mode ? 200U : ticks,
+                use_fifo && !sanitizer_mode
             );
         }
         if (sanitizer_mode)

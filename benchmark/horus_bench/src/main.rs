@@ -1737,7 +1737,7 @@ fn run_s4_serde_publisher(
     let topic_name = format!("bench.horus.s4.{}", tag);
 
     let tx: Topic<NestedFrameSerde> = Topic::with_capacity(&topic_name, 32, None)?;
-    let mut msg = make_nested_4k();
+    let msg = make_nested_4k();
     let wire_sz = bincode::serialized_size(&msg)?;
     coord.get().wire_bytes.value.store(wire_sz, Ordering::Release);
 
@@ -1751,9 +1751,10 @@ fn run_s4_serde_publisher(
         if i == (warmup as u64) + 1 {
             ru_start = read_rusage();
         }
-        msg.seq = i;
-        msg.send_ns = now_ns();
-        tx.send(msg.clone());
+        let mut out = msg.clone();
+        out.seq = i;
+        out.send_ns = now_ns();
+        tx.send(out);
         while coord.get().ack[0].value.load(Ordering::Acquire) < i {
             std::hint::spin_loop();
         }

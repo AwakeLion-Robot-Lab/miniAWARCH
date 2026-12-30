@@ -363,11 +363,11 @@ fn read_u64_ne(bytes: &[u8], offset: usize) -> u64 {
 fn topic<T: Clone + Send + Sync + serde::Serialize + for<'de> serde::Deserialize<'de> + 'static>(
     n: &str,
 ) -> Result<Topic<T>, Box<dyn std::error::Error>> {
-    Ok(Topic::with_capacity(n, 128, None)?)
+    Ok(Topic::with_capacity(n, 8, None)?)
 }
 
 fn image_topic(n: &str) -> Result<Topic<Image>, Box<dyn std::error::Error>> {
-    Ok(Topic::with_capacity(n, 128, None)?)
+    Ok(Topic::with_capacity(n, 8, None)?)
 }
 
 fn make_image(payload: usize, seq: u64, epoch: u64) -> Result<Image, Box<dyn std::error::Error>> {
@@ -398,7 +398,7 @@ fn pace_sleep(next_ns: &mut u64, period_ns: u64, stop: &AtomicU64) -> u64 {
         if left > 2_000_000 {
             thread::sleep(Duration::from_micros(((left - 1_000_000) / 1000).min(10_000)));
         } else {
-            thread::yield_now();
+            std::hint::spin_loop();
         }
     }
     0
@@ -489,7 +489,7 @@ where
                 thread::sleep(Duration::from_millis(delay_ms));
             }
         } else {
-            thread::yield_now();
+            std::hint::spin_loop();
         }
     }
     recorder.store_max_into(c);
@@ -1008,7 +1008,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                             c.epoch_received.fetch_add(1, Ordering::Release);
                         }
                     } else {
-                        thread::yield_now();
+                        std::hint::spin_loop();
                     }
                 }
             }
@@ -1024,7 +1024,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 } else if Instant::now() >= deadline {
                     return Err("HORUS grace subscriber receive timeout".into());
                 } else {
-                    thread::yield_now();
+                    std::hint::spin_loop();
                 }
             }
         }
@@ -1038,7 +1038,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 if Instant::now() >= deadline || c.stop.load(Ordering::Acquire) != 0 {
                     return Err("HORUS hold subscriber receive timeout".into());
                 }
-                thread::yield_now();
+                std::hint::spin_loop();
             };
             c.holding.store(1, Ordering::Release);
             while c.stop.load(Ordering::Acquire) == 0 {

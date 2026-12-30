@@ -39,9 +39,12 @@ namespace {
 using bench::hal::AllocScope;
 using bench::hal::AllocSnap;
 using bench::hal::HalCsvRow;
+using bench::hal::InterleavedAccum;
+using bench::hal::accumulateTimedRound;
 using bench::hal::countOpenFDs;
 using bench::hal::doNotOptimize;
 using bench::hal::printHalCsvRow;
+using bench::hal::runAlternatingRounds;
 
 constexpr std::uint32_t kCommonBaud = 115'200U;
 
@@ -523,10 +526,15 @@ void runPacedProducer(
     std::size_t warmup,
     std::size_t count,
     std::atomic<bool>& receiver_ready,
-    int core
+    int core,
+    bool use_fifo
 )
 {
     bench::pinToCore(core);
+    if (use_fifo)
+    {
+        bench::hal::enableSchedFifoOrThrow(50);
+    }
     while (!receiver_ready.load(std::memory_order_acquire))
     {
         bench::cpuPause();
@@ -558,8 +566,10 @@ void runPacedProducer(
     }
 }
 
-void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
+void runH1bPaced1kHz(std::size_t warmup, std::size_t count, bool use_fifo)
 {
+    const std::string sched_suffix = use_fifo ? "_fifo" : "";
+
     // 1. raw_termios2
     {
         PtyPair pty;
@@ -568,7 +578,15 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         const int fd_delta = countOpenFDs() - fd_before;
 
         std::atomic<bool> ready { false };
-        std::thread prod(runPacedProducer, pty.master_fd, warmup, count, std::ref(ready), 1);
+        std::thread prod(
+            runPacedProducer,
+            pty.master_fd,
+            warmup,
+            count,
+            std::ref(ready),
+            1,
+            use_fifo
+        );
 
         std::vector<std::uint64_t> samples;
         bench::preTouchSamples(samples, count);
@@ -613,7 +631,7 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         row.fd_delta = fd_delta;
         row.ru = bench::diffRusage(ru_start, ru_end);
         row.errors = errors;
-        row.note = "ppoll_nonblock";
+        row.note = "ppoll_nonblock" + sched_suffix;
         printHalCsvRow(row);
     }
 
@@ -633,7 +651,15 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         }
 
         std::atomic<bool> ready { false };
-        std::thread prod(runPacedProducer, pty.master_fd, warmup, count, std::ref(ready), 1);
+        std::thread prod(
+            runPacedProducer,
+            pty.master_fd,
+            warmup,
+            count,
+            std::ref(ready),
+            1,
+            use_fifo
+        );
 
         std::vector<std::uint64_t> samples;
         bench::preTouchSamples(samples, count);
@@ -701,7 +727,7 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         row.fd_delta = fd_delta;
         row.ru = bench::diffRusage(ru_start, ru_end);
         row.errors = errors;
-        row.note = "UART_WaitSet";
+        row.note = "UART_WaitSet" + sched_suffix;
         printHalCsvRow(row);
     }
 
@@ -735,7 +761,15 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         AllocSnap alloc {};
 
         std::atomic<bool> ready { false };
-        std::thread prod(runPacedProducer, pty.master_fd, warmup, count, std::ref(ready), 1);
+        std::thread prod(
+            runPacedProducer,
+            pty.master_fd,
+            warmup,
+            count,
+            std::ref(ready),
+            1,
+            use_fifo
+        );
         ready.store(true, std::memory_order_release);
 
         bool done = false;
@@ -831,7 +865,7 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         row.fd_delta = fd_delta;
         row.ru = bench::diffRusage(ru_start, ru_end);
         row.errors = errors;
-        row.note = "WaitSet_Event_plus_UART_fd";
+        row.note = "WaitSet_Event_plus_UART_fd" + sched_suffix;
         printHalCsvRow(row);
     }
 
@@ -847,7 +881,15 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         const int fd_delta = countOpenFDs() - fd_before;
 
         std::atomic<bool> ready { false };
-        std::thread prod(runPacedProducer, pty.master_fd, warmup, count, std::ref(ready), 1);
+        std::thread prod(
+            runPacedProducer,
+            pty.master_fd,
+            warmup,
+            count,
+            std::ref(ready),
+            1,
+            use_fifo
+        );
 
         std::vector<std::uint64_t> samples;
         bench::preTouchSamples(samples, count);
@@ -906,7 +948,7 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         row.fd_delta = fd_delta;
         row.ru = bench::diffRusage(ru_start, ru_end);
         row.errors = errors;
-        row.note = "v2.5.2_select_loop";
+        row.note = "v2.5.2_select_loop" + sched_suffix;
         printHalCsvRow(row);
     }
 
@@ -991,7 +1033,15 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         };
 
         std::atomic<bool> ready { false };
-        std::thread prod(runPacedProducer, pty.master_fd, warmup, count, std::ref(ready), 1);
+        std::thread prod(
+            runPacedProducer,
+            pty.master_fd,
+            warmup,
+            count,
+            std::ref(ready),
+            1,
+            use_fifo
+        );
         start_read();
         ready.store(true, std::memory_order_release);
         ioc.run();
@@ -1010,110 +1060,27 @@ void runH1bPaced1kHz(std::size_t warmup, std::size_t count)
         row.fd_delta = fd_delta;
         row.ru = bench::diffRusage(ru_start, ru_end);
         row.errors = errors;
-        row.note = "asio_1.32_epoll_async_read";
+        row.note = "asio_1.32_epoll_async_read" + sched_suffix;
         printHalCsvRow(row);
     }
 }
 
 void runH1cNonblockPollAndBaud(std::size_t iters)
 {
-    // Empty non-blocking readSome() micro-overhead & non-standard robotics baud (420 kbps CRSF via termios2 BOTHER)
     constexpr std::uint32_t kArbitraryBaud = 420'000U;
-    PtyPair pty;
+    constexpr std::size_t kRounds = 4U;
+    const std::size_t per_round = std::max<std::size_t>(iters / kRounds, 1U);
+    const std::size_t total_iters = per_round * kRounds;
+
+    PtyPair pty_mar;
     mar::UARTOption opt {};
     opt.baud_rate = kArbitraryBaud;
-    mar::UART uart(pty.slave_path, opt);
+    mar::UART uart(pty_mar.slave_path, opt);
     const std::uint32_t readback_baud = uart.getBaudRate();
 
-    std::array<std::byte, 64U> rx {};
-    std::vector<std::uint64_t> samples;
-    bench::preTouchSamples(samples, iters);
-
-    for (std::size_t i = 0U; i < 500U; ++i)
-    {
-        auto r = uart.readSome(rx);
-        doNotOptimize(r);
-    }
-
-    const bench::RusageSnap ru_start = bench::readRusage();
-    const std::uint64_t t0 = bench::nowNs();
-    AllocScope alloc_scope;
-    std::uint64_t errors = 0U;
-    for (std::size_t i = 0U; i < iters; ++i)
-    {
-        const std::uint64_t s0 = bench::nowNs();
-        const auto r = uart.readSome(rx);
-        const std::uint64_t s1 = bench::nowNs();
-        if (r.status != mar::UARTStatus::WouldBlock)
-        {
-            ++errors;
-        }
-        samples.push_back(s1 - s0);
-    }
-    const AllocSnap alloc = alloc_scope.stop();
-    const std::uint64_t t1 = bench::nowNs();
-    const bench::RusageSnap ru_end = bench::readRusage();
-
-    HalCsvRow row {};
-    row.scenario = "H1c_UART_EmptyPoll";
-    row.peripheral = "UART";
-    row.library = "miniAWARCH_uart";
-    row.operation = "readSome_wouldblock";
-    row.param_size = rx.size();
-    row.param_count = 1U;
-    row.stats = bench::computeStats(samples, t1 - t0);
-    row.alloc = alloc;
-    row.fd_delta = 1;
-    row.ru = bench::diffRusage(ru_start, ru_end);
-    row.errors = errors;
-    row.note = "termios2_baud_" + std::to_string(readback_baud);
-    printHalCsvRow(row);
-
-    // Compare against raw non-blocking read() -> EAGAIN
     PtyPair pty_raw;
     const int rfd = openRawTermios2(pty_raw.slave_path, kArbitraryBaud);
-    samples.clear();
-    for (std::size_t i = 0U; i < 500U; ++i)
-    {
-        const ssize_t n = ::read(rfd, rx.data(), rx.size());
-        doNotOptimize(n);
-    }
-    const bench::RusageSnap ru2_start = bench::readRusage();
-    const std::uint64_t t2_0 = bench::nowNs();
-    AllocScope alloc2;
-    std::uint64_t errors2 = 0U;
-    for (std::size_t i = 0U; i < iters; ++i)
-    {
-        const std::uint64_t s0 = bench::nowNs();
-        const ssize_t n = ::read(rfd, rx.data(), rx.size());
-        const std::uint64_t s1 = bench::nowNs();
-        if (n >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK))
-        {
-            ++errors2;
-        }
-        samples.push_back(s1 - s0);
-    }
-    const AllocSnap alloc2_snap = alloc2.stop();
-    const std::uint64_t t2_1 = bench::nowNs();
-    const bench::RusageSnap ru2_end = bench::readRusage();
-    ::close(rfd);
 
-    HalCsvRow row2 {};
-    row2.scenario = "H1c_UART_EmptyPoll";
-    row2.peripheral = "UART";
-    row2.library = "raw_termios2";
-    row2.operation = "read_eagain";
-    row2.param_size = rx.size();
-    row2.param_count = 1U;
-    row2.stats = bench::computeStats(samples, t2_1 - t2_0);
-    row2.alloc = alloc2_snap;
-    row2.fd_delta = 1;
-    row2.ru = bench::diffRusage(ru2_start, ru2_end);
-    row2.errors = errors2;
-    row2.note = "termios2_baud_420000";
-    printHalCsvRow(row2);
-
-    // Compare against c-periphery serial_read(timeout_ms = 0) (uses select + 0 timeout)
     PtyPair pty_cp;
     serial_t* ser = serial_new();
     const bool cp_open_ok = (serial_open(ser, pty_cp.slave_path.c_str(), kArbitraryBaud) == 0);
@@ -1130,52 +1097,120 @@ void runH1cNonblockPollAndBaud(std::size_t iters)
     {
         if (serial_open(ser, pty_cp.slave_path.c_str(), kCommonBaud) < 0)
         {
+            ::close(rfd);
+            serial_free(ser);
             throw std::runtime_error("c-periphery serial_open fallback failed");
         }
     }
-    samples.clear();
-    for (std::size_t i = 0U; i < 500U; ++i)
+
+    std::array<std::byte, 64U> rx {};
+    struct PollCase {
+        std::string library;
+        std::string operation;
+        std::string note;
+        InterleavedAccum acc {};
+        std::function<void(std::size_t, std::size_t, InterleavedAccum&)> run_round;
+    };
+
+    auto noop_setup = [](std::size_t) {};
+    auto expect_ok = [](bool ok) { return ok; };
+
+    std::array<PollCase, 3U> cases { {
+        PollCase {
+            "raw_termios2",
+            "read_eagain",
+            "termios2_baud_420000",
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    noop_setup,
+                    [rfd, &rx](std::size_t) {
+                        const ssize_t n = ::read(rfd, rx.data(), rx.size());
+                        return n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK);
+                    },
+                    expect_ok
+                );
+            },
+        },
+        PollCase {
+            "miniAWARCH_uart",
+            "readSome_wouldblock",
+            "termios2_baud_" + std::to_string(readback_baud),
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    noop_setup,
+                    [&uart, &rx](std::size_t) {
+                        return uart.readSome(rx).status == mar::UARTStatus::WouldBlock;
+                    },
+                    expect_ok
+                );
+            },
+        },
+        PollCase {
+            "c_periphery_serial",
+            "serial_read_timeout0",
+            cp_open_ok
+                ? ("termios_baud_" + std::to_string(cp_readback_baud))
+                : "420kbps_rejected_fallback_115200",
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    noop_setup,
+                    [ser, &rx](std::size_t) {
+                        return serial_read(
+                                   ser,
+                                   reinterpret_cast<std::uint8_t*>(rx.data()),
+                                   rx.size(),
+                                   0
+                               )
+                            == 0;
+                    },
+                    expect_ok
+                );
+            },
+        },
+    } };
+
+    for (auto& c : cases)
     {
-        const int n = serial_read(ser, reinterpret_cast<std::uint8_t*>(rx.data()), rx.size(), 0);
-        doNotOptimize(n);
+        bench::preTouchSamples(c.acc.samples, total_iters);
     }
-    const bench::RusageSnap ru3_start = bench::readRusage();
-    const std::uint64_t t3_0 = bench::nowNs();
-    AllocScope alloc3;
-    std::uint64_t errors3 = 0U;
-    for (std::size_t i = 0U; i < iters; ++i)
-    {
-        const std::uint64_t s0 = bench::nowNs();
-        const int n = serial_read(ser, reinterpret_cast<std::uint8_t*>(rx.data()), rx.size(), 0);
-        const std::uint64_t s1 = bench::nowNs();
-        if (n != 0)
-        {
-            ++errors3;
-        }
-        samples.push_back(s1 - s0);
-    }
-    const AllocSnap alloc3_snap = alloc3.stop();
-    const std::uint64_t t3_1 = bench::nowNs();
-    const bench::RusageSnap ru3_end = bench::readRusage();
+
+    runAlternatingRounds(cases, kRounds, [per_round](std::size_t r, PollCase& c) {
+        c.run_round(r == 0U ? 500U : 0U, per_round, c.acc);
+    });
+
+    ::close(rfd);
     serial_close(ser);
     serial_free(ser);
 
-    HalCsvRow row3 {};
-    row3.scenario = "H1c_UART_EmptyPoll";
-    row3.peripheral = "UART";
-    row3.library = "c_periphery_serial";
-    row3.operation = "serial_read_timeout0";
-    row3.param_size = rx.size();
-    row3.param_count = 1U;
-    row3.stats = bench::computeStats(samples, t3_1 - t3_0);
-    row3.alloc = alloc3_snap;
-    row3.fd_delta = 1;
-    row3.ru = bench::diffRusage(ru3_start, ru3_end);
-    row3.errors = errors3;
-    row3.note = cp_open_ok
-        ? ("termios_baud_" + std::to_string(cp_readback_baud))
-        : "420kbps_rejected_fallback_115200";
-    printHalCsvRow(row3);
+    for (auto& c : cases)
+    {
+        HalCsvRow row {};
+        row.scenario = "H1c_UART_EmptyPoll";
+        row.peripheral = "UART";
+        row.library = c.library;
+        row.operation = c.operation;
+        row.param_size = rx.size();
+        row.param_count = 1U;
+        row.stats = bench::computeStats(c.acc.samples, c.acc.elapsed_ns);
+        row.alloc = c.acc.alloc;
+        row.fd_delta = 1;
+        row.ru = c.acc.ru;
+        row.errors = c.acc.errors;
+        row.note = c.note;
+        printHalCsvRow(row);
+    }
 }
 
 void waitReadableBytes(int slave_fd, std::size_t expected)
@@ -1195,141 +1230,199 @@ void waitReadableBytes(int slave_fd, std::size_t expected)
 
 void runH1dBufferedDrain(std::size_t iters)
 {
-    // Single-thread pre-buffered 64 B frame drain: isolates direct read() vs select()+read()
+    constexpr std::size_t kRounds = 4U;
+    const std::size_t per_round = std::max<std::size_t>(iters / kRounds, 1U);
+    const std::size_t total_iters = per_round * kRounds;
+
     std::array<std::byte, 64U> tx {};
     std::array<std::byte, 64U> rx {};
     for (std::size_t i = 0U; i < tx.size(); ++i)
     {
         tx[i] = static_cast<std::byte>(i);
     }
-    std::vector<std::uint64_t> samples;
-    bench::preTouchSamples(samples, iters);
 
-    auto measure_drain = [&](const std::string& lib, const std::string& note, int fd_delta,
-                             int master_fd, int slave_fd, auto&& drain_fn) {
-        samples.clear();
-        for (std::size_t i = 0U; i < 200U; ++i)
-        {
-            writeAllFd(master_fd, tx.data(), tx.size());
-            waitReadableBytes(slave_fd, tx.size());
-            drain_fn();
-        }
-        std::uint64_t errors = 0U;
-        const bench::RusageSnap ru_start = bench::readRusage();
-        const std::uint64_t t0 = bench::nowNs();
-        AllocScope scope;
-        for (std::size_t i = 0U; i < iters; ++i)
-        {
-            writeAllFd(master_fd, tx.data(), tx.size());
-            waitReadableBytes(slave_fd, tx.size());
-            const std::uint64_t s0 = bench::nowNs();
-            drain_fn();
-            const std::uint64_t s1 = bench::nowNs();
-            if (std::memcmp(tx.data(), rx.data(), tx.size()) != 0)
-            {
-                ++errors;
-            }
-            samples.push_back(s1 - s0);
-        }
-        const AllocSnap alloc = scope.stop();
-        const std::uint64_t t1 = bench::nowNs();
-        const bench::RusageSnap ru_end = bench::readRusage();
+    PtyPair pty_raw;
+    const int raw_fd = openRawTermios2(pty_raw.slave_path, kCommonBaud);
 
-        HalCsvRow row {};
-        row.scenario = "H1d_UART_BufferedRead";
-        row.peripheral = "UART";
-        row.library = lib;
-        row.operation = "drain_queued_64b";
-        row.param_size = tx.size();
-        row.param_count = 1U;
-        row.stats = bench::computeStats(samples, t1 - t0);
-        row.alloc = alloc;
-        row.fd_delta = fd_delta;
-        row.ru = bench::diffRusage(ru_start, ru_end);
-        row.errors = errors;
-        row.note = note;
-        printHalCsvRow(row);
+    PtyPair pty_mar;
+    mar::UARTOption opt {};
+    opt.baud_rate = kCommonBaud;
+    mar::UART uart(pty_mar.slave_path, opt);
+
+    PtyPair pty_cp;
+    serial_t* ser = serial_new();
+    if (ser == nullptr || serial_open(ser, pty_cp.slave_path.c_str(), kCommonBaud) < 0)
+    {
+        ::close(raw_fd);
+        serial_free(ser);
+        throw std::runtime_error("H1d c-periphery open failed");
+    }
+
+    PtyPair pty_asio;
+    asio::io_context ioc;
+    asio::serial_port port(ioc, pty_asio.slave_path);
+    port.set_option(asio::serial_port_base::baud_rate(kCommonBaud));
+    setRawTermiosOnFd(port.native_handle());
+
+    struct DrainCase {
+        std::string library;
+        std::string note;
+        int fd_delta;
+        InterleavedAccum acc {};
+        std::function<void(std::size_t, std::size_t, InterleavedAccum&)> run_round;
     };
 
-    // 1. raw_termios2
-    {
-        PtyPair pty;
-        const int fd = openRawTermios2(pty.slave_path, kCommonBaud);
-        measure_drain("raw_termios2", "1_syscall_read", 1, pty.master_fd, fd, [&]() {
-            readAllFdPoll(fd, rx.data(), rx.size());
-        });
-        ::close(fd);
-    }
+    auto verify_rx = [&tx, &rx](int) {
+        return std::memcmp(tx.data(), rx.data(), tx.size()) == 0;
+    };
 
-    // 2. miniAWARCH_uart
-    {
-        PtyPair pty;
-        mar::UARTOption opt {};
-        opt.baud_rate = kCommonBaud;
-        mar::UART uart(pty.slave_path, opt);
-        measure_drain("miniAWARCH_uart", "1_syscall_readSome", 1, pty.master_fd, uart.getFD(), [&]() {
-            std::size_t got = 0U;
-            while (got < rx.size())
-            {
-                const auto r = uart.readSome(std::span<std::byte>(rx).subspan(got));
-                if (r.ok())
-                {
-                    got += r.bytes;
-                }
-            }
-        });
-    }
-
-    // 3. c_periphery_serial
-    {
-        PtyPair pty;
-        serial_t* ser = serial_new();
-        if (ser == nullptr || serial_open(ser, pty.slave_path.c_str(), kCommonBaud) < 0)
-        {
-            throw std::runtime_error("H1d c-periphery open failed");
-        }
-        measure_drain(
+    std::array<DrainCase, 4U> cases { {
+        DrainCase {
+            "raw_termios2",
+            "1_syscall_read",
+            1,
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    [&](std::size_t) {
+                        writeAllFd(pty_raw.master_fd, tx.data(), tx.size());
+                        waitReadableBytes(raw_fd, tx.size());
+                    },
+                    [raw_fd, &rx](std::size_t) {
+                        readAllFdPoll(raw_fd, rx.data(), rx.size());
+                        return 0;
+                    },
+                    verify_rx
+                );
+            },
+        },
+        DrainCase {
+            "miniAWARCH_uart",
+            "1_syscall_readSome",
+            1,
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    [&](std::size_t) {
+                        writeAllFd(pty_mar.master_fd, tx.data(), tx.size());
+                        waitReadableBytes(uart.getFD(), tx.size());
+                    },
+                    [&uart, &rx](std::size_t) {
+                        std::size_t got = 0U;
+                        while (got < rx.size())
+                        {
+                            const auto r = uart.readSome(std::span<std::byte>(rx).subspan(got));
+                            if (r.ok())
+                            {
+                                got += r.bytes;
+                            }
+                            else if (r.status != mar::UARTStatus::WouldBlock)
+                            {
+                                throw std::runtime_error("H1d miniAWARCH readSome failed");
+                            }
+                        }
+                        return 0;
+                    },
+                    verify_rx
+                );
+            },
+        },
+        DrainCase {
             "c_periphery_serial",
             "2_syscalls_select_plus_read",
             1,
-            pty.master_fd,
-            serial_fd(ser),
-            [&]() {
-                const int n =
-                    serial_read(ser, reinterpret_cast<std::uint8_t*>(rx.data()), rx.size(), 100);
-                if (n != static_cast<int>(rx.size()))
-                {
-                    throw std::runtime_error("H1d c-periphery short read");
-                }
-            }
-        );
-        serial_close(ser);
-        serial_free(ser);
-    }
-
-    // 4. asio_serial_sync
-    {
-        PtyPair pty;
-        asio::io_context ioc;
-        asio::serial_port port(ioc, pty.slave_path);
-        port.set_option(asio::serial_port_base::baud_rate(kCommonBaud));
-        setRawTermiosOnFd(port.native_handle());
-        measure_drain(
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    [&](std::size_t) {
+                        writeAllFd(pty_cp.master_fd, tx.data(), tx.size());
+                        waitReadableBytes(serial_fd(ser), tx.size());
+                    },
+                    [ser, &rx](std::size_t) {
+                        const int n = serial_read(
+                            ser,
+                            reinterpret_cast<std::uint8_t*>(rx.data()),
+                            rx.size(),
+                            100
+                        );
+                        if (n != static_cast<int>(rx.size()))
+                        {
+                            throw std::runtime_error("H1d c-periphery short read");
+                        }
+                        return 0;
+                    },
+                    verify_rx
+                );
+            },
+        },
+        DrainCase {
             "asio_serial_sync",
             "asio_read_64b",
             4,
-            pty.master_fd,
-            port.native_handle(),
-            [&]() {
-                asio::error_code ec;
-                asio::read(port, asio::buffer(rx.data(), rx.size()), ec);
-                if (ec)
-                {
-                    throw std::runtime_error("H1d asio::read failed");
-                }
-            }
-        );
-        port.close();
+            {},
+            [&](std::size_t w, std::size_t cnt, InterleavedAccum& acc) {
+                accumulateTimedRound(
+                    acc,
+                    w,
+                    cnt,
+                    [&](std::size_t) {
+                        writeAllFd(pty_asio.master_fd, tx.data(), tx.size());
+                        waitReadableBytes(port.native_handle(), tx.size());
+                    },
+                    [&port, &rx](std::size_t) {
+                        asio::error_code ec;
+                        asio::read(port, asio::buffer(rx.data(), rx.size()), ec);
+                        if (ec)
+                        {
+                            throw std::runtime_error("H1d asio::read failed");
+                        }
+                        return 0;
+                    },
+                    verify_rx
+                );
+            },
+        },
+    } };
+
+    for (auto& c : cases)
+    {
+        bench::preTouchSamples(c.acc.samples, total_iters);
+    }
+
+    runAlternatingRounds(cases, kRounds, [per_round](std::size_t r, DrainCase& c) {
+        c.run_round(r == 0U ? 200U : 0U, per_round, c.acc);
+    });
+
+    port.close();
+    serial_close(ser);
+    serial_free(ser);
+    ::close(raw_fd);
+
+    for (auto& c : cases)
+    {
+        HalCsvRow row {};
+        row.scenario = "H1d_UART_BufferedRead";
+        row.peripheral = "UART";
+        row.library = c.library;
+        row.operation = "drain_queued_64b";
+        row.param_size = tx.size();
+        row.param_count = 1U;
+        row.stats = bench::computeStats(c.acc.samples, c.acc.elapsed_ns);
+        row.alloc = c.acc.alloc;
+        row.fd_delta = c.fd_delta;
+        row.ru = c.acc.ru;
+        row.errors = c.acc.errors;
+        row.note = c.note;
+        printHalCsvRow(row);
     }
 }
 
@@ -1340,19 +1433,25 @@ int main(int argc, char** argv)
     try
     {
         bench::pinToCore(0);
+        const bool use_fifo = bench::hal::hasArg(argc, argv, "--fifo");
+        if (use_fifo)
+        {
+            bench::hal::enableSchedFifoOrThrow(50);
+        }
+        bench::hal::warmUpCpuFreq(250ULL);
         const std::size_t rtt_warmup =
             static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--rtt-warmup", 200U));
         const std::size_t rtt_iters =
             static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--rtt-iters", 2000U));
         const std::size_t paced_warmup =
-            static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--paced-warmup", 100U));
+            static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--paced-warmup", 200U));
         const std::size_t paced_count =
-            static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--paced-count", 1000U));
+            static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--paced-count", 3000U));
         const std::size_t poll_iters =
             static_cast<std::size_t>(bench::hal::argU64(argc, argv, "--poll-iters", 20000U));
 
         runH1aRtt(rtt_warmup, rtt_iters);
-        runH1bPaced1kHz(paced_warmup, paced_count);
+        runH1bPaced1kHz(paced_warmup, paced_count, use_fifo);
         runH1cNonblockPollAndBaud(poll_iters);
         runH1dBufferedDrain(poll_iters / 2U);
         return 0;

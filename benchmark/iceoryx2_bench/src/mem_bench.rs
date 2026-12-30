@@ -7,6 +7,7 @@ use iceoryx2::prelude::*;
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Write};
+use std::mem::MaybeUninit;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -369,14 +370,22 @@ fn add_usage(c: &Coord, is_pub: bool, before: RusageSnap) {
     }
 }
 
-fn read_u64_ne(bytes: &[u8], offset: usize) -> u64 {
+#[repr(transparent)]
+#[derive(Debug, Clone, Copy)]
+struct RawByte(MaybeUninit<u8>);
+
+unsafe impl ZeroCopySend for RawByte {}
+
+fn read_u64_ne(bytes: &[RawByte], offset: usize) -> u64 {
     let mut buf = [0u8; 8];
-    buf.copy_from_slice(&bytes[offset..offset + 8]);
+    for (i, dst) in buf.iter_mut().enumerate() {
+        *dst = unsafe { bytes[offset + i].0.assume_init() };
+    }
     u64::from_ne_bytes(buf)
 }
 
 fn fill_and_send(
-    p: &iceoryx2::port::publisher::Publisher<ipc::Service, [u8], ()>,
+    p: &iceoryx2::port::publisher::Publisher<ipc::Service, [RawByte], ()>,
     payload: usize,
     seq: u64,
     epoch: u64,
@@ -388,25 +397,22 @@ fn fill_and_send(
         return Ok(false);
     };
     let b = sample.payload_mut();
-    unsafe {
-        std::ptr::write_bytes(b.as_mut_ptr(), 0u8, payload);
-    }
     let tag = (seq & 0xFF) as u8;
     for off in (0..payload).step_by(4096) {
-        b[off].write(tag);
+        b[off].write(RawByte(MaybeUninit::new(tag)));
     }
-    b[payload - 1].write(tag);
+    b[payload - 1].write(RawByte(MaybeUninit::new(tag)));
     for (i, x) in seq.to_ne_bytes().iter().enumerate() {
-        b[i].write(*x);
+        b[i].write(RawByte(MaybeUninit::new(*x)));
     }
     if payload >= 24 {
         for (i, x) in epoch.to_ne_bytes().iter().enumerate() {
-            b[i + 16].write(*x);
+            b[i + 16].write(RawByte(MaybeUninit::new(*x)));
         }
     }
     let stamp = now_ns();
     for (i, x) in stamp.to_ne_bytes().iter().enumerate() {
-        b[i + 8].write(*x);
+        b[i + 8].write(RawByte(MaybeUninit::new(*x)));
     }
     let sample = unsafe { sample.assume_init() };
     Ok(sample.send().is_ok())
@@ -425,7 +431,7 @@ fn pace_sleep(next_ns: &mut u64, period_ns: u64, stop: &AtomicU64) -> u64 {
         if left > 2_000_000 {
             thread::sleep(Duration::from_micros(((left - 1_000_000) / 1000).min(10_000)));
         } else {
-            thread::yield_now();
+            std::hint::spin_loop();
         }
     }
     0
@@ -525,10 +531,10 @@ fn run_pubsub_worker(
     let sn = ServiceName::new(&format!("bench/iox2_mem_pub_{id}"))?;
     let svc = node
         .service_builder(&sn)
-        .publish_subscribe::<[u8]>()
+        .publish_subscribe::<[RawByte]>()
         .max_publishers(1)
         .max_subscribers(count.max(2))
-        .subscriber_max_buffer_size(16)
+        .subscriber_max_buffer_size(8)
         .enable_safe_overflow(true)
         .open_or_create()?;
     if idx == 0 {
@@ -577,7 +583,7 @@ fn run_pubsub_worker(
                 if bytes.len() >= 16 {
                     let seq = read_u64_ne(bytes, 0);
                     let send_ns = read_u64_ne(bytes, 8);
-                    std::hint::black_box(bytes[bytes.len() - 1]);
+                    std::hint::black_box(unsafe { bytes[bytes.len() - 1].0.assume_init() });
                     recorder.record(now_ns().saturating_sub(send_ns));
                     c.received.fetch_add(1, Ordering::Relaxed);
                     if last_seq > 0 && seq > last_seq + 1 {
@@ -590,7 +596,7 @@ fn run_pubsub_worker(
                     thread::sleep(Duration::from_millis(sub_delay_ms));
                 }
             } else {
-                thread::yield_now();
+                std::hint::spin_loop();
             }
         }
         recorder.store_max_into(c);
@@ -619,18 +625,18 @@ fn run_ring_worker(
     let subn = ServiceName::new(&format!("bench/mem_ring_{id}_t{}", (idx + count - 1) % count))?;
     let ps = node
         .service_builder(&pubn)
-        .publish_subscribe::<[u8]>()
+        .publish_subscribe::<[RawByte]>()
         .max_publishers(1)
         .max_subscribers(2)
-        .subscriber_max_buffer_size(16)
+        .subscriber_max_buffer_size(8)
         .enable_safe_overflow(true)
         .open_or_create()?;
     let ss = retry_open(Duration::from_secs(10), &c.stop, "ring neighbor open", || {
         node.service_builder(&subn)
-            .publish_subscribe::<[u8]>()
+            .publish_subscribe::<[RawByte]>()
             .max_publishers(1)
             .max_subscribers(2)
-            .subscriber_max_buffer_size(16)
+            .subscriber_max_buffer_size(8)
             .enable_safe_overflow(true)
             .open()
     })?;
@@ -657,7 +663,7 @@ fn run_ring_worker(
                 if bytes.len() >= 16 {
                     let rseq = read_u64_ne(bytes, 0);
                     let send_ns = read_u64_ne(bytes, 8);
-                    std::hint::black_box(bytes[bytes.len() - 1]);
+                    std::hint::black_box(unsafe { bytes[bytes.len() - 1].0.assume_init() });
                     recorder.record(now_ns().saturating_sub(send_ns));
                     if last_seq > 0 && rseq > last_seq + 1 {
                         c.missed.fetch_add(rseq - last_seq - 1, Ordering::Relaxed);
@@ -739,10 +745,10 @@ fn run_churn_publisher(
 ) -> Result<(), Box<dyn std::error::Error>> {
     let svc = node
         .service_builder(sn)
-        .publish_subscribe::<[u8]>()
+        .publish_subscribe::<[RawByte]>()
         .max_publishers(1)
         .max_subscribers(4)
-        .subscriber_max_buffer_size(32)
+        .subscriber_max_buffer_size(8)
         .subscriber_max_borrowed_samples(2)
         .enable_safe_overflow(true)
         .open_or_create()?;
@@ -816,10 +822,10 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     };
     let svc = retry_open(timeout, &c.stop, "churn service open", || {
         node.service_builder(&sn)
-            .publish_subscribe::<[u8]>()
+            .publish_subscribe::<[RawByte]>()
             .max_publishers(1)
             .max_subscribers(4)
-            .subscriber_max_buffer_size(32)
+            .subscriber_max_buffer_size(8)
             .subscriber_max_borrowed_samples(2)
             .enable_safe_overflow(true)
             .open()
@@ -837,7 +843,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 } else if Instant::now() >= deadline {
                     return Err("grace cycle receive timeout".into());
                 } else {
-                    thread::yield_now();
+                    std::hint::spin_loop();
                 }
             }
         }
@@ -851,7 +857,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                 if Instant::now() >= deadline || c.stop.load(Ordering::Acquire) != 0 {
                     return Err("hold receive timeout".into());
                 }
-                thread::yield_now();
+                std::hint::spin_loop();
             };
             c.holding.store(1, Ordering::Release);
             while c.stop.load(Ordering::Acquire) == 0 {
@@ -873,7 +879,7 @@ fn churn_worker(a: &[String]) -> Result<(), Box<dyn std::error::Error>> {
                         }
                         drop(x);
                     } else {
-                        thread::yield_now();
+                        std::hint::spin_loop();
                     }
                 }
             }

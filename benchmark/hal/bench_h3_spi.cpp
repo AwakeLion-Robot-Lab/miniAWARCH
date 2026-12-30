@@ -15,6 +15,7 @@ extern "C" {
 #include <cstdlib>
 #include <cstring>
 #include <fcntl.h>
+#include <functional>
 #include <iostream>
 #include <linux/spi/spidev.h>
 #include <span>
@@ -31,9 +32,12 @@ namespace {
 using bench::hal::AllocScope;
 using bench::hal::AllocSnap;
 using bench::hal::HalCsvRow;
+using bench::hal::InterleavedAccum;
+using bench::hal::accumulateTimedRound;
 using bench::hal::countOpenFDs;
 using bench::hal::doNotOptimize;
 using bench::hal::printHalCsvRow;
+using bench::hal::runAlternatingRounds;
 
 int openRawSpidev(const std::string& device, std::uint32_t speed_hz)
 {
@@ -277,195 +281,221 @@ void runH3bAtomicBatch(
         tx_segs[i].fill(static_cast<std::byte>(0x50U + i));
     }
 
+    constexpr std::size_t kRounds = 4U;
     for (const std::size_t n : seg_counts)
     {
         const std::size_t total_bytes = n * kSegBytes;
         const std::size_t run_iters = std::max<std::size_t>(iters / 2U, 500U);
-        const std::size_t run_warmup = std::min<std::size_t>(warmup, run_iters / 4U);
+        const std::size_t per_round = std::max<std::size_t>(run_iters / kRounds, 1U);
+        const std::size_t total_iters = per_round * kRounds;
+        const std::size_t run_warmup = std::min<std::size_t>(warmup, per_round);
         const std::string op = "batch_" + std::to_string(n) + "x16B";
+        const unsigned long req = mar::hal::details::spiMessageIoctl(n);
 
-        // 1. raw_spidev_batch
-        {
-            const int fd_before = countOpenFDs();
-            const int fd = openRawSpidev(device, speed_hz);
-            const int fd_delta = countOpenFDs() - fd_before;
-            const unsigned long req = mar::hal::details::spiMessageIoctl(n);
-            printHalCsvRow(measureSpiLoop(
-                "H3b_SPI_Batch",
+        struct BatchCase {
+            std::string library;
+            std::string note;
+            int fd_delta { 0 };
+            InterleavedAccum acc {};
+            std::function<void(std::size_t, std::size_t, BatchCase&)> run_round;
+        };
+
+        auto exec_round = [](BatchCase& c, std::size_t w, std::size_t cnt, auto&& fn) {
+            accumulateTimedRound(
+                c.acc,
+                w,
+                cnt,
+                [](std::size_t) {},
+                [&fn](std::size_t i) {
+                    fn(i);
+                    return 0;
+                },
+                [](int) { return true; }
+            );
+        };
+
+        std::array<BatchCase, 5U> cases { {
+            BatchCase {
                 "raw_spidev_batch",
-                op,
-                total_bytes,
-                n,
-                run_warmup,
-                run_iters,
-                fd_delta,
                 "1_ioctl_SPI_IOC_MESSAGE_N",
-                [fd, req, n, &tx_segs, &rx_segs](std::size_t) {
-                    std::array<struct spi_ioc_transfer, 16U> raw {};
-                    for (std::size_t i = 0U; i < n; ++i)
-                    {
-                        raw[i].tx_buf = reinterpret_cast<std::uintptr_t>(tx_segs[i].data());
-                        raw[i].rx_buf = reinterpret_cast<std::uintptr_t>(rx_segs[i].data());
-                        raw[i].len = static_cast<std::uint32_t>(kSegBytes);
-                    }
-                    if (::ioctl(fd, req, raw.data()) < 0)
-                    {
-                        throw std::runtime_error("raw batch ioctl failed");
-                    }
-                    doNotOptimize(rx_segs[0][0]);
-                }
-            ));
-            ::close(fd);
-        }
-
-        // 2. miniAWARCH_spi_batch
-        {
-            const int fd_before = countOpenFDs();
-            mar::SPIOption opt {};
-            opt.max_speed_hz = speed_hz;
-            mar::SPI spi(device, opt);
-            const int fd_delta = countOpenFDs() - fd_before;
-            std::array<mar::SPITransfer, 16U> batch {};
-            for (std::size_t i = 0U; i < n; ++i)
-            {
-                batch[i] = mar::SPITransfer { tx_segs[i], rx_segs[i] };
-            }
-            printHalCsvRow(measureSpiLoop(
-                "H3b_SPI_Batch",
-                "miniAWARCH_spi_batch",
-                op,
-                total_bytes,
-                n,
-                run_warmup,
-                run_iters,
-                fd_delta,
-                "1_ioctl_inline_zero_heap",
-                [&spi, &batch, n, &rx_segs](std::size_t) {
-                    if (!spi.transferBatch(std::span<const mar::SPITransfer>(batch.data(), n)))
-                    {
-                        throw std::runtime_error("mar::SPI::transferBatch failed");
-                    }
-                    doNotOptimize(rx_segs[0][0]);
-                }
-            ));
-        }
-
-        // 3. c_periphery_spi_batch
-        {
-            const int fd_before = countOpenFDs();
-            spi_t* spi = spi_new();
-            if (spi == nullptr || spi_open(spi, device.c_str(), 0U, speed_hz) < 0)
-            {
-                throw std::runtime_error("c-periphery spi_open failed");
-            }
-            const int fd_delta = countOpenFDs() - fd_before;
-            std::array<spi_msg_t, 16U> msgs {};
-            for (std::size_t i = 0U; i < n; ++i)
-            {
-                msgs[i].txbuf = reinterpret_cast<const std::uint8_t*>(tx_segs[i].data());
-                msgs[i].rxbuf = reinterpret_cast<std::uint8_t*>(rx_segs[i].data());
-                msgs[i].len = kSegBytes;
-                msgs[i].deselect = false;
-                msgs[i].deselect_delay_us = 0U;
-                msgs[i].word_delay_us = 0U;
-            }
-            printHalCsvRow(measureSpiLoop(
-                "H3b_SPI_Batch",
-                "c_periphery_spi_batch",
-                op,
-                total_bytes,
-                n,
-                run_warmup,
-                run_iters,
-                fd_delta,
-                "v2.5.2_spi_transfer_advanced",
-                [spi, &msgs, n, &rx_segs](std::size_t) {
-                    if (spi_transfer_advanced(spi, msgs.data(), n) < 0)
-                    {
-                        throw std::runtime_error("c-periphery spi_transfer_advanced failed");
-                    }
-                    doNotOptimize(rx_segs[0][0]);
-                }
-            ));
-            spi_close(spi);
-            spi_free(spi);
-        }
-
-        // 4. spidev_test_calloc_batch
-        {
-            const int fd_before = countOpenFDs();
-            const int fd = openRawSpidev(device, speed_hz);
-            const int fd_delta = countOpenFDs() - fd_before;
-            const unsigned long req = mar::hal::details::spiMessageIoctl(n);
-            printHalCsvRow(measureSpiLoop(
-                "H3b_SPI_Batch",
-                "spidev_test_calloc_batch",
-                op,
-                total_bytes,
-                n,
-                run_warmup,
-                run_iters,
-                fd_delta,
-                "kernel_spidev_test_calloc_N",
-                [fd, req, n, &tx_segs, &rx_segs](std::size_t) {
-                    auto* tr = static_cast<struct spi_ioc_transfer*>(
-                        std::calloc(n, sizeof(struct spi_ioc_transfer))
-                    );
-                    if (tr == nullptr)
-                    {
-                        throw std::bad_alloc();
-                    }
-                    for (std::size_t i = 0U; i < n; ++i)
-                    {
-                        tr[i].tx_buf = reinterpret_cast<std::uintptr_t>(tx_segs[i].data());
-                        tr[i].rx_buf = reinterpret_cast<std::uintptr_t>(rx_segs[i].data());
-                        tr[i].len = static_cast<std::uint32_t>(kSegBytes);
-                    }
-                    const int rc = ::ioctl(fd, req, tr);
-                    std::free(tr);
-                    if (rc < 0)
-                    {
-                        throw std::runtime_error("spidev_test_calloc_batch failed");
-                    }
-                    doNotOptimize(rx_segs[0][0]);
-                }
-            ));
-            ::close(fd);
-        }
-
-        // 5. miniAWARCH_spi_unbatched (N sequential single-segment transfers, baseline for batching gain)
-        {
-            const int fd_before = countOpenFDs();
-            mar::SPIOption opt {};
-            opt.max_speed_hz = speed_hz;
-            mar::SPI spi(device, opt);
-            const int fd_delta = countOpenFDs() - fd_before;
-            printHalCsvRow(measureSpiLoop(
-                "H3b_SPI_Batch",
-                "miniAWARCH_spi_unbatched",
-                op,
-                total_bytes,
-                n,
-                run_warmup,
-                run_iters,
-                fd_delta,
-                "N_separate_ioctls",
-                [&spi, n, &tx_segs, &rx_segs](std::size_t) {
-                    for (std::size_t i = 0U; i < n; ++i)
-                    {
-                        if (!spi.transfer(tx_segs[i], rx_segs[i]))
+                0,
+                {},
+                [&](std::size_t w, std::size_t cnt, BatchCase& c) {
+                    const int fd_before = countOpenFDs();
+                    const int fd = openRawSpidev(device, speed_hz);
+                    c.fd_delta = countOpenFDs() - fd_before;
+                    exec_round(c, w, cnt, [fd, req, n, &tx_segs, &rx_segs](std::size_t) {
+                        std::array<struct spi_ioc_transfer, 16U> raw {};
+                        for (std::size_t i = 0U; i < n; ++i)
                         {
-                            throw std::runtime_error("unbatched transfer failed");
+                            raw[i].tx_buf = reinterpret_cast<std::uintptr_t>(tx_segs[i].data());
+                            raw[i].rx_buf = reinterpret_cast<std::uintptr_t>(rx_segs[i].data());
+                            raw[i].len = static_cast<std::uint32_t>(kSegBytes);
                         }
+                        if (::ioctl(fd, req, raw.data()) < 0)
+                        {
+                            throw std::runtime_error("raw batch ioctl failed");
+                        }
+                        doNotOptimize(rx_segs[0][0]);
+                    });
+                    ::close(fd);
+                },
+            },
+            BatchCase {
+                "miniAWARCH_spi_batch",
+                "1_ioctl_inline_zero_heap",
+                0,
+                {},
+                [&](std::size_t w, std::size_t cnt, BatchCase& c) {
+                    const int fd_before = countOpenFDs();
+                    mar::SPIOption opt {};
+                    opt.max_speed_hz = speed_hz;
+                    mar::SPI spi(device, opt);
+                    c.fd_delta = countOpenFDs() - fd_before;
+                    std::array<mar::SPITransfer, 16U> batch {};
+                    for (std::size_t i = 0U; i < n; ++i)
+                    {
+                        batch[i] = mar::SPITransfer { tx_segs[i], rx_segs[i] };
                     }
-                    doNotOptimize(rx_segs[0][0]);
-                }
-            ));
+                    exec_round(c, w, cnt, [&spi, &batch, n, &rx_segs](std::size_t) {
+                        if (!spi.transferBatch(std::span<const mar::SPITransfer>(batch.data(), n)))
+                        {
+                            throw std::runtime_error("mar::SPI::transferBatch failed");
+                        }
+                        doNotOptimize(rx_segs[0][0]);
+                    });
+                },
+            },
+            BatchCase {
+                "c_periphery_spi_batch",
+                "v2.5.2_spi_transfer_advanced",
+                0,
+                {},
+                [&](std::size_t w, std::size_t cnt, BatchCase& c) {
+                    const int fd_before = countOpenFDs();
+                    spi_t* spi = spi_new();
+                    if (spi == nullptr || spi_open(spi, device.c_str(), 0U, speed_hz) < 0)
+                    {
+                        spi_free(spi);
+                        throw std::runtime_error("c-periphery spi_open failed");
+                    }
+                    c.fd_delta = countOpenFDs() - fd_before;
+                    std::array<spi_msg_t, 16U> msgs {};
+                    for (std::size_t i = 0U; i < n; ++i)
+                    {
+                        msgs[i].txbuf = reinterpret_cast<const std::uint8_t*>(tx_segs[i].data());
+                        msgs[i].rxbuf = reinterpret_cast<std::uint8_t*>(rx_segs[i].data());
+                        msgs[i].len = kSegBytes;
+                        msgs[i].deselect = false;
+                        msgs[i].deselect_delay_us = 0U;
+                        msgs[i].word_delay_us = 0U;
+                    }
+                    exec_round(c, w, cnt, [spi, &msgs, n, &rx_segs](std::size_t) {
+                        if (spi_transfer_advanced(spi, msgs.data(), n) < 0)
+                        {
+                            throw std::runtime_error("c-periphery spi_transfer_advanced failed");
+                        }
+                        doNotOptimize(rx_segs[0][0]);
+                    });
+                    spi_close(spi);
+                    spi_free(spi);
+                },
+            },
+            BatchCase {
+                "spidev_test_calloc_batch",
+                "kernel_spidev_test_calloc_N",
+                0,
+                {},
+                [&](std::size_t w, std::size_t cnt, BatchCase& c) {
+                    const int fd_before = countOpenFDs();
+                    const int fd = openRawSpidev(device, speed_hz);
+                    c.fd_delta = countOpenFDs() - fd_before;
+                    exec_round(c, w, cnt, [fd, req, n, &tx_segs, &rx_segs](std::size_t) {
+                        auto* tr = static_cast<struct spi_ioc_transfer*>(
+                            std::calloc(n, sizeof(struct spi_ioc_transfer))
+                        );
+                        if (tr == nullptr)
+                        {
+                            throw std::bad_alloc();
+                        }
+                        for (std::size_t i = 0U; i < n; ++i)
+                        {
+                            tr[i].tx_buf = reinterpret_cast<std::uintptr_t>(tx_segs[i].data());
+                            tr[i].rx_buf = reinterpret_cast<std::uintptr_t>(rx_segs[i].data());
+                            tr[i].len = static_cast<std::uint32_t>(kSegBytes);
+                        }
+                        const int rc = ::ioctl(fd, req, tr);
+                        std::free(tr);
+                        if (rc < 0)
+                        {
+                            throw std::runtime_error("spidev_test_calloc_batch failed");
+                        }
+                        doNotOptimize(rx_segs[0][0]);
+                    });
+                    ::close(fd);
+                },
+            },
+            BatchCase {
+                "miniAWARCH_spi_unbatched",
+                "N_separate_ioctls",
+                0,
+                {},
+                [&](std::size_t w, std::size_t cnt, BatchCase& c) {
+                    const int fd_before = countOpenFDs();
+                    mar::SPIOption opt {};
+                    opt.max_speed_hz = speed_hz;
+                    mar::SPI spi(device, opt);
+                    c.fd_delta = countOpenFDs() - fd_before;
+                    exec_round(c, w, cnt, [&spi, n, &tx_segs, &rx_segs](std::size_t) {
+                        for (std::size_t i = 0U; i < n; ++i)
+                        {
+                            if (!spi.transfer(tx_segs[i], rx_segs[i]))
+                            {
+                                throw std::runtime_error("unbatched transfer failed");
+                            }
+                        }
+                        doNotOptimize(rx_segs[0][0]);
+                    });
+                },
+            },
+        } };
+
+        for (auto& c : cases)
+        {
+            bench::preTouchSamples(c.acc.samples, total_iters);
+        }
+
+        runAlternatingRounds(cases, kRounds, [run_warmup, per_round](std::size_t r, BatchCase& c) {
+            const std::size_t w = (r == 0U) ? run_warmup : std::min<std::size_t>(run_warmup, 32U);
+            c.run_round(w, per_round, c);
+        });
+
+        for (auto& c : cases)
+        {
+            HalCsvRow row {};
+            row.scenario = "H3b_SPI_Batch";
+            row.peripheral = "SPI";
+            row.library = c.library;
+            row.operation = op;
+            row.param_size = total_bytes;
+            row.param_count = n;
+            row.stats = bench::computeStats(c.acc.samples, c.acc.elapsed_ns);
+            row.alloc = c.acc.alloc;
+            row.fd_delta = c.fd_delta;
+            row.ru = c.acc.ru;
+            row.errors = c.acc.errors;
+            row.note = c.note;
+            printHalCsvRow(row);
         }
     }
 }
 
-void runH3cPaced1kHzImu(const std::string& device, std::uint32_t speed_hz, std::size_t count)
+void runH3cPaced1kHzImu(
+    const std::string& device,
+    std::uint32_t speed_hz,
+    std::size_t count,
+    bool use_fifo
+)
 {
     mar::SPIOption opt {};
     opt.max_speed_hz = speed_hz;
@@ -521,7 +551,8 @@ void runH3cPaced1kHzImu(const std::string& device, std::uint32_t speed_hz, std::
     row.fd_delta = fd_delta;
     row.ru = bench::diffRusage(ru_start, ru_end);
     row.errors = 0U;
-    row.note = "missed_ticks=" + std::to_string(missed);
+    row.note = "missed_ticks=" + std::to_string(missed)
+        + (use_fifo ? ";sched=fifo" : ";sched=other");
     printHalCsvRow(row);
 }
 
@@ -532,6 +563,12 @@ int main(int argc, char** argv)
     try
     {
         bench::pinToCore(0);
+        const bool use_fifo = bench::hal::hasArg(argc, argv, "--fifo");
+        if (use_fifo)
+        {
+            bench::hal::enableSchedFifoOrThrow(50);
+        }
+        bench::hal::warmUpCpuFreq(250ULL);
         const std::string device =
             bench::hal::argString(argc, argv, "--device", "/dev/spidev0.0");
         const std::uint32_t speed_hz = static_cast<std::uint32_t>(
@@ -546,7 +583,7 @@ int main(int argc, char** argv)
 
         runH3aSingleTransfer(device, speed_hz, warmup, iters);
         runH3bAtomicBatch(device, speed_hz, warmup, iters);
-        runH3cPaced1kHzImu(device, speed_hz, paced_count);
+        runH3cPaced1kHzImu(device, speed_hz, paced_count, use_fifo);
         return 0;
     }
     catch (const std::exception& e)
