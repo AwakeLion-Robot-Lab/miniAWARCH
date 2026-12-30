@@ -27,15 +27,17 @@ rule("miniawarch.flatbuffers")
                 return {}
             end
 
-            local fb_pkg = project.required_package("flatbuffers_host")
-                or t:pkg("flatbuffers")
+            local fb_lib_pkg = t:pkg("flatbuffers")
                 or project.required_package("flatbuffers")
-            assert(fb_pkg, "miniawarch.flatbuffers: required flatbuffers package not found")
+            local fb_tool_pkg = project.required_package("flatbuffers_host")
+                or fb_lib_pkg
+            assert(fb_tool_pkg, "miniawarch.flatbuffers: required flatbuffers tool package not found")
+            assert(fb_lib_pkg, "miniawarch.flatbuffers: required flatbuffers library package not found")
 
-            local fb_bin_dir = fb_pkg:installdir("bin")
-            local fb_inc_dir = table.wrap(fb_pkg:get("sysincludedirs"))[1]
-                or table.wrap(fb_pkg:get("includedirs"))[1]
-                or fb_pkg:installdir("include")
+            local fb_bin_dir = path.join(fb_tool_pkg:installdir(), "bin")
+            local fb_inc_dir = table.wrap(fb_lib_pkg:get("sysincludedirs"))[1]
+                or table.wrap(fb_lib_pkg:get("includedirs"))[1]
+                or path.join(fb_lib_pkg:installdir(), "include")
             assert(
                 fb_inc_dir and os.isdir(fb_inc_dir),
                 "miniawarch.flatbuffers: include dir not found"

@@ -1,0 +1,9 @@
+# zenoh-pico 1.10.2 reference counting (_z_simple_rc_decrease / _z_rc_decrease_strong)
+# pairs fetch_sub(release) with atomic_thread_fence(acquire) before freeing shared
+# slices and buffers. ThreadSanitizer does not model standalone atomic_thread_fence
+# synchronization, reporting false-positive races on zenoh-pico buffer teardown.
+race:^_z_zbuf_clear$
+race:^_z_slice_simple_rc_drop$
+race:^_z_slice_simple_rc_decr$
+race:^_z_arc_slice_drop$
+race:^_z_bytes_clear$

@@ -159,13 +159,15 @@ rule("miniawarch.install_export")
             io.writefile(target_cmake, content)
         end
 
-        -- Rewrite pkg-config descriptor with C++20, internal Requires, defines, and system libs
         local pc_dir = path.join(libdir, "pkgconfig")
         local pc_file = path.join(pc_dir, target_name .. ".pc")
         if os.isfile(pc_file) then
             local pc_rel_prefix = path.relative(installdir, pc_dir):gsub("\\", "/")
             local version = target:get("version") or project.version() or "0.0.1"
             local cflags = {"-I${includedir}", "-std=c++20"}
+            if target_name == "miniawarch-comm-web" then
+                table.insert(cflags, "-DZENOH_LINUX")
+            end
             local def_seen_pc = {}
             for _, def in ipairs(table.wrap(target:get("defines"))) do
                 if def ~= "EIGEN_RUNTIME_NO_MALLOC" and not def_seen_pc[def] then

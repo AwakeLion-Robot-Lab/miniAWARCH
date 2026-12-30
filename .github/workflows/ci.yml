@@ -204,7 +204,7 @@ jobs:
 
       - name: Run tests
         env:
-          TSAN_OPTIONS: halt_on_error=1
+          TSAN_OPTIONS: halt_on_error=1:suppressions=${{ github.workspace }}/.github/tsan-suppressions.txt
         run: setarch $(uname -m) -R xmake test -g tests -v
 
   aarch64-cross:
@@ -326,13 +326,54 @@ jobs:
           EOF
           g++ build/ci_consumer/main.cpp $pc_flags -o build/ci_consumer/pc_smoke
           ./build/ci_consumer/pc_smoke
+          cat <<'EOF' > build/ci_consumer/full_smoke.cpp
+          #include <miniawarch/miniawarch.hpp>
+          #include <miniawarch/comm/msg/tf_traits.hpp>
+          #include <array>
+          #include <cstddef>
+          #include <span>
+          int main() {
+              mar::Node node("cmake/consumer_smoke");
+              if (!node.initialize().ok() || !node.start().ok() || !node.shutdown().ok()) {
+                  return 1;
+              }
+              const auto cfg = mar::YAMLConfig::fromString("rate_hz: 100\n");
+              if (cfg.get<int>("rate_hz") != 100) {
+                  return 2;
+              }
+              const auto model = mar::urdf::Model::fromString(
+                  "<robot name='smoke'><link name='base_link'/></robot>"
+              );
+              if (model.getName() != "smoke") {
+                  return 3;
+              }
+              mar::msg::TransformBatchT batch {};
+              std::array<std::byte, 512U> wire {};
+              const auto ser = mar::Serializer<mar::msg::TransformBatchT>::serialize(
+                  batch, std::span<std::byte>(wire)
+              );
+              if (!ser.has_value()) {
+                  return 4;
+              }
+              z_owned_config_t zcfg {};
+              if (z_config_default(&zcfg) != _Z_RES_OK) {
+                  return 5;
+              }
+              z_config_drop(z_config_move(&zcfg));
+              return 0;
+          }
+          EOF
           cat <<'EOF' > build/ci_consumer/CMakeLists.txt
           cmake_minimum_required(VERSION 3.20)
           project(miniawarch_consumer LANGUAGES CXX)
-          find_package(miniAWARCH REQUIRED COMPONENTS miniawarch-al)
+          find_package(miniAWARCH REQUIRED COMPONENTS miniawarch-al miniawarch-core miniawarch-comm-msgs miniawarch-comm-web)
           add_executable(cmake_smoke main.cpp)
           target_link_libraries(cmake_smoke PRIVATE miniAWARCH::miniawarch-al)
+          add_executable(cmake_full_smoke full_smoke.cpp)
+          target_link_libraries(cmake_full_smoke PRIVATE miniAWARCH::miniawarch-core miniAWARCH::miniawarch-comm-msgs miniAWARCH::miniawarch-comm-web)
           EOF
-          cmake -S build/ci_consumer -B build/ci_consumer/build -DCMAKE_PREFIX_PATH="$PWD/build/ci_install"
+          xmake_prefixes="$(xmake require --info | sed -r 's/\x1b\[[0-9;]*m//g' | awk '/installdir:/ {print $3}' | paste -sd ';' -)"
+          cmake -S build/ci_consumer -B build/ci_consumer/build -DCMAKE_PREFIX_PATH="$PWD/build/ci_install;${xmake_prefixes}"
           cmake --build build/ci_consumer/build
           ./build/ci_consumer/build/cmake_smoke
+          ./build/ci_consumer/build/cmake_full_smoke
