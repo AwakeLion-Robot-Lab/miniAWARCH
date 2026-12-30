@@ -24,7 +24,7 @@
   - [core/lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp) 与 [impl/core/lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)：确定性五态生命周期状态机 `Lifecycle`，供节点、执行器及独立外设驱动复用。
   - [core/node.hpp](../../include/miniawarch/core/node.hpp) 与 [impl/core/node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)：浅层虚函数基础节点 `Node`、无锁静默期 `step_gate_` 屏障、`NodeOption`、`NodeStats` 与可选本地进程间 `LifecycleService`。
   - [core/executor.hpp](../../include/miniawarch/core/executor.hpp) 与 [impl/core/executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)：静态多执行组调度与生命周期编排器（`Executor`、`ExecutorOption`、`ExecGroupOption`、`NodeExecOption`、`ExecMode`、`WaitStrategy`、`FaultPolicy`、`ExecutorGroupStats`），支持零额外线程内联 `spin()`、多核独立执行组、非实时维护通道隔离、两阶段启停与逆序安全关闭，以及异步信号安全 `requestStop()`。
-  - [core/rt_node.hpp](../../include/miniawarch/core/rt_node.hpp)、[impl/core/rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp) 与共享 [impl/core/rt_loop_utils_impl.hpp](../../include/miniawarch/impl/core/rt_loop_utils_impl.hpp)：自驱动实时节点 `RTNode`（`RTNodeOption`、`RTNodeStats`），持有独立 `osal::Thread`、支持可选 `spin_tail` 的可中断 `CLOCK_MONOTONIC` 周期 `timerfd` 循环以及无锁耗时与缺页统计，在 `Executor` 下以 `ExecMode::Supervised` 受管。
+  - [core/rt_node.hpp](../../include/miniawarch/core/rt_node.hpp) 与 [impl/core/rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp)：自驱动实时节点 `RTNode`（`RTNodeOption`、`RTNodeStats`），持有独立 `osal::Thread`、支持可选 `spin_tail` 的可中断 `CLOCK_MONOTONIC` 周期 `timerfd` 循环以及无锁耗时与缺页统计，在 `Executor` 下以 `ExecMode::Supervised` 受管。
 
 整个运行时层按 `miniawarch-al` 与 `miniawarch-core` 两级解耦，并严守核心框架与下游应用的边界：
 
@@ -254,7 +254,7 @@ flowchart TB
 
 ### 已实现接口：`core/lifecycle.hpp`、`core/node.hpp`、`core/executor.hpp` 与 `core/rt_node.hpp`
 
-头文件：[lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp)、[lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)、[node.hpp](../../include/miniawarch/core/node.hpp)、[node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)、[executor.hpp](../../include/miniawarch/core/executor.hpp)、[executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)、[rt_node.hpp](../../include/miniawarch/core/rt_node.hpp)、[rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp) 与 [rt_loop_utils_impl.hpp](../../include/miniawarch/impl/core/rt_loop_utils_impl.hpp)（均通过 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 统一引入）。公共类型与函数声明于 `mar::core`，并一跳重导出至 `mar::`。
+头文件：[lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp)、[lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)、[node.hpp](../../include/miniawarch/core/node.hpp)、[node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)、[executor.hpp](../../include/miniawarch/core/executor.hpp)、[executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)、[rt_node.hpp](../../include/miniawarch/core/rt_node.hpp) 与 [rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp)（均通过 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 统一引入）。公共类型与函数声明于 `mar::core`，并一跳重导出至 `mar::`。
 
 ```cpp
 #include <optional>

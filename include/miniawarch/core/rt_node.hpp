@@ -26,7 +26,6 @@
 
 // miniAWARCH library
 #include "miniawarch/core/node.hpp"
-#include "miniawarch/impl/core/rt_loop_utils_impl.hpp"
 #include "miniawarch/osal/event.hpp"
 #include "miniawarch/osal/thread.hpp"
 #include "miniawarch/osal/time.hpp"

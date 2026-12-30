@@ -57,7 +57,7 @@ Public declarations live under `include/miniawarch/<layer>/`, the unified umbrel
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`, `comm/web/zenoh_publisher.hpp`, `comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | Implemented | [comm-ipc.md](comm-ipc.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`, `comm/amp/transport.hpp`, `comm/amp/publisher.hpp`, `comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | Planned (Phase 4) | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`, `imu.fbs`, `servo.fbs`, `log.fbs`, `tf.fbs` | Generated `*_generated.h`, `*_traits.hpp` | Implemented | [comm-ipc.md](comm-ipc.md) |
-| `miniawarch-core` | `core/lifecycle.hpp`, `core/node.hpp`, `core/executor.hpp`, `core/rt_node.hpp` | `impl/core/lifecycle_impl.hpp`, `impl/core/node_impl.hpp`, `impl/core/executor_impl.hpp`, `impl/core/rt_node_impl.hpp`, `impl/core/rt_loop_utils_impl.hpp` | Implemented | [core.md](core.md) |
+| `miniawarch-core` | `core/lifecycle.hpp`, `core/node.hpp`, `core/executor.hpp`, `core/rt_node.hpp` | `impl/core/lifecycle_impl.hpp`, `impl/core/node_impl.hpp`, `impl/core/executor_impl.hpp`, `impl/core/rt_node_impl.hpp` | Implemented | [core.md](core.md) |
 
 ## Cross-layer invariants
 

@@ -57,7 +57,7 @@ flowchart TB
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-amp` | `comm/amp/wire.hpp`、`comm/amp/transport.hpp`、`comm/amp/publisher.hpp`、`comm/amp/subscriber.hpp` | `impl/comm/amp/*_impl.hpp` | 规划中（阶段四） | — |
 | `miniawarch-comm-msgs` | `comm/msg/header.fbs`、`imu.fbs`、`servo.fbs`、`log.fbs`、`tf.fbs` | 生成 `*_generated.h`、`*_traits.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
-| `miniawarch-core` | `core/lifecycle.hpp`、`core/node.hpp`、`core/executor.hpp`、`core/rt_node.hpp` | `impl/core/lifecycle_impl.hpp`、`impl/core/node_impl.hpp`、`impl/core/executor_impl.hpp`、`impl/core/rt_node_impl.hpp`、`impl/core/rt_loop_utils_impl.hpp` | 已实现 | [core.zh_CN.md](core.zh_CN.md) |
+| `miniawarch-core` | `core/lifecycle.hpp`、`core/node.hpp`、`core/executor.hpp`、`core/rt_node.hpp` | `impl/core/lifecycle_impl.hpp`、`impl/core/node_impl.hpp`、`impl/core/executor_impl.hpp`、`impl/core/rt_node_impl.hpp` | 已实现 | [core.zh_CN.md](core.zh_CN.md) |
 
 ## 跨层硬不变式
 

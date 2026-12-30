@@ -36,8 +36,8 @@ Read bottom to top along the target dependency chain defined in `xmake.lua`:
 | `miniawarch-comm-msgs` | Built-in schemas (`mar.msg`) | `include/miniawarch/comm/msg/{header,imu,servo,log,tf}.fbs` | `xmake/rules/flatbuffers.lua` (`rule("miniawarch.flatbuffers")`) + `tools/fbs_traits_gen.cpp` | `test/test_fbs_pubsub.cpp`, `test/test_tf.cpp` | `docs/design/comm-ipc.md` |
 | `miniawarch-core` | Node lifecycle (`mar::core`) | `include/miniawarch/core/lifecycle.hpp` | `include/miniawarch/impl/core/lifecycle_impl.hpp` | `test/test_lifecycle.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
 | `miniawarch-core` | Composable base node (`mar::core`) | `include/miniawarch/core/node.hpp` | `include/miniawarch/impl/core/node_impl.hpp` | `test/test_node.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
-| `miniawarch-core` | Multi-group executor (`mar::core`) | `include/miniawarch/core/executor.hpp` | `include/miniawarch/impl/core/executor_impl.hpp`, `impl/core/rt_loop_utils_impl.hpp` | `test/test_executor.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
-| `miniawarch-core` | Self-driven real-time node (`mar::core`) | `include/miniawarch/core/rt_node.hpp` | `include/miniawarch/impl/core/rt_node_impl.hpp`, `impl/core/rt_loop_utils_impl.hpp` | `test/test_rt_node.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
+| `miniawarch-core` | Multi-group executor (`mar::core`) | `include/miniawarch/core/executor.hpp` | `include/miniawarch/impl/core/executor_impl.hpp` | `test/test_executor.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
+| `miniawarch-core` | Self-driven real-time node (`mar::core`) | `include/miniawarch/core/rt_node.hpp` | `include/miniawarch/impl/core/rt_node_impl.hpp` | `test/test_rt_node.cpp`, `test/test_namespace_facade.cpp` | `docs/design/core.md` |
 | Benchmarks | S1-S5 & M0-M5 multi-framework IPC suites | `benchmark/README.md` | `benchmark/src/bench_s1..s5*.cpp`, `benchmark/src/bench_m*.cpp`, `benchmark/{iceoryx2_bench,horus_bench,ros2_bench}/` | `benchmark/run_benchmarks.sh`, `benchmark/run_memory_benchmarks.sh` | `README.md` |
 
 ## Non-obvious repository facts

@@ -169,6 +169,8 @@ namespace comm {
         struct transform_access_t;
     } // namespace details
 
+    /* ------------------------------- Types: SharedTransform ------------------------------- */
+
     /***
      * @brief runtime-named snapshot of one directed coordinate transform edge
      */
@@ -877,6 +879,8 @@ namespace comm {
         );
     };
 
+    /* ----------------------------- Concepts: SharedTransform ------------------------------ */
+
     namespace details {
         template<typename T>
         inline constexpr bool kIsStaticTransform = false;
@@ -967,6 +971,8 @@ namespace comm {
              || !std::is_const_v<std::remove_reference_t<SourceTs>>)
             && ...);
 
+    /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
+
     /***
      * @brief compose `T_{From -> To}` as `manif::SE3` across mixed transform sources with lazy
      *        monotonic clock evaluation
@@ -1034,6 +1040,8 @@ namespace comm {
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] std::optional<typename ToT::Pose>
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
+
+    /* --------------------------- Operations: Wire Batch Packing --------------------------- */
 
     /***
      * @brief append all valid edges from one or more shared transform trees into a wire batch

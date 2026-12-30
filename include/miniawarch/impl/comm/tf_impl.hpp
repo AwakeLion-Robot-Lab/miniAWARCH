@@ -38,6 +38,8 @@
 
 namespace mar {
 namespace comm {
+    /* ----------------------------------- BaseTransform ------------------------------------ */
+
     template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>::BaseTransform(Blackboard&& blackboard) noexcept:
@@ -275,6 +277,8 @@ namespace comm {
         (visit_one.template operator()<ChildTs>(), ...);
     }
 
+    /* ---------------------------------- StaticTransform ----------------------------------- */
+
     template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
     inline StaticTransform<ChildTs...>::StaticTransform(
@@ -403,6 +407,8 @@ namespace comm {
         };
         this->tree_ = Tree(pull_one.template operator()<ChildTs>()...);
     }
+
+    /* ---------------------------------- DynamicTransform ---------------------------------- */
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
@@ -830,6 +836,8 @@ namespace comm {
         return comm::tryCast<ToT>(pose, now, *this);
     }
 
+    /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
+
     namespace details {
         struct transform_access_t {
             template<tf::ChildLinkCpt ChildT, tf::ChildLinkCpt... ChildTs>
@@ -1137,6 +1145,8 @@ namespace comm {
     {
         return details::tryCastImpl<ToT>(pose, &now, sources...);
     }
+
+    /* --------------------------- Operations: Wire Batch Packing --------------------------- */
 
     template<typename BatchT, SharedTransformCpt... SourceTs>
     inline void appendTransformEdges(BatchT& batch, const SourceTs&... sources)
