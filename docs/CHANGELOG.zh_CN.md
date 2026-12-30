@@ -22,7 +22,7 @@
 - 在 `comm/tf` 中基于按边分槽 `Blackboard` 新增跨进程共享内存坐标变换（`BaseTransform`、`StaticTransform`、`DynamicTransform`）与 `noexcept` 混合源 `tryLookupTransform()` / `tryLookupSE3()` / `tryCast()`，支持全量与子集附着、父子层级绑定、按边崩溃可恢复写权隔离、带前移单位四元数校验与两阶段无分支合成的计数短路增量同步、按路径过期判定及双语流水线架构图示（`docs/assets/diagrams/comm-tf-pipeline*.svg`）。
 - 新增按序消费保留样本的 `ReceivePolicy::Sequential`、报告序列号、跳过提交数与重连事件的 `ReceiveInfo`，以及单订阅者遗漏计数 `getMissedCount()`。
 - 新增多通道同步器：`SEAMSynchronizer`（通过 `setMaxBuffered()` 与 `setMaxPendingSpan()` 约束缓冲深度与时间差跨度）和 `LatestTimeSynchronizer`（通过 `setPivotTimeout()` 与 `setMaxAge()` 驱动高频枢轴通道同步）。
-- 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers` 与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`）。
+- 新增构建期 Schema 代码生成规则 `miniawarch.flatbuffers`（支持跨目录 Schema 引用）与 `miniawarch-comm-msgs` 内置标准消息（`Header`、`Imu`、`Servo`、`Log`、`TransformBatch`）。
 - 在 `miniawarch-al` 中新增零第三方库依赖的通用 Linux 硬件抽象层（`hal/uart`、`hal/gpio`、`hal/spi`、`hal/pwm`，命名空间 `mar::hal` 并一跳导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`）：非阻塞 `UART` 支持任意波特率、原始二进制收发、独占锁、`WaitSet`/`Executor` 描述符接入与 USB 串口发现（`resolveUSBTTY()`）；字符设备 v2 `GPIO` 支持最多 64 路原子位图、消抖/上下拉/驱动模式/低电平有效、运行期 `setConfig()`、单调时钟边沿事件与芯片/引脚元数据查询；`SPI` 支持单段与最多 16 段零堆原子批量传输（`transfer()`、`transferBatch()`、`write()`、`read()`、`writeThenRead()`）；`PWM` 支持幂等通道导出与就绪轮询、安全初始化与周期/占空比更新顺序、预打开持久描述符零堆更新以及关闭时默认安全停用输出（内核 uAPI 细节见 [OSAL 与 HAL 设计](design/osal.zh_CN.md)）。
 - 在 `osal/thread` 中新增析构自动回收的实时线程（`Thread`），支持零堆分配启动、Linux 调度策略、CPU 亲和性掩码（`CPUSet`）、缺页统计与进程内存锁定（`lockProcessMemory()` / `unlockProcessMemory()`）。
 - 在 `osal/event` 中新增事件通知（支持合并与信号量两种模式的 `Event`，提供跨进程传递、异步信号安全唤醒与单调时钟超时等待）以及固定容量零堆分配等待集（`WaitSet`）。
@@ -32,7 +32,12 @@
 - 新增带溢出检查的字节对齐与二次幂容量工具函数，以及支持 x86_64 与 AArch64 硬件加速的流式和单次 CRC 计算。
 - 新增仓库内 [Agent Skills](../skills/README.md)（`miniawarch-explore`、`miniawarch-design-module`、`miniawarch-rt-review`、`miniawarch-docs-sync` 与 `miniawarch-paper-figures`），用于源码导读、模块设计、实时代码审查、双语文档同步与论文级指标图表绘制。
 - 在 `benchmark/` 与 `docs/assets/diagrams/` 中新增多框架 IPC 延迟、序列化、内存占用、泄漏、崩溃恢复与内存压力基准测试套件（`S1`–`S5` 涵盖 `Blackboard` `SlotHandle` 直接读、`readIfChanged()`、直接写与 4 层别名句柄；`M0`–`M5` 涵盖针对 `SlotHandle` 与 `Lifecycle` 的 `M2b` Sanitizer 验证）及裸机 Linux HAL 外设基准测试套件（`H0`–`H5` 将 `UART`、`GPIO`、`SPI` 与 `PWM` 对标 `libgpiod v2.3.2`、`c-periphery v2.5.2`、`Asio 1.32.0` 与原始内核接口并附带 `ASan/LSan/UBSan` 热路径零堆审计）、可复现脚本及汇总 SVG 图表。
-- 新增覆盖 OSAL、通用 Linux HAL（`test_hal.cpp`）、基础工具（`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存发布订阅与请求应答服务（`test_ipc_pubsub.cpp`、`test_ipc_service.cpp`）、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息、多通道同步器与核心生命周期、基础节点及执行器运行时（`test_lifecycle.cpp`、`test_node.cpp`、`test_executor.cpp`）的 GoogleTest 测试套件，并在 Ubuntu 22.04 与 24.04 的 Release、Debug、覆盖率及 ASan/UBSan 构建下完成验证。
+- 在 `miniawarch-core` 中新增自驱动实时节点（`RTNode`、`RTNodeOption`、`RTNodeStats`，命名空间 `mar::core` 并导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`），持有独立实时工作线程、支持末尾自旋补偿的可中断周期定时循环与无锁耗时及缺页统计，并在 `Executor` 下以 `ExecMode::Supervised` 受管（详见[核心运行时设计](design/core.zh_CN.md)）。
+- 在 `utils/param` 中新增无锁双缓冲经校验实时参数快照（`Param<T>` 与 `ParamValueCpt<T>`，导出至 `mar::`，纳入 `miniawarch/miniawarch.hpp`），支持多写者串行校验、`YAMLConfig` 初值加载与热重载（`fromYAML()` / `tryReloadFromYAML()`）、无锁零堆读取（`read()`、`readIfChanged()`、`tryReadIfChanged()`）以及拒绝更新计数（详见[基础工具层设计](design/utils.zh_CN.md)）。
+- 在 `miniawarch-comm-msgs` 中新增内置坐标变换线缆消息 Schema（`comm/msg/tf.fbs`：`mar::msg` 下的 `Vec3`、`Quat`、`TransformEdge`、`TransformBatch`），并在 `comm/tf` 中新增坐标边快照打包辅助函数（`TransformEdgeSnapshot`、`BaseTransform::forEachEdge()`、`appendTransformEdges()`、`packTransformBatch()`）（详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)）。
+- 在 `utils/urdf_parser` 中新增显式 URDF/TF 旋转与位姿转换辅助（`Rotation::fromXYZW()`、`Rotation::fromWXYZ()`、`toTFRotation()`、`fromTFRotation()`、`toTFTransform()`、`fromTFTransform()`），在 `osal/event` 中新增 `WaitSet::setFDEnabled()` / `setEventEnabled()` / `isFDEnabled()` 槽位静音，在 `comm/ipc/publisher` 中新增可选限频自动回收 `Publisher::setAutoReclaimCooldown()`，在 `comm/ipc/service` 中新增单次尝试超时上限与可选超时重试开关（`RetryConfig::attempt_timeout`、`RetryConfig::retry_on_timeout`），并在 `core/executor` 中新增 `ExecGroupOption::page_fault_sample_interval`。
+- 扩展 `.github/workflows/ci.yml` 验证矩阵，覆盖 Clang 18、ThreadSanitizer、`aarch64` 交叉编译、零空头文件安装检查、GCC 与 Clang 头文件独立编译、跨编译器 IPC 契约互操作及 CMake/`pkg-config` 下游消费冒烟测试。
+- 新增覆盖 OSAL、通用 Linux HAL（`test_hal.cpp`）、基础工具（`test_param.cpp`、`test_urdf_parser.cpp`、`test_yaml_parser.cpp`、`test_crc.cpp`、`test_logger.cpp`）、坐标变换（`test_tf_traits.cpp`、`test_tf.cpp`）、本地共享内存发布订阅与请求应答服务（`test_ipc_pubsub.cpp`、`test_ipc_service.cpp`）、远程 `zenoh-pico` 发布订阅（`test_zenoh.cpp`）、层级黑板、生成消息、多通道同步器与核心生命周期、基础节点、执行器及自驱动实时节点运行时（`test_lifecycle.cpp`、`test_node.cpp`、`test_executor.cpp`、`test_rt_node.cpp`）的 GoogleTest 测试套件。
 
 ### 变更
 
@@ -51,13 +56,14 @@
 - 优化 `SPSCQueue`、`PacketBuffer` 描述符环、`Logger` 工作线程唤醒与 `Blackboard::SlotHandle` 直接槽位访问的 SMP 缓存行隔离与原子内存序（弱内存序设计推演与布局详见[通信 IPC 设计](design/comm-ipc.zh_CN.md)与[基础工具层设计](design/utils.zh_CN.md)）。
 - 抽离 `osal/thread` 非模板线程启动辅助、`comm/layout` 共享层级路径校验 `validateTopicPath()`（供 `core/node` 复用）与 `SEAMSynchronizer`、`LatestTimeSynchronizer` 按通道裁剪辅助，并扩充 OSAL、基础工具、通信与核心运行时模块的边界及异常路径单元测试覆盖。
 - 重组文档结构，拆分为[开发环境配置](DEV_SETUP.zh_CN.md)、[产品需求文档](PRD.zh_CN.md)以及覆盖 `osal`、`utils`、`comm-ipc`、`comm-synchronizer` 与 `core` 的模块化[设计文档总览](design/README.zh_CN.md)。
+- 将可写 `Blackboard::SlotHandle<T>` 收紧为仅可移动（只读句柄保持可拷贝），将 `utils/urdf_parser` 诊断默认改为静默（`nullptr`）避免隐式拉起全局日志线程，将 `SPSCQueue::pop()` 改为移动取出以支持仅可移动类型，加固 `xmake install` 的 CMake 与可重定位 `pkg-config` 导出，并将未完成占位头文件排除在安装树之外。
 - 更新 [CONTRIBUTING.md](../CONTRIBUTING.md) 与全仓头文件、工具及测试中的 `#include` 分组注释规范以按外部库逐一标注，统一 `utils` 命名空间简介，调整浅色与深色 Logo 文字对比度，并在致谢中补充 `Eigen`、`FastTF` 与 `manif`。
 
 ### 移除
 
 - 移除按层拆分的聚合头文件 `include/miniawarch/osal.hpp`、`include/miniawarch/utils.hpp` 与 `include/miniawarch/comm.hpp`（已统一收拢至 `include/miniawarch/miniawarch.hpp`）。
 - 移除草案 `imu.proto` 与 `servo.proto` Schema（已由 [FlatBuffers Schema](../include/miniawarch/comm/msg/) 替代）。
-- 移除未使用的 `maths/pid.hpp` 与 `maths/rt_eigen.hpp` 草案头文件、过时硬件架构图以及 EasyLogger 设计草案。
+- 移除未使用的 `maths/pid.hpp` 与 `maths/rt_eigen.hpp` 草案头文件、空占位 `comm/ipc/rt_publisher.hpp` 与 `comm/ipc/rt_subscriber.hpp`、过时硬件架构图以及 EasyLogger 设计草案。
 
 ### 修复
 
@@ -70,6 +76,9 @@
 - 修复 `LatestTimeSynchronizer` 在初始化或频率切换期间最快输入停滞时的枢轴通道切换问题，并对延迟到达样本严格执行最大样本年龄过期检查。
 - 修复 `Blackboard::readWithMeta()` 与 `isSlotExpired()` 在校验双缓冲一致性后的提交计数复核，防止高并发双缓冲回绕时将新缓冲区内容绑定到旧提交计数。
 - 修复 `utils/tf_traits` 中 `TransformTree::forEach()` / `forEachModified()` 的类外约束匹配以及断开坐标系查询的 SFINAE 替换，兼容 Clang 18 与 GCC 13 严格编译。
-- 修复 `Logger::flush()` 在检查后台线程活跃标志前先读取刷新序号，避免工作线程启动失败或并发退出时遗漏唤醒信号。
+- 修复 `Logger::flush()` 在检查后台线程活跃标志前先读取刷新序号，避免工作线程启动失败或并发退出时遗漏唤醒信号；同步加固 `Logger` 移除输出端时的并发串行顺序，并在跨 `fork()` 后刷新进程与线程标识缓存、跳过无效的跨进程线程回收。
+- 为 `Node` 与 `Executor` 增加无锁静默期屏障以消除在途 `step()` 与并发停机/故障切换的竞态且避免回调自触发死锁，支持周期等待即时响应 `requestStop()`、自动静音非运行态原始描述符触发器避免忙等、在实时 FIFO/RR 执行组下自动隔离维护线程并默认跳过每拍缺页系统调用；`Lifecycle` 同步捕获状态转移观察者抛出的异常。
+- 修复 `UART` 任意波特率配置同时清除输入与输出波特率位以避免收发速率失配；`this_thread::setOption()` 改为按当前剩余可用线程内存余量校验预触页大小；`PeriodicTimer::wait()` 补齐睡眠后被抢占导致的超拍核算。
+- 修复 `Subscriber` 构造期校验发布者存活状态拒绝附着僵尸段；`ServiceServer` 补齐非阻塞发送排队与半关闭管线请求排空且消除忙等与超大响应静默丢弃；`ServiceClient::callResilient()` 保留单次完整剩余超时预算并默认关闭超时重试；`ZenohSession`、`ZenohPublisher` 与 `ZenohSubscriber` 同步会话关闭与 FlatBuffers 编码工作区且避免推送回调内死锁；`TypeTag` 统一 GCC 与 Clang 下的 FlatBuffers 及内置 IPC 契约标识；`YAMLConfig` 在子树克隆与内存区整理时保留多行块标量样式。
 
 [未发布]: https://github.com/AwakeLion-Robot-Lab/miniAWARCH/commits/main

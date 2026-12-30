@@ -39,7 +39,7 @@
 
 | 编号 | 类别 | 具体要求 |
 | --- | --- | --- |
-| `R-RT-01` | 周期热路径 | 发布、订阅、黑板读取、坐标变换查询、生命周期快照读取、节点步进门控与耗时统计、执行器热路径派发与停机请求、外设数据读写（`UART`/`GPIO`/`SPI`/`PWM`）、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁与零堆内存分配（适用接口标明 `noexcept`），独立更新的计数器相互隔离以避免伪共享。 |
+| `R-RT-01` | 周期热路径 | 发布、订阅、黑板读取、经校验的实时参数快照读取（`Param<T>`）、坐标变换查询、生命周期快照读取、节点步进门控与耗时统计、执行器与 `RTNode` 热路径派发与停机请求、外设数据读写（`UART`/`GPIO`/`SPI`/`PWM`）、原地 FlatBuffers 校验、日志提交、事件等待集轮询、CRC 计算与周期等待保持无锁与零堆内存分配（适用接口标明 `noexcept`），独立更新的计数器相互隔离以避免伪共享。 |
 | `R-RT-02` | 订阅读取顺序 | 每个订阅者独立维护读取位置（`Latest` 读取最新提交，`Sequential` 按顺序读取保留的历史提交），并将发布者丢弃与订阅者遗漏分开统计。 |
 | `R-RT-03` | 恢复时间预算 | 将重连、异常退出订阅者清理与最后一个旧映射句柄释放安排在周期循环之外，并综合核算故障发现、发布者启动、维护间隔、重新映射与首次读取耗时。 |
 | `R-RT-04` | 冷路径立即失败 | 初始化阶段的配置解析、系统调用与接入期协议校验在出错位置立即抛出类型化异常。 |
@@ -76,7 +76,8 @@
 | `R-UTILS-05` | `utils/yaml_parser` | 已实现 | 提供值语义 YAML 1.2 配置管理，支持多线程无锁并发只读、零堆分配点分路径访问、严格强类型读写、只读树遍历与防断电原子保存。 |
 | `R-UTILS-06` | `utils/crc` | 已实现 | 提供编译期与运行期硬件加速的 8/16/32 位 CRC 预设，支持流式更新与分段校验合并。 |
 | `R-UTILS-07` | `utils/tf_traits` | 已实现 | 基于 `eigen 5.0.1` 与 `manif 0.0.5` 提供编译期三维坐标变换树、强类型坐标系位姿转换与子树视图，遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定。 |
-| `R-UTILS-08` | `utils/urdf_parser` | 已实现 | 基于 `tinyxml2 11.0.0` 提供仅头文件 URDF 1.0 XML 解析器，支持快速失败树拓扑校验、弱引用父连杆回指、位姿/速度/传感器/模型状态辅助解析，并将诊断日志统一接入 `mar::Logger`。 |
+| `R-UTILS-08` | `utils/urdf_parser` | 已实现 | 基于 `tinyxml2 11.0.0` 提供仅头文件 URDF 1.0 XML 解析器，支持快速失败树拓扑校验、弱引用父连杆回指、位姿/速度/传感器/模型状态辅助解析、URDF 与 TF 显式转换辅助函数，以及可选接入 `mar::Logger` 的诊断输出。 |
+| `R-UTILS-09` | `utils/param` | 已实现 | 提供无锁双缓冲经校验实时参数快照（`Param<T>`），支持互斥串行冷路径更新、`YAMLConfig` 初值加载与热重载、变更检测读取及拒绝更新计数。 |
 
 ### 通信层（`miniawarch-comm-ipc`、`miniawarch-comm-web` 与 `miniawarch-comm-msgs`）
 
@@ -88,12 +89,12 @@
 | `R-COMM-02` | `comm/serializer`、`tools/fbs_traits_gen` | 已实现 | 在预分配池槽位中原地编码与校验 FlatBuffers 消息，并在构建期自动生成消息类型特征头文件。 |
 | `R-COMM-03` | `comm/ipc` | 已实现 | 提供共享统一静态接口的编译期三通道发布者与订阅者，支持 `Latest` 与 `Sequential` 策略、显式重连、异常退出订阅者清理与错误统计。 |
 | `R-COMM-04` | `comm/base_synchronizer`、`comm/ipc` 同步器 | 已实现 | 提供零堆内存分配的有界时间差（`SEAMSynchronizer`）与频率跟踪最新时间（`LatestTimeSynchronizer`）多通道同步器，支持池余量预留、枢轴通道故障切换与样本年龄上限。 |
-| `R-COMM-05` | `comm/msg` | 已实现 | 提供内置标准消息 Schema（`header`、`imu`、`servo`、`log`），构建期编译并随 CMake 与 `pkg-config` 元数据导出。 |
+| `R-COMM-05` | `comm/msg` | 已实现 | 提供内置标准消息 Schema（`header`、`imu`、`servo`、`log`、`tf`），构建期编译并随 CMake 与 `pkg-config` 元数据导出。 |
 | `R-COMM-06` | `comm/web` | 已实现 | 提供基于 `zenoh-pico` 的浅层 C++ 封装（`miniawarch-comm-web`），支持 FlatBuffers、定长与变长原始二进制帧、字节向量、UTF-8 文本、借用共享内存切片转发、拉取（`Latest` 与 `Sequential`）及通配符回调推送投递，并支持借出底层原生句柄。 |
 | `R-COMM-07` | `comm/amp` | 规划中（阶段四） | 提供异构多核间发布与订阅，包含无操作系统依赖的跨架构线格式、可插拔传输抽象（`rpmsg` 与共享内存单生产者单消费者环）、代次复位恢复与跨核时间戳同步钩子。 |
 | `R-COMM-08` | `comm/blackboard` | 已实现 | 提供层级共享内存键值黑板，支持无锁零堆分配读取、预解析直接槽位句柄、单调时钟按条过期、不可变父子别名转发以及进程异常退出恢复。 |
-| `R-COMM-09` | `comm/tf` | 已实现 | 基于 `comm/blackboard` 提供跨进程静态与动态坐标变换树，支持按边崩溃可恢复写权隔离、计数短路增量同步、按路径过期判定以及跨树联合查询。 |
-| `R-COMM-10` | `comm/ipc/rt_*`、`comm/ipc/bridge` | 规划中（阶段一） | 提供实时发布订阅封装与本地到远程零拷贝话题桥接。 |
+| `R-COMM-09` | `comm/tf` | 已实现 | 基于 `comm/blackboard` 提供跨进程静态与动态坐标变换树，支持按边崩溃可恢复写权隔离、计数短路增量同步、按路径过期判定、跨树联合查询以及将坐标边快照打包至 `comm/msg/tf.fbs`。 |
+| `R-COMM-10` | `comm/ipc/bridge` | 规划中（阶段一） | 提供本地到远程零拷贝话题桥接。 |
 | `R-COMM-11` | `comm/ipc/service` | 已实现 | 提供无中心代理进程的本地请求应答服务，支持定长 POD 与 FlatBuffers 载荷、编译期契约校验、单描述符等待集集成、同步、可选、指数退避重试与流水线异步调用、对端进程凭据查询，以及进程异常终止后自动回收服务地址。 |
 
 #### 进程故障与连续采样验收标准
@@ -115,7 +116,7 @@
 | `R-CORE-01` | `core/lifecycle` | 已实现 | 提供确定性五态生命周期状态机（`Lifecycle`），支持正交过渡状态跟踪、无撕裂无等待快照读取、初始化门控的关闭与恢复、回调异常捕获、非阻塞切换尝试及同实例重入守卫。 |
 | `R-CORE-02` | `core/node` | 已实现 | 提供浅层虚函数基础节点（`Node`），组合 `Lifecycle`、有序故障安全停机（先 `enterSafeState()` 后 `onError()`）、零堆内存分配的 `step()` 步进与耗时统计、层级路径解析 `resolveName()`、可选启动 `YAMLConfig`、可选非持有 `Logger*` 以及可选本地进程间 `LifecycleService`。 |
 | `R-CORE-03` | `core/executor` | 已实现 | 提供静态冻结、热路径零堆内存分配的多执行组调度与生命周期编排器（`Executor`），支持单核零额外线程内联 `spin()`、多核独立工作线程组（`WaitSet` 与 `PeriodicTimer`）、显式事件与文件描述符触发、承载 `LifecycleService` 与维护回调的非实时维护通道、自驱动节点巡检、带回滚的两阶段启动、逆序安全停机、异步信号安全 `requestStop()`、显式故障策略 `FaultPolicy` 与按组统计。 |
-| `R-CORE-04` | `core/rt_node` | 规划中（阶段二） | 组合 `osal`、`utils`、`comm` 与 `core/node` 实现自驱动 `RTNode`，以及启动时从 `YAMLConfig` 灌入初值的双原子缓冲无锁参数分发通道。 |
+| `R-CORE-04` | `core/rt_node` | 已实现 | 提供自驱动实时节点子类（`RTNode`），持有独立 `osal::Thread`、可中断周期定时循环、末尾自旋补偿及无锁定时与缺页统计，并在 `Executor` 下以 `ExecMode::Supervised` 受管。 |
 
 ## 构建、分发与验证需求
 
@@ -124,13 +125,13 @@
 | `R-BUILD-01` | 构建选项 | [xmake.lua](../xmake.lua) 仅保留 `--target_cpu`、`--sysroot` 与 `--static_link` 三个选项；调试模式采用 `-g -O0` 编译。 |
 | `R-BUILD-02` | 下游集成 | 支持 `awakelion-xmake-repo`（`add_requires("miniawarch")`）、`xrepo-cmake` 以及 `xmake install -o <prefix>` 导出头文件、CMake 配置与 `.pc` 文件。 |
 | `R-CI-01` | 头文件自包含 | 每个公共头文件与实现头文件均在 `-std=c++20 -pedantic-errors -Wall -Wextra -Werror` 下独立通过编译。 |
-| `R-CI-02` | 自动化测试与 CI | `test/*.cpp` 通过 `xmake build -g tests` 编译并由 `xmake test -g tests -v` 执行，[ci.yml](../.github/workflows/ci.yml) 在 Ubuntu 22.04 与 24.04 运行 `release`、`debug` 与 ASan + UBSan；并发变更另在支持环境中运行 TSan。 |
+| `R-CI-02` | 自动化测试与 CI | `test/*.cpp` 通过 `xmake build -g tests` 编译并由 `xmake test -g tests -v` 执行，[ci.yml](../.github/workflows/ci.yml) 覆盖 GCC（`release`、`debug`、ASan + UBSan、TSan）、Clang 18、`aarch64` 交叉编译、头文件独立编译检查、GCC/Clang 跨编译器 IPC 契约互操作及 CMake/`pkg-config` 安装消费验证。 |
 | `R-CI-03` | 示例与 ReadTheDocs | 阶段一提供可运行的多进程 `examples/`，阶段二收尾交付托管 API 参考与围绕 `comm` 流水线的实用 Cookbook 的 ReadTheDocs 文档站。 |
 
 ## 发布路线图
 
-1. **阶段一（通信与基础设施完善）**：完成实时发布订阅封装（`rt_publisher`/`rt_subscriber`）、共享内存零拷贝话题桥接与可运行 `examples/`。
-2. **阶段二（上位机核心框架与 ReadTheDocs）**：基于已实现的 `Lifecycle` 状态机、基础节点 `Node` 与多执行组编排器 `Executor`，补齐 `RTNode`、无锁参数更新通道与 ReadTheDocs 文档站。
+1. **阶段一（通信与基础设施完善）**：完成共享内存零拷贝本地到远程话题桥接（`comm/ipc/bridge`）与可运行 `examples/`。
+2. **阶段二（上位机核心框架与 ReadTheDocs）**：在已实现的 `Lifecycle`、`Node`、`Executor`、`RTNode` 与 `Param<T>` 基础之上交付 ReadTheDocs API 参考与实用 Cookbook。
 3. **阶段三（目标开发板实测验证）**：在 ARM64 Cortex-A 开发板（SG2002 LicheeRV Nano 与银河派）完成已实现 `hal`（`gpio`、`pwm`、`spi`、`uart`）驱动的端到端硬件时序实测。
 4. **阶段四（多架构扩展与多核间通信）**：扩展工具链与运行时验证至 32 位 ARM 与 RISC-V Linux 平台，并补充面向异构多核协处理器的通信支持（`osal/rpmsg` 与 `comm/amp`）。
 5. **伴生仓库（`miniAWARCH-plugins`）**：在核心头文件之外维护多厂商 SoC 适配，涵盖瑞芯微 `RK`/`RV` 系列 `DMA-BUF` 与 `RGA` 管线以及算能 `CVI` 媒体与缓冲组件。

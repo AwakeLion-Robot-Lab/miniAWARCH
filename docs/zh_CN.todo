@@ -7,7 +7,7 @@
   ✔ 基于 `zenoh-pico 1.10.2` 实现 `miniawarch-comm-web`（`comm/web/zenoh_session.hpp`、`zenoh_publisher.hpp`、`zenoh_subscriber.hpp` 与 `impl/comm/web/*_impl.hpp`，并整合至 `include/miniawarch/miniawarch.hpp`），提供 `ZenohSession`、`ZenohPublisher<MsgT>`（统一 `publish()` 覆盖类型值、借用 `MemPool::ReadHandle` 切片、精确字节跨度、UTF-8 文本视图及可选附件）与 `ZenohSubscriber<MsgT>`（拉取 `Latest`/`Sequential` 与回调推送模式），并通过 `test_zenoh.cpp` 验证。 @comm @high
 
 实时参数分发事项:
-  ☐ 通过无锁双缓冲原子存储（`std::is_trivially_copyable_v<T>`）向实时控制环分发经校验的参数快照，启动时由 `YAMLConfig` 载入初值，运行期通过 IPC 通道更新。 @utils @core @medium
+  ✔ 实现 `utils/param`（`utils/param.hpp`、`impl/utils/param_impl.hpp`）无锁双缓冲经校验实时参数快照（`Param<T>`、`ParamValueCpt<T>`、`fromYAML()`、`tryReloadFromYAML()`、`tryUpdate()`、`read()`、`readIfChanged()`、`tryReadIfChanged()`），并通过 `test_param.cpp` 与 `test_namespace_facade.cpp` 验证。 @utils @core @medium
 
 MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 实现 64 字节对齐的 `MemPool`，具备轮转起始下标 `idx`、槽位代数、读取者归属位掩码以及 32 字节借用范围对象 `ReadHandle`。 @utils @high
@@ -28,7 +28,7 @@ MemPool、PacketBuffer 与本地共享内存发布订阅（阶段一）:
   ✔ 基于 Linux 抽象命名空间 `AF_UNIX` `SOCK_SEQPACKET` 实现无中心代理进程的本地请求应答服务（`comm/ipc/service.hpp`、`impl/comm/ipc/service_impl.hpp`），提供 `ServiceServer`、`ServiceClient`、`PendingCall`、`ServiceResult`、`RetryConfig`、单 `epoll` 等待集集成、携带 `kContractHash` 的 32 字节线缆帧头、POD 分散聚合与 FlatBuffers 预分配工作区、`SO_PEERCRED` 对端凭据及 `SIGKILL` 地址自动回收，并通过 `test_ipc_service.cpp` 与 `test_namespace_facade.cpp` 验证。 @comm @high
   ✔ 实现 `core/node`（`core/node.hpp`、`impl/core/node_impl.hpp`），组合 `core/lifecycle`、有序 `enterSafeState()`/`onError()` 安全停机钩子、零堆分配 `step()` 与 `NodeStats` 耗时统计、层级 `resolveName()`、可选 `YAMLConfig`、可选非持有 `Logger*`、受保护运行时扩展钩子及可选本地进程间 `LifecycleService`（`WaitSet` 集成），并通过 `test_node.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
   ✔ 实现 `core/executor`（`core/executor.hpp`、`impl/core/executor_impl.hpp`）静态多执行组调度与生命周期编排器，支持借用 `Node&` 与转移所有权 `Node::Ptr`、零额外线程内联 `spin()`、多核独立 `osal::Thread` 执行组（`WaitSet` 与支持可选 `spin_tail` 的 `PeriodicTimer`）、显式 `Event` 与原始 fd 触发、非实时维护通道（`LifecycleService`、周期维护回调与 `Supervised` 自驱动巡检）、带回滚两阶段启动、逆序停机、异步信号安全 `requestStop()`、`FaultPolicy` 及按组统计，并通过 `test_executor.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
-  ☐ 实现 `core/rt_node`（`core/rt_node.hpp`、`impl/core/rt_node_impl.hpp`）自驱动实时节点子类，组合 `osal::Thread`、`osal::PeriodicTimer` 与 `core/node`。 @core @high
+  ✔ 实现 `core/rt_node`（`core/rt_node.hpp`、`impl/core/rt_node_impl.hpp` 及共享 `impl/core/rt_loop_utils_impl.hpp`）自驱动实时节点子类，持有独立 `osal::Thread`、可中断 `CLOCK_MONOTONIC` 周期 `timerfd` 循环、末尾自旋补偿与无锁 `RTNodeStats`，并通过 `test_rt_node.cpp` 与 `test_namespace_facade.cpp` 验证。 @core @high
   ☐ 建设完整的 ReadTheDocs 文档站（API 参考与含可运行示例的实用指南，重点呈现覆盖定长、变长与非 POD `PacketBuffer`/`MemPool` 通道、`SEAMSynchronizer` 与 `LatestTimeSynchronizer` 的 `comm` 管线导览），作为阶段二收尾里程碑。 @docs @examples @medium
 
 阶段三：Linux 外设抽象层与目标开发板验证:

@@ -18,7 +18,7 @@
 
 - **对齐与无锁并发基础件**：[align.hpp](../../include/miniawarch/utils/align.hpp)、[spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp)、[mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp)、[seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp)。
 - **共享内存存储**：[mempool.hpp](../../include/miniawarch/utils/mempool.hpp)、[packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)。
-- **日志、配置管理、URDF 1.0 解析与 CRC**：[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
+- **日志、配置管理、实时参数快照、URDF 1.0 解析与 CRC**：[param.hpp](../../include/miniawarch/utils/param.hpp)、[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
 - **坐标变换**：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp)（基于 `eigen 5.0.1` 与 `manif 0.0.5` 的编译期连续内存 POD 坐标变换树，配合跨进程共享内存封装 [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp)，构建时启用 `EIGEN_DONT_PARALLELIZE`，调试模式启用 `EIGEN_RUNTIME_NO_MALLOC`）。
 
 ## 设计思考
@@ -53,7 +53,13 @@
 
 文本解析和磁盘写入属于启动、工具和维护路径。`YAMLConfig` 基于 `rapidyaml 0.16.0` 提供值语义文档对象，支持深拷贝、`noexcept` 移动与 `const YAMLConfig` 多线程无锁并发只读。点分路径（如 `sensors.imu.0.rate_hz`）通过 `std::string_view` 切片零堆分配遍历，仅在报错时沿父链接惰性拼装完整路径。接口提供严格 YAML 1.2 强类型 `get<T>()`/`set<T>()`、原生只读 `getRoot()`（`ryml::ConstNodeRef`），并在 `set()`/`erase()` 超过死区阈值时于内部自动整理内存区。
 
-嵌入式板卡经常在写配置中途意外断电，原地截断覆写容易留下空文件。`save()` 采用同目录临时文件写入、`fsync()`（自动重试 `EINTR`）、POSIX `rename()` 原子替换以及父目录 `fsync()`，确保断电后要么保留完整旧配置，要么生效完整新配置。面向实时控制循环的运行期参数热更新规划在阶段二由独立的双原子缓冲无锁通道承担，启动时从 `YAMLConfig` 灌入初始快照。
+嵌入式板卡经常在写配置中途意外断电，原地截断覆写容易留下空文件。`save()` 采用同目录临时文件写入、`fsync()`（自动重试 `EINTR`）、POSIX `rename()` 原子替换以及父目录 `fsync()`，确保断电后要么保留完整旧配置，要么生效完整新配置。内部内存区整理与 `---` 文档解包在克隆子树时保留 `ryml::KEY_STYLE` 与 `ryml::VAL_STYLE` 标志，保证 `|` 与 `>` 多行块标量在写回后保持原样。
+
+### 实时参数快照（`utils/param`）：无锁双缓冲读取与串行校验写入
+
+控制循环通常以 1 kHz 读取调参快照，而参数更新仅在配置重载或 IPC 调参时偶发到达。若在非实时写者与 `SCHED_FIFO` 读者之间共用互斥锁，就会引入优先级反转；若原地覆盖单一槽位，写者在复制中途被抢占又会迫使实时读者停滞。
+
+`Param<T>`（`utils/param.hpp`、`impl/utils/param_impl.hpp`）以 `ParamValueCpt<T>` 约束无修饰、可平凡复制且标准布局的结构体（兼容无默认构造函数的类型，经 `std::bit_cast<T>` 还原），将 `version_`、`rejected_count_`、`slots_[0..1]`、`slot_t::seq`/`slot_t::version` 与 `slot_t::bytes` 隔离在独立 64 字节缓存行上；冷路径多写者在 `write_mtx_` 下串行校验候选快照，仅写入空闲槽位 `(version_ + 1) & 1`，并通过 `details::seqlockAtomicStoreBytes()` / `seqlockAtomicLoadBytes()` 完成无数据竞争拷贝。因为每个槽位自带 `seq` 与 `version`，正在读取活跃槽位的实时读者在并发更新另一槽位时可直接返回无撕裂快照，并通过 `fromYAML()` / `tryReloadFromYAML()` 直接衔接 `YAMLConfig`。
 
 ### URDF 1.0 解析器（`utils/urdf_parser`）：单一 XML 依赖、日志复用与严格树拓扑校验
 
@@ -61,7 +67,7 @@
 
 `utils/urdf_parser` 基于 `ros/urdfdom` 与 `BenjaminNavarro/urdfdomcpp`（BSD-3-Clause）适配为仅头文件实现，置于 `mar::utils::urdf` 命名空间下（别名为 `mar::urdf`，与 `utils/tf_traits.hpp` 中 `mar::tf` 命名空间的 `Link`、`Joint`、`Rotation` 隔离），仅依赖 `tinyxml2 11.0.0` 与 `utils/logger.hpp`：
 
-- **结构化日志复用**：全部告警、默认值提示与解析错误统一路由至调用方传入的 `mar::utils::Logger*`（默认 `&mar::utils::getLogger()`，标签 `"urdf"`）；传入 `nullptr` 时保持完全静默，不触碰 `stdout` 或 `stderr`。
+- **结构化日志复用**：全部告警、默认值提示与解析错误统一路由至调用方传入的 `mar::utils::Logger*`（默认 `nullptr` 静默解析，避免隐式拉起全局异步日志线程；传入有效指针时以标签 `"urdf"` 输出），不触碰 `stdout` 或 `stderr`。同时提供显式 `Rotation::fromXYZW()`/`fromWXYZ()` 与 `toTFRotation()`/`fromTFRotation()`/`toTFTransform()`/`fromTFTransform()`，在 URDF `(x, y, z, w)` 与 `mar::tf` Hamilton `(w, x, y, z)` 之间显式转换。
 - **快速失败解析与拓扑校验**：`Model::fromString()` 与 `Model::fromFile()` 拦截内嵌空字节、通过尾部注释标记拦截 TinyXML2 顶层多余闭合标签提前截断问题，允许跨连杆重复出现内容一致的内联 `<visual><material>` 并共享同一材质实例，并对非法版本、顶层重复名称、同名冲突内联材质、未定义材质或联动关节、自联动与循环联动、缺失关节限位、多父节点、多根节点及环路连杆图抛出 `ParseError`。
 - **无环所有权管理**：`Model` 以 `std::shared_ptr` 持有 `links_`、`joints_`、`materials_` 与 `root_link_`，各 `Link` 通过 `std::weak_ptr<Link>` 保存父连杆回指（`getParent()`/`setParent()`），释放时无循环引用泄漏。
 
@@ -79,10 +85,10 @@
 
 ## 需求与实时边界
 
-关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-08`。
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-09`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SPSCQueue` 与 `MPMCQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Logger` 日志提交与 `getStats()`、`const YAMLConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`、`CRC` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口，以及 `utils/tf_traits` 的 POD 读接口与条件 `noexcept` 写接口（`getTransform()`、`getTranslation()`、`getRotation()`、`setTransform()`、`setState()`、`getRawData()`），以及零堆内存分配的 `lookupSE3()`、`lookupTransform()` 与 `cast()`（在 `NDEBUG` 或 `MANIF_NO_DEBUG` 下为 `noexcept`，并在 `EIGEN_RUNTIME_NO_MALLOC` 调试构建中通过 `Eigen::internal::set_is_malloc_allowed(false)` 核验）。
-- **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`、`urdf::Model::fromFile()`/`fromString()` 与 `parseDouble()`（构造完成后的 `const urdf::Model` 支持多线程并发只读），以及非法容量或内存对齐配置在入口立即抛出类型化异常。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SPSCQueue` 与 `MPMCQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Param<T>` 的 `getVersion()`/`getRejectedCount()`/`read()`/`readIfChanged()`/`tryReadIfChanged()`、`Logger` 日志提交与 `getStats()`、`const YAMLConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`、`CRC` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口，以及 `utils/tf_traits` 的 POD 读接口与条件 `noexcept` 写接口（`getTransform()`、`getTranslation()`、`getRotation()`、`setTransform()`、`setState()`、`getRawData()`），以及零堆内存分配的 `lookupSE3()`、`lookupTransform()` 与 `cast()`（在 `NDEBUG` 或 `MANIF_NO_DEBUG` 下为 `noexcept`，并在 `EIGEN_RUNTIME_NO_MALLOC` 调试构建中通过 `Eigen::internal::set_is_malloc_allowed(false)` 核验）。
+- **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`Param<T>` 构造（`fromYAML()`）与互斥串行更新（`tryUpdate()`、`tryReloadFromYAML()`）、`YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`、`urdf::Model::fromFile()`/`fromString()` 与 `parseDouble()`（构造完成后的 `const urdf::Model` 支持多线程并发只读），以及非法容量或内存对齐配置在入口立即抛出类型化异常。
 
 ## 使用场景
 
@@ -127,7 +133,7 @@ const auto stats = logger.getStats();
 
 - **`utils/align`**：64 字节缓存行常量 `kCacheLineSize`、受 `UnsignedIntegerCpt` 约束的 `isPow2()` 与 `isPow2Capacity()`、带溢出检查的 `alignUp()` 与 `roundUpPow2()` 以及 `isAligned()`。
 - **`MPMCQueue<DataT, Allocator>`**：2 的幂有界多生产者多消费者无锁环，每槽带原子序号，读写索引按 64 字节隔离，提供 `getSize()` 与支持刷新屏障的单调 `getWritePosition()`。
-- **`SPSCQueue<DataT>`**：2 的幂单生产者单消费者无锁环，将不变的 `buffer_`/`mask_` 置于首条缓存行并隔离 `alignas(64)` 的 `wIdx_` 与 `rIdx_`（`sizeof == 3 * kCacheLineSize`），使用 `std::launder` 保护对齐原始存储并提供 `getSize()`。
+- **`SPSCQueue<DataT>`**：2 的幂单生产者单消费者无锁环，将不变的 `buffer_`/`mask_` 置于首条缓存行并隔离 `alignas(64)` 的 `wIdx_` 与 `rIdx_`（`sizeof == 3 * kCacheLineSize`），使用 `std::launder` 保护对齐原始存储，支持移动出队（兼容仅可移动类型）并提供 `getSize()`。
 - **顺序锁 `utils/seqlock`**：`seqlockWrite()`、`seqlockReadSequential()` 与 `seqlockReadLatest()`，通过 `std::atomic_ref` 复制内联数据，单次读取最多重试 16 次。
 
 ### 共享内存池（`utils/mempool`）与报文缓冲（`utils/packet_buffer`）
@@ -140,7 +146,17 @@ const auto stats = logger.getStats();
 ![miniAWARCH 双队列异步日志流水线](../assets/diagrams/utils-logger-pipeline.zh_CN.svg)
 
 - 定长内联 `LogEvent`（单调与墙上微秒时间戳、缓存 PID/TID、源码位置、序号、内联 `host_`/`tag_`/`msg_`、`isTruncated()`）。
-- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、`config_slot_t::data` / `async_state_t::running` / `appender_list_mtx_` 按 64 字节缓存行隔离、`work_seq`/`flush_seq` 采用 `Acquire-Release` 唤醒同步（`active_config_slot_`/`readers` 保留 Dekker `seq_cst` 语义，且 `flush()` 先读取 `flush_seq` 再检查 `worker_active`）、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
+- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、`config_slot_t::data` / `async_state_t::running` / `appender_list_mtx_` 按 64 字节缓存行隔离、`work_seq`/`flush_seq` 采用 `Acquire-Release` 唤醒同步（`active_config_slot_`/`readers` 保留 Dekker `seq_cst` 语义，且 `flush()` 先读取 `flush_seq` 再检查 `worker_active`）、严格遵守 `lifecycle_mtx -> appender_call_mtx_ -> appender_list_mtx_` 锁序防止 `drainBatch()` 期间移除输出端引发悬空访问、经 `pthread_atfork` 子进程 `fork_epoch` 与原子 `owner_fork_epoch` / `worker_joinable` 刷新缓存 PID/TID 并防止 `fork()` 后子进程 `flush()`/`stop()` 挂起、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
+
+### 经校验实时参数快照（`utils/param`）
+
+头文件：[param.hpp](../../include/miniawarch/utils/param.hpp) 与 [param_impl.hpp](../../include/miniawarch/impl/utils/param_impl.hpp)，重导出为 `mar::Param` 与 `mar::ParamValueCpt`。
+
+- `ParamValueCpt<T>`：约束无修饰、非数组、可平凡复制且标准布局的参数结构体。
+- `Param<T>`（`using ValueType = T;`、`using Ptr = std::unique_ptr<Param<T>>;`、`using Validator = std::function<bool(const T&)>;`，不可复制、不可移动）：
+  - 构造：`Param(initial, validator)` 与 `Param::fromYAML(config, parser, validator)`，当校验器拒绝初始值时抛出 `std::invalid_argument`。
+  - 无锁读取（`noexcept`）：`getVersion()`、`getRejectedCount()`、`read()`、`read(out_version)`、`readIfChanged(last_version, out)`（`requires std::is_copy_assignable_v<T>`）与 `tryReadIfChanged(last_version)`。
+  - 冷路径串行更新：`tryUpdate(candidate)`、`tryUpdate(mutator)` 与 `tryReloadFromYAML(config, parser)`，校验失败时递增 `rejected_count_` 且不修改当前生效槽位。
 
 ### YAML 配置（`utils/yaml_parser`）
 
@@ -170,9 +186,10 @@ const auto stats = logger.getStats();
 
 ## 验证方案
 
-由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_urdf_parser.cpp](../../test/test_urdf_parser.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
+由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_param.cpp](../../test/test_param.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_urdf_parser.cpp](../../test/test_urdf_parser.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
 
-- 对齐与溢出边界、`SPSCQueue` 三缓存行 `static_assert` 布局、队列并发、48 位代次防 ABA 与零泄漏多线程内存池压力测试。
+- 对齐与溢出边界、`SPSCQueue` 三缓存行 `static_assert` 布局与仅可移动 `pop()`、队列并发、48 位代次防 ABA 与零泄漏多线程内存池压力测试。
+- `Param<T>` 编译期 `ParamValueCpt` 与 `noexcept` 特征、无默认构造函数 POD 读写、校验器接受/拒绝与 `getRejectedCount()`、`fromYAML()` / `tryReloadFromYAML()`、`readIfChanged()` / `tryReadIfChanged()`、原地修改器更新及多写多读无撕裂单调版本压测。
 - `PacketBuffer` 缓存行布局、小深度（`slot_count < 8`）`ring_desc_` 64 字节对齐、控制块元数据校验、并发覆写重试与丢弃计数。
 - 日志编译期裁剪、关键队列隔离、`sizeof(Logger) <= 512`、同步模式零队列分配、`pthread_getattr_np` 线程内存核验、重入防死锁守卫、文件轮转以及回环 `TCPAppender`（`JSONLine` NDJSON 转义、`PlainText`、离线丢弃统计、服务端延迟启动与自动重连、异步并发压测）。
 - YAML 1.2 锚点别名展开、`VALNIL` 覆写清除、自动内存区整理、原子 `save()` 与多线程 `const` 无锁并发只读。

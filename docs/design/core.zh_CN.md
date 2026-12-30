@@ -22,11 +22,9 @@
 
 - **已实现**：
   - [core/lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp) 与 [impl/core/lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)：确定性五态生命周期状态机 `Lifecycle`，供节点、执行器及独立外设驱动复用。
-  - [core/node.hpp](../../include/miniawarch/core/node.hpp) 与 [impl/core/node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)：浅层虚函数基础节点 `Node`、`NodeOption`、`NodeStats` 与可选本地进程间 `LifecycleService`。
+  - [core/node.hpp](../../include/miniawarch/core/node.hpp) 与 [impl/core/node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)：浅层虚函数基础节点 `Node`、无锁静默期 `step_gate_` 屏障、`NodeOption`、`NodeStats` 与可选本地进程间 `LifecycleService`。
   - [core/executor.hpp](../../include/miniawarch/core/executor.hpp) 与 [impl/core/executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)：静态多执行组调度与生命周期编排器（`Executor`、`ExecutorOption`、`ExecGroupOption`、`NodeExecOption`、`ExecMode`、`WaitStrategy`、`FaultPolicy`、`ExecutorGroupStats`），支持零额外线程内联 `spin()`、多核独立执行组、非实时维护通道隔离、两阶段启停与逆序安全关闭，以及异步信号安全 `requestStop()`。
-- **规划中（阶段二）**：
-  - `core/rt_node.hpp`（`RTNode`）：复用 `Node` 模板方法钩子的自驱动实时节点，独占 `osal::Thread` 与 `osal::PeriodicTimer`。
-  - 启动时从 `YAMLConfig` 灌入初值的双原子缓冲无锁参数分发通道。
+  - [core/rt_node.hpp](../../include/miniawarch/core/rt_node.hpp)、[impl/core/rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp) 与共享 [impl/core/rt_loop_utils_impl.hpp](../../include/miniawarch/impl/core/rt_loop_utils_impl.hpp)：自驱动实时节点 `RTNode`（`RTNodeOption`、`RTNodeStats`），持有独立 `osal::Thread`、支持可选 `spin_tail` 的可中断 `CLOCK_MONOTONIC` 周期 `timerfd` 循环以及无锁耗时与缺页统计，在 `Executor` 下以 `ExecMode::Supervised` 受管。
 
 整个运行时层按 `miniawarch-al` 与 `miniawarch-core` 两级解耦，并严守核心框架与下游应用的边界：
 
@@ -163,7 +161,7 @@ flowchart TB
 3. 无条件执行 `onError(prev_state)` 完成故障记录或恢复准备。
 4. 若第 2 步捕获到异常则重新抛出，由 `Lifecycle` 记录到 `TransitionResult::error_exception`。
 
-`Node::step(const osal::TickInfo& info) noexcept` 先以 `isRunning()` 门控执行，调用 `tick(info)`，捕获 `std::exception` 与非标准异常（挂载 `Logger*` 时以 `LogLevel::level::ERROR` 记录日志并触发 `fault()`），并将单调时钟测得的纳秒耗时写入独立缓存行的松弛原子统计字段（`tick_count_`、`last_tick_ns_` 与 CAS 更新的 `max_tick_ns_`）。
+`Node::step(const osal::TickInfo& info) noexcept` 通过无锁静默期屏障（`step_gate_`，最高位 `kStepDrainBit` 加低 63 位在途步进计数，并与 `Lifecycle::packed_state_` 之间配对 `std::atomic_thread_fence(std::memory_order_seq_cst)`）保护每次 `tick(info)` 执行。在 `onStop()`、`onShutdown()` 或 `enterSafeState()` 执行前，`step_drain_guard_t` 置位 `kStepDrainBit` 并等待所有外部线程上的在途 `step()` 退出；而在 `tick()` 内部自触发的状态转移（`selfStepDepth() > 0`）改走 `lifecycle_.tryTransition()`（遇到 `Busy` 且请求为 `Fault` 时在 `tls_step_frame_t` 记录延迟故障并在退出守卫后补发），避免与外部并发停机发生 AB-BA 死锁。`step()` 捕获 `std::exception` 与非标准异常（挂载 `Logger*` 时以 `LogLevel::level::ERROR` 记录日志并触发 `fault()`），并将单调时钟测得的纳秒耗时写入独立缓存行的松弛原子统计字段（`tick_count_`、`last_tick_ns_` 与 `details::updateAtomicMax(max_tick_ns_, ...)`）。
 
 #### 共享路径校验与按需启用的配置、日志和本地控制服务
 
@@ -196,12 +194,13 @@ flowchart TB
 
    - **现场问题**：高频单频控制循环追求最低 `clock_nanosleep(TIMER_ABSTIME)` 唤醒抖动；多频率混合组或需要监听 CAN/UART 套接字、`Event` 及 `LifecycleService` 描述符的组，则必须在一个阻塞点上同时等待“最近一个到期周期”和“任意就绪描述符”，且在收到 `SIGINT`/`SIGTERM` 时立刻唤醒，避免等待长周期（如 1 Hz 节点等满 1 秒）才退出。
    - **设计方案**：每个执行组内置一条异步信号安全的 `osal::Event stop_event_` 与一块定长 `osal::WaitSet`（单组上限由模板或固定配置决定，默认 `32` 槽），并按组内任务形态自动选择等待引擎：
-     - **纯单频硬实时快速路径**：当执行组配置为 `WaitStrategy::PeriodicTimer` 且仅挂载同频周期节点、无外部 fd 时，循环直接调用 `osal::PeriodicTimer::wait()`，每拍检查原子停止标志，以最低系统调用路径与 O(1) 超时跳过产出 `TickInfo`（可选极短末尾 `spinUntil()` 补偿）。
-     - **统一混合等待路径（默认 `WaitStrategy::WaitSet`）**：将 `stop_event_` 与本组全部 `Event`/原始 fd（含维护组自动接入的节点 `getLifecycleServiceWaitFD()`）注册进 `WaitSet`。每轮先扫描组内所有周期节点取最早到期时刻 `earliest = min(next_wakeup_i)`，再调用 `wait_set.waitUntil(earliest)`（若无周期节点则调用 `wait_set.wait()`）：
+     - **纯单频硬实时快速路径（`WaitStrategy::PeriodicTimer`）**：当执行组配置为 `WaitStrategy::PeriodicTimer` 且仅挂载同频周期节点、无外部 fd 时，循环通过共享 `details::waitNextPeriodicTick()` 驱动与 `stop_event_` 复用在 `WaitSet<2>` 中的可中断 `CLOCK_MONOTONIC` `timerfd`（`TFD_TIMER_ABSTIME`），以 O(1) 超时跳过与可选极短末尾 `spin_tail` 补偿产出 `TickInfo`，即便面对长周期也能即时响应 `requestStop()`。
+     - **统一混合等待路径（默认 `WaitStrategy::WaitSet`）**：将 `stop_event_` 与本组全部 `Event`/原始 fd（含维护组自动接入的节点 `getLifecycleServiceWaitFD()`）注册进 `WaitSet`。目标节点离开 `Running` 时经 `WaitSet::setFDEnabled()` O(1) 静音原始描述符触发器（防止水平触发 `ppoll` 忙等），节点生命周期代次变化时自动唤醒并恢复。每轮先扫描组内所有周期节点取最早到期时刻 `earliest = min(next_wakeup_i)`，再调用 `wait_set.waitUntil(earliest)`（若无周期节点则调用 `wait_set.wait()`）：
        - `stop_event_` 就绪：立刻退出等待循环，零延迟响应停机；
        - 外部 fd / `LifecycleService` fd 就绪：按 `ReadyEvent::tag` O(1) 定位目标节点，若为 `LifecycleService` 则调用 `processLifecycleService()`，若为事件驱动节点则构造 `TickInfo`（填充 `actual_wakeup` 与 `dt`）并调用 `node.step(info)`；
        - 周期节点到期（`now >= next_wakeup_i`）：按与 `PeriodicTimer` 相同的绝对相位网格计算 `missed_ticks`（O(1) 跳过已错过节拍，无累积漂移），按固定注册序调用 `node.step(info)`。
-     - **热路径观测**：每条执行组在独立 `alignas(64)` 缓存行上维护无锁原子统计 `ExecutorGroupStats`（`cycle_count`、`overrun_count`、`max_jitter_ns`、`max_cycle_ns`、以及通过 `this_thread::getPageFaultsNum()` 采集的 `minor_faults` / `major_faults`），让开发者直接核对“热路径零缺页与最坏抖动上界”。
+     - **热路径观测**：每条执行组在独立 `alignas(64)` 缓存行上通过共享 `details::rt_loop_telemetry_t` 维护无锁原子统计 `ExecutorGroupStats`（`cycle_count`、`overrun_count`、`max_jitter_ns`、`max_cycle_ns` 与 `page_faults`）。每拍调用 `getrusage(RUSAGE_THREAD)` 采样通过 `ExecGroupOption::page_fault_sample_interval` 按需开启（默认 `0`，跳过每拍系统调用并仅在组停机时记录差值，若停机前刚重置且未再运行则保留归零结果）。
+     - **实时维护隔离**：当单组 `WaitSet` 配置为 `SchedPolicy::FIFO` 或 `SchedPolicy::RR` 且存在维护任务、`LifecycleService` 或 `Supervised` 节点时，`canRunInlineLocked()` 自动切换至多通道模式，将非实时系统调用移出实时执行组。
 
 4. **两阶段启停、非实时维护通道与故障策略如何保证真机安全收尾？**
 
@@ -228,12 +227,13 @@ flowchart TB
 
 ## 需求与实时边界
 
-关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-06`、`R-RT-07`、`R-RT-08`、`R-CORE-01`、`R-CORE-02`、`R-CORE-03`。
+关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-04`、`R-RT-06`、`R-RT-07`、`R-RT-08`、`R-CORE-01`、`R-CORE-02`、`R-CORE-03`、`R-CORE-04`。
 
 - **热路径（无锁、零堆内存分配、`noexcept`）**：
   - `Lifecycle`：`getName()`、`getSnapshot()`、`getState()`、`getTransState()`、`isRunning()`、`isTransitioning()`、`isInitialized()`、`isFaulted()`、`isFinished()`、`getEpoch()`、`getTransitionCount()`、`getErrorCount()`、`isValidTransition()` 与 `toString()`。
   - `Node`：所有转发的 `Lifecycle` 查询、`isSafeState()`、`isSelfDriven()`、正常运行不抛异常的 `step()`、`getStats()`、`resetStats()`、`hasConfig()`、`tryGetConfig()`、`getLogger()`、`setLogger()`、`log()`、`hasLifecycleService()`、`getLifecycleServiceWaitFD()`、`getLifecycleServiceName()` 与 `toString(LifecycleCommand)`。
   - `Executor`：`requestStop()`（异步信号安全）、`isRunning()`、`isStopRequested()`、`getGroupCount()`、`getNodeCount()`、`getGroupStats()`、`resetStats()` 以及启动后的工作线程等待与 `node.step(info)` 派发主循环。
+  - `RTNode`：`isSelfDriven()`、`getPeriod()`、`getSpinTail()`、`getWorkerTID()`、`getRTStats()`、`resetRTStats()` 以及稳态 `timerfd` + `WaitSet<2>` 周期工作循环。
 - **冷路径**：
   - `Lifecycle`：互斥锁串行保护的 `transition()`、`tryTransition()`、`initialize()`、`start()`、`stop()`、`recover()`、`fault()`、`shutdown()`、`setCallbacks()` 与 `setTransitionObserver()`。当另一线程持有 `transition_mtx_` 时，`tryTransition()` 非阻塞返回 `TransitionStatus::Busy`。
   - `Node`：节点构造（`NodeOption`、可选 `ServiceServer` 绑定）、`resolveName()`、`getConfig()`、`processLifecycleService()` 与转发的生命周期切换接口。
@@ -252,9 +252,9 @@ flowchart TB
 
 ## 接口与用法
 
-### 已实现接口：`core/lifecycle.hpp`、`core/node.hpp` 与 `core/executor.hpp`
+### 已实现接口：`core/lifecycle.hpp`、`core/node.hpp`、`core/executor.hpp` 与 `core/rt_node.hpp`
 
-头文件：[lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp)、[lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)、[node.hpp](../../include/miniawarch/core/node.hpp)、[node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)、[executor.hpp](../../include/miniawarch/core/executor.hpp) 与 [executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)（均通过 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 统一引入）。公共类型与函数声明于 `mar::core`，并一跳重导出至 `mar::`。
+头文件：[lifecycle.hpp](../../include/miniawarch/core/lifecycle.hpp)、[lifecycle_impl.hpp](../../include/miniawarch/impl/core/lifecycle_impl.hpp)、[node.hpp](../../include/miniawarch/core/node.hpp)、[node_impl.hpp](../../include/miniawarch/impl/core/node_impl.hpp)、[executor.hpp](../../include/miniawarch/core/executor.hpp)、[executor_impl.hpp](../../include/miniawarch/impl/core/executor_impl.hpp)、[rt_node.hpp](../../include/miniawarch/core/rt_node.hpp)、[rt_node_impl.hpp](../../include/miniawarch/impl/core/rt_node_impl.hpp) 与 [rt_loop_utils_impl.hpp](../../include/miniawarch/impl/core/rt_loop_utils_impl.hpp)（均通过 [miniawarch.hpp](../../include/miniawarch/miniawarch.hpp) 统一引入）。公共类型与函数声明于 `mar::core`，并一跳重导出至 `mar::`。
 
 ```cpp
 #include <optional>
@@ -309,7 +309,7 @@ private:
 - `enum class WaitStrategy : std::uint8_t { WaitSet, PeriodicTimer };`
 - `enum class FaultPolicy : std::uint8_t { Isolate, StopGroup, ShutdownAll };`
 - `constexpr std::string_view toString(ExecMode / WaitStrategy / FaultPolicy) noexcept;`
-- `struct ExecGroupOption`：`std::string name`、`osal::ThreadOption thread_option`、`WaitStrategy wait_strategy`、`FaultPolicy fault_policy`、`osal::Duration spin_tail`（可选末尾短自旋补偿，默认 `0`，须严格小于同组周期节点的周期）。
+- `struct ExecGroupOption`：`std::string name`、`osal::ThreadOption thread_option`、`WaitStrategy wait_strategy`、`FaultPolicy fault_policy`、`osal::Duration spin_tail`（可选末尾短自旋补偿，默认 `0`，须严格小于同组周期节点的周期）、`std::uint64_t page_fault_sample_interval { 0ULL }`（`0` 跳过每拍 `getrusage(RUSAGE_THREAD)`）。
 - `struct NodeExecOption`：`std::size_t group_id { 0 }`、`ExecMode mode { ExecMode::Periodic }`、`osal::Duration period {}`、`int priority_order { 0 }`（同组同拍内的确定性派发顺序）。
 - `struct ExecutorOption`：`ExecGroupOption default_group`、`osal::ThreadOption maintenance_thread_option`、`osal::Duration maintenance_poll_period { 50 ms }`、`std::size_t lifecycle_service_batch { 8 }`。
 - `struct ExecutorGroupStats`：`std::uint64_t cycle_count`、`std::uint64_t overrun_count`、`std::int64_t max_jitter_ns`、`std::int64_t max_cycle_ns`、`osal::PageFaultStats page_faults`。
@@ -351,6 +351,15 @@ exec.addMaintenance(mar::Duration::fromMilliseconds(200), [&]() {
 // 信号处理函数中可直接调用 exec.requestStop()
 exec.spin();
 ```
+
+### `core/rt_node.hpp` 接口摘要
+
+- `struct RTNodeOption`：`NodeOption node_option`、`osal::Duration period { 10 ms }`、`osal::Duration spin_tail {}`、`osal::ThreadOption thread_option`、`std::uint64_t page_fault_sample_interval { 0ULL }`。
+- `struct RTNodeStats`：`std::uint64_t cycle_count`、`std::uint64_t overrun_count`、`std::int64_t max_jitter_ns`、`std::int64_t max_cycle_ns`、`osal::PageFaultStats page_faults`。
+- `class RTNode : public Node`（`using Ptr = std::unique_ptr<RTNode>;`，不可拷贝、不可移动，`isSelfDriven() == true`）：
+  - `onAfterInit()` 经 `details::scoped_timer_fd_t` 创建 `CLOCK_MONOTONIC` `timerfd` 并拉起独立 `osal::Thread` 进入空闲 `wake_event_` 等待门控。
+  - `onAfterTransition()` 在进入 `Running` 时置位 `run_enabled_` 并唤醒 `wake_event_`；`onBeforeStop()` 与 `onBeforeError()` 立即暂停并唤醒工作线程；`onBeforeShutdown()` 退出并回收工作线程。
+  - 工作循环与 `Executor` 共用 `details::waitNextPeriodicTick()` 与 `details::rt_loop_telemetry_t`（`run_enabled_` 仅由生命周期钩子与 `stopWorkerThread()` 修改，防止高频 `stop()` -> `start()` 丢失启动唤醒）。重写 `tick()` 或虚钩子的派生类必须在派生类析构前显式调用 `stop()` 或 `shutdown()`；未派生的回调驱动 `RTNode` 可在 `~RTNode()` 中无回调安全停机并回收工作线程。
 
 ## 实现与内存布局
 
@@ -406,6 +415,7 @@ stateDiagram-v2
 | --- | --- | --- | --- |
 | `Lifecycle` | 热路径缓存行（`alignas(64)`） | `packed_state_`、`transition_count_`、`error_count_` | 实时线程无等待 `memory_order_acquire` 读取；状态切换时以 `memory_order_release` 发布。 |
 | `Lifecycle` | 冷路径缓存行（`alignas(64)`） | `transition_mtx_`、`name_`、`callbacks_` | 互斥锁保护下的冷路径状态切换与回调表维护。 |
+| `Node` | 静默期缓存行（`alignas(64)`） | `step_gate_` | 无锁在途 `step()` 门控（最高位 `kStepDrainBit`，低 63 位记录在途 `step()` 计数），通过 `seq_cst` 屏障与 `Lifecycle::packed_state_` 配对。 |
 | `Node` | 热路径缓存行（`alignas(64)`） | `tick_count_`、`last_tick_ns_`、`max_tick_ns_`、`logger_` | `step()` 松弛原子耗时更新与无锁 `acquire`/`release` 日志指针读写，与后续 `Lifecycle` 物理隔离。 |
 | `Node` | 冷路径成员 | `lifecycle_`（内部自带 64 字节对齐）、`config_`、`user_callbacks_`、`user_tick_`、`lifecycle_service_` | 生命周期管理、不可变启动配置、用户回调表及可选本地进程间控制服务端。 |
 
@@ -465,8 +475,9 @@ sequenceDiagram
 
 ## 验证方案
 
-由 [test_lifecycle.cpp](../../test/test_lifecycle.cpp)、[test_node.cpp](../../test/test_node.cpp)、[test_executor.cpp](../../test/test_executor.cpp)、[test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) 与 [bench_m2_sanitizer.cpp](../../benchmark/src/bench_m2_sanitizer.cpp) 覆盖：
+由 [test_lifecycle.cpp](../../test/test_lifecycle.cpp)、[test_node.cpp](../../test/test_node.cpp)、[test_executor.cpp](../../test/test_executor.cpp)、[test_rt_node.cpp](../../test/test_rt_node.cpp)、[test_namespace_facade.cpp](../../test/test_namespace_facade.cpp) 与 [bench_m2_sanitizer.cpp](../../benchmark/src/bench_m2_sanitizer.cpp) 覆盖：
 
 - **`Lifecycle`（`test_lifecycle.cpp`）**：编译期 `static_assert` 校验 `LifecycleSnapshot` 尺寸、对齐、偏移及 `RawPODMessageCpt` 兼容性，`Lifecycle` 不可复制/不可移动、析构与热路径读接口 `noexcept`，`constexpr isValidTransition()` 与 `toString()` 完备性，正常主流程、受 `initialized` 门控的 `Shutdown` 与 `Recover`、回调拒绝与异常捕获（`rethrowIfException()`）、状态转移观察者顺序、零堆分配同实例重入守卫（`ReentrantCall` 与 `std::logic_error`）、跨实例嵌套切换、析构零回调、`tryTransition()` 锁竞争 `Busy` 返回及多线程并发快照读取。
 - **`Node`（`test_node.cpp`）**：编译期校验 `Node` 类型特征、无锁原子变量、`LifecycleServiceRequest` / `LifecycleServiceResponse` 线缆布局与 `noexcept` 查询；层级节点名校验与 `resolveName()`；子类与回调驱动生命周期；`onInit()` 与 `onAfterInit()` 失败门控；`enterSafeState()` 顺序与异常透传至 `error_exception`；析构零回调；`step()` 门控、`NodeStats` 耗时统计、标准与非标准异常触发故障及 `tick()` 内主动 `stop()`；`YAMLConfig` 与 `Logger` 挂载（含按标签级别覆盖）；直接成员持有 `Publisher` / `Subscriber` 并在故障时经 `enterSafeState()` 发布零力矩安全帧；本地与多进程 `fork()` `LifecycleService` + `WaitSet` 控制（含重名绑定拒绝与未知命令报错）；以及多线程并发统计与快照读取，在 GCC Debug + `gcovr`、GCC Release、Clang Release、ASan + LSan + UBSan 与 TSan 下全部通过。
-- **`Executor`（`test_executor.cpp`）**：编译期校验 `Executor` 不可复制/不可移动、`Executor::Ptr`、`Logger::Ptr`、`requestStop()` / `stop()` / 统计查询 `noexcept` 与 `toString()` 格式化；冷路径校验 `ExecutorOption`、`ExecGroupOption`、`NodeExecOption`、`kMaxGroups`、`kMaxWaitEntries`、`PeriodicTimer` 约束、`isSelfDriven()` 模式强校验及运行期篡改拒绝；两阶段启动顺序及 `onInit()`、`onStart()` 中途失败回滚；逆序 `stop()` / `shutdown()` 与回收线程后的逆序 `Node::Ptr` 析构；单线程零额外线程内联 `spin()`（多频率相位网格、`priority_order` 顺序、O(1) 超时跳过、`spin_tail`、内联 `PeriodicTimer` 与内联自调用 `stop()`）；合并计数 `Event`、信号量 `Event` 与原始 `pipe2()` fd 触发；内联与独立维护通道 `LifecycleService` 与 `addMaintenance()`（含跨进程 `fork()` 控制与维护回调异常有序停机）；多执行组线程隔离（核对 `getTID()`、`CPUSet` 与线程名）及自驱动 `Supervised` 节点不重复步进巡检；三种故障策略（`Isolate` 含 `Recover` + `Start` 恢复、`StopGroup`、`ShutdownAll`）；2 秒周期阻塞期间 `requestStop()` 快速唤醒（保留 `errno`）与真实 POSIX `SIGUSR1` 信号投递；`ExecutorGroupStats`、`resetStats()`、多线程并发统计读取、并发 `stop()` 与工作线程自调用 `stop()`，在 GCC Debug + `gcovr`（函数覆盖率 100.0%、行覆盖率 97.2%、分支覆盖率 90.5%）、GCC 13 与 Clang 18 独立头文件严格编译、GCC Release、Clang Release、ASan + LSan + UBSan 与 TSan 下全部通过。
+- **`Executor`（`test_executor.cpp`）**：编译期校验 `Executor` 不可复制/不可移动、`Executor::Ptr`、`Logger::Ptr`、`requestStop()` / `stop()` / 统计查询 `noexcept` 与 `toString()` 格式化；冷路径校验 `ExecutorOption`、`ExecGroupOption`、`NodeExecOption`、`kMaxGroups`、`kMaxWaitEntries`、`PeriodicTimer` 约束、`isSelfDriven()` 模式强校验及运行期篡改拒绝；两阶段启动顺序及 `onInit()`、`onStart()` 中途失败回滚；逆序 `stop()` / `shutdown()` 与回收线程后的逆序 `Node::Ptr` 析构；单线程零额外线程内联 `spin()`（多频率相位网格、`priority_order` 顺序、O(1) 超时跳过、`spin_tail`、内联 `PeriodicTimer` 与内联自调用 `stop()`）；合并计数 `Event`、信号量 `Event` 与原始 `pipe2()` fd 触发（含非运行态自动静音与恢复）；内联与独立维护通道 `LifecycleService` 及 `addMaintenance()`（含跨进程 `fork()` 控制与维护回调异常有序停机）；多执行组线程隔离（核对 `getTID()`、`CPUSet` 与线程名）及自驱动 `Supervised` 节点不重复步进巡检；三种故障策略（`Isolate` 含 `Recover` + `Start` 恢复、`StopGroup`、`ShutdownAll`）；2 秒周期阻塞期间 `requestStop()` 快速唤醒（保留 `errno`）与真实 POSIX `SIGUSR1` 信号投递；`ExecutorGroupStats`、`resetStats()`、多线程并发统计读取、并发 `stop()` 与工作线程自调用 `stop()`。
+- **`RTNode`（`test_rt_node.cpp`）**：编译期校验（`isSelfDriven() == true`、不可拷贝/不可移动、`RTNode::Ptr`）、冷路径参数校验、完整工作线程生命周期（`initialize()`/`start()`/`stop()`/`fault()`/`recover()`/`shutdown()`）、`RTNodeStats` 与 `resetRTStats()`、10 秒长周期下 `stop()` 即时唤醒、回调驱动模式析构零回调、高频 `stop()`/`start()` 切换以及 `Executor` `ExecMode::Supervised` `FaultPolicy` 联动，在 GCC Debug、GCC Release、Clang 18 Release、ASan + LSan + UBSan 与 TSan 下全部通过。

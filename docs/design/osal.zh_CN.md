@@ -142,23 +142,23 @@ worker.join();
 
 - `Duration`：8 字节有符号 64 位饱和纳秒值，支持 `std::chrono::duration` 转换，提供 `fromNanoseconds()` / `fromMicroseconds()` / `fromMilliseconds()` / `fromSeconds()` / `fromSecondsDouble()` / `fromFrequency()` / `fromTimespec()` 及 `nanoseconds()` / `microseconds()` / `milliseconds()` / `seconds()` / `toChrono()` / `toTimespec()`。
 - `MonotonicTimePoint` 与 `RealtimeTimePoint`：派生自 `BaseTimePoint<Derived>` 的独立 8 字节时钟域类型（`epoch()`、`min()`、`max()`、`fromNanoseconds()`、`fromTimespec()`、`nanoseconds()`、`sinceEpoch()`、`toTimespec()`、`now()`）。
-- 等待与计时：`sleepUntil()`、`sleepFor()`、`spinUntil()`（ARM/AArch64 执行 `yield`，x86/x86_64 执行 `__builtin_ia32_pause()`）、`PeriodicTimer`、`TickInfo` 与 `Stopwatch`。
+- 等待与计时：`sleepUntil()`、`sleepFor()`、`spinUntil()`（ARM/AArch64 执行 `yield`，x86/x86_64 执行 `__builtin_ia32_pause()`）、`PeriodicTimer`（补齐睡眠后被抢占产生的超拍核算）、`TickInfo` 与 `Stopwatch`。
 
 ### 事件通知与等待集（`osal/event`）
 
 - `Event`：支持 `EventMode::Nonblock`（合并计数）与 `EventMode::Semaphore`（`EFD_SEMAPHORE`），只允许移动的 RAII 句柄，提供 `getFD()`、`getMode()`、`valid()`、`duplicate()`、`adoptFD(fd, mode)`、`sendTo()`/`receiveFrom()`（8 字节 `EventTransferHeader`）、`notify()`、`tryWait()`、`wait()`、`waitFor()`、`waitUntil()` 与 `reset()`。
-- `WaitSet<MaxEntries = 32>`：内联保存 `pollfd`、`tags_` 与 16 字节 `ReadyEvent` 快照数组，提供 O(1) 尾部交换移除（`add()`、`addFD()`、`modifyFD()`、`remove()`、`removeFD()`、`clear()`、`getSize()`、`getCapacity()`），返回 `WaitResult { status, events, error_code }` 并原样保留内核 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 位。
+- `WaitSet<MaxEntries = 32>`：内联保存 `pollfd`、`tags_` 与 16 字节 `ReadyEvent` 快照数组，提供 O(1) 尾部交换移除（`add()`、`addFD()`、`modifyFD()`、`remove()`、`removeFD()`、`clear()`、`getSize()`、`getCapacity()`）与 O(1) 槽位静音（`setFDEnabled()`、`setEventEnabled()`、`isFDEnabled()`，按 POSIX `~fd` 编码静音描述符使 `ppoll(2)` 忽略且保留注册信息），返回 `WaitResult { status, events, error_code }` 并原样保留内核 `POLLERR`、`POLLHUP` 与 `POLLNVAL` 位。
 
 ### 线程与实时调度（`osal/thread`）
 
 - `CPUSet`：零堆内存 `cpu_set_t` 封装（`kMaxCPUs`、`single()`、`add()`、`contains()`、`getCount()`、`empty()`、`getNativeHandle()`）。
-- `ThreadOption`：`name`（最多 15 字节）、`policy`（`SchedPolicy::Other`、`Batch`、`Idle`、`FIFO`、`RR`）、`priority`、`std::optional<int> nice`、`std::optional<CPUSet> affinity`、`stack_size`（默认 `512 KiB`）、`prefault_bytes`（保留 `kPrefaultGuardMargin = 64 KiB` 余量）、`getMinPriority()`、`getMaxPriority()` 与 `validate()`。
+- `ThreadOption`：`name`（最多 15 字节）、`policy`（`SchedPolicy::Other`、`Batch`、`Idle`、`FIFO`、`RR`）、`priority`、`std::optional<int> nice`、`std::optional<CPUSet> affinity`、`stack_size`（默认 `512 KiB`）、`prefault_bytes`（保留 `kPrefaultGuardMargin = 64 KiB` 余量；`this_thread::setOption()` 通过 `pthread_attr_getstack()` 与当前帧地址按剩余可用线程内存余量校验预触页大小）、`getMinPriority()`、`getMaxPriority()` 与 `validate()`。
 - `Thread`：支持变参 `Thread(fn, args..., [option])` 零堆启动握手，提供自动回收 `~Thread()`、`join()`、`swap()`、`joinable()`、`getTID()`、`getNativeHandle()`、`getMinStackSize()` 与 `getHardwareConcurrency()`。
 - `this_thread` 与内存锁定：`setOption()`、`getOption()`、`getTID()`、`getCurrentCPU()`（返回 `int`，失败返回 `-1`）、`getPageFaultsNum()`（`PageFaultStats`）、`yield()`、`lockProcessMemory(flags)` 与 `unlockProcessMemory()`。
 
 ### 通用 Linux HAL（`hal/uart`、`hal/gpio`、`hal/spi`、`hal/pwm`）
 
-- **`UART`（`hal/uart`）**：仅可移动 RAII 非阻塞串口（`O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC`，提供 `UART::Ptr`）、`UARTOption`（`baud_rate`、`data_bits` 5..8、`stop_bits` 1..2、`UARTParity`、`hw_flow_control = false`、`exclusive = true`、`low_latency = true`）、`TCGETS2`/`TCSETS2` 任意波特率配置（`setOption()`、`setBaudRate()`、`getBaudRate()`）、`tryOpen()`、返回 `UARTIOResult { bytes, UARTStatus, error_code }` 的 `readSome()`/`writeSome()`、`flush(UARTFlushDirection)`、`drain()`、`getReadableBytes()`、`getFD()` 以及 `resolveUSBTTY(vid, pid, usb_serial, sysfs_tty_root)`。
+- **`UART`（`hal/uart`）**：仅可移动 RAII 非阻塞串口（`O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC`，提供 `UART::Ptr`）、`UARTOption`（`baud_rate`、`data_bits` 5..8、`stop_bits` 1..2、`UARTParity`、`hw_flow_control = false`、`exclusive = true`、`low_latency = true`）、同时清除 `CBAUD` 与 `CIBAUD` 掩码的 `TCGETS2`/`TCSETS2` 任意波特率配置（`setOption()`、`setBaudRate()`、`getBaudRate()`）、`tryOpen()`、返回 `UARTIOResult { bytes, UARTStatus, error_code }` 的 `readSome()`/`writeSome()`、`flush(UARTFlushDirection)`、`drain()`、`getReadableBytes()`、`getFD()` 以及 `resolveUSBTTY(vid, pid, usb_serial, sysfs_tty_root)`。
 - **`GPIO`（`hal/gpio`）**：仅可移动 RAII Linux GPIO v2 线路请求句柄（`kMaxLines = 64`、`kMaxConsumerLength = 31`、`GPIO::Ptr`），支持单线与多线原子 `open()`/`tryOpen()`、`GPIOOption`（`GPIODirection`、`GPIOEdge`、`GPIOBias`、`GPIODrive`、`active_low`、`initial_values`、`debounce_period`、`event_buffer_size`、`consumer`）、运行期 `setConfig()`、零堆位图 `getValues()`/`setValues()` 与按槽位 `getValue()`/`setValue()`、非阻塞 `readEvent()` 与分块循环 `readEvents()`（解码带 `osal::MonotonicTimePoint` 的 `GPIOEvent`）、`getFD()`，以及 `queryGPIOChipInfo()`、`queryGPIOLineInfo()` 与 `findGPIOLineByName()`。
 - **`SPI`（`hal/spi`）**：仅可移动 RAII Linux `spidev` 句柄（`kMaxBatchTransfers = 16`、`SPI::Ptr`），提供 `SPIOption`（`SPIMode::Mode0..Mode3`、`max_speed_hz`、`bits_per_word` 1..32、`SPIBitOrder`、`cs_high`、`no_cs`、`three_wire`、`loopback`）、`setOption()`/`getOption()`/`setMaxSpeedHz()`、`tryOpen()` 及零堆 `SPITransfer` 传输接口（`transfer()`、`transferBatch()`、`write()`、`read()`、`writeThenRead()`）。
 - **`PWM`（`hal/pwm`）**：仅可移动 RAII Linux sysfs PWM 通道句柄（`PWM::Ptr`），提供 `PWMOption`（`period`、`duty_cycle`、`PWMPolarity`、`enabled`、`disable_on_close = true`、`unexport_on_close = false`、`sysfs_root = "/sys/class/pwm"`）、带就绪轮询与安全写序的幂等 `export`，以及基于预打开持久描述符的零堆 `setPeriod()`、`setDutyCycle()`、`setDutyRatio()`、`setPeriodAndDuty()`、`setEnabled()`、`setPolarity()`、`getPeriod()`、`getDutyCycle()`、`isEnabled()` 与 `getPolarity()`。

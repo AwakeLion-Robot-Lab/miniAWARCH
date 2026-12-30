@@ -18,7 +18,7 @@ English | [简体中文](utils.zh_CN.md) | [Design Index](README.md)
 
 - **Alignment and lock-free helpers**: [align.hpp](../../include/miniawarch/utils/align.hpp), [spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp), [mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp), [seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp).
 - **Shared-memory storage**: [mempool.hpp](../../include/miniawarch/utils/mempool.hpp), [packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp).
-- **Logging, configuration, URDF 1.0, and CRC**: [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
+- **Logging, configuration, parameters, URDF 1.0, and CRC**: [param.hpp](../../include/miniawarch/utils/param.hpp), [logger.hpp](../../include/miniawarch/utils/logger.hpp), [yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp), [urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp), [crc.hpp](../../include/miniawarch/utils/crc.hpp).
 - **Coordinate transforms**: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) (compile-time contiguous POD coordinate trees and rigid-body transforms over `eigen 5.0.1` and `manif 0.0.5`, paired with shared-memory [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp) and built with `EIGEN_DONT_PARALLELIZE` and debug `EIGEN_RUNTIME_NO_MALLOC`).
 
 ## Design thinking
@@ -53,7 +53,13 @@ On an embedded board, logging directly to a serial console or SD/eMMC file insid
 
 Parsing text and writing files belong strictly to startup, tooling, and maintenance paths. `YAMLConfig` wraps `rapidyaml 0.16.0` as a value-semantic document supporting copy, `noexcept` move, and lock-free concurrent reads through `const YAMLConfig`. Dot-path traversal (`sensors.imu.0.rate_hz`) slices `std::string_view` with zero heap allocation and formats full error paths lazily along parent links. The API provides strict YAML 1.2 typed `get<T>()`/`set<T>()`, native read-only `getRoot()` (`ryml::ConstNodeRef`), and automatic internal arena compaction on `set()`/`erase()`.
 
-Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Runtime parameter hot-updates to real-time control loops are planned separately for Phase 2 via a lock-free double-buffered atomic snapshot channel seeded from `YAMLConfig`.
+Embedded boards also suffer sudden power cuts during config saves. Truncating a config file in place risks leaving a zero-byte file on reboot. `save()` writes a sibling temporary file, calls `fsync()` retrying `EINTR`, swaps the target atomically with POSIX `rename()`, and calls `fsync()` on the parent directory. Subtree cloning during arena compaction and `---` document unwrapping preserves `ryml::KEY_STYLE` and `ryml::VAL_STYLE` flags so multiline `|` and `>` block scalars survive round-trip writes cleanly.
+
+### Real-time parameter snapshots (`utils/param`): lock-free double-buffered reads with validated cold writes
+
+Control loops read tuning parameters at 1 kHz while parameter updates arrive infrequently from YAML reloaders or IPC services. Sharing a mutex between a non-real-time writer and a `SCHED_FIFO` reader causes priority inversion, while overwriting a single slot in place stalls readers if the writer is preempted mid-copy.
+
+`Param<T>` (`utils/param.hpp`, `impl/utils/param_impl.hpp`) constrains `T` with `ParamValueCpt<T>` (unqualified trivially copyable standard-layout structs, including non-default-constructible types reconstructed via `std::bit_cast<T>`), isolates `version_`, `rejected_count_`, `slots_[0..1]`, `slot_t::seq`/`slot_t::version`, and `slot_t::bytes` on separate 64-byte cache lines, serializes cold-path writers under `write_mtx_`, validates candidates before mutating the inactive slot `(version_ + 1) & 1`, and copies bytes through `details::seqlockAtomicStoreBytes()` / `seqlockAtomicLoadBytes()`. Because each slot carries its own `seq` and `version`, a reader copying the active slot finishes tear-free without spurious retry when a writer concurrently updates the inactive slot, and `fromYAML()` / `tryReloadFromYAML()` integrate directly with `YAMLConfig`.
 
 ### URDF 1.0 parser (`utils/urdf_parser`): single XML dependency, logger integration, and strict tree validation
 
@@ -61,7 +67,7 @@ Importing standard robot descriptions on an embedded Linux board requires XML pa
 
 `utils/urdf_parser` adapts the shallow URDF 1.0 DOM from `ros/urdfdom` and `BenjaminNavarro/urdfdomcpp` (BSD-3-Clause) into a header-only `mar::utils::urdf` namespace (aliased as `mar::urdf`) depending only on `tinyxml2 11.0.0` and `utils/logger.hpp`, keeping `mar::urdf::Link`, `Joint`, and `Rotation` isolated from `mar::tf` in `utils/tf_traits.hpp`:
 
-- **Structured diagnostics**: every warning, default notice, and parse error routes through a caller-supplied `mar::utils::Logger*` (defaulting to `&mar::utils::getLogger()`, tag `"urdf"`), and passing `nullptr` silences all output without touching `stdout` or `stderr`.
+- **Structured diagnostics**: every warning, default notice, and parse error routes through a caller-supplied `mar::utils::Logger*` (defaulting to `nullptr` for silent parsing so callers do not implicitly initialize the global async logger, and logging under tag `"urdf"` when supplied). Explicit `Rotation::fromXYZW()`/`fromWXYZ()` and `toTFRotation()`/`fromTFRotation()`/`toTFTransform()`/`fromTFTransform()` helpers guard conversions between URDF `(x, y, z, w)` and `mar::tf` Hamilton `(w, x, y, z)` conventions.
 - **Fail-fast parsing and topology checks**: `Model::fromString()` and `Model::fromFile()` reject embedded NUL bytes, trailing top-level closing tags via an end-of-document comment marker check, unsupported URDF versions, duplicate top-level names, conflicting inline `<visual><material>` definitions (while reusing identical repeated inline materials across links), undefined material or mimic references, self-mimic and cyclic mimic graphs, missing joint limits, multiple parents, multiple roots, and cyclic link graphs with `ParseError`.
 - **Cycle-free ownership**: `Model` owns `links_`, `joints_`, `materials_`, and `root_link_` through `std::shared_ptr`, while each `Link` stores its parent back-reference as a `std::weak_ptr<Link>` (`getParent()`/`setParent()`).
 
@@ -79,10 +85,10 @@ Following ROS REP-0103 (right-handed SI units), ROS REP-0105 (single-parent tree
 
 ## Requirements and real-time boundaries
 
-Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-08`.
+Linked to [PRD.md](../PRD.md): `R-RT-01`, `R-RT-05`, `R-RT-06`, `R-RT-07`, `R-UTILS-01` through `R-UTILS-09`.
 
-- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SPSCQueue` and `MPMCQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Logger` event submission and `getStats()`, `const YAMLConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `CRC` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors and conditional-`noexcept` mutators (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` (`noexcept` when `NDEBUG` or `MANIF_NO_DEBUG` is defined, verified with `Eigen::internal::set_is_malloc_allowed(false)` under `EIGEN_RUNTIME_NO_MALLOC`).
-- **Cold path (fail-fast)**: Queue/pool/logger initialization, `YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`, `urdf::Model::fromFile()`/`fromString()` and `parseDouble()` (concurrent reads on a `const urdf::Model` are thread-safe once constructed), and invalid capacity or alignment configurations throw typed exceptions immediately.
+- **Hot path (`noexcept`, lock-free, zero heap)**: `utils/align` helpers, `SPSCQueue` and `MPMCQueue` push/pop, `Seqlock` read/write, `MemPool` `tryAlloc()`/`tryAcquire()`/handle destruction, `PacketBuffer` `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`, `Param<T>` `getVersion()`/`getRejectedCount()`/`read()`/`readIfChanged()`/`tryReadIfChanged()`, `Logger` event submission and `getStats()`, `const YAMLConfig` dot-path `has()`/`isNull()` and scalar `get<T>()`, all `CRC` `compute()`/`init()`/`update()`/`finalize()`/`combine()` calls, and `utils/tf_traits` POD accessors and conditional-`noexcept` mutators (`getTransform()`, `getTranslation()`, `getRotation()`, `setTransform()`, `setState()`, `getRawData()`) plus heap-free `lookupSE3()`, `lookupTransform()`, and `cast()` (`noexcept` when `NDEBUG` or `MANIF_NO_DEBUG` is defined, verified with `Eigen::internal::set_is_malloc_allowed(false)` under `EIGEN_RUNTIME_NO_MALLOC`).
+- **Cold path (fail-fast)**: Queue/pool/logger initialization, `Param<T>` construction (`fromYAML()`) and serialized updates (`tryUpdate()`, `tryReloadFromYAML()`), `YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`, `urdf::Model::fromFile()`/`fromString()` and `parseDouble()` (concurrent reads on a `const urdf::Model` are thread-safe once constructed), and invalid capacity or alignment configurations throw typed exceptions immediately.
 
 ## Use cases
 
@@ -127,7 +133,7 @@ const auto stats = logger.getStats();
 
 - **`utils/align`**: `kCacheLineSize` (64 B), `UnsignedIntegerCpt`-constrained `isPow2()` and `isPow2Capacity()`, overflow-checked `alignUp()` and `roundUpPow2()`, and `isAligned()`.
 - **`MPMCQueue<DataT, Allocator>`**: power-of-2 bounded ring with per-cell atomic sequence tags, cache-line-isolated read/write indices, `getSize()`, and monotonic `getWritePosition()` for flush barriers.
-- **`SPSCQueue<DataT>`**: power-of-2 single-producer single-consumer ring packing immutable `buffer_`/`mask_` onto cache line 0 ahead of `alignas(64)` `wIdx_` and `rIdx_` (`sizeof == 3 * kCacheLineSize`), with `std::launder`-guarded aligned storage and `getSize()`.
+- **`SPSCQueue<DataT>`**: power-of-2 single-producer single-consumer ring packing immutable `buffer_`/`mask_` onto cache line 0 ahead of `alignas(64)` `wIdx_` and `rIdx_` (`sizeof == 3 * kCacheLineSize`), with `std::launder`-guarded aligned storage, move-aware `pop()` supporting move-only payloads, and `getSize()`.
 - **`Seqlock`**: `seqlockWrite()`, `seqlockReadSequential()`, and `seqlockReadLatest()` using `std::atomic_ref` payload copies and up to 16 retry attempts.
 
 ### Shared-memory pool (`utils/mempool`) and packet buffer (`utils/packet_buffer`)
@@ -140,7 +146,17 @@ const auto stats = logger.getStats();
 ![miniAWARCH dual-queue async logging pipeline](../assets/diagrams/utils-logger-pipeline.svg)
 
 - Fixed-capacity inline `LogEvent` (monotonic + wall microsecond timestamps, cached PID/TID, source location, sequence, inline `host_`/`tag_`/`msg_`, `isTruncated()`).
-- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, cache-line isolation across `config_slot_t::data`, `async_state_t::running`, and `appender_list_mtx_`, `Acquire-Release` wakeup ordering on `work_seq`/`flush_seq` (with Dekker `seq_cst` preserved on `active_config_slot_`/`readers` and `flush()` reading `flush_seq` before checking `worker_active`), page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, non-blocking POSIX `TCPAppender` (`Option`, `TCPLogFormat::JSONLine` / `PlainText`, pre-resolved multi-address connect, bounded timeouts, rate-limited reconnect, `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`), `hexdump()`, and `AssertHook`.
+- Lazy `async_state_` (skipped when `Option::async == false`), `sizeof(Logger) <= 512`, cache-line isolation across `config_slot_t::data`, `async_state_t::running`, and `appender_list_mtx_`, `Acquire-Release` wakeup ordering on `work_seq`/`flush_seq` (with Dekker `seq_cst` preserved on `active_config_slot_`/`readers` and `flush()` reading `flush_seq` before checking `worker_active`), strict `lifecycle_mtx -> appender_call_mtx_ -> appender_list_mtx_` lock ordering preventing use-after-remove during `drainBatch()`, `pthread_atfork` child `fork_epoch` refreshing cached PID/TID and preventing post-fork `flush()`/`stop()` hangs via atomic `owner_fork_epoch` and `worker_joinable`, page-aligned `worker_stack_size` (`kDefaultWorkerStackSize = 256 KiB`, `getMinWorkerStackSize()`), `Logger::Stats` via `getStats()`, lock-free double-buffered runtime filters, thread-local re-entrant dispatch guard, `ConsoleAppender` (`setColorEnabled()`), buffered rotating `FileAppender`, non-blocking POSIX `TCPAppender` (`Option`, `TCPLogFormat::JSONLine` / `PlainText`, pre-resolved multi-address connect, bounded timeouts, rate-limited reconnect, `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`), `hexdump()`, and `AssertHook`.
+
+### Validated parameter snapshots (`utils/param`)
+
+Headers: [param.hpp](../../include/miniawarch/utils/param.hpp) and [param_impl.hpp](../../include/miniawarch/impl/utils/param_impl.hpp). Re-exported as `mar::Param` and `mar::ParamValueCpt`.
+
+- `ParamValueCpt<T>`: unqualified, non-array, trivially copyable, standard-layout structs.
+- `Param<T>` (`using ValueType = T;`, `using Ptr = std::unique_ptr<Param<T>>;`, `using Validator = std::function<bool(const T&)>;`, non-copyable, non-movable):
+  - Construction: `Param(initial, validator)` and `Param::fromYAML(config, parser, validator)` throwing `std::invalid_argument` when the validator rejects the initial snapshot.
+  - Lock-free reads (`noexcept`): `getVersion()`, `getRejectedCount()`, `read()`, `read(out_version)`, `readIfChanged(last_version, out)` (`requires std::is_copy_assignable_v<T>`), and `tryReadIfChanged(last_version)`.
+  - Serialized cold-path updates: `tryUpdate(candidate)`, `tryUpdate(mutator)`, and `tryReloadFromYAML(config, parser)`, incrementing `rejected_count_` and leaving the active slot untouched on validation rejection.
 
 ### YAML configuration (`utils/yaml_parser`)
 
@@ -170,9 +186,10 @@ Headers: [tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp) and [tf_t
 
 ## Verification
 
-Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
+Covered by [test_align.cpp](../../test/test_align.cpp), [test_mempool.cpp](../../test/test_mempool.cpp), [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp), [test_param.cpp](../../test/test_param.cpp), [test_logger.cpp](../../test/test_logger.cpp), [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp), [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp), [test_crc.cpp](../../test/test_crc.cpp), and [test_tf_traits.cpp](../../test/test_tf_traits.cpp):
 
-- Alignment/overflow bounds, `SPSCQueue` three-cache-line `static_assert` layout, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
+- Alignment/overflow bounds, `SPSCQueue` three-cache-line `static_assert` layout and move-only `pop()`, queue concurrency, 48-bit generation ABA rejection, and zero-leak multi-threaded pool stress.
+- `Param<T>` compile-time `ParamValueCpt` and `noexcept` traits, non-default-constructible POD round-trips, validator acceptance/rejection and `getRejectedCount()`, `fromYAML()` / `tryReloadFromYAML()`, `readIfChanged()` / `tryReadIfChanged()`, in-place mutator updates, and multi-writer/multi-reader tear-free monotonic version stress.
 - `PacketBuffer` cache-line layout, 64-byte `ring_desc_` alignment across `slot_count < 8`, control-block metadata checks, concurrent overwrite retries, and drop accounting.
 - Logger compile-time stripping, critical-queue isolation, `sizeof(Logger) <= 512`, sync-mode zero-queue allocation, `pthread_getattr_np` stack verification, deadlock guards, rotating file output, and loopback `TCPAppender` (`JSONLine` NDJSON escaping, `PlainText`, offline drop accounting, delayed server start and auto-reconnect, and async concurrent stress).
 - YAML 1.2 anchor/alias expansion, `VALNIL` overwrite clearing, auto compaction, atomic `save()`, and concurrent lock-free `const` reads.

@@ -39,7 +39,7 @@ Measure scheduled wakeup, actual wakeup, capture, and consumption times under ex
 
 | ID | Area | Engineering requirement |
 | --- | --- | --- |
-| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, coordinate transform lookups, lifecycle snapshot reads, node step gating and stats, executor worker dispatch and stop requests, HAL data I/O (`UART`/`GPIO`/`SPI`/`PWM`), in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept` where applicable, with independently updated counters isolated to prevent false sharing. |
+| `R-RT-01` | Periodic hot paths | Publishing, subscribing, blackboard reads, validated parameter snapshot reads (`Param<T>`), coordinate transform lookups, lifecycle snapshot reads, node step gating and stats, executor and `RTNode` worker dispatch and stop requests, HAL data I/O (`UART`/`GPIO`/`SPI`/`PWM`), in-place FlatBuffers verification, log submission, event wait-set polling, CRC computation, and periodic waits stay lock-free, heap-free, and `noexcept` where applicable, with independently updated counters isolated to prevent false sharing. |
 | `R-RT-02` | Delivery order | Each subscriber maintains its own read position (`Latest` reads the newest commit; `Sequential` drains retained commits in order) and reports publisher drops separately from subscriber skips. |
 | `R-RT-03` | Recovery budget | Run reconnection, terminated-subscriber cleanup, and final detached handle release outside periodic loops; account for failure detection, restart, maintenance cadence, remapping, and first successful read in system timing budgets. |
 | `R-RT-04` | Fail-fast cold paths | Configuration parsing, OS initialization, and attach-time contract checks fail immediately with typed exceptions. |
@@ -76,7 +76,8 @@ Design reference: [docs/design/utils.md](design/utils.md).
 | `R-UTILS-05` | `utils/yaml_parser` | Implemented | Provide value-semantic YAML 1.2 configuration with lock-free concurrent reads, zero-allocation dot-path traversal, strict typed access, read-only tree inspection, and power-loss-safe atomic saves. |
 | `R-UTILS-06` | `utils/crc` | Implemented | Provide compile-time and runtime hardware-accelerated 8/16/32-bit CRC presets with streaming updates and parallel chunk combination. |
 | `R-UTILS-07` | `utils/tf_traits` | Implemented | Provide compile-time 3D coordinate transform trees, strongly-typed frame poses, and subset views over `eigen 5.0.1` and `manif 0.0.5` following ROS REP-0103, REP-0105, and Hamilton quaternion conventions. |
-| `R-UTILS-08` | `utils/urdf_parser` | Implemented | Provide a header-only URDF 1.0 XML parser over `tinyxml2 11.0.0` with fail-fast tree validation, weak parent back-links, standalone pose/twist/sensor/state helpers, and diagnostics routed through `mar::Logger`. |
+| `R-UTILS-08` | `utils/urdf_parser` | Implemented | Provide a header-only URDF 1.0 XML parser over `tinyxml2 11.0.0` with fail-fast tree validation, weak parent back-links, standalone pose/twist/sensor/state helpers, explicit URDF-to-TF conversion helpers, and optional diagnostics routed through `mar::Logger`. |
+| `R-UTILS-09` | `utils/param` | Implemented | Provide lock-free double-buffered validated parameter snapshots (`Param<T>`) with serialized cold-path updates, `YAMLConfig` initial load and hot reload, change-detection reads, and rejection accounting. |
 
 ### Communication (`miniawarch-comm-ipc`, `miniawarch-comm-web`, and `miniawarch-comm-msgs`)
 
@@ -88,12 +89,12 @@ Design references: [docs/design/comm-ipc.md](design/comm-ipc.md) and [docs/desig
 | `R-COMM-02` | `comm/serializer`, `tools/fbs_traits_gen` | Implemented | Encode FlatBuffers messages in place inside preallocated pool slots with runtime verification and build-time schema-to-traits header generation. |
 | `R-COMM-03` | `comm/ipc` | Implemented | Provide compile-time tri-channel publishers and subscribers sharing a unified static interface with `Latest` and `Sequential` policies, explicit reconnection, dead-subscriber slot reclamation, and error counters. |
 | `R-COMM-04` | `comm/base_synchronizer`, `comm/ipc` synchronizers | Implemented | Provide heap-free bounded-disparity (`SEAMSynchronizer`) and rate-tracking latest-time (`LatestTimeSynchronizer`) multi-channel synchronization with pool headroom reservation, trigger failover, and sample-age limits. |
-| `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`) compiled and exported with CMake and `pkg-config` metadata. |
+| `R-COMM-05` | `comm/msg` | Implemented | Ship built-in standard message schemas (`header`, `imu`, `servo`, `log`, `tf`) compiled and exported with CMake and `pkg-config` metadata. |
 | `R-COMM-06` | `comm/web` | Implemented | Provide shallow `zenoh-pico` C++ wrappers (`miniawarch-comm-web`) supporting FlatBuffers, fixed and variable raw binary frames, byte vectors, UTF-8 text, borrowed shared-memory slice forwarding, pull (`Latest` and `Sequential`) and wildcard push-callback delivery, and raw handle borrowing. |
 | `R-COMM-07` | `comm/amp` | Planned (Phase 4) | Provide heterogeneous inter-processor pub/sub with a freestanding cross-architecture wire layout, pluggable transports (`rpmsg` and shared-memory SPSC rings), reset-epoch recovery, and cross-core timestamp hooks. |
 | `R-COMM-08` | `comm/blackboard` | Implemented | Provide a hierarchical shared-memory key-value blackboard with lock-free zero-allocation reads, pre-resolved direct slot handles, per-key monotonic expiration, immutable parent-child alias forwarding, and crash-safe recovery. |
-| `R-COMM-09` | `comm/tf` | Implemented | Provide shared-memory static and dynamic coordinate transform trees over `comm/blackboard` with per-edge crash-recoverable write isolation, count-short-circuit synchronization, path-selective expiration checks, and cross-tree queries. |
-| `R-COMM-10` | `comm/ipc/rt_*`, `comm/ipc/bridge` | Planned (Phase 1) | Provide real-time pub/sub wrappers and zero-copy local-to-remote topic bridging. |
+| `R-COMM-09` | `comm/tf` | Implemented | Provide shared-memory static and dynamic coordinate transform trees over `comm/blackboard` with per-edge crash-recoverable write isolation, count-short-circuit synchronization, path-selective expiration checks, cross-tree queries, and edge snapshot packing into `comm/msg/tf.fbs`. |
+| `R-COMM-10` | `comm/ipc/bridge` | Planned (Phase 1) | Provide zero-copy local-to-remote topic bridging. |
 | `R-COMM-11` | `comm/ipc/service` | Implemented | Provide broker-free local request/response IPC services supporting fixed POD and FlatBuffers payloads, compile-time contract checks, single-descriptor wait-set integration, synchronous, optional, exponential-backoff resilient, and pipelined asynchronous calls, peer identity queries, and automatic address reclamation after process termination. |
 
 #### Acceptance criteria for process failures and consecutive sampling
@@ -115,7 +116,7 @@ Design reference: [docs/design/core.md](design/core.md).
 | `R-CORE-01` | `core/lifecycle` | Implemented | Provide a deterministic five-state lifecycle machine (`Lifecycle`) with orthogonal transition tracking, tear-free wait-free snapshot reads, initialization-gated teardown and recovery, callback exception capture, non-blocking transition attempts, and same-instance re-entrancy guards. |
 | `R-CORE-02` | `core/node` | Implemented | Provide a shallow virtual-hook base node (`Node`) composing `Lifecycle`, ordered fault safety mitigation (`enterSafeState()` before `onError()`), zero-heap `step()` execution with timing statistics, hierarchical `resolveName()`, optional startup `YAMLConfig`, optional non-owning `Logger*`, and an optional local IPC `LifecycleService`. |
 | `R-CORE-03` | `core/executor` | Implemented | Provide a static, zero-heap multi-group scheduler and lifecycle orchestrator (`Executor`) supporting zero-extra-thread inline `spin()`, multi-core isolated worker lanes (`WaitSet` and `PeriodicTimer`), explicit event and descriptor triggers, a non-real-time maintenance lane for `LifecycleService` and user maintenance callbacks, self-driven node supervision, two-phase startup with rollback, reverse-order shutdown, async-signal-safe `requestStop()`, explicit `FaultPolicy` containment, and per-group telemetry stats. |
-| `R-CORE-04` | `core/rt_node` | Planned (Phase 2) | Compose `osal`, `utils`, `comm`, and `core/node` into a self-driven `RTNode` and a lock-free double-buffered atomic parameter distribution channel seeded from `YAMLConfig`. |
+| `R-CORE-04` | `core/rt_node` | Implemented | Provide a self-driven real-time `Node` subclass (`RTNode`) owning a dedicated `osal::Thread`, interruptible periodic timer loop, spin-tail compensation, and lock-free timing and page-fault telemetry, supervised by `Executor` under `ExecMode::Supervised`. |
 
 ## Build, packaging, and verification requirements
 
@@ -124,13 +125,13 @@ Design reference: [docs/design/core.md](design/core.md).
 | `R-BUILD-01` | Build options | [xmake.lua](../xmake.lua) keeps options scoped to `--target_cpu`, `--sysroot`, and `--static_link`; debug mode compiles with `-g -O0`. |
 | `R-BUILD-02` | Downstream integration | Support `awakelion-xmake-repo` (`add_requires("miniawarch")`), `xrepo-cmake`, and `xmake install -o <prefix>` exporting headers, CMake packages, and `.pc` files. |
 | `R-CI-01` | Header self-containment | Every public and implementation header compiles standalone under `-std=c++20 -pedantic-errors -Wall -Wextra -Werror`. |
-| `R-CI-02` | Automated tests and CI | GoogleTest suites under `test/*.cpp` build via `xmake build -g tests` and run via `xmake test -g tests -v` on Ubuntu 22.04 and 24.04 in `release`, `debug`, and ASan + UBSan modes in [ci.yml](../.github/workflows/ci.yml); run TSan separately for concurrent changes. |
+| `R-CI-02` | Automated tests and CI | GoogleTest suites under `test/*.cpp` build via `xmake build -g tests` and run via `xmake test -g tests -v` in [ci.yml](../.github/workflows/ci.yml) across GCC (`release`, `debug`, ASan + UBSan, TSan), Clang 18, `aarch64` cross-compilation, standalone header self-containment checks, GCC/Clang cross-compiler IPC contract interop, and CMake/`pkg-config` install smoke tests. |
 | `R-CI-03` | Examples and ReadTheDocs | Ship runnable multi-process `examples/` in Phase 1 and close Phase 2 with ReadTheDocs hosting API references and a practical cookbook centered on the `comm` pipeline. |
 
 ## Release roadmap
 
-1. **Phase 1: Communication and infrastructure.** Complete real-time pub/sub wrappers (`rt_publisher`/`rt_subscriber`), zero-copy topic bridging, and runnable `examples/`.
-2. **Phase 2: Host framework and ReadTheDocs.** Build on the implemented `Lifecycle` machine, base `Node`, and multi-group `Executor` to deliver `RTNode`, lock-free atomic parameter updates, and the ReadTheDocs API reference and cookbook.
+1. **Phase 1: Communication and infrastructure.** Complete zero-copy local-to-remote topic bridging (`comm/ipc/bridge`) and runnable `examples/`.
+2. **Phase 2: Host framework and ReadTheDocs.** Complete the ReadTheDocs API reference and practical cookbook on top of the implemented `Lifecycle`, `Node`, `Executor`, `RTNode`, and `Param<T>` components.
 3. **Phase 3: Target board bring-up.** Complete hardware timing verification of the implemented `hal` (`gpio`, `pwm`, `spi`, `uart`) drivers on ARM64 Cortex-A targets (SG2002 LicheeRV Nano and Galaxy-Pi).
 4. **Phase 4: Architecture expansion and inter-processor communication.** Extend toolchain and runtime verification to 32-bit ARM and RISC-V Linux targets, and add heterogeneous multi-core communication (`osal/rpmsg` and `comm/amp`) linking Linux with companion real-time cores.
 5. **Companion repository (`miniAWARCH-plugins`).** Maintain vendor-specific SoC adapters outside core headers, including Rockchip `RK`/`RV` `DMA-BUF` + `RGA` pipelines and Sophgo `CVI` media and buffer components.
