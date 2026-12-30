@@ -35,6 +35,7 @@
 
 // miniAWARCH library
 #include "channel_messages_traits.hpp"
+#include "cross_header_msg_traits.hpp"
 #include "miniawarch/comm/ipc/latest_time_synchronizer.hpp"
 #include "miniawarch/comm/ipc/publisher.hpp"
 #include "miniawarch/comm/ipc/seam_synchronizer.hpp"
@@ -700,6 +701,30 @@ TEST(FbsPubSubTest, BuiltinImuAndLogSequentialRetentionAndMissedReporting)
     EXPECT_EQ(out_log.seq, 11U);
     EXPECT_EQ(info.missed, 3U);
     EXPECT_EQ(log_seq.getMissedCount(), 3U);
+}
+
+TEST(FbsPubSubTest, CrossDirectoryHeaderIncludeAndCompilerIndependentTypeTag)
+{
+    static_assert(TypeTag<LogT>::getName() == "mar.msg.LogT");
+    static_assert(TypeTag<mar::test_fbs::CrossHeaderSampleT>::getName()
+                  == "mar.test_fbs.CrossHeaderSampleT");
+
+    const std::string topic = "fbs/" + uniqueTestName("cross_hdr");
+    Publisher<mar::test_fbs::CrossHeaderSampleT> pub(topic, 2048U, 4U);
+    Subscriber<mar::test_fbs::CrossHeaderSampleT> sub(topic);
+
+    mar::test_fbs::CrossHeaderSampleT tx {};
+    tx.header = std::make_unique<Header>(555'000ULL, 7U, 3U);
+    tx.label = "cross_dir_ok";
+    ASSERT_TRUE(pub.publish(tx));
+
+    mar::test_fbs::CrossHeaderSampleT rx {};
+    ASSERT_TRUE(sub.subscribe(rx));
+    ASSERT_NE(rx.header, nullptr);
+    EXPECT_EQ(rx.header->timestamp_ns(), 555'000ULL);
+    EXPECT_EQ(rx.header->seq(), 7U);
+    EXPECT_EQ(rx.header->frame_id(), 3U);
+    EXPECT_EQ(rx.label, "cross_dir_ok");
 }
 
 } // namespace

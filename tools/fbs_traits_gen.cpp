@@ -68,6 +68,11 @@ struct CliOptions {
      * @brief destination path for the generated `*_traits.hpp` file
      */
     std::filesystem::path output_path {};
+
+    /***
+     * @brief normalized include root prefixes used to preserve cross-directory `#include` paths
+     */
+    std::vector<std::string> include_roots {};
 };
 
 /***
@@ -196,16 +201,32 @@ std::string toCppQualifiedName(std::string_view fbs_name)
 }
 
 /***
- * @brief build an uppercase C++ include guard identifier from an output filename
- * @param output_path generated header destination path
+ * @brief build an uppercase C++ include guard from the include-root-relative schema path
+ * @param opts CLI options carrying source path, output path, and include search roots
  * @return valid uppercase preprocessor guard macro name
  */
-std::string makeIncludeGuard(const std::filesystem::path& output_path)
+std::string makeIncludeGuard(const CliOptions& opts)
 {
-    const std::string stem = output_path.filename().string();
+    std::string rel = normalizeSchemaPath(opts.source_path);
+    for (const std::string& root: opts.include_roots)
+    {
+        if (rel.size() > root.size() && rel.compare(0U, root.size(), root) == 0
+            && rel[root.size()] == '/')
+        {
+            rel.erase(0U, root.size() + 1U);
+            break;
+        }
+    }
+    const std::filesystem::path rel_path(rel);
+    const std::string traits_rel = rel_path.has_parent_path()
+        ? normalizeSchemaPath(
+              (rel_path.parent_path() / opts.output_path.filename()).generic_string()
+          )
+        : opts.output_path.filename().string();
+
     std::string guard = "MINIAWARCH_GENERATED__";
-    guard.reserve(guard.size() + stem.size() + 4U);
-    for (const unsigned char ch: stem)
+    guard.reserve(guard.size() + traits_rel.size() + 4U);
+    for (const unsigned char ch: traits_rel)
     {
         if (std::isalnum(ch) != 0)
         {
@@ -493,6 +514,22 @@ bool parseCli(int argc, char** argv, CliOptions& opts)
             }
             opts.output_path = value;
         }
+        else if (arg == "--include-root")
+        {
+            if (!requireValue(value))
+            {
+                return false;
+            }
+            std::string root = normalizeSchemaPath(value);
+            while (!root.empty() && root.back() == '/')
+            {
+                root.pop_back();
+            }
+            if (!root.empty() && root != ".")
+            {
+                opts.include_roots.push_back(std::move(root));
+            }
+        }
         else
         {
             std::cerr << "fbs_traits_gen: unknown option '" << arg << "'\n";
@@ -504,9 +541,21 @@ bool parseCli(int argc, char** argv, CliOptions& opts)
         || opts.output_path.empty())
     {
         std::cerr << "usage: fbs_traits_gen --bfbs <file.bfbs> --source <file.fbs> "
-                     "--generated-header <file_generated.h> --output <file_traits.hpp>\n";
+                     "--generated-header <file_generated.h> --output <file_traits.hpp> "
+                     "[--include-root <dir>]...\n";
         return false;
     }
+
+    std::vector<std::string> dedup_roots;
+    dedup_roots.reserve(opts.include_roots.size());
+    for (const std::string& root: opts.include_roots)
+    {
+        if (std::find(dedup_roots.begin(), dedup_roots.end(), root) == dedup_roots.end())
+        {
+            dedup_roots.push_back(root);
+        }
+    }
+    opts.include_roots = std::move(dedup_roots);
     return true;
 }
 
@@ -561,16 +610,61 @@ readAndVerifySchema(const std::filesystem::path& bfbs_path, std::vector<std::uin
 }
 
 /***
+ * @brief resolve an included `.fbs` path into its paired `*_traits.hpp` include path
+ * @param raw_included included `.fbs` path recorded by `flatc` reflection
+ * @param source_path project-relative `.fbs` source path
+ * @param include_roots ordered include search roots matching `flatc -I`
+ * @return same-directory or include-root-relative `*_traits.hpp` header path
+ */
+std::string resolveIncludedTraitsHeader(
+    std::string_view raw_included,
+    std::string_view source_path,
+    const std::vector<std::string>& include_roots
+)
+{
+    const std::string norm_inc = normalizeSchemaPath(raw_included);
+    const std::string norm_src = normalizeSchemaPath(source_path);
+    const std::filesystem::path inc_path(norm_inc);
+    const std::filesystem::path src_dir = std::filesystem::path(norm_src).parent_path();
+
+    if (inc_path.parent_path() == src_dir)
+    {
+        return inc_path.stem().string() + "_traits.hpp";
+    }
+
+    std::string rel = norm_inc;
+    for (const std::string& root: include_roots)
+    {
+        if (rel.size() > root.size() && rel.compare(0U, root.size(), root) == 0
+            && rel[root.size()] == '/')
+        {
+            rel.erase(0U, root.size() + 1U);
+            break;
+        }
+    }
+
+    const std::filesystem::path rel_path(rel);
+    const std::string traits_name = rel_path.stem().string() + "_traits.hpp";
+    if (!rel_path.has_parent_path())
+    {
+        return traits_name;
+    }
+    return normalizeSchemaPath((rel_path.parent_path() / traits_name).generic_string());
+}
+
+/***
  * @brief collect direct included `*_traits.hpp` headers and validate `--source` against `fbs_files`
  * @param schema verified reflection schema
  * @param source_path project-relative `.fbs` source path
- * @param out_includes sorted unique list of included `*_traits.hpp` header filenames
+ * @param include_roots ordered include search roots matching `flatc -I`
+ * @param out_includes sorted unique list of included `*_traits.hpp` header paths
  * @param has_multi_files output flag set to `true` when the schema includes other `.fbs` files
  * @return `true` on success; `false` when `--source` does not match any `fbs_files` entry
  */
 bool collectIncludedTraits(
     const reflection::Schema& schema,
     std::string_view source_path,
+    const std::vector<std::string>& include_roots,
     std::vector<std::string>& out_includes,
     bool& has_multi_files
 )
@@ -603,8 +697,9 @@ bool collectIncludedTraits(
                 {
                     continue;
                 }
-                const std::filesystem::path inc_path(normalizeSchemaPath(inc->string_view()));
-                out_includes.push_back(inc_path.stem().string() + "_traits.hpp");
+                out_includes.push_back(
+                    resolveIncludedTraitsHeader(inc->string_view(), source_path, include_roots)
+                );
             }
         }
         break;
@@ -774,7 +869,7 @@ std::string renderTraitsHeader(
         return t.min_align > kDefaultSerializedAlign;
     });
 
-    const std::string guard = makeIncludeGuard(opts.output_path);
+    const std::string guard = makeIncludeGuard(opts);
     std::ostringstream out;
     out << "// automatically generated by fbs_traits_gen, do not modify\n\n";
     out << "#ifndef " << guard << "\n";
@@ -961,7 +1056,13 @@ int main(int argc, char** argv)
 
     std::vector<std::string> included_traits_headers;
     bool has_multi_files = false;
-    if (!collectIncludedTraits(*schema, opts.source_path, included_traits_headers, has_multi_files))
+    if (!collectIncludedTraits(
+            *schema,
+            opts.source_path,
+            opts.include_roots,
+            included_traits_headers,
+            has_multi_files
+        ))
     {
         return 1;
     }

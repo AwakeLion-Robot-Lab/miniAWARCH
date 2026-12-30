@@ -117,6 +117,16 @@ rule("miniawarch.flatbuffers")
                 end
             end
 
+            local extra_incs = t:extraconf("rules", "miniawarch.flatbuffers", "includedirs")
+            if extra_incs then
+                for _, d in ipairs(table.wrap(extra_incs)) do
+                    add_inc_dir(d)
+                end
+            end
+            local builtin_inc_dir = path.join(miniawarch_root, "include")
+            if os.isdir(builtin_inc_dir) then
+                add_inc_dir(builtin_inc_dir)
+            end
             local stem_seen = {}
             for _, f in ipairs(sourcefiles) do
                 local stem = path.basename(f)
@@ -127,13 +137,21 @@ rule("miniawarch.flatbuffers")
                 stem_seen[stem] = f
                 add_inc_dir(path.directory(f))
             end
-            local extra_incs = t:extraconf("rules", "miniawarch.flatbuffers", "includedirs")
-            if extra_incs then
-                for _, d in ipairs(table.wrap(extra_incs)) do
-                    add_inc_dir(d)
+            add_inc_dir(os.projectdir())
+
+            local include_root_flags = {}
+            local proj_dir = path.normalize(os.projectdir())
+            for _, d in ipairs(inc_dirs) do
+                local norm_d = path.normalize(d)
+                local rel_d = path.relative(norm_d, proj_dir):gsub("\\", "/")
+                if rel_d ~= "." and not rel_d:startswith("..") then
+                    table.insert(include_root_flags, "--include-root")
+                    table.insert(include_root_flags, rel_d)
+                elseif norm_d ~= proj_dir then
+                    table.insert(include_root_flags, "--include-root")
+                    table.insert(include_root_flags, norm_d:gsub("\\", "/"))
                 end
             end
-            add_inc_dir(os.projectdir())
 
             -- Track all `.fbs` schemas in include directories so edited imports trigger rebuild
             local dep_inputs = {tool_src}
@@ -146,7 +164,7 @@ rule("miniawarch.flatbuffers")
             end
             for _, d in ipairs(inc_dirs) do
                 if d ~= os.projectdir() then
-                    for _, f in ipairs(os.files(path.join(d, "*.fbs"))) do
+                    for _, f in ipairs(os.files(path.join(d, "**.fbs"))) do
                         if not dep_seen[f] then
                             dep_seen[f] = true
                             table.insert(dep_inputs, f)
@@ -166,7 +184,7 @@ rule("miniawarch.flatbuffers")
                 depend.on_changed(function ()
                     progress.show(prog, "${color.build.object}flatbuffers %s", rel_source)
                     os.vrunv(flatc, table.join(
-                        {"--cpp", "--gen-object-api", "--gen-name-strings"},
+                        {"--cpp", "--gen-object-api", "--gen-name-strings", "--keep-prefix"},
                         inc_flags,
                         {"-o", paths.gendest, sourcefile}
                     ))
@@ -175,16 +193,19 @@ rule("miniawarch.flatbuffers")
                         inc_flags,
                         {"-o", paths.outdir, sourcefile}
                     ))
-                    os.vrunv(tool_bin, {
-                        "--bfbs", bfbs_file,
-                        "--source", rel_source,
-                        "--generated-header", stem .. "_generated.h",
-                        "--output", traits_hdr,
-                    })
+                    os.vrunv(tool_bin, table.join(
+                        {
+                            "--bfbs", bfbs_file,
+                            "--source", rel_source,
+                            "--generated-header", stem .. "_generated.h",
+                            "--output", traits_hdr,
+                        },
+                        include_root_flags
+                    ))
                 end, {
                     files = dep_inputs,
                     dependfile = path.join(paths.outdir, stem .. ".fbs.d"),
-                    values = {flatc, rel_source, paths.header_prefix, inc_flags},
+                    values = {flatc, rel_source, paths.header_prefix, inc_flags, include_root_flags},
                     changed = (not os.isfile(gen_hdr)) or (not os.isfile(traits_hdr)),
                 })
                 table.insert(generated_headers, gen_hdr)

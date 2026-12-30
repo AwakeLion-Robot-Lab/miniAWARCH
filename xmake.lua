@@ -92,6 +92,7 @@ namespace("fosu-awakelion")
             "include/(miniawarch/impl/comm/*.hpp)",
             "include/(miniawarch/impl/comm/ipc/*.hpp)"
         )
+        remove_headerfiles("include/(miniawarch/comm/ipc/bridge.hpp)")
         add_packages("flatbuffers", {public = true})
 
     -- remote communication wrappers over zenoh-pico
@@ -175,7 +176,7 @@ namespace("fosu-awakelion")
                 add_rules("miniawarch.flatbuffers")
                 add_files("test/fbs/*.fbs")
             end
-            if name == "test_ipc_service" then
+            if name == "test_ipc_service" or name == "test_tf" then
                 add_deps("miniawarch-comm-msgs")
             end
             if name:startswith("test_zenoh") then

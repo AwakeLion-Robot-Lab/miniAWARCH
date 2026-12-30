@@ -1,0 +1,11 @@
+include "miniawarch/comm/msg/header.fbs";
+
+namespace mar.test_fbs;
+
+table CrossHeaderSample {
+  header: mar.msg.Header;
+  label: string;
+}
+
+root_type CrossHeaderSample;
+file_identifier "CXHS";

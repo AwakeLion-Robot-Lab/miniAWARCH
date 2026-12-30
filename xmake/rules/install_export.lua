@@ -88,14 +88,17 @@ rule("miniawarch.install_export")
                 "get_filename_component(_IMPORT_PREFIX \"${_IMPORT_PREFIX}\" PATH)",
             }, "\n")
             local ppos = content:find(old_prefix_block, 1, true)
-            if ppos then
-                local new_prefix = "get_filename_component("
-                    .. "_IMPORT_PREFIX \"${CMAKE_CURRENT_LIST_DIR}/"
-                    .. rel_prefix .. "\" ABSOLUTE)"
-                content = content:sub(1, ppos - 1)
-                    .. new_prefix
-                    .. content:sub(ppos + #old_prefix_block)
-            end
+            assert(
+                ppos,
+                "miniawarch.install_export: expected _IMPORT_PREFIX anchor missing in "
+                    .. target_cmake
+            )
+            local new_prefix = "get_filename_component("
+                .. "_IMPORT_PREFIX \"${CMAKE_CURRENT_LIST_DIR}/"
+                .. rel_prefix .. "\" ABSOLUTE)"
+            content = content:sub(1, ppos - 1)
+                .. new_prefix
+                .. content:sub(ppos + #old_prefix_block)
 
             local link_items = {}
             for _, dep_name in ipairs(direct_dep_names) do
@@ -146,12 +149,51 @@ rule("miniawarch.install_export")
 
             local marker = "# Cleanup temporary variables."
             local pos = content:find(marker, 1, true)
-            if pos then
-                content = content:sub(1, pos - 1)
-                    .. table.concat(extra, "\n") .. "\n\n"
-                    .. content:sub(pos)
-            end
+            assert(
+                pos,
+                "miniawarch.install_export: expected cleanup anchor missing in " .. target_cmake
+            )
+            content = content:sub(1, pos - 1)
+                .. table.concat(extra, "\n") .. "\n\n"
+                .. content:sub(pos)
             io.writefile(target_cmake, content)
+        end
+
+        -- Rewrite pkg-config descriptor with C++20, internal Requires, defines, and system libs
+        local pc_dir = path.join(libdir, "pkgconfig")
+        local pc_file = path.join(pc_dir, target_name .. ".pc")
+        if os.isfile(pc_file) then
+            local pc_rel_prefix = path.relative(installdir, pc_dir):gsub("\\", "/")
+            local version = target:get("version") or project.version() or "0.0.1"
+            local cflags = {"-I${includedir}", "-std=c++20"}
+            local def_seen_pc = {}
+            for _, def in ipairs(table.wrap(target:get("defines"))) do
+                if def ~= "EIGEN_RUNTIME_NO_MALLOC" and not def_seen_pc[def] then
+                    def_seen_pc[def] = true
+                    table.insert(cflags, "-D" .. def)
+                end
+            end
+            local libs = {"-L${libdir}"}
+            if target_name == "miniawarch-al" then
+                table.insert(libs, "-lpthread")
+                table.insert(libs, "-lrt")
+            end
+            local pc_lines = {
+                "prefix=${pcfiledir}/" .. pc_rel_prefix,
+                "exec_prefix=${prefix}",
+                "libdir=${exec_prefix}/" .. libsubdir:gsub("\\", "/"),
+                "includedir=${prefix}/include",
+                "",
+                "Name: " .. target_name,
+                "Description: " .. projectname .. " " .. target_name .. " component",
+                "Version: " .. version,
+            }
+            if #direct_dep_names > 0 then
+                table.insert(pc_lines, "Requires: " .. table.concat(direct_dep_names, " "))
+            end
+            table.insert(pc_lines, "Libs: " .. table.concat(libs, " "))
+            table.insert(pc_lines, "Cflags: " .. table.concat(cflags, " "))
+            io.writefile(pc_file, table.concat(pc_lines, "\n") .. "\n")
         end
 
         -- Write component descriptor resolving transitive internal components & upstream deps
