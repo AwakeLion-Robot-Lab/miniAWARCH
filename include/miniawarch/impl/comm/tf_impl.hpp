@@ -38,8 +38,6 @@
 
 namespace mar {
 namespace comm {
-    /* ----------------------------------- BaseTransform ------------------------------------ */
-
     template<tf::ChildLinkCpt... ChildTs>
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>::BaseTransform(Blackboard&& blackboard) noexcept:
@@ -58,7 +56,7 @@ namespace comm {
         requires details::UniqueChildLinksCpt<ChildTs...>
     inline BaseTransform<ChildTs...>::BaseTransform(BaseTransform&& other) noexcept:
         blackboard_(std::move(other.blackboard_)),
-        slots_(other.slots_),
+        slots_(std::move(other.slots_)),
         tree_(std::move(other.tree_)),
         edge_meta_(other.edge_meta_)
     {
@@ -75,7 +73,7 @@ namespace comm {
             return *this;
         }
         blackboard_ = std::move(other.blackboard_);
-        slots_ = other.slots_;
+        slots_ = std::move(other.slots_);
         tree_ = std::move(other.tree_);
         edge_meta_ = other.edge_meta_;
         other.clearMovedFrom();
@@ -253,7 +251,29 @@ namespace comm {
         return tree_.template cast<ToT>(pose);
     }
 
-    /* ---------------------------------- StaticTransform ----------------------------------- */
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::UniqueChildLinksCpt<ChildTs...>
+    template<typename VisitorFn>
+        requires std::invocable<VisitorFn&, const TransformEdgeSnapshot&>
+    inline void BaseTransform<ChildTs...>::forEachEdge(VisitorFn&& visitor) const
+    {
+        auto visit_one = [&]<tf::ChildLinkCpt ChildT>() {
+            using ParentT = typename tf::Joint<ChildT>::Parent;
+            const std::size_t idx = kJointIndex<ChildT>;
+            const edge_meta_t& meta = edge_meta_[idx];
+            const TransformEdgeSnapshot snap {
+                details::resolveLinkName<ParentT>(),
+                details::resolveLinkName<ChildT>(),
+                meta.stamp_ns,
+                tree_.template getTranslation<ParentT, ChildT>().template cast<double>(),
+                tree_.template getRotation<ParentT, ChildT>().template cast<double>(),
+                tf::FixedJointCpt<ParentT, ChildT>,
+                meta.valid,
+            };
+            visitor(snap);
+        };
+        (visit_one.template operator()<ChildTs>(), ...);
+    }
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
@@ -383,8 +403,6 @@ namespace comm {
         };
         this->tree_ = Tree(pull_one.template operator()<ChildTs>()...);
     }
-
-    /* ---------------------------------- DynamicTransform ---------------------------------- */
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
@@ -696,32 +714,34 @@ namespace comm {
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
-    inline bool DynamicTransform<ChildTs...>::syncAll() noexcept
+    inline bool
+    DynamicTransform<ChildTs...>::syncAllImpl(const osal::MonotonicTimePoint* explicit_now) noexcept
     {
         std::optional<osal::MonotonicTimePoint> cached_now {};
         bool all_ok = true;
-        Tree::forEach([this, &cached_now, &all_ok]<typename ParentT, typename ChildT>() {
-            if (!this->template syncEdgeLazy<ParentT, ChildT>(nullptr, cached_now))
+        auto sync_one =
+            [this, explicit_now, &cached_now, &all_ok]<typename ParentT, typename ChildT>() {
+            if (!this->template syncEdgeLazy<ParentT, ChildT>(explicit_now, cached_now))
             {
                 all_ok = false;
             }
-        });
+        };
+        Tree::forEach(sync_one);
         return all_ok;
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::DynamicChildLinksCpt<ChildTs...>
+    inline bool DynamicTransform<ChildTs...>::syncAll() noexcept
+    {
+        return syncAllImpl(nullptr);
     }
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::DynamicChildLinksCpt<ChildTs...>
     inline bool DynamicTransform<ChildTs...>::syncAll(osal::MonotonicTimePoint now) noexcept
     {
-        std::optional<osal::MonotonicTimePoint> cached_now {};
-        bool all_ok = true;
-        Tree::forEach([this, &now, &cached_now, &all_ok]<typename ParentT, typename ChildT>() {
-            if (!this->template syncEdgeLazy<ParentT, ChildT>(&now, cached_now))
-            {
-                all_ok = false;
-            }
-        });
-        return all_ok;
+        return syncAllImpl(&now);
     }
 
     template<tf::ChildLinkCpt... ChildTs>
@@ -809,8 +829,6 @@ namespace comm {
     {
         return comm::tryCast<ToT>(pose, now, *this);
     }
-
-    /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
 
     namespace details {
         struct transform_access_t {
@@ -1055,6 +1073,21 @@ namespace comm {
                 }
             }
         }
+        template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
+        [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
+        tryLookupSE3Impl(
+            const osal::MonotonicTimePoint* explicit_now,
+            SourceTs&&... sources
+        ) noexcept
+        {
+            const auto tf_opt =
+                tryLookupTransformImpl<FromT, ToT>(explicit_now, sources...);
+            if (!tf_opt.has_value()) [[unlikely]]
+            {
+                return std::nullopt;
+            }
+            return tf::details::toSE3Unchecked(*tf_opt);
+        }
     } // namespace details
 
     template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
@@ -1078,12 +1111,7 @@ namespace comm {
     [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupSE3(SourceTs&&... sources) noexcept
     {
-        const auto tf_opt = details::tryLookupTransformImpl<FromT, ToT>(nullptr, sources...);
-        if (!tf_opt.has_value()) [[unlikely]]
-        {
-            return std::nullopt;
-        }
-        return tf::details::toSE3Unchecked(*tf_opt);
+        return details::tryLookupSE3Impl<FromT, ToT>(nullptr, sources...);
     }
 
     template<tf::LinkCpt FromT, tf::LinkCpt ToT, TransformSourceCpt... SourceTs>
@@ -1091,12 +1119,7 @@ namespace comm {
     [[nodiscard]] inline std::optional<manif::SE3<tf::details::lookup_scalar_t<FromT, ToT>>>
     tryLookupSE3(osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
-        const auto tf_opt = details::tryLookupTransformImpl<FromT, ToT>(&now, sources...);
-        if (!tf_opt.has_value()) [[unlikely]]
-        {
-            return std::nullopt;
-        }
-        return tf::details::toSE3Unchecked(*tf_opt);
+        return details::tryLookupSE3Impl<FromT, ToT>(&now, sources...);
     }
 
     template<tf::LinkCpt ToT, tf::PoseCpt PoseT, TransformSourceCpt... SourceTs>
@@ -1113,6 +1136,56 @@ namespace comm {
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept
     {
         return details::tryCastImpl<ToT>(pose, &now, sources...);
+    }
+
+    template<typename BatchT, SharedTransformCpt... SourceTs>
+    inline void appendTransformEdges(BatchT& batch, const SourceTs&... sources)
+    {
+        using EdgePtrT = typename decltype(batch.edges)::value_type;
+        using EdgeT = typename EdgePtrT::element_type;
+        using Vec3T = typename decltype(std::declval<EdgeT&>().translation)::element_type;
+        using QuatT = typename decltype(std::declval<EdgeT&>().rotation)::element_type;
+
+        auto append_source = [&](const auto& src) {
+            src.forEachEdge([&](const TransformEdgeSnapshot& snap) {
+                if (!snap.valid)
+                {
+                    return;
+                }
+                auto edge = std::make_unique<EdgeT>();
+                edge->parent_frame.assign(snap.parent_frame);
+                edge->child_frame.assign(snap.child_frame);
+                edge->stamp_ns = snap.stamp_ns;
+                edge->translation = std::make_unique<Vec3T>(
+                    snap.translation.x,
+                    snap.translation.y,
+                    snap.translation.z
+                );
+                edge->rotation = std::make_unique<QuatT>(
+                    snap.rotation.w,
+                    snap.rotation.x,
+                    snap.rotation.y,
+                    snap.rotation.z
+                );
+                edge->is_static = snap.is_static;
+                batch.edges.push_back(std::move(edge));
+            });
+        };
+        (append_source(sources), ...);
+    }
+
+    template<typename BatchT, SharedTransformCpt... SourceTs>
+    [[nodiscard]] inline BatchT packTransformBatch(
+        std::uint64_t timestamp_ns,
+        std::uint32_t seq,
+        const SourceTs&... sources
+    )
+    {
+        using HeaderT = typename decltype(std::declval<BatchT&>().header)::element_type;
+        BatchT batch {};
+        batch.header = std::make_unique<HeaderT>(timestamp_ns, seq, 0U);
+        appendTransformEdges(batch, sources...);
+        return batch;
     }
 } // namespace comm
 } // namespace mar

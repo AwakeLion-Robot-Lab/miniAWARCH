@@ -34,6 +34,10 @@
 #include <gtest/gtest.h>
 
 // miniAWARCH library
+#include "miniawarch/comm/ipc/publisher.hpp"
+#include "miniawarch/comm/ipc/subscriber.hpp"
+#include "miniawarch/comm/msg/tf_traits.hpp"
+#include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/comm/tf.hpp"
 #include "miniawarch/osal/shm.hpp"
 #include "miniawarch/osal/time.hpp"
@@ -895,6 +899,77 @@ TEST(TfTest, SameFrameCastCachedClockReuseMovedSyncAndCorruptedStaticPull)
     );
     bb.create(SHMOpenMode::CreateOrRecover);
     EXPECT_THROW((FullStaticTf(expired_static_name, SHMOpenMode::OpenExisting)), std::runtime_error);
+}
+
+TEST(SharedTransformTest, ForEachEdgeAndTransformBatchSerializationRoundTrip)
+{
+    const std::string static_name = "tf_s/" + uniqueTestName("fbs_batch");
+    const std::string dyn_name = "tf_d/" + uniqueTestName("fbs_batch");
+
+    FullStaticTf::Tree static_tree {
+        Joint<ImuLink>(Transform<double> { { 0.1, 0.2, 0.3 }, Rotation<double>::identity() }),
+        Joint<CameraLink>(Transform<double> { { 0.4, 0.5, 0.6 }, Rotation<double>::identity() }),
+        Joint<OpticalLink>(Transform<float> { { 0.0F, 0.0F, 1.0F }, Rotation<float>::identity() }),
+    };
+    FullStaticTf static_tf(static_name, static_tree);
+
+    FullDynamicTf dyn_tf(dyn_name);
+    dyn_tf.setTransform<WorldLink, BaseLink>(
+        Transform<double> { { 1.5, -2.5, 0.5 }, Rotation<double>::identity() },
+        Duration::fromSeconds(30)
+    );
+    dyn_tf.setTransform<BaseLink, GimbalLink>(
+        Transform<double> { { 0.0, 0.0, 0.75 }, Rotation<double>::identity() },
+        Duration::fromSeconds(30)
+    );
+
+    std::size_t visited = 0U;
+    static_tf.forEachEdge([&](const mar::tf::TransformEdgeSnapshot& snap) {
+        EXPECT_TRUE(snap.is_static);
+        EXPECT_TRUE(snap.valid);
+        EXPECT_GT(snap.stamp_ns, 0LL);
+        ++visited;
+    });
+    EXPECT_EQ(visited, 3U);
+
+    const auto batch = mar::tf::packTransformBatch<mar::msg::TransformBatchT>(
+        987'654'321ULL,
+        42U,
+        static_tf,
+        dyn_tf
+    );
+    ASSERT_NE(batch.header, nullptr);
+    EXPECT_EQ(batch.header->timestamp_ns(), 987'654'321ULL);
+    EXPECT_EQ(batch.header->seq(), 42U);
+    ASSERT_EQ(batch.edges.size(), 5U);
+    EXPECT_EQ(batch.edges[0]->parent_frame, "base_link");
+    EXPECT_EQ(batch.edges[0]->child_frame, "imu_link");
+    EXPECT_TRUE(batch.edges[0]->is_static);
+    EXPECT_EQ(batch.edges[3]->parent_frame, "world");
+    EXPECT_EQ(batch.edges[3]->child_frame, "base_link");
+    EXPECT_FALSE(batch.edges[3]->is_static);
+
+    const std::string topic = "tf/" + uniqueTestName("batch_topic");
+    mar::comm::ipc::Publisher<mar::msg::TransformBatchT> pub(topic, 4096U, 4U);
+    mar::comm::ipc::Subscriber<mar::msg::TransformBatchT> sub(topic);
+    ASSERT_TRUE(pub.publish(batch));
+
+    auto rh = sub.tryBorrow();
+    ASSERT_TRUE(rh.has_value());
+    const std::byte* const payload = rh->getData();
+    ASSERT_NE(payload, nullptr);
+    ASSERT_GE(rh->getSize(), 8U);
+    EXPECT_TRUE(flatbuffers::BufferHasIdentifier(payload, "MTFD"));
+    const mar::msg::TransformBatch* view =
+        mar::comm::Serializer<mar::msg::TransformBatchT>::tryView(*rh);
+    ASSERT_NE(view, nullptr);
+    ASSERT_NE(view->header(), nullptr);
+    EXPECT_EQ(view->header()->seq(), 42U);
+    ASSERT_NE(view->edges(), nullptr);
+    ASSERT_EQ(view->edges()->size(), 5U);
+    EXPECT_EQ(view->edges()->Get(3)->parent_frame()->string_view(), "world");
+    EXPECT_DOUBLE_EQ(view->edges()->Get(3)->translation()->x(), 1.5);
+    EXPECT_DOUBLE_EQ(view->edges()->Get(3)->rotation()->w(), 1.0);
 }
 
 } // namespace

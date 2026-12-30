@@ -22,6 +22,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -46,6 +47,40 @@ namespace mar {
  * @brief inter-process and remote communication layer
  */
 namespace comm {
+    namespace layout {
+        template<>
+        struct TypeTag<tf::Transform<float>> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.tf.Transform<float>";
+            }
+        };
+
+        template<>
+        struct TypeTag<tf::Transform<double>> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.tf.Transform<double>";
+            }
+        };
+
+        template<>
+        struct TypeTag<tf::StampedTransform<float>> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.tf.StampedTransform<float>";
+            }
+        };
+
+        template<>
+        struct TypeTag<tf::StampedTransform<double>> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.tf.StampedTransform<double>";
+            }
+        };
+    } // namespace layout
+
     /***
      * @brief internal implementation details
      */
@@ -134,7 +169,18 @@ namespace comm {
         struct transform_access_t;
     } // namespace details
 
-    /* ------------------------------- Types: SharedTransform ------------------------------- */
+    /***
+     * @brief runtime-named snapshot of one directed coordinate transform edge
+     */
+    struct TransformEdgeSnapshot {
+        std::string_view parent_frame {};
+        std::string_view child_frame {};
+        std::int64_t stamp_ns { 0LL };
+        tf::Translation<double> translation {};
+        tf::Rotation<double> rotation {};
+        bool is_static { false };
+        bool valid { false };
+    };
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
@@ -299,6 +345,14 @@ namespace comm {
         [[nodiscard]] typename ToT::Pose
         cast(const PoseT& pose) const noexcept(tf::details::kNoDebugUnitCheck)
             requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
+
+        /***
+         * @brief iterate every managed directed edge in compile-time pack order with zero
+         *        allocation, invoking `visitor(const TransformEdgeSnapshot&)`
+         */
+        template<typename VisitorFn>
+            requires std::invocable<VisitorFn&, const TransformEdgeSnapshot&>
+        void forEachEdge(VisitorFn&& visitor) const;
 
     protected:
         friend struct details::transform_access_t;
@@ -804,6 +858,8 @@ namespace comm {
         ) noexcept
             requires tf::TreeHasEdgeCpt<Tree, ParentT, ChildT>;
 
+        [[nodiscard]] bool syncAllImpl(const osal::MonotonicTimePoint* explicit_now) noexcept;
+
         DynamicTransform(
             internal_tag_t,
             std::string_view name,
@@ -820,8 +876,6 @@ namespace comm {
             osal::SHMOpenMode open_mode
         );
     };
-
-    /* ----------------------------- Concepts: SharedTransform ------------------------------ */
 
     namespace details {
         template<typename T>
@@ -880,7 +934,8 @@ namespace comm {
     concept DynamicTransformCpt = details::kIsDynamicTransform<std::remove_cvref_t<T>>;
 
     /***
-     * @brief constraint satisfied by either `StaticTransform` or `DynamicTransform` (ignoring cvref)
+     * @brief constraint satisfied by either `StaticTransform` or `DynamicTransform` (ignoring
+     *        cvref)
      */
     template<typename T>
     concept SharedTransformCpt = StaticTransformCpt<T> || DynamicTransformCpt<T>;
@@ -911,8 +966,6 @@ namespace comm {
         && ((!DynamicTransformCpt<SourceTs>
              || !std::is_const_v<std::remove_reference_t<SourceTs>>)
             && ...);
-
-    /* ---------------------------- Operations: Cross-Tree Query ---------------------------- */
 
     /***
      * @brief compose `T_{From -> To}` as `manif::SE3` across mixed transform sources with lazy
@@ -981,16 +1034,37 @@ namespace comm {
         requires SyncableTransformSourcesCpt<ToT, typename PoseT::LinkType, SourceTs...>
     [[nodiscard]] std::optional<typename ToT::Pose>
     tryCast(const PoseT& pose, osal::MonotonicTimePoint now, SourceTs&&... sources) noexcept;
+
+    /***
+     * @brief append all valid edges from one or more shared transform trees into a wire batch
+     *        object such as `mar::msg::TransformBatchT`
+     */
+    template<typename BatchT, SharedTransformCpt... SourceTs>
+    void appendTransformEdges(BatchT& batch, const SourceTs&... sources);
+
+    /***
+     * @brief construct and populate a wire transform batch object (such as
+     *        `mar::msg::TransformBatchT`) from one or more shared transform trees
+     */
+    template<typename BatchT, SharedTransformCpt... SourceTs>
+    [[nodiscard]] BatchT packTransformBatch(
+        std::uint64_t timestamp_ns,
+        std::uint32_t seq,
+        const SourceTs&... sources
+    );
 } // namespace comm
 
 namespace tf {
+    using comm::appendTransformEdges;
     using comm::BaseTransform;
     using comm::DynamicTransform;
     using comm::DynamicTransformCpt;
+    using comm::packTransformBatch;
     using comm::SharedTransformCpt;
     using comm::StaticTransform;
     using comm::StaticTransformCpt;
     using comm::SyncableTransformSourcesCpt;
+    using comm::TransformEdgeSnapshot;
     using comm::TransformSourceCpt;
     using comm::TransformSourcesContainPathCpt;
     using comm::tryCast;
