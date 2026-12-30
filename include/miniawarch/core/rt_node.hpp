@@ -194,10 +194,12 @@ namespace core {
         void resetRTStats() noexcept;
 
     protected:
-        inline bool onAfterInit() override;
+        inline bool onBeforeInit() override;
+        inline void onInitRollback() noexcept override;
         inline void onBeforeStop() override;
         inline void onBeforeError(LifecycleState prev_state) override;
         inline void onBeforeShutdown() override;
+        inline void onAfterShutdown() noexcept override;
         inline void onAfterTransition(const TransitionResult& result) override;
 
     private:

@@ -1067,4 +1067,107 @@ TEST(NodeTest, ConcurrentExternalStopAndSelfFaultInTickDoesNotDeadlock)
     ASSERT_TRUE(node.shutdown().ok());
 }
 
+TEST(NodeTest, DirectFaultInsideTickReturnsFalseWithoutIncrementingTickCount)
+{
+    std::atomic<int> safe_entries { 0 };
+    std::atomic<int> error_entries { 0 };
+
+    class DirectFaultNode final: public Node {
+    public:
+        DirectFaultNode(std::atomic<int>& safe, std::atomic<int>& err):
+            Node("node/direct_fault_in_tick"),
+            safe_entries_(safe),
+            error_entries_(err)
+        {}
+
+        bool trigger_fault { false };
+
+    protected:
+        void tick(const TickInfo&) override
+        {
+            if (trigger_fault)
+            {
+                const auto res = fault();
+                EXPECT_EQ(res.status, TransitionStatus::Faulted);
+            }
+        }
+
+        void enterSafeState() override
+        {
+            safe_entries_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void onError(LifecycleState) override
+        {
+            error_entries_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+    private:
+        std::atomic<int>& safe_entries_;
+        std::atomic<int>& error_entries_;
+    };
+
+    DirectFaultNode node(safe_entries, error_entries);
+    ASSERT_TRUE(node.initialize().ok());
+    ASSERT_TRUE(node.start().ok());
+
+    TickInfo info {};
+    EXPECT_TRUE(node.step(info));
+    EXPECT_EQ(node.getStats().tick_count, 1ULL);
+
+    node.trigger_fault = true;
+    EXPECT_FALSE(node.step(info));
+    EXPECT_TRUE(node.isFaulted());
+    EXPECT_EQ(node.getStats().tick_count, 1ULL);
+    EXPECT_EQ(safe_entries.load(), 1);
+    EXPECT_EQ(error_entries.load(), 1);
+    ASSERT_TRUE(node.shutdown().ok());
+
+    {
+        std::atomic<int> try_safe { 0 };
+        mar::core::Lifecycle::Callbacks cbs {};
+        cbs.on_error = [&](LifecycleState) {
+            try_safe.fetch_add(1, std::memory_order_relaxed);
+        };
+        Node* self = nullptr;
+        Node try_fault_node(
+            "node/try_fault_in_tick",
+            std::move(cbs),
+            [&](const TickInfo&) {
+                const auto res = self->tryTransition(LifecycleTransition::Fault);
+                EXPECT_EQ(res.status, TransitionStatus::Faulted);
+            }
+        );
+        self = &try_fault_node;
+        ASSERT_TRUE(try_fault_node.initialize().ok());
+        ASSERT_TRUE(try_fault_node.start().ok());
+        EXPECT_FALSE(try_fault_node.step(info));
+        EXPECT_TRUE(try_fault_node.isFaulted());
+        EXPECT_EQ(try_fault_node.getStats().tick_count, 0ULL);
+        EXPECT_EQ(try_safe.load(), 1);
+        ASSERT_TRUE(try_fault_node.shutdown().ok());
+    }
+
+    {
+        mar::core::Lifecycle::Callbacks cbs {};
+        cbs.on_stop = []() { throw std::runtime_error("stop hook fault"); };
+        Node* self = nullptr;
+        Node stop_throw_node(
+            "node/stop_throw_in_tick",
+            std::move(cbs),
+            [&](const TickInfo&) {
+                const auto res = self->stop();
+                EXPECT_EQ(res.to, LifecycleState::Faulted);
+            }
+        );
+        self = &stop_throw_node;
+        ASSERT_TRUE(stop_throw_node.initialize().ok());
+        ASSERT_TRUE(stop_throw_node.start().ok());
+        EXPECT_FALSE(stop_throw_node.step(info));
+        EXPECT_TRUE(stop_throw_node.isFaulted());
+        EXPECT_EQ(stop_throw_node.getStats().tick_count, 0ULL);
+        ASSERT_TRUE(stop_throw_node.shutdown().ok());
+    }
+}
+
 } // namespace

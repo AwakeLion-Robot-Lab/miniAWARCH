@@ -95,7 +95,7 @@ namespace core {
         wake_event_.notify();
     }
 
-    inline bool RTNode::onAfterInit()
+    inline bool RTNode::onBeforeInit()
     {
         stopWorkerThread();
         timer_fd_.createMonotonicOrThrow("RTNode");
@@ -118,6 +118,11 @@ namespace core {
         return true;
     }
 
+    inline void RTNode::onInitRollback() noexcept
+    {
+        stopWorkerThread();
+    }
+
     inline void RTNode::onBeforeStop()
     {
         pauseWorker();
@@ -129,6 +134,11 @@ namespace core {
     }
 
     inline void RTNode::onBeforeShutdown()
+    {
+        stopWorkerThread();
+    }
+
+    inline void RTNode::onAfterShutdown() noexcept
     {
         stopWorkerThread();
     }
@@ -148,8 +158,13 @@ namespace core {
         exit_requested_.store(true, std::memory_order_release);
         wake_event_.notify();
 
-        if (worker_thread_.joinable()
-            && osal::this_thread::getTID() != worker_tid_.load(std::memory_order_acquire))
+        const pid_t wtid = worker_tid_.load(std::memory_order_acquire);
+        if (wtid != 0 && osal::this_thread::getTID() == wtid)
+        {
+            return;
+        }
+
+        if (worker_thread_.joinable())
         {
             worker_thread_.join();
         }
@@ -159,78 +174,81 @@ namespace core {
 
     inline void RTNode::runWorkerLoop() noexcept
     {
-        osal::WaitSet<2> wait_set;
-        (void)wait_set.add(wake_event_, 0ULL);
-        (void)wait_set.addFD(timer_fd_.fd, osal::EventMask::Readable, 1ULL);
-
-        std::uint64_t local_reset_epoch =
-            telemetry_.stats_reset_epoch.load(std::memory_order_acquire);
-        std::uint64_t local_cycle_counter = 0ULL;
-        osal::PageFaultStats baseline = osal::this_thread::getPageFaultsNum();
-        const osal::Duration period = option_.period;
-        const osal::Duration spin_tail = option_.spin_tail;
-
-        auto shouldRun = [this]() noexcept -> bool {
-            return run_enabled_.load(std::memory_order_acquire)
-                && !exit_requested_.load(std::memory_order_acquire);
-        };
-
-        while (!exit_requested_.load(std::memory_order_acquire))
         {
-            if (!shouldRun())
-            {
-                timer_fd_.disarm();
-                (void)wake_event_.wait();
-                continue;
-            }
+            osal::WaitSet<2> wait_set;
+            (void)wait_set.add(wake_event_, 0ULL);
+            (void)wait_set.addFD(timer_fd_.fd, osal::EventMask::Readable, 1ULL);
 
-            baseline = osal::this_thread::getPageFaultsNum();
-            osal::MonotonicTimePoint last_wakeup = osal::MonotonicTimePoint::now();
-            osal::MonotonicTimePoint next_wakeup = last_wakeup + period;
+            std::uint64_t local_reset_epoch =
+                telemetry_.stats_reset_epoch.load(std::memory_order_acquire);
+            std::uint64_t local_cycle_counter = 0ULL;
+            osal::PageFaultStats baseline = osal::this_thread::getPageFaultsNum();
+            const osal::Duration period = option_.period;
+            const osal::Duration spin_tail = option_.spin_tail;
 
-            while (shouldRun())
+            auto shouldRun = [this]() noexcept -> bool {
+                return run_enabled_.load(std::memory_order_acquire)
+                    && !exit_requested_.load(std::memory_order_acquire);
+            };
+
+            while (!exit_requested_.load(std::memory_order_acquire))
             {
-                osal::TickInfo info {};
-                if (!details::waitNextPeriodicTick(
-                        timer_fd_.fd,
-                        wake_event_,
-                        wait_set,
-                        period,
-                        spin_tail,
-                        last_wakeup,
-                        next_wakeup,
-                        info,
-                        shouldRun
-                    ))
+                if (!shouldRun())
                 {
-                    break;
+                    timer_fd_.disarm();
+                    (void)wake_event_.wait();
+                    continue;
                 }
 
-                const osal::MonotonicTimePoint cycle_start = osal::MonotonicTimePoint::now();
-                const bool stepped = step(info);
-                const std::int64_t raw_cycle =
-                    (osal::MonotonicTimePoint::now() - cycle_start).nanoseconds();
+                baseline = osal::this_thread::getPageFaultsNum();
+                osal::MonotonicTimePoint last_wakeup = osal::MonotonicTimePoint::now();
+                osal::MonotonicTimePoint next_wakeup = last_wakeup + period;
 
-                if (!stepped)
+                while (shouldRun())
                 {
-                    break;
+                    osal::TickInfo info {};
+                    if (!details::waitNextPeriodicTick(
+                            timer_fd_.fd,
+                            wake_event_,
+                            wait_set,
+                            period,
+                            spin_tail,
+                            last_wakeup,
+                            next_wakeup,
+                            info,
+                            shouldRun
+                        ))
+                    {
+                        break;
+                    }
+
+                    const osal::MonotonicTimePoint cycle_start = osal::MonotonicTimePoint::now();
+                    const bool stepped = step(info);
+                    const std::int64_t raw_cycle =
+                        (osal::MonotonicTimePoint::now() - cycle_start).nanoseconds();
+
+                    if (!stepped)
+                    {
+                        break;
+                    }
+
+                    telemetry_.recordCycle(
+                        info.missed_ticks,
+                        details::absInt64(info.jitter().nanoseconds()),
+                        raw_cycle > 0LL ? raw_cycle : 0LL,
+                        option_.page_fault_sample_interval,
+                        local_reset_epoch,
+                        local_cycle_counter,
+                        baseline
+                    );
                 }
 
-                telemetry_.recordCycle(
-                    info.missed_ticks,
-                    details::absInt64(info.jitter().nanoseconds()),
-                    raw_cycle > 0LL ? raw_cycle : 0LL,
-                    option_.page_fault_sample_interval,
-                    local_reset_epoch,
-                    local_cycle_counter,
-                    baseline
-                );
+                telemetry_.storeExitPageFaultDelta(local_reset_epoch, baseline);
             }
-
-            telemetry_.storeExitPageFaultDelta(local_reset_epoch, baseline);
         }
 
-        timer_fd_.disarm();
+        timer_fd_.reset(-1);
+        worker_tid_.store(0, std::memory_order_release);
     }
 
 } // namespace core

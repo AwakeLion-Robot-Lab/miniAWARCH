@@ -1674,6 +1674,58 @@ TEST(ExecutorTest, QuiescentLifecycleBarrierImmediateTimerStopAndMutedRawFDTrigg
         EXPECT_EQ(fault_ticks.load(), 1);
         EXPECT_LE(cycles_later - cycles_after_fault, 2ULL);
     }
+
+    {
+        int pipe_fds[2] { -1, -1 };
+        ASSERT_EQ(::pipe2(pipe_fds, O_NONBLOCK | O_CLOEXEC), 0);
+        const char byte = 'R';
+        ASSERT_EQ(::write(pipe_fds[1], &byte, 1U), 1);
+
+        ExecutorOption opt {};
+        opt.default_group.fault_policy = FaultPolicy::Isolate;
+        Executor exec(opt);
+
+        std::atomic<bool> fail_once { true };
+        std::atomic<int> drained_bytes { 0 };
+        mar::core::Lifecycle::Callbacks cbs {};
+        cbs.on_recover = []() { return true; };
+        Node recover_fd_node(
+            "recover_fd_node",
+            std::move(cbs),
+            [&](const mar::osal::TickInfo&) {
+                if (fail_once.exchange(false, std::memory_order_acq_rel))
+                {
+                    throw std::runtime_error("fault leaving byte unread");
+                }
+                char ch = 0;
+                if (::read(pipe_fds[0], &ch, 1U) == 1 && ch == 'R')
+                {
+                    drained_bytes.fetch_add(1, std::memory_order_acq_rel);
+                }
+            }
+        );
+        exec.addNode(recover_fd_node, NodeExecOption { 0U, ExecMode::EventDriven, {}, 0 });
+        exec.addFDTrigger(0U, pipe_fds[0], mar::osal::EventMask::Readable, recover_fd_node);
+
+        exec.start();
+        ASSERT_TRUE(waitUntilCondition(
+            [&]() { return recover_fd_node.isFaulted(); },
+            mar::osal::Duration::fromSeconds(1)
+        ));
+        mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(15));
+        ASSERT_EQ(drained_bytes.load(std::memory_order_acquire), 0);
+
+        ASSERT_TRUE(recover_fd_node.recover().ok());
+        ASSERT_TRUE(recover_fd_node.start().ok());
+        ASSERT_TRUE(waitUntilCondition(
+            [&]() { return drained_bytes.load(std::memory_order_acquire) == 1; },
+            mar::osal::Duration::fromSeconds(1)
+        ));
+
+        exec.stop();
+        (void)::close(pipe_fds[0]);
+        (void)::close(pipe_fds[1]);
+    }
 }
 
 } // namespace

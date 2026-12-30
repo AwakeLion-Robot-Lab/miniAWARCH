@@ -304,4 +304,79 @@ TEST(RTNodeTest, SupervisedExecutionWithExecutorFaultPolicy)
     EXPECT_EQ(raw->shutdown_entries.load(), 1);
 }
 
+TEST(RTNodeTest, InitFailureRollsBackWorkerAndTickSelfShutdownExitsCleanly)
+{
+    {
+        RTNodeOption opt {};
+        opt.period = Duration::fromMilliseconds(4);
+        std::atomic<int> init_calls { 0 };
+        mar::core::Lifecycle::Callbacks cbs {};
+        cbs.on_init = [&]() {
+            init_calls.fetch_add(1, std::memory_order_relaxed);
+            return false;
+        };
+        RTNode node("rt/init_fail_false", std::move(cbs), {}, opt);
+        const auto res = node.initialize();
+        EXPECT_EQ(res.status, mar::core::TransitionStatus::Faulted);
+        EXPECT_FALSE(node.isInitialized());
+        EXPECT_EQ(init_calls.load(), 1);
+        EXPECT_EQ(node.getWorkerTID(), 0);
+        ASSERT_TRUE(node.shutdown().ok());
+    }
+
+    {
+        RTNodeOption opt {};
+        opt.period = Duration::fromMilliseconds(4);
+        mar::core::Lifecycle::Callbacks cbs {};
+        cbs.on_init = []() -> bool { throw std::runtime_error("user init failed"); };
+        RTNode node("rt/init_fail_throw", std::move(cbs), {}, opt);
+        const auto res = node.initialize();
+        EXPECT_EQ(res.status, mar::core::TransitionStatus::Faulted);
+        EXPECT_FALSE(node.isInitialized());
+        EXPECT_EQ(node.getWorkerTID(), 0);
+        ASSERT_TRUE(node.shutdown().ok());
+    }
+
+    {
+        class SelfShutdownRTNode final: public RTNode {
+        public:
+            explicit SelfShutdownRTNode(RTNodeOption opt):
+                RTNode("rt/self_shutdown", std::move(opt))
+            {}
+
+            std::atomic<int> ticks { 0 };
+            std::atomic<int> shutdowns { 0 };
+
+        protected:
+            void tick(const TickInfo&) override
+            {
+                const int n = ticks.fetch_add(1, std::memory_order_acq_rel) + 1;
+                if (n == 2)
+                {
+                    (void)shutdown();
+                }
+            }
+
+            void onShutdown() override
+            {
+                shutdowns.fetch_add(1, std::memory_order_relaxed);
+            }
+        };
+
+        RTNodeOption opt {};
+        opt.period = Duration::fromMilliseconds(2);
+        SelfShutdownRTNode node(opt);
+        ASSERT_TRUE(node.initialize().ok());
+        ASSERT_GT(node.getWorkerTID(), 0);
+        ASSERT_TRUE(node.start().ok());
+        ASSERT_TRUE(
+            waitForPredicate([&]() { return node.isFinished(); }, Duration::fromSeconds(2))
+        );
+        (void)node.shutdown();
+        EXPECT_EQ(node.getWorkerTID(), 0);
+        EXPECT_EQ(node.ticks.load(), 2);
+        EXPECT_EQ(node.shutdowns.load(), 1);
+    }
+}
+
 } // namespace

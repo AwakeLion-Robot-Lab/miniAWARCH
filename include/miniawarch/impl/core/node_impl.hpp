@@ -326,6 +326,14 @@ namespace core {
             return true;
         }
 
+        struct node_access_t {
+            static void setTransitionWakeup(Node& node, osal::Event* wakeup) noexcept
+            {
+                std::lock_guard<std::mutex> lk(node.transition_wakeup_mtx_);
+                node.transition_wakeup_ = wakeup;
+            }
+        };
+
         [[nodiscard]] inline constexpr bool mapCommandToTransition(
             LifecycleCommand command,
             LifecycleTransition& out_transition
@@ -451,7 +459,7 @@ namespace core {
         }
 
         slot_index_ = tls_step_frames_.count++;
-        tls_step_frames_.entries[slot_index_] = tls_step_frame_t { &self_, false };
+        tls_step_frames_.entries[slot_index_] = tls_step_frame_t { &self_, false, false };
         acquired_ = true;
     }
 
@@ -500,11 +508,25 @@ namespace core {
     {
         Lifecycle::Callbacks bridge {};
         bridge.on_init = [this]() {
-            if (!onInit())
+            if (!onBeforeInit())
             {
                 return false;
             }
-            return onAfterInit();
+            bool ok = false;
+            try
+            {
+                ok = onInit() && onAfterInit();
+            } catch (...)
+            {
+                onInitRollback();
+                throw;
+            }
+            if (!ok)
+            {
+                onInitRollback();
+                return false;
+            }
+            return true;
         };
         bridge.on_start = [this]() {
             return onStart();
@@ -540,6 +562,14 @@ namespace core {
             return onRecover();
         };
         bridge.on_transition = [this](const TransitionResult& result) {
+            if (result.ok())
+            {
+                std::lock_guard<std::mutex> lk(transition_wakeup_mtx_);
+                if (transition_wakeup_ != nullptr)
+                {
+                    (void)transition_wakeup_->notify();
+                }
+            }
             onAfterTransition(result);
             onTransition(result);
         };
@@ -594,22 +624,41 @@ namespace core {
         );
     }
 
+    inline void Node::recordInTickFault(
+        LifecycleTransition trans,
+        const TransitionResult& res
+    ) noexcept
+    {
+        const bool is_busy_fault =
+            (trans == LifecycleTransition::Fault && res.status == TransitionStatus::Busy);
+        const bool became_faulted = (res.to == LifecycleState::Faulted);
+        if (!is_busy_fault && !became_faulted)
+        {
+            return;
+        }
+        for (std::size_t i = tls_step_frames_.count; i > 0U; --i)
+        {
+            if (tls_step_frames_.entries[i - 1U].node == this)
+            {
+                if (is_busy_fault)
+                {
+                    tls_step_frames_.entries[i - 1U].deferred_fault = true;
+                }
+                else
+                {
+                    tls_step_frames_.entries[i - 1U].self_faulted = true;
+                }
+                break;
+            }
+        }
+    }
+
     inline TransitionResult Node::transition(LifecycleTransition trans)
     {
         if (selfStepDepth() > 0ULL)
         {
             const TransitionResult res = lifecycle_.tryTransition(trans);
-            if (res.status == TransitionStatus::Busy && trans == LifecycleTransition::Fault)
-            {
-                for (std::size_t i = tls_step_frames_.count; i > 0U; --i)
-                {
-                    if (tls_step_frames_.entries[i - 1U].node == this)
-                    {
-                        tls_step_frames_.entries[i - 1U].deferred_fault = true;
-                        break;
-                    }
-                }
-            }
+            recordInTickFault(trans, res);
             return res;
         }
         return lifecycle_.transition(trans);
@@ -617,7 +666,12 @@ namespace core {
 
     inline TransitionResult Node::tryTransition(LifecycleTransition trans)
     {
-        return lifecycle_.tryTransition(trans);
+        const TransitionResult res = lifecycle_.tryTransition(trans);
+        if (selfStepDepth() > 0ULL)
+        {
+            recordInTickFault(trans, res);
+        }
+        return res;
     }
 
     inline TransitionResult Node::initialize()
@@ -632,7 +686,12 @@ namespace core {
 
     inline TransitionResult Node::stop()
     {
-        return transition(LifecycleTransition::Stop);
+        const TransitionResult res = transition(LifecycleTransition::Stop);
+        if (isFinished())
+        {
+            onAfterShutdown();
+        }
+        return res;
     }
 
     inline TransitionResult Node::recover()
@@ -647,7 +706,12 @@ namespace core {
 
     inline TransitionResult Node::shutdown()
     {
-        return transition(LifecycleTransition::Shutdown);
+        const TransitionResult res = transition(LifecycleTransition::Shutdown);
+        if (isFinished())
+        {
+            onAfterShutdown();
+        }
+        return res;
     }
 
     inline std::string_view Node::getName() const noexcept
@@ -730,6 +794,7 @@ namespace core {
         osal::MonotonicTimePoint start_tp {};
         bool faulted = false;
         bool deferred_fault = false;
+        bool self_faulted = false;
         {
             step_execution_guard_t guard(*this);
             if (!guard.acquired())
@@ -751,6 +816,7 @@ namespace core {
                 faulted = true;
             }
             deferred_fault = guard.deferredFault();
+            self_faulted = guard.selfFaulted();
         }
 
         if (faulted || deferred_fault)
@@ -759,6 +825,11 @@ namespace core {
             {
                 (void)fault();
             }
+            return false;
+        }
+
+        if (self_faulted)
+        {
             return false;
         }
 
@@ -922,6 +993,13 @@ namespace core {
         }
     }
 
+    inline bool Node::onBeforeInit()
+    {
+        return true;
+    }
+
+    inline void Node::onInitRollback() noexcept {}
+
     inline bool Node::onAfterInit()
     {
         return true;
@@ -932,6 +1010,8 @@ namespace core {
     inline void Node::onBeforeError(LifecycleState) {}
 
     inline void Node::onBeforeShutdown() {}
+
+    inline void Node::onAfterShutdown() noexcept {}
 
     inline void Node::onAfterTransition(const TransitionResult&) {}
 

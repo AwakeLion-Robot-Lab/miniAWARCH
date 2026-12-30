@@ -503,6 +503,7 @@ namespace core {
         [[nodiscard]] bool hasMaintenanceWorkLocked() const noexcept;
         [[nodiscard]] bool canRunInlineLocked() const noexcept;
         void freezeTopologyLocked(bool inline_maintenance);
+        void clearRawTriggerWakeups() noexcept;
         void initializeNodesLocked();
         void startNodesLocked();
         void shutdownNodesRange(std::size_t count) noexcept;

@@ -22,6 +22,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <source_location>
 #include <string>
@@ -40,10 +41,17 @@
  * @author jinhua "siyiovo" deng
  */
 namespace mar {
+namespace osal {
+    class Event;
+} // namespace osal
+
 /***
  * @brief core runtime layer for node lifecycle, execution, and diagnostics
  */
 namespace core {
+    namespace details {
+        struct node_access_t;
+    } // namespace details
     /***
      * @brief command verb accepted by the optional local IPC `LifecycleService`
      */
@@ -467,8 +475,9 @@ namespace core {
         /***
          * @brief execute one gated `tick(info)` cycle when `isRunning()` is `true`
          * @param info timing observation supplied by the driving loop or caller
-         * @return `true` if `tick(info)` executed without throwing; `false` if not running or if
-         *         an uncaught exception transitioned the node into `Faulted`
+         * @return `true` if `tick(info)` executed without faulting; `false` if not running or if
+         *         an uncaught exception or direct `fault()` call transitioned the node into
+         *         `Faulted`
          * @details lock-free and heap-free on the normal running path; any uncaught exception from
          *          `tick()` triggers `fault()` (`enterSafeState()` then `onError()`) and emits an
          *          `ERROR` log when a logger is attached.
@@ -591,9 +600,20 @@ namespace core {
         inline virtual void onTransition(const TransitionResult& result);
 
         /***
+         * @brief internal framework extension hook invoked before `onInit()` during `Initialize`
+         * @details used by derived runtime classes to prepare execution primitives before user
+         *          resources are acquired
+         */
+        inline virtual bool onBeforeInit();
+
+        /***
+         * @brief internal framework rollback hook invoked when `onInit()` or `onAfterInit()`
+         *        returns `false` or throws after `onBeforeInit()` succeeded
+         */
+        inline virtual void onInitRollback() noexcept;
+
+        /***
          * @brief internal framework extension hook invoked after `onInit()` returns `true`
-         * @details used by derived runtime classes to start execution primitives before
-         *          `Initialize` settles to `Ready`
          */
         inline virtual bool onAfterInit();
 
@@ -615,6 +635,12 @@ namespace core {
         inline virtual void onBeforeShutdown();
 
         /***
+         * @brief internal framework extension hook invoked on `stop()` or `shutdown()` once
+         *        `isFinished()` holds, allowing self-driven subclasses to join exited workers
+         */
+        inline virtual void onAfterShutdown() noexcept;
+
+        /***
          * @brief internal framework extension hook invoked after settling and before
          *        `onTransition()`
          */
@@ -630,6 +656,8 @@ namespace core {
         ) const noexcept;
 
     private:
+        friend struct details::node_access_t;
+
         /***
          * @brief build the internal `Lifecycle::Callbacks` forwarding table bound to `this`
          */
@@ -651,6 +679,7 @@ namespace core {
         struct tls_step_frame_t {
             const Node* node { nullptr };
             bool deferred_fault { false };
+            bool self_faulted { false };
         };
 
         struct tls_step_frames_t {
@@ -677,6 +706,12 @@ namespace core {
                     && tls_step_frames_.entries[slot_index_].deferred_fault;
             }
 
+            [[nodiscard]] bool selfFaulted() const noexcept
+            {
+                return slot_index_ < kMaxTlsStepFrames
+                    && tls_step_frames_.entries[slot_index_].self_faulted;
+            }
+
         private:
             Node& self_;
             std::size_t slot_index_ { kMaxTlsStepFrames };
@@ -697,6 +732,7 @@ namespace core {
         };
 
         [[nodiscard]] std::uint64_t selfStepDepth() const noexcept;
+        void recordInTickFault(LifecycleTransition trans, const TransitionResult& res) noexcept;
 
         static constexpr std::uint64_t kStepDrainBit = std::uint64_t { 1 } << 63U;
 
@@ -733,6 +769,16 @@ namespace core {
          * @brief non-owning diagnostic logger pointer (`nullptr` when silent)
          */
         std::atomic<utils::Logger*> logger_ { nullptr };
+
+        /***
+         * @brief cold-path mutex synchronizing `transition_wakeup_` updates and notifications
+         */
+        std::mutex transition_wakeup_mtx_ {};
+
+        /***
+         * @brief optional non-owning event notified after successful lifecycle transitions
+         */
+        osal::Event* transition_wakeup_ { nullptr };
 
         /***
          * @brief embedded lifecycle state machine (64-byte aligned internally)

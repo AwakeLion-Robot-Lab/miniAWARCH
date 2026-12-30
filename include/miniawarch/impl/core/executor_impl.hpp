@@ -516,6 +516,13 @@ namespace core {
                 {
                     const exec_fd_trigger_t& trig = group.triggers[i];
                     group.wait_set.addFD(trig.fd, trig.mask, 1ULL + i);
+                    if (trig.event == nullptr)
+                    {
+                        details::node_access_t::setTransitionWakeup(
+                            *trig.target_node,
+                            &group.stop_event
+                        );
+                    }
                 }
             }
             else if (group.timer_fd.fd < 0)
@@ -543,6 +550,20 @@ namespace core {
                 1U,
                 "Executor: maintenance WaitSet capacity exceeded by LifecycleService fds"
             );
+        }
+    }
+
+    inline void Executor::clearRawTriggerWakeups() noexcept
+    {
+        for (const auto& group_ptr : groups_)
+        {
+            for (const exec_fd_trigger_t& trig : group_ptr->triggers)
+            {
+                if (trig.event == nullptr)
+                {
+                    details::node_access_t::setTransitionWakeup(*trig.target_node, nullptr);
+                }
+            }
         }
     }
 
@@ -650,6 +671,7 @@ namespace core {
         {
             teardownAllNodes();
         }
+        clearRawTriggerWakeups();
 
         lock.lock();
         owned_tids_.clear();
@@ -772,6 +794,7 @@ namespace core {
                     {
                         teardownAllNodes();
                     }
+                    clearRawTriggerWakeups();
                     lock.lock();
                     inline_mode_ = false;
                     inline_tid_ = 0;
@@ -796,6 +819,7 @@ namespace core {
                 running_.store(false, std::memory_order_release);
             }
             teardownAllNodes();
+            clearRawTriggerWakeups();
             {
                 std::lock_guard<std::mutex> lock(control_mtx_);
                 inline_mode_ = false;
@@ -975,17 +999,8 @@ namespace core {
 
     inline void Executor::processLifecycleNode(managed_node_t& rec) noexcept
     {
-        const std::uint64_t before_epoch = rec.node->getEpoch();
         rec.node->processLifecycleService(option_.lifecycle_service_batch);
         checkNodeFault(rec);
-        if (rec.node->getEpoch() != before_epoch)
-        {
-            exec_group_state_t* group = group_ptrs_[rec.group_id].load(std::memory_order_acquire);
-            if (group != nullptr)
-            {
-                group->stop_event.notify();
-            }
-        }
     }
 
     inline osal::WaitResult Executor::waitForDeadline(
