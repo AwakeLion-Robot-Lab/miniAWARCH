@@ -255,9 +255,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake
-          key: ubuntu-24.04-xmake-release-${{ hashFiles('xmake.lua', 'xmake/**/*.lua') }}
-          restore-keys: |
-            ubuntu-24.04-xmake-release-
+          key: ubuntu-24.04-xmake-install-v2-${{ hashFiles('xmake.lua') }}
 
       - name: Configure and install to local prefix
         run: |
