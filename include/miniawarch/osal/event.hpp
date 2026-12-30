@@ -423,6 +423,23 @@ namespace osal {
         bool modifyFD(int fd, EventMask events, std::uint64_t tag) noexcept;
 
         /***
+         * @brief enable or mute a registered descriptor in O(1) time without removing its slot
+         * @details muted slots remain registered for duplicate checks and `modifyFD()`/`removeFD()`
+         *          while being ignored by `ppoll(2)` via negative `pollfd.fd`
+         */
+        bool setFDEnabled(int fd, bool enabled) noexcept;
+
+        /***
+         * @brief enable or mute a registered `Event` in O(1) time without removing its slot
+         */
+        bool setEventEnabled(const Event& event, bool enabled) noexcept;
+
+        /***
+         * @brief check whether `fd` is registered and currently enabled for polling
+         */
+        [[nodiscard]] bool isFDEnabled(int fd) const noexcept;
+
+        /***
          * @brief unregister an `Event`
          */
         bool remove(const Event& event) noexcept;

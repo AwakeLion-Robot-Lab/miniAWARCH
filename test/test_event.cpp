@@ -850,4 +850,48 @@ TEST(WaitSetTest, BlockingWakeupPeriodicTimerDeadlineAndSignalRetry)
     EXPECT_GT(g_usr1_hits.load(std::memory_order_relaxed), 0);
 }
 
+TEST(WaitSetTest, SetFDEnabledMutesAndReenablesInPlace)
+{
+    int pipe_fds[2] { -1, -1 };
+    ASSERT_EQ(::pipe2(pipe_fds, O_NONBLOCK | O_CLOEXEC), 0);
+    const char byte = 'M';
+    ASSERT_EQ(::write(pipe_fds[1], &byte, 1U), 1);
+
+    Event ev;
+    WaitSet<4> ws;
+    ASSERT_TRUE(ws.addFD(pipe_fds[0], EventMask::Readable, 10U));
+    ASSERT_TRUE(ws.add(ev, 20U));
+    EXPECT_TRUE(ws.isFDEnabled(pipe_fds[0]));
+    EXPECT_FALSE(ws.isFDEnabled(-1));
+
+    EXPECT_TRUE(ws.setFDEnabled(pipe_fds[0], false));
+    EXPECT_FALSE(ws.isFDEnabled(pipe_fds[0]));
+    EXPECT_FALSE(ws.addFD(pipe_fds[0], EventMask::Readable, 99U));
+    EXPECT_EQ(ws.tryWait().status, WaitStatus::Timeout);
+
+    ASSERT_TRUE(ev.notify());
+    const WaitResult only_ev = ws.tryWait();
+    ASSERT_EQ(only_ev.status, WaitStatus::Ready);
+    ASSERT_EQ(only_ev.events.size(), 1U);
+    EXPECT_EQ(only_ev.events[0].tag, 20U);
+    (void)ev.tryWait();
+
+    EXPECT_TRUE(ws.setEventEnabled(ev, false));
+    EXPECT_FALSE(ws.isFDEnabled(ev.getFD()));
+    ASSERT_TRUE(ev.notify());
+    EXPECT_EQ(ws.tryWait().status, WaitStatus::Timeout);
+
+    EXPECT_TRUE(ws.setFDEnabled(pipe_fds[0], true));
+    EXPECT_TRUE(ws.isFDEnabled(pipe_fds[0]));
+    const WaitResult pipe_ready = ws.tryWait();
+    ASSERT_EQ(pipe_ready.status, WaitStatus::Ready);
+    ASSERT_EQ(pipe_ready.events.size(), 1U);
+    EXPECT_EQ(pipe_ready.events[0].tag, 10U);
+
+    EXPECT_TRUE(ws.removeFD(pipe_fds[0]));
+    EXPECT_TRUE(ws.remove(ev));
+    (void)::close(pipe_fds[0]);
+    (void)::close(pipe_fds[1]);
+}
+
 } // namespace

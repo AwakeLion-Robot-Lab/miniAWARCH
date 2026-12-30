@@ -278,7 +278,7 @@ namespace osal {
             pthread_cond_t& cv_;
         };
 
-        inline int queryCurrentThreadStackSize(std::size_t& out_size) noexcept
+        inline int queryCurrentThreadStack(void*& out_addr, std::size_t& out_size) noexcept
         {
             pthread_attr_t attr {};
             const int attr_rc = ::pthread_getattr_np(::pthread_self(), &attr);
@@ -286,14 +286,47 @@ namespace osal {
             {
                 return attr_rc; // GCOVR_EXCL_LINE
             }
-            std::size_t size = 0U;
-            const int size_rc = ::pthread_attr_getstacksize(&attr, &size);
+            void* stack_addr = nullptr;
+            std::size_t stack_size = 0U;
+            const int rc = ::pthread_attr_getstack(&attr, &stack_addr, &stack_size);
             (void)::pthread_attr_destroy(&attr);
-            if (size_rc != 0) // GCOVR_EXCL_BR_LINE
+            if (rc != 0) // GCOVR_EXCL_BR_LINE
             {
-                return size_rc; // GCOVR_EXCL_LINE
+                return rc; // GCOVR_EXCL_LINE
             }
-            out_size = size;
+            out_addr = stack_addr;
+            out_size = stack_size;
+            return 0;
+        }
+
+        inline int queryCurrentThreadStackSize(std::size_t& out_size) noexcept
+        {
+            void* stack_addr = nullptr;
+            return queryCurrentThreadStack(stack_addr, out_size);
+        }
+
+        [[gnu::noinline]] inline int queryCurrentThreadAvailableStack(
+            std::size_t& out_available
+        ) noexcept
+        {
+            void* stack_addr = nullptr;
+            std::size_t stack_size = 0U;
+            const int rc = queryCurrentThreadStack(stack_addr, stack_size);
+            if (rc != 0) // GCOVR_EXCL_BR_LINE
+            {
+                return rc; // GCOVR_EXCL_LINE
+            }
+            const auto low = reinterpret_cast<std::uintptr_t>(stack_addr);
+            const auto cur = reinterpret_cast<std::uintptr_t>(__builtin_frame_address(0));
+            if (stack_addr != nullptr && stack_size > 0U && cur >= low
+                && (cur - low) <= stack_size)
+            {
+                out_available = static_cast<std::size_t>(cur - low);
+            }
+            else
+            {
+                out_available = stack_size;
+            }
             return 0;
         }
 
@@ -306,13 +339,15 @@ namespace osal {
             volatile std::byte chunk[kSmallPrefaultChunkBytes];
             chunk[0] = std::byte { 0 };
             chunk[kSmallPrefaultChunkBytes - 1U] = std::byte { 0 };
+            /* Escape chunk address so LLVM SROA cannot shrink the stack frame. */
+            __asm__ __volatile__("" : : "r"(chunk) : "memory");
             if (remaining > kSmallPrefaultChunkBytes)
             {
                 prefaultStackSmall(remaining - kSmallPrefaultChunkBytes);
             }
-            /* post-call volatile write inhibits tail-call elimination so frames stay live */
+            /* Post-call write and barrier keep the frame live across recursion. */
             chunk[0] = std::byte { 1 };
-            (void)chunk[0];
+            __asm__ __volatile__("" : : "r"(chunk) : "memory");
         }
 
         [[gnu::noinline]] inline void prefaultStackLarge(std::size_t remaining) noexcept
@@ -329,10 +364,10 @@ namespace osal {
                 chunk[offset] = std::byte { 0 };
             }
             chunk[kLargePrefaultChunkBytes - 1U] = std::byte { 0 };
+            __asm__ __volatile__("" : : "r"(chunk) : "memory");
             prefaultStackLarge(remaining - kLargePrefaultChunkBytes);
-            /* post-call volatile write inhibits tail-call elimination so frames stay live */
             chunk[0] = std::byte { 1 };
-            (void)chunk[0];
+            __asm__ __volatile__("" : : "r"(chunk) : "memory");
         }
 
         inline int checkAndPrefaultCurrentThread(
@@ -346,8 +381,8 @@ namespace osal {
             {
                 return 0; // GCOVR_EXCL_LINE
             }
-            std::size_t actual_stack_size = 0U;
-            const int query_rc = queryCurrentThreadStackSize(actual_stack_size);
+            std::size_t available_stack = 0U;
+            const int query_rc = queryCurrentThreadAvailableStack(available_stack);
             if (query_rc != 0) // GCOVR_EXCL_BR_LINE
             {
                 // GCOVR_EXCL_START
@@ -355,7 +390,7 @@ namespace osal {
                 return query_rc;
                 // GCOVR_EXCL_STOP
             }
-            if (!hasPrefaultHeadroom(actual_stack_size, prefault_bytes))
+            if (!hasPrefaultHeadroom(available_stack, prefault_bytes))
             {
                 out_invalid_arg = true;
                 out_stage = "osal::Thread: prefault_bytes exceeds available stack headroom";
@@ -1081,8 +1116,8 @@ namespace osal {
 
             if (option.prefault_bytes > 0U)
             {
-                std::size_t current_stack_size = 0U;
-                const int stack_rc = details::queryCurrentThreadStackSize(current_stack_size);
+                std::size_t available_stack = 0U;
+                const int stack_rc = details::queryCurrentThreadAvailableStack(available_stack);
                 if (stack_rc != 0) // GCOVR_EXCL_BR_LINE
                 {
                     // GCOVR_EXCL_START
@@ -1093,7 +1128,7 @@ namespace osal {
                     );
                     // GCOVR_EXCL_STOP
                 }
-                if (!details::hasPrefaultHeadroom(current_stack_size, option.prefault_bytes))
+                if (!details::hasPrefaultHeadroom(available_stack, option.prefault_bytes))
                 {
                     throw std::invalid_argument(
                         "osal::this_thread::setOption: prefault_bytes exceeds available stack "
@@ -1102,7 +1137,6 @@ namespace osal {
                 }
             }
 
-            /* snapshot affinity and schedule so a failed syscall leaves the thread unchanged */
             cpu_set_t prev_affinity {};
             bool has_prev_affinity = false;
             if (option.affinity.has_value())
@@ -1324,7 +1358,6 @@ namespace osal {
                 // GCOVR_EXCL_STOP
             }
             option.stack_size = stack_size;
-            option.prefault_bytes = 0U;
 
             return option;
         }

@@ -51,6 +51,11 @@ namespace osal {
             return mode == EventMode::Nonblock || mode == EventMode::Semaphore;
         }
 
+        inline constexpr int decodePollFD(int raw_fd) noexcept
+        {
+            return raw_fd >= 0 ? raw_fd : ~raw_fd;
+        }
+
         class event_scoped_fd_t {
         public:
             explicit event_scoped_fd_t(int fd = -1) noexcept: fd_(fd) {}
@@ -697,6 +702,35 @@ namespace osal {
 
     template<std::size_t MaxEntries>
         requires(MaxEntries >= 1U)
+    inline bool WaitSet<MaxEntries>::setFDEnabled(int fd, bool enabled) noexcept
+    {
+        const std::size_t idx = findIndex(fd);
+        if (idx == size_)
+        {
+            return false;
+        }
+        pollfds_[idx].fd = enabled ? fd : ~fd;
+        pollfds_[idx].revents = 0;
+        return true;
+    }
+
+    template<std::size_t MaxEntries>
+        requires(MaxEntries >= 1U)
+    inline bool WaitSet<MaxEntries>::setEventEnabled(const Event& event, bool enabled) noexcept
+    {
+        return event.valid() && setFDEnabled(event.getFD(), enabled);
+    }
+
+    template<std::size_t MaxEntries>
+        requires(MaxEntries >= 1U)
+    inline bool WaitSet<MaxEntries>::isFDEnabled(int fd) const noexcept
+    {
+        const std::size_t idx = findIndex(fd);
+        return idx != size_ && pollfds_[idx].fd >= 0;
+    }
+
+    template<std::size_t MaxEntries>
+        requires(MaxEntries >= 1U)
     inline bool WaitSet<MaxEntries>::remove(const Event& event) noexcept
     {
         return event.valid() && removeFD(event.getFD());
@@ -798,7 +832,7 @@ namespace osal {
         }
         for (std::size_t i = 0; i < size_; ++i)
         {
-            if (pollfds_[i].fd == fd)
+            if (details::decodePollFD(pollfds_[i].fd) == fd)
             {
                 return i;
             }

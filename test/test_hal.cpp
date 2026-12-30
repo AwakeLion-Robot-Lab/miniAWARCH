@@ -1317,4 +1317,21 @@ TEST(SPITest, ClosedHandleAndOpenFailurePaths)
     EXPECT_NE(err, 0);
 }
 
+TEST(UARTTest, SetTermios2BaudClearsDirtyCIBaudBits)
+{
+    mar::hal::details::kernel_termios2_t tio {};
+    tio.c_cflag = mar::hal::details::kTermiosCIBaudMask | 0x0000000DU;
+    tio.c_ispeed = 9600U;
+    tio.c_ospeed = 9600U;
+
+    mar::hal::details::setTermios2Baud(tio, 921600U);
+    EXPECT_EQ(tio.c_cflag & mar::hal::details::kTermiosCIBaudMask, 0U);
+    EXPECT_EQ(
+        tio.c_cflag & mar::hal::details::kTermiosCBaudMask,
+        mar::hal::details::kTermiosBotherFlag
+    );
+    EXPECT_EQ(tio.c_ispeed, 921600U);
+    EXPECT_EQ(tio.c_ospeed, 921600U);
+}
+
 } // namespace

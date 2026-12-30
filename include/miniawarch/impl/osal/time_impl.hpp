@@ -538,7 +538,19 @@ namespace osal {
         {
             details::sleepUntilAbsolute(expected);
             actual = MonotonicTimePoint::now();
-            next_wakeup_ = expected + period_;
+            const std::int64_t late_ns = (actual - expected).nanoseconds();
+            const std::int64_t period_ns = period_.nanoseconds();
+            if (late_ns >= period_ns)
+            {
+                const std::int64_t skip = late_ns / period_ns;
+                missed = static_cast<std::uint64_t>(skip);
+                next_wakeup_ = expected
+                    + Duration::fromNanoseconds(details::saturatingMul(skip + 1, period_ns));
+            }
+            else
+            {
+                next_wakeup_ = expected + period_;
+            }
         }
         else if (now == expected) // GCOVR_EXCL_BR_LINE
         {

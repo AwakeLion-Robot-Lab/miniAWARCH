@@ -773,4 +773,55 @@ TEST(ThreadTest, RealtimePoliciesAndMemoryLockBehavior)
     EXPECT_EQ(WEXITSTATUS(status), 0);
 }
 
+[[gnu::noinline]] void consumeStackAndTryPrefault(
+    std::size_t prefault_bytes,
+    std::atomic<bool>& rejected
+)
+{
+    volatile std::byte frame[96U * 1024U];
+    for (std::size_t off = 0U; off < sizeof(frame); off += 4096U)
+    {
+        frame[off] = static_cast<std::byte>(off & 0xFFU);
+    }
+    frame[sizeof(frame) - 1U] = std::byte { 0x22 };
+    __asm__ __volatile__("" : : "r"(frame) : "memory");
+
+    ThreadOption req {};
+    req.stack_size = 0U;
+    req.prefault_bytes = prefault_bytes;
+    try
+    {
+        osal_this_thread::setOption(req);
+    } catch (const std::invalid_argument&)
+    {
+        rejected.store(true, std::memory_order_release);
+    }
+    frame[0] = std::byte { 0x33 };
+    __asm__ __volatile__("" : : "r"(frame) : "memory");
+}
+
+TEST(ThreadTest, SetOptionPrefaultAccountsForConsumedStackDepth)
+{
+    constexpr std::size_t kStackSize = 256U * 1024U;
+
+    std::atomic<bool> rejected { false };
+    ThreadOption launch_opt {};
+    launch_opt.stack_size = kStackSize;
+
+    Thread worker(
+        [&]() {
+            const std::size_t actual_stack = osal_this_thread::getOption().stack_size;
+            const std::size_t guard =
+                std::max(ThreadOption::kPrefaultGuardMargin, Thread::getMinStackSize());
+            ASSERT_GT(actual_stack, guard + 32U * 1024U);
+            const std::size_t oversized_after_depth = actual_stack - guard - 16U * 1024U;
+
+            consumeStackAndTryPrefault(oversized_after_depth, rejected);
+        },
+        launch_opt
+    );
+    worker.join();
+    EXPECT_TRUE(rejected.load(std::memory_order_acquire));
+}
+
 } // namespace

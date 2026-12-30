@@ -68,6 +68,7 @@ namespace hal {
         inline constexpr unsigned long kIoctlTCGETS2 = _IOR('T', 0x2AU, kernel_termios2_t);
         inline constexpr unsigned long kIoctlTCSETS2 = _IOW('T', 0x2BU, kernel_termios2_t);
         inline constexpr std::uint32_t kTermiosCBaudMask = 0x0000100FU;
+        inline constexpr std::uint32_t kTermiosCIBaudMask = 0x100F0000U;
         inline constexpr std::uint32_t kTermiosBotherFlag = 0x00001000U;
         inline constexpr std::size_t kMaxDevicePathLen = 255U;
 
@@ -123,7 +124,7 @@ namespace hal {
 
         inline void setTermios2Baud(kernel_termios2_t& tio, std::uint32_t baud_rate) noexcept
         {
-            tio.c_cflag &= ~kTermiosCBaudMask;
+            tio.c_cflag &= ~(kTermiosCBaudMask | kTermiosCIBaudMask);
             tio.c_cflag |= kTermiosBotherFlag;
             tio.c_ispeed = baud_rate;
             tio.c_ospeed = baud_rate;
