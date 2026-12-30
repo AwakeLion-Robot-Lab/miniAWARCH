@@ -1614,6 +1614,23 @@ namespace utils {
         filters_active_.store(any_filter, std::memory_order_release);
     }
 
+    inline bool Logger::invalidateIfForked(async_state_t& st, bool mark_stopped) noexcept
+    {
+        if (st.owner_fork_epoch.load(std::memory_order_acquire)
+            == details::logger_detail::currentForkEpoch())
+        {
+            return false;
+        }
+        if (mark_stopped)
+        {
+            st.submission_state.store(kStoppedMask, std::memory_order_release);
+        }
+        st.running.store(false, std::memory_order_release);
+        st.worker_active.store(false, std::memory_order_release);
+        st.worker_joinable.store(false, std::memory_order_release);
+        return true;
+    }
+
     inline void Logger::start()
     {
         if (!async_state_)
@@ -1627,6 +1644,12 @@ namespace utils {
         }
 
         auto& st = *async_state_;
+        if (invalidateIfForked(st, true))
+        {
+            throw std::runtime_error(
+                "Logger::start cannot restart an inherited async logger after fork"
+            );
+        }
         std::lock_guard<std::mutex> lk(st.lifecycle_mtx);
         if (st.running.load(std::memory_order_acquire))
             return;
@@ -1656,10 +1679,6 @@ namespace utils {
 
         const std::uint64_t prev_sub =
             st.submission_state.fetch_and(~kStoppedMask, std::memory_order_release);
-        st.owner_fork_epoch.store(
-            details::logger_detail::currentForkEpoch(),
-            std::memory_order_release
-        );
         st.worker_active.store(true, std::memory_order_release);
         st.running.store(true, std::memory_order_release);
         const int rc = ::pthread_create(&st.worker, &attr_guard.attr, &Logger::workerEntry, this);
@@ -1688,13 +1707,8 @@ namespace utils {
         if (async_state_)
         {
             auto& st = *async_state_;
-            if (st.owner_fork_epoch.load(std::memory_order_acquire)
-                != details::logger_detail::currentForkEpoch())
+            if (invalidateIfForked(st, true))
             {
-                st.submission_state.store(kStoppedMask, std::memory_order_release);
-                st.running.store(false, std::memory_order_release);
-                st.worker_active.store(false, std::memory_order_release);
-                st.worker_joinable.store(false, std::memory_order_release);
                 return;
             }
             std::lock_guard<std::mutex> lk(st.lifecycle_mtx);
@@ -1731,12 +1745,8 @@ namespace utils {
         if (async_state_)
         {
             auto& st = *async_state_;
-            if (st.owner_fork_epoch.load(std::memory_order_acquire)
-                != details::logger_detail::currentForkEpoch())
+            if (invalidateIfForked(st, false))
             {
-                st.running.store(false, std::memory_order_release);
-                st.worker_active.store(false, std::memory_order_release);
-                st.worker_joinable.store(false, std::memory_order_release);
                 return;
             }
             if (st.worker_active.load(std::memory_order_acquire))

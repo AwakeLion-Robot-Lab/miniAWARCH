@@ -170,19 +170,22 @@ TEST(ParamTest, NonDefaultConstructibleAndYamlReload)
 
 TEST(ParamTest, ConcurrentMultiReaderAndMultiWriterTearFreeStress)
 {
+    constexpr int kReaderCount = 4;
     constexpr std::uint64_t kTotalUpdates = 20000ULL;
     Param<NoDefaultParam> param(NoDefaultParam(1ULL, 2ULL));
+    std::atomic<int> ready_readers { 0 };
     std::atomic<bool> done { false };
     std::atomic<std::uint64_t> torn_reads { 0ULL };
     std::atomic<std::uint64_t> monotonic_errors { 0ULL };
     std::atomic<std::uint64_t> total_reads { 0ULL };
 
     std::vector<std::thread> readers;
-    for (int r = 0; r < 4; ++r)
+    for (int r = 0; r < kReaderCount; ++r)
     {
         readers.emplace_back([&]() {
             std::uint64_t last_ver = 0ULL;
-            while (!done.load(std::memory_order_acquire))
+            ready_readers.fetch_add(1, std::memory_order_release);
+            do
             {
                 std::uint64_t ver = 0ULL;
                 const NoDefaultParam snap = param.read(ver);
@@ -201,8 +204,13 @@ TEST(ParamTest, ConcurrentMultiReaderAndMultiWriterTearFreeStress)
                 }
                 last_ver = ver;
                 total_reads.fetch_add(1ULL, std::memory_order_relaxed);
-            }
+            } while (!done.load(std::memory_order_acquire));
         });
+    }
+
+    while (ready_readers.load(std::memory_order_acquire) < kReaderCount)
+    {
+        std::this_thread::yield();
     }
 
     std::thread writer_a([&]() {

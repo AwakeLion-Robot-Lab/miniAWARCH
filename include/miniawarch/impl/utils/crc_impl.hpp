@@ -548,7 +548,7 @@ namespace utils {
                     0
                 ));
                 x0 = _mm512_xor_si512(
-                    _mm512_castsi128_si512(_mm_cvtsi32_si128(static_cast<int>(crc0))),
+                    _mm512_zextsi128_si512(_mm_cvtsi32_si128(static_cast<int>(crc0))),
                     x0
                 );
                 crc0 = 0U;
@@ -843,7 +843,7 @@ namespace utils {
 
             __m512i z0 = _mm512_xor_si512(
                 _mm512_loadu_si512(static_cast<const void*>(src)),
-                _mm512_castsi128_si512(_mm_cvtsi32_si128(static_cast<int>(state)))
+                _mm512_zextsi128_si512(_mm_cvtsi32_si128(static_cast<int>(state)))
             );
             __m512i z1 = _mm512_loadu_si512(static_cast<const void*>(src + 64U));
             __m512i z2 = _mm512_loadu_si512(static_cast<const void*>(src + 128U));

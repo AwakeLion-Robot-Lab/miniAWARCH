@@ -1236,6 +1236,7 @@ namespace utils {
         /***
          * @brief start background worker thread (idempotent; no-op in synchronous mode)
          * @throw std::invalid_argument if invoked from inside an appender callback
+         * @throw std::runtime_error if invoked on an inherited async logger after `fork()`
          * @throw std::system_error when POSIX thread attribute setup or thread creation fails
          */
         void start();
@@ -1650,6 +1651,13 @@ namespace utils {
          * @brief POSIX `pthread_create` entry trampoline forwarding to `workerLoop()`
          */
         static void* workerEntry(void* arg) noexcept;
+
+        /***
+         * @brief invalidate inherited async worker state when called in a forked child
+         * @return `true` if `st` belongs to a parent process epoch before `fork()`
+         */
+        [[nodiscard]] static bool
+        invalidateIfForked(async_state_t& st, bool mark_stopped) noexcept;
 
         /***
          * @brief look up a clipped tag in a filter snapshot's per-tag threshold table

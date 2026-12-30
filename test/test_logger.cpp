@@ -2147,12 +2147,20 @@ TEST(LoggerAsync, ConcurrentSubmitRaceWithStopAndFlush)
         ASSERT_GE(child, 0);
         if (child == 0)
         {
+            bool start_rejected = false;
+            try
+            {
+                forked_logger.start();
+            } catch (const std::runtime_error&)
+            {
+                start_rejected = true;
+            }
             forked_logger.flush();
             forked_logger.stop();
             LogEvent child_ev;
             child_ev.captureRuntimeContext();
-            const bool pid_ok =
-                child_ev.getPID() == static_cast<std::uint32_t>(::getpid())
+            const bool pid_ok = start_rejected
+                && child_ev.getPID() == static_cast<std::uint32_t>(::getpid())
                 && child_ev.getPID() != static_cast<std::uint32_t>(parent_pid);
             ::_exit(pid_ok ? 0 : 1);
         }
