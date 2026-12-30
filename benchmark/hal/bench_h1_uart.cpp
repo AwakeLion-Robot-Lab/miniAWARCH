@@ -1461,4 +1461,9 @@ int main(int argc, char** argv)
         std::cerr << "bench_h1_uart ERROR: " << e.what() << "\n";
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "bench_h1_uart ERROR: unknown exception\n";
+        return 1;
+    }
 }

@@ -664,4 +664,9 @@ int main(int argc, char** argv)
         std::cerr << "bench_h4_pwm ERROR: " << e.what() << "\n";
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "bench_h4_pwm ERROR: unknown exception\n";
+        return 1;
+    }
 }

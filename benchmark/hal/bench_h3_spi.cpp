@@ -591,4 +591,9 @@ int main(int argc, char** argv)
         std::cerr << "bench_h3_spi ERROR: " << e.what() << "\n";
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "bench_h3_spi ERROR: unknown exception\n";
+        return 1;
+    }
 }

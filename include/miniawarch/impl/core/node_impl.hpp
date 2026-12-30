@@ -512,20 +512,24 @@ namespace core {
             {
                 return false;
             }
-            bool ok = false;
-            try
+            struct init_rollback_guard_t {
+                Node& self;
+                bool committed { false };
+
+                ~init_rollback_guard_t() noexcept
+                {
+                    if (!committed)
+                    {
+                        self.onInitRollback();
+                    }
+                }
+            } rollback_guard { *this };
+
+            if (!onInit() || !onAfterInit())
             {
-                ok = onInit() && onAfterInit();
-            } catch (...)
-            {
-                onInitRollback();
-                throw;
-            }
-            if (!ok)
-            {
-                onInitRollback();
                 return false;
             }
+            rollback_guard.committed = true;
             return true;
         };
         bridge.on_start = [this]() {
@@ -661,7 +665,13 @@ namespace core {
             recordInTickFault(trans, res);
             return res;
         }
-        return lifecycle_.transition(trans);
+        const TransitionResult res = lifecycle_.transition(trans);
+        if ((trans == LifecycleTransition::Stop || trans == LifecycleTransition::Shutdown)
+            && isFinished())
+        {
+            onAfterShutdown();
+        }
+        return res;
     }
 
     inline TransitionResult Node::tryTransition(LifecycleTransition trans)
@@ -686,12 +696,7 @@ namespace core {
 
     inline TransitionResult Node::stop()
     {
-        const TransitionResult res = transition(LifecycleTransition::Stop);
-        if (isFinished())
-        {
-            onAfterShutdown();
-        }
-        return res;
+        return transition(LifecycleTransition::Stop);
     }
 
     inline TransitionResult Node::recover()
@@ -706,12 +711,7 @@ namespace core {
 
     inline TransitionResult Node::shutdown()
     {
-        const TransitionResult res = transition(LifecycleTransition::Shutdown);
-        if (isFinished())
-        {
-            onAfterShutdown();
-        }
-        return res;
+        return transition(LifecycleTransition::Shutdown);
     }
 
     inline std::string_view Node::getName() const noexcept
@@ -821,9 +821,15 @@ namespace core {
 
         if (faulted || deferred_fault)
         {
-            if (!isFinished())
+            while (!isFinished())
             {
-                (void)fault();
+                const TransitionResult fault_res = tryTransition(LifecycleTransition::Fault);
+                if (fault_res.status != TransitionStatus::Busy
+                    || getSnapshot().trans_state == LifecycleTransition::Shutdown)
+                {
+                    break;
+                }
+                osal::sleepFor(osal::Duration::fromMicroseconds(100));
             }
             return false;
         }

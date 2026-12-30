@@ -741,4 +741,9 @@ int main(int argc, char** argv)
         std::cerr << "bench_h5_hal_audit ERROR: " << e.what() << "\n";
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "bench_h5_hal_audit ERROR: unknown exception\n";
+        return 1;
+    }
 }

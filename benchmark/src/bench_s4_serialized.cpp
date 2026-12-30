@@ -1,12 +1,14 @@
 #include "common.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <span>
 #include <string>
+#include <system_error>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <vector>
@@ -243,8 +245,12 @@ void runSerSubscriber(
             sub = std::make_unique<Subscriber<MsgT>>(topic, ReceivePolicy::Sequential);
             break;
         }
-        catch (...)
+        catch (const std::system_error& err)
         {
+            if (err.code().value() != ENOENT)
+            {
+                throw;
+            }
             ::usleep(1000);
         }
     }
@@ -492,6 +498,11 @@ int main(int argc, char** argv)
     catch (const std::exception& e)
     {
         std::fprintf(stderr, "S4 ERROR: %s\n", e.what());
+        return 1;
+    }
+    catch (...)
+    {
+        std::fprintf(stderr, "S4 ERROR: unknown exception\n");
         return 1;
     }
 }

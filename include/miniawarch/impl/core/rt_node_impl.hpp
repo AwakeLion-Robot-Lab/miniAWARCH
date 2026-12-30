@@ -98,23 +98,29 @@ namespace core {
     inline bool RTNode::onBeforeInit()
     {
         stopWorkerThread();
+
+        std::lock_guard<std::mutex> lock(worker_join_mtx_);
         timer_fd_.createMonotonicOrThrow("RTNode");
         run_enabled_.store(false, std::memory_order_relaxed);
         exit_requested_.store(false, std::memory_order_relaxed);
         wake_event_.reset();
 
-        try
-        {
-            worker_thread_ = osal::Thread(
-                [this]() { runWorkerLoop(); },
-                option_.thread_option
-            );
-            worker_tid_.store(worker_thread_.getTID(), std::memory_order_release);
-        } catch (...)
-        {
-            timer_fd_.reset(-1);
-            throw;
-        }
+        struct timer_rollback_guard_t {
+            details::scoped_timer_fd_t& timer;
+            bool committed { false };
+
+            ~timer_rollback_guard_t() noexcept
+            {
+                if (!committed)
+                {
+                    timer.reset(-1);
+                }
+            }
+        } timer_guard { timer_fd_ };
+
+        worker_thread_ = osal::Thread([this]() { runWorkerLoop(); }, option_.thread_option);
+        worker_tid_.store(worker_thread_.getTID(), std::memory_order_release);
+        timer_guard.committed = true;
         return true;
     }
 
@@ -156,16 +162,18 @@ namespace core {
     {
         run_enabled_.store(false, std::memory_order_release);
         exit_requested_.store(true, std::memory_order_release);
-        wake_event_.notify();
 
         const pid_t wtid = worker_tid_.load(std::memory_order_acquire);
         if (wtid != 0 && osal::this_thread::getTID() == wtid)
         {
+            wake_event_.notify();
             return;
         }
 
+        std::lock_guard<std::mutex> lock(worker_join_mtx_);
         if (worker_thread_.joinable())
         {
+            wake_event_.notify();
             worker_thread_.join();
         }
         worker_tid_.store(0, std::memory_order_release);

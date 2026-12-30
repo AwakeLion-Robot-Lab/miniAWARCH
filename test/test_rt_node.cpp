@@ -16,31 +16,46 @@
 #include <atomic>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <type_traits>
+
+// POSIX headers
+#include <unistd.h>
 
 // GoogleTest library
 #include <gtest/gtest.h>
 
 // miniAWARCH library
+#include "miniawarch/comm/ipc/service.hpp"
 #include "miniawarch/core/executor.hpp"
 #include "miniawarch/core/rt_node.hpp"
+#include "miniawarch/osal/event.hpp"
 #include "miniawarch/osal/time.hpp"
 
 namespace {
 
+using mar::comm::ipc::ServiceClient;
 using mar::core::ExecGroupOption;
 using mar::core::ExecMode;
 using mar::core::Executor;
 using mar::core::ExecutorOption;
 using mar::core::FaultPolicy;
+using mar::core::LifecycleCommand;
+using mar::core::LifecycleService;
+using mar::core::LifecycleServiceRequest;
 using mar::core::LifecycleState;
+using mar::core::LifecycleTransition;
 using mar::core::NodeExecOption;
 using mar::core::RTNode;
 using mar::core::RTNodeOption;
 using mar::core::RTNodeStats;
+using mar::core::TransitionStatus;
 using mar::osal::Duration;
+using mar::osal::EventMask;
 using mar::osal::MonotonicTimePoint;
 using mar::osal::TickInfo;
+using mar::osal::WaitSet;
+using mar::osal::WaitStatus;
 
 static_assert(!std::is_copy_constructible_v<RTNode>);
 static_assert(!std::is_move_constructible_v<RTNode>);
@@ -340,8 +355,8 @@ TEST(RTNodeTest, InitFailureRollsBackWorkerAndTickSelfShutdownExitsCleanly)
     {
         class SelfShutdownRTNode final: public RTNode {
         public:
-            explicit SelfShutdownRTNode(RTNodeOption opt):
-                RTNode("rt/self_shutdown", std::move(opt))
+            explicit SelfShutdownRTNode(std::string_view name, RTNodeOption opt):
+                RTNode(name, std::move(opt))
             {}
 
             std::atomic<int> ticks { 0 };
@@ -363,19 +378,66 @@ TEST(RTNodeTest, InitFailureRollsBackWorkerAndTickSelfShutdownExitsCleanly)
             }
         };
 
-        RTNodeOption opt {};
-        opt.period = Duration::fromMilliseconds(2);
-        SelfShutdownRTNode node(opt);
-        ASSERT_TRUE(node.initialize().ok());
-        ASSERT_GT(node.getWorkerTID(), 0);
-        ASSERT_TRUE(node.start().ok());
+        auto run_self_shutdown = [](std::string_view name, auto&& join_fn) {
+            RTNodeOption opt {};
+            opt.period = Duration::fromMilliseconds(2);
+            SelfShutdownRTNode node(name, opt);
+            ASSERT_TRUE(node.initialize().ok());
+            ASSERT_GT(node.getWorkerTID(), 0);
+            ASSERT_TRUE(node.start().ok());
+            ASSERT_TRUE(
+                waitForPredicate([&]() { return node.isFinished(); }, Duration::fromSeconds(2))
+            );
+            join_fn(node);
+            EXPECT_EQ(node.getWorkerTID(), 0);
+            EXPECT_EQ(node.ticks.load(), 2);
+            EXPECT_EQ(node.shutdowns.load(), 1);
+        };
+
+        run_self_shutdown("rt/self_shutdown", [](SelfShutdownRTNode& node) {
+            (void)node.shutdown();
+        });
+        for (const LifecycleTransition final_trans :
+             { LifecycleTransition::Shutdown, LifecycleTransition::Stop })
+        {
+            run_self_shutdown("rt/self_shutdown_trans", [&](SelfShutdownRTNode& node) {
+                const auto res = node.transition(final_trans);
+                EXPECT_EQ(res.status, TransitionStatus::InvalidTransition);
+            });
+        }
+
+        RTNodeOption svc_opt {};
+        svc_opt.period = Duration::fromMilliseconds(2);
+        svc_opt.node_option.enable_lifecycle_service = true;
+        const std::string node_name =
+            "rt/self_shutdown_svc_" + std::to_string(static_cast<long>(::getpid()));
+        SelfShutdownRTNode svc_node(node_name, std::move(svc_opt));
+        ASSERT_TRUE(svc_node.hasLifecycleService());
+        ASSERT_TRUE(svc_node.initialize().ok());
+        ASSERT_GT(svc_node.getWorkerTID(), 0);
+        ASSERT_TRUE(svc_node.start().ok());
         ASSERT_TRUE(
-            waitForPredicate([&]() { return node.isFinished(); }, Duration::fromSeconds(2))
+            waitForPredicate([&]() { return svc_node.isFinished(); }, Duration::fromSeconds(2))
         );
-        (void)node.shutdown();
-        EXPECT_EQ(node.getWorkerTID(), 0);
-        EXPECT_EQ(node.ticks.load(), 2);
-        EXPECT_EQ(node.shutdowns.load(), 1);
+
+        WaitSet<2> wait_set;
+        ASSERT_TRUE(
+            wait_set.addFD(svc_node.getLifecycleServiceWaitFD(), EventMask::Readable, 1U)
+        );
+        ServiceClient<LifecycleService> client(svc_node.getLifecycleServiceName());
+        auto pending = client.callAsync(
+            LifecycleServiceRequest { LifecycleCommand::Shutdown, {} },
+            Duration::fromMilliseconds(500)
+        );
+        ASSERT_TRUE(pending.ok());
+        ASSERT_EQ(wait_set.waitFor(Duration::fromMilliseconds(500)).status, WaitStatus::Ready);
+        ASSERT_GE(svc_node.processLifecycleService(), 1U);
+        const auto resp = pending.value->wait();
+        ASSERT_TRUE(resp.ok());
+        EXPECT_EQ(resp.value->snapshot.state, LifecycleState::Finished);
+        EXPECT_EQ(svc_node.getWorkerTID(), 0);
+        EXPECT_EQ(svc_node.ticks.load(), 2);
+        EXPECT_EQ(svc_node.shutdowns.load(), 1);
     }
 }
 

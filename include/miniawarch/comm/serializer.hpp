@@ -19,6 +19,7 @@
 #include <concepts>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <limits>
 #include <optional>
 #include <span>
@@ -48,9 +49,19 @@ namespace comm {
      */
     namespace details {
         /***
-         * @brief internal signal thrown when a FlatBuffers frame exceeds fixed slot capacity
+         * @brief internal exception thrown when a FlatBuffers frame exceeds fixed slot capacity
          */
-        struct slot_overflow_error_t {};
+        struct slot_overflow_error_t final: public std::exception {
+            [[nodiscard]] const char* what() const noexcept override
+            {
+                return "FixedSlotAllocator: slot capacity exceeded";
+            }
+        };
+
+        static_assert(
+            std::is_nothrow_copy_constructible_v<slot_overflow_error_t>,
+            "slot_overflow_error_t must be nothrow copy constructible"
+        );
 
         /***
          * @brief trait detecting `flatbuffers::Offset<T>` return types from `pack()`

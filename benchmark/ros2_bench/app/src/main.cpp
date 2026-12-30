@@ -1451,4 +1451,9 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "ROS2 BENCH ERROR: %s\n", e.what());
         return 1;
     }
+    catch (...)
+    {
+        std::fprintf(stderr, "ROS2 BENCH ERROR: unknown exception\n");
+        return 1;
+    }
 }

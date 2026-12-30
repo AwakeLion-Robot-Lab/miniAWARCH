@@ -1396,4 +1396,9 @@ int main(int argc, char** argv)
         std::cerr << "memory_case_error=" << e.what() << std::endl;
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "memory_case_error=unknown exception" << std::endl;
+        return 1;
+    }
 }

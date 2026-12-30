@@ -1224,4 +1224,9 @@ int runRos2MemBench(int argc, char** argv)
         std::cerr << "ROS2 memory benchmark: " << e.what() << std::endl;
         return 2;
     }
+    catch (...)
+    {
+        std::cerr << "ROS2 memory benchmark: unknown exception" << std::endl;
+        return 2;
+    }
 }

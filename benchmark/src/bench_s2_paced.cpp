@@ -1,11 +1,13 @@
 #include "common.hpp"
 
 #include <atomic>
+#include <cerrno>
 #include <cstdint>
 #include <cstring>
 #include <fcntl.h>
 #include <memory>
 #include <string>
+#include <system_error>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -114,8 +116,12 @@ void runPacedSubscriber(
             sub = std::make_unique<Subscriber<Msg>>(topic, ReceivePolicy::Sequential);
             break;
         }
-        catch (...)
+        catch (const std::system_error& err)
         {
+            if (err.code().value() != ENOENT)
+            {
+                throw;
+            }
             ::usleep(1000);
         }
     }
@@ -645,6 +651,11 @@ int main(int argc, char** argv)
     catch (const std::exception& e)
     {
         std::fprintf(stderr, "S2 ERROR: %s\n", e.what());
+        return 1;
+    }
+    catch (...)
+    {
+        std::fprintf(stderr, "S2 ERROR: unknown exception\n");
         return 1;
     }
 }

@@ -19,6 +19,7 @@
 #include <atomic>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string_view>
 
 // POSIX headers
@@ -217,6 +218,7 @@ namespace core {
         );
 
         RTNodeOption option_ {};
+        std::mutex worker_join_mtx_ {};
         osal::Event wake_event_ { osal::EventMode::Nonblock, 0U };
         details::scoped_timer_fd_t timer_fd_ {};
         osal::Thread worker_thread_ {};

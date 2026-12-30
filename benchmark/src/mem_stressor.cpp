@@ -355,4 +355,9 @@ int main(int argc, char** argv)
         std::cerr << "stressor_error=" << error.what() << '\n';
         return 2;
     }
+    catch (...)
+    {
+        std::cerr << "stressor_error=unknown exception\n";
+        return 2;
+    }
 }

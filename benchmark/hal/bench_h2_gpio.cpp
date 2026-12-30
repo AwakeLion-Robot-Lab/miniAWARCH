@@ -13,6 +13,7 @@ extern "C" {
 #include <cerrno>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <fcntl.h>
 #include <iostream>
@@ -492,8 +493,22 @@ void restoreLinesToInput(const std::string& chip_path, std::span<const std::uint
         mar::GPIO g(chip_path, offs, in_opt);
         g.close();
     }
+    catch (const std::exception& e)
+    {
+        std::fprintf(
+            stderr,
+            "bench_h2_gpio WARNING: failed to restore GPIO lines on %s to input: %s\n",
+            chip_path.c_str(),
+            e.what()
+        );
+    }
     catch (...)
     {
+        std::fprintf(
+            stderr,
+            "bench_h2_gpio WARNING: failed to restore GPIO lines on %s to input: unknown error\n",
+            chip_path.c_str()
+        );
     }
 }
 
@@ -1011,6 +1026,11 @@ int main(int argc, char** argv)
     catch (const std::exception& e)
     {
         std::cerr << "bench_h2_gpio ERROR: " << e.what() << "\n";
+        return 1;
+    }
+    catch (...)
+    {
+        std::cerr << "bench_h2_gpio ERROR: unknown exception\n";
         return 1;
     }
 }

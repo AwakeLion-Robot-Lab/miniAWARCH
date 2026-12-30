@@ -635,8 +635,10 @@ namespace core {
         inline virtual void onBeforeShutdown();
 
         /***
-         * @brief internal framework extension hook invoked on `stop()` or `shutdown()` once
-         *        `isFinished()` holds, allowing self-driven subclasses to join exited workers
+         * @brief internal framework extension hook invoked at the end of external
+         *        `transition(Stop)` or `transition(Shutdown)` calls (including `stop()`,
+         *        `shutdown()`, and `LifecycleService` requests) once `isFinished()` holds,
+         *        allowing self-driven subclasses to join exited workers
          */
         inline virtual void onAfterShutdown() noexcept;
 

@@ -503,4 +503,9 @@ int main(int argc, char** argv)
         std::cerr << "m2_sanitizer_error=" << error.what() << '\n';
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "m2_sanitizer_error=unknown exception\n";
+        return 1;
+    }
 }

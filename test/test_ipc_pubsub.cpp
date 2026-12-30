@@ -2101,10 +2101,14 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
     EXPECT_FALSE(verifyFlatBuffer<Aligned16Table>({}));
 
     {
+        static_assert(std::derived_from<mar::comm::details::slot_overflow_error_t, std::exception>);
+        static_assert(
+            std::is_nothrow_copy_constructible_v<mar::comm::details::slot_overflow_error_t>
+        );
         mar::comm::FixedSlotAllocator alloc(scratch_slot.data(), 32U);
         EXPECT_THROW((void)alloc.allocate(64U), mar::comm::details::slot_overflow_error_t);
         EXPECT_NE(alloc.allocate(16U), nullptr);
-        EXPECT_THROW((void)alloc.allocate(16U), mar::comm::details::slot_overflow_error_t);
+        EXPECT_THROW((void)alloc.allocate(16U), std::exception);
 
         mar::comm::FixedSlotAllocator null_alloc(nullptr, 32U);
         EXPECT_THROW((void)null_alloc.allocate(8U), mar::comm::details::slot_overflow_error_t);

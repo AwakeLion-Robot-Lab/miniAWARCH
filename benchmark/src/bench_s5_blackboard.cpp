@@ -649,4 +649,9 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "S5 ERROR: %s\n", e.what());
         return 1;
     }
+    catch (...)
+    {
+        std::fprintf(stderr, "S5 ERROR: unknown exception\n");
+        return 1;
+    }
 }

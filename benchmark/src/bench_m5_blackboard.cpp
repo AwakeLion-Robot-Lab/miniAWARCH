@@ -688,4 +688,9 @@ int main(int argc, char** argv)
         std::cerr << "bench_m5_error=" << error.what() << '\n';
         return 1;
     }
+    catch (...)
+    {
+        std::cerr << "bench_m5_error=unknown exception\n";
+        return 1;
+    }
 }
