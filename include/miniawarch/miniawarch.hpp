@@ -34,6 +34,7 @@
 #include "miniawarch/utils/mempool.hpp"
 #include "miniawarch/utils/mpmc_queue.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
+#include "miniawarch/utils/param.hpp"
 #include "miniawarch/utils/seqlock.hpp"
 #include "miniawarch/utils/spsc_queue.hpp"
 #include "miniawarch/utils/tf_traits.hpp"
@@ -65,5 +66,6 @@
 #include "miniawarch/core/executor.hpp"
 #include "miniawarch/core/lifecycle.hpp"
 #include "miniawarch/core/node.hpp"
+#include "miniawarch/core/rt_node.hpp"
 
 #endif //! MINIAWARCH__MINIAWARCH_HPP

@@ -78,6 +78,15 @@ constexpr std::array<std::byte, 9U> kCrcCheckBytes = {
     std::byte { '6' }, std::byte { '7' }, std::byte { '8' }, std::byte { '9' },
 };
 
+static_assert(std::is_same_v<mar::Param<int>, mar::utils::Param<int>>);
+static_assert(mar::ParamValueCpt<int>);
+static_assert(std::is_same_v<mar::RTNode, mar::core::RTNode>);
+static_assert(std::is_same_v<mar::RTNode::Ptr, std::unique_ptr<mar::core::RTNode>>);
+static_assert(std::is_same_v<mar::RTNodeOption, mar::core::RTNodeOption>);
+static_assert(std::is_same_v<mar::RTNodeStats, mar::core::RTNodeStats>);
+static_assert(std::is_same_v<mar::tf::TransformEdgeSnapshot, mar::comm::TransformEdgeSnapshot>);
+static_assert(mar::comm::layout::RTPayloadCpt<FacadePodMsg>);
+
 static_assert(std::is_same_v<mar::Duration, mar::osal::Duration>);
 static_assert(std::is_same_v<mar::MonotonicTimePoint, mar::osal::MonotonicTimePoint>);
 static_assert(std::is_same_v<mar::PeriodicTimer, mar::osal::PeriodicTimer>);
@@ -566,6 +575,18 @@ TEST(NamespaceFacadeTest, UrdfAndTfCoexistWithoutAmbiguity)
     EXPECT_NEAR(looked_up.translation.y, 0.25, 1e-12);
     EXPECT_NEAR(looked_up.translation.z, 0.1, 1e-12);
     EXPECT_NEAR(looked_up.rotation.w, 1.0, 1e-12);
+
+    const mar::tf::Transform<double> direct_tf =
+        mar::urdf::toTFTransform<double>(urdf_joint.parent_to_joint_origin_transform);
+    EXPECT_NEAR(direct_tf.translation.x, 0.5, 1e-12);
+    EXPECT_NEAR(direct_tf.rotation.w, 1.0, 1e-12);
+
+    mar::SPSCQueue<std::unique_ptr<int>> move_only_q(4U);
+    ASSERT_TRUE(move_only_q.push(std::make_unique<int>(77)));
+    std::unique_ptr<int> popped;
+    ASSERT_TRUE(move_only_q.pop(popped));
+    ASSERT_NE(popped, nullptr);
+    EXPECT_EQ(*popped, 77);
 }
 
 } // namespace
