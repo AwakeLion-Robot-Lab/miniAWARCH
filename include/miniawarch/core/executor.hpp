@@ -33,6 +33,7 @@
 
 // miniAWARCH library
 #include "miniawarch/core/node.hpp"
+#include "miniawarch/impl/core/rt_loop_utils_impl.hpp"
 #include "miniawarch/osal/event.hpp"
 #include "miniawarch/osal/thread.hpp"
 #include "miniawarch/osal/time.hpp"
@@ -77,7 +78,8 @@ namespace core {
         WaitSet = 0U,
 
         /***
-         * @brief `osal::PeriodicTimer` (`clock_nanosleep`) for single-rate periodic loops
+         * @brief interruptible `CLOCK_MONOTONIC` `timerfd` multiplexed with `stop_event` for
+         *        single-rate periodic loops
          */
         PeriodicTimer = 1U,
     };
@@ -151,6 +153,13 @@ namespace core {
          * @brief optional short busy-spin tail (`>= 0`, strictly less than periodic node periods)
          */
         osal::Duration spin_tail {};
+
+        /***
+         * @brief sample thread page-fault counters every N dispatch cycles (`0` skips per-cycle
+         *        `getrusage(RUSAGE_THREAD)` and captures the delta on group stop unless reset
+         *        with no subsequent cycle)
+         */
+        std::uint64_t page_fault_sample_interval { 0ULL };
     };
 
     /***
@@ -244,10 +253,13 @@ namespace core {
      *          the hot loop. Executes two-phase startup (`initialize()` in `0..N-1` order with
      *          reverse rollback on failure, thread startup handshake, then `start()` in `0..N-1`
      *          order) and reverse-order teardown (`stop()` then `shutdown()` in `N-1..0` order).
-     *          A single-group `spin()` runs inline on the caller thread with zero extra threads;
-     *          multi-group configurations isolate each group onto its own `osal::Thread` and
-     *          offload `LifecycleService`, maintenance callbacks, and `Supervised` fault checks
-     *          to a non-real-time maintenance lane.
+     *          A single-group `spin()` runs inline on the caller thread with zero extra threads
+     *          when no maintenance work requires isolation (for example, a single `WaitSet` group
+     *          with `SchedPolicy::FIFO` or `SchedPolicy::RR` alongside maintenance work runs in
+     *          multi-lane mode so maintenance never executes on a real-time lane); multi-group
+     *          configurations isolate each group onto its own `osal::Thread` and offload
+     *          `LifecycleService`, maintenance callbacks, and `Supervised` fault checks to a
+     *          non-real-time maintenance lane.
      */
     class Executor {
     public:
@@ -368,13 +380,13 @@ namespace core {
         /***
          * @brief run until stopped, then join workers and shut down all nodes in reverse order
          * @details runs inline on the calling thread with zero extra threads when a single
-         *          `WaitSet` group (or a standalone `PeriodicTimer` group without maintenance,
+         *          non-RT `WaitSet` group (or a standalone single group without maintenance,
          *          `LifecycleService`, or `Supervised` nodes) is configured; otherwise launches
          *          multi-lane execution via `start()` and blocks until `requestStop()`.
          * @throw std::logic_error already running
          * @throw std::length_error descriptor count exceeds `kMaxWaitEntries`
          * @throw std::runtime_error any node fails `initialize()` or `start()` (with rollback)
-         * @throw std::system_error thread or option setup failure (with rollback)
+         * @throw std::system_error thread, timerfd, or option setup failure (with rollback)
          */
         void spin();
 
@@ -459,17 +471,12 @@ namespace core {
         };
 
         struct exec_group_state_t {
-            alignas(utils::kCacheLineSize) std::atomic<std::uint64_t> cycle_count { 0ULL };
-            std::atomic<std::uint64_t> overrun_count { 0ULL };
-            std::atomic<std::int64_t> max_jitter_ns { 0LL };
-            std::atomic<std::int64_t> max_cycle_ns { 0LL };
-            std::atomic<std::int64_t> minor_faults { 0LL };
-            std::atomic<std::int64_t> major_faults { 0LL };
-            std::atomic<std::uint64_t> stats_reset_epoch { 0ULL };
+            details::rt_loop_telemetry_t telemetry {};
             std::atomic<bool> group_stopped { false };
 
             alignas(utils::kCacheLineSize) ExecGroupOption option {};
             osal::Event stop_event { osal::EventMode::Nonblock, 0U };
+            details::scoped_timer_fd_t timer_fd {};
             std::vector<exec_node_slot_t> slots {};
             std::vector<exec_fd_trigger_t> triggers {};
             osal::WaitSet<kMaxWaitEntries> wait_set {};
@@ -538,10 +545,12 @@ namespace core {
             osal::MonotonicTimePoint target
         ) const noexcept;
         void stepSlot(exec_node_slot_t& slot, const osal::TickInfo& info) noexcept;
+        void syncRawTriggerStates(exec_group_state_t& group) noexcept;
         void dispatchPeriodicTimerCycle(
             exec_group_state_t& group,
             const osal::TickInfo& info,
             std::uint64_t& local_reset_epoch,
+            std::uint64_t& local_cycle_counter,
             osal::PageFaultStats& baseline_faults
         ) noexcept;
         void updateMaintenanceDeadline(
@@ -556,14 +565,6 @@ namespace core {
         void checkNodeFault(managed_node_t& rec) noexcept;
         void applyFaultPolicy(std::size_t group_id) noexcept;
         void checkSupervisedFaults() noexcept;
-        void updateGroupStats(
-            exec_group_state_t& group,
-            std::uint64_t missed_ticks,
-            std::int64_t jitter_ns,
-            std::int64_t cycle_ns,
-            std::uint64_t& local_reset_epoch,
-            osal::PageFaultStats& baseline_faults
-        ) noexcept;
 
         alignas(utils::kCacheLineSize) std::atomic<bool> running_ { false };
         std::atomic<bool> stop_requested_ { false };

@@ -826,10 +826,13 @@ TEST(LifecycleTest, ObserverOrderingAndExceptionSafety)
     lc.setTransitionObserver([](const TransitionResult&) {
         throw std::runtime_error("observer failure");
     });
-    EXPECT_THROW((void)lc.stop(), std::runtime_error);
+    const TransitionResult obs_res = lc.stop();
+    EXPECT_TRUE(obs_res.ok());
+    EXPECT_NE(obs_res.error_exception, nullptr);
     EXPECT_EQ(lc.getState(), LifecycleState::Ready);
     EXPECT_EQ(lc.getTransState(), LifecycleTransition::None);
     EXPECT_EQ(lc.getTransitionCount(), 3ULL);
+    EXPECT_EQ(lc.getErrorCount(), 1ULL);
 
     lc.setTransitionObserver({});
     ASSERT_TRUE(lc.shutdown().ok());

@@ -17,9 +17,9 @@
 
 // C++ standard library
 #include <algorithm>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -48,32 +48,6 @@ namespace core {
         {
             return policy == FaultPolicy::Isolate || policy == FaultPolicy::StopGroup
                 || policy == FaultPolicy::ShutdownAll;
-        }
-
-        inline void updateAtomicMax(std::atomic<std::int64_t>& target, std::int64_t value) noexcept
-        {
-            std::int64_t observed = target.load(std::memory_order_relaxed);
-            while (value > observed
-                   && !target.compare_exchange_weak(
-                       observed,
-                       value,
-                       std::memory_order_relaxed,
-                       std::memory_order_relaxed
-                   ))
-            {}
-        }
-
-        [[nodiscard]] inline std::int64_t absInt64(std::int64_t value) noexcept
-        {
-            if (value >= 0LL)
-            {
-                return value;
-            }
-            if (value == std::numeric_limits<std::int64_t>::min())
-            {
-                return std::numeric_limits<std::int64_t>::max();
-            }
-            return -value;
         }
 
         inline void advancePeriodicDeadline(
@@ -444,7 +418,16 @@ namespace core {
         {
             return false;
         }
-        if (groups_[0U]->option.wait_strategy == WaitStrategy::WaitSet)
+        const exec_group_state_t& group0 = *groups_[0U];
+        if (hasMaintenanceWorkLocked())
+        {
+            const osal::SchedPolicy policy = group0.option.thread_option.policy;
+            if (policy == osal::SchedPolicy::FIFO || policy == osal::SchedPolicy::RR)
+            {
+                return false;
+            }
+        }
+        if (group0.option.wait_strategy == WaitStrategy::WaitSet)
         {
             return true;
         }
@@ -527,12 +510,17 @@ namespace core {
 
             if (group.option.wait_strategy == WaitStrategy::WaitSet)
             {
+                group.timer_fd.reset(-1);
                 group.wait_set.add(group.stop_event, 0ULL);
                 for (std::size_t i = 0U; i < group.triggers.size(); ++i)
                 {
                     const exec_fd_trigger_t& trig = group.triggers[i];
                     group.wait_set.addFD(trig.fd, trig.mask, 1ULL + i);
                 }
+            }
+            else if (group.timer_fd.fd < 0)
+            {
+                group.timer_fd.createMonotonicOrThrow("Executor");
             }
         }
 
@@ -897,16 +885,7 @@ namespace core {
         {
             return ExecutorGroupStats {};
         }
-        return ExecutorGroupStats {
-            group->cycle_count.load(std::memory_order_relaxed),
-            group->overrun_count.load(std::memory_order_relaxed),
-            group->max_jitter_ns.load(std::memory_order_relaxed),
-            group->max_cycle_ns.load(std::memory_order_relaxed),
-            osal::PageFaultStats {
-                group->minor_faults.load(std::memory_order_relaxed),
-                group->major_faults.load(std::memory_order_relaxed),
-            },
-        };
+        return group->telemetry.snapshot<ExecutorGroupStats>();
     }
 
     inline void Executor::resetStats() noexcept
@@ -916,17 +895,10 @@ namespace core {
         for (std::size_t i = 0U; i < limit; ++i)
         {
             exec_group_state_t* group = group_ptrs_[i].load(std::memory_order_acquire);
-            if (group == nullptr)
+            if (group != nullptr)
             {
-                continue;
+                group->telemetry.reset();
             }
-            group->cycle_count.store(0ULL, std::memory_order_relaxed);
-            group->overrun_count.store(0ULL, std::memory_order_relaxed);
-            group->max_jitter_ns.store(0LL, std::memory_order_relaxed);
-            group->max_cycle_ns.store(0LL, std::memory_order_relaxed);
-            group->minor_faults.store(0LL, std::memory_order_relaxed);
-            group->major_faults.store(0LL, std::memory_order_relaxed);
-            group->stats_reset_epoch.fetch_add(1ULL, std::memory_order_release);
         }
     }
 
@@ -1003,8 +975,17 @@ namespace core {
 
     inline void Executor::processLifecycleNode(managed_node_t& rec) noexcept
     {
+        const std::uint64_t before_epoch = rec.node->getEpoch();
         rec.node->processLifecycleService(option_.lifecycle_service_batch);
         checkNodeFault(rec);
+        if (rec.node->getEpoch() != before_epoch)
+        {
+            exec_group_state_t* group = group_ptrs_[rec.group_id].load(std::memory_order_acquire);
+            if (group != nullptr)
+            {
+                group->stop_event.notify();
+            }
+        }
     }
 
     inline osal::WaitResult Executor::waitForDeadline(
@@ -1025,10 +1006,27 @@ namespace core {
         return wait_set.waitUntil(earliest);
     }
 
+    inline void Executor::syncRawTriggerStates(exec_group_state_t& group) noexcept
+    {
+        for (const exec_fd_trigger_t& trig : group.triggers)
+        {
+            if (trig.event != nullptr)
+            {
+                continue;
+            }
+            const bool should_enable = trig.target_node->isRunning();
+            if (group.wait_set.isFDEnabled(trig.fd) != should_enable)
+            {
+                (void)group.wait_set.setFDEnabled(trig.fd, should_enable);
+            }
+        }
+    }
+
     inline void Executor::dispatchPeriodicTimerCycle(
         exec_group_state_t& group,
         const osal::TickInfo& info,
         std::uint64_t& local_reset_epoch,
+        std::uint64_t& local_cycle_counter,
         osal::PageFaultStats& baseline_faults
     ) noexcept
     {
@@ -1043,12 +1041,13 @@ namespace core {
         }
         const std::int64_t raw_cycle =
             (osal::MonotonicTimePoint::now() - cycle_start).nanoseconds();
-        updateGroupStats(
-            group,
+        group.telemetry.recordCycle(
             info.missed_ticks,
             details::absInt64(info.jitter().nanoseconds()),
             raw_cycle > 0LL ? raw_cycle : 0LL,
+            group.option.page_fault_sample_interval,
             local_reset_epoch,
+            local_cycle_counter,
             baseline_faults
         );
     }
@@ -1152,43 +1151,6 @@ namespace core {
         }
     }
 
-    inline void Executor::updateGroupStats(
-        exec_group_state_t& group,
-        std::uint64_t missed_ticks,
-        std::int64_t jitter_ns,
-        std::int64_t cycle_ns,
-        std::uint64_t& local_reset_epoch,
-        osal::PageFaultStats& baseline_faults
-    ) noexcept
-    {
-        const std::uint64_t epoch = group.stats_reset_epoch.load(std::memory_order_acquire);
-        if (epoch != local_reset_epoch)
-        {
-            local_reset_epoch = epoch;
-            baseline_faults = osal::this_thread::getPageFaultsNum();
-        }
-
-        group.cycle_count.fetch_add(1ULL, std::memory_order_relaxed);
-        if (missed_ticks > 0ULL)
-        {
-            group.overrun_count.fetch_add(missed_ticks, std::memory_order_relaxed);
-        }
-        if (jitter_ns > 0LL)
-        {
-            details::updateAtomicMax(group.max_jitter_ns, jitter_ns);
-        }
-        if (cycle_ns > 0LL)
-        {
-            details::updateAtomicMax(group.max_cycle_ns, cycle_ns);
-        }
-
-        const osal::PageFaultStats current = osal::this_thread::getPageFaultsNum();
-        const std::int64_t minor_delta = current.minor_faults - baseline_faults.minor_faults;
-        const std::int64_t major_delta = current.major_faults - baseline_faults.major_faults;
-        group.minor_faults.store(minor_delta > 0LL ? minor_delta : 0LL, std::memory_order_relaxed);
-        group.major_faults.store(major_delta > 0LL ? major_delta : 0LL, std::memory_order_relaxed);
-    }
-
     inline void Executor::runPeriodicTimerGroup(exec_group_state_t& group) noexcept
     {
         if (group.slots.empty())
@@ -1202,66 +1164,50 @@ namespace core {
 
         const osal::Duration period = group.slots[0U].managed->period;
         const osal::Duration spin_tail = group.option.spin_tail;
-        std::uint64_t local_reset_epoch = group.stats_reset_epoch.load(std::memory_order_acquire);
+        std::uint64_t local_reset_epoch =
+            group.telemetry.stats_reset_epoch.load(std::memory_order_acquire);
+        std::uint64_t local_cycle_counter = 0ULL;
         osal::PageFaultStats baseline_faults = osal::this_thread::getPageFaultsNum();
 
-        if (spin_tail == osal::Duration::zero())
-        {
-            osal::PeriodicTimer timer(period);
-            while (!shouldStopGroup(group))
-            {
-                const osal::TickInfo info = timer.wait();
-                if (shouldStopGroup(group))
-                {
-                    break;
-                }
-                dispatchPeriodicTimerCycle(group, info, local_reset_epoch, baseline_faults);
-            }
-            return;
-        }
+        osal::WaitSet<2> timer_wait;
+        (void)timer_wait.add(group.stop_event, 0ULL);
+        (void)timer_wait.addFD(group.timer_fd.fd, osal::EventMask::Readable, 1ULL);
 
         osal::MonotonicTimePoint last_wakeup = osal::MonotonicTimePoint::now();
         osal::MonotonicTimePoint next_wakeup = last_wakeup + period;
 
-        while (!shouldStopGroup(group))
+        auto keepRunning = [this, &group]() noexcept -> bool {
+            return !shouldStopGroup(group);
+        };
+
+        while (keepRunning())
         {
-            const osal::MonotonicTimePoint expected = next_wakeup;
-            const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
-            osal::MonotonicTimePoint actual = now;
-            std::uint64_t missed = 0ULL;
-
-            if (now < expected)
+            osal::TickInfo info {};
+            if (!details::waitNextPeriodicTick(
+                    group.timer_fd.fd,
+                    group.stop_event,
+                    timer_wait,
+                    period,
+                    spin_tail,
+                    last_wakeup,
+                    next_wakeup,
+                    info,
+                    keepRunning
+                ))
             {
-                const osal::MonotonicTimePoint sleep_target = expected - spin_tail;
-                if (now < sleep_target)
-                {
-                    osal::sleepUntil(sleep_target);
-                }
-                spinWaitUntil(group, expected);
-                if (shouldStopGroup(group))
-                {
-                    break;
-                }
-                actual = osal::MonotonicTimePoint::now();
-                next_wakeup = expected + period;
+                break;
             }
-            else if (now == expected)
-            {
-                next_wakeup = expected + period;
-            }
-            else
-            {
-                const std::int64_t late_ns = (now - expected).nanoseconds();
-                const std::int64_t period_ns = period.nanoseconds();
-                const std::int64_t advance = (late_ns / period_ns) + 1LL;
-                missed = static_cast<std::uint64_t>(advance);
-                next_wakeup = expected + period * advance;
-            }
-
-            const osal::TickInfo info { expected, actual, actual - last_wakeup, missed };
-            last_wakeup = actual;
-            dispatchPeriodicTimerCycle(group, info, local_reset_epoch, baseline_faults);
+            dispatchPeriodicTimerCycle(
+                group,
+                info,
+                local_reset_epoch,
+                local_cycle_counter,
+                baseline_faults
+            );
         }
+
+        group.timer_fd.disarm();
+        group.telemetry.storeExitPageFaultDelta(local_reset_epoch, baseline_faults);
     }
 
     inline void
@@ -1290,13 +1236,17 @@ namespace core {
             }
         }
 
-        std::uint64_t local_reset_epoch = group.stats_reset_epoch.load(std::memory_order_acquire);
+        std::uint64_t local_reset_epoch =
+            group.telemetry.stats_reset_epoch.load(std::memory_order_acquire);
+        std::uint64_t local_cycle_counter = 0ULL;
         osal::PageFaultStats baseline_faults = osal::this_thread::getPageFaultsNum();
         const std::size_t trigger_count = group.triggers.size();
         const osal::Duration spin_tail = group.option.spin_tail;
 
         while (!shouldStopGroup(group))
         {
+            syncRawTriggerStates(group);
+
             bool has_deadline = false;
             osal::MonotonicTimePoint earliest = osal::MonotonicTimePoint::max();
 
@@ -1350,6 +1300,7 @@ namespace core {
                 {
                     if (ev.tag == 0ULL)
                     {
+                        (void)group.stop_event.tryWait();
                         continue;
                     }
 
@@ -1455,12 +1406,13 @@ namespace core {
             {
                 const std::int64_t raw_cycle =
                     (osal::MonotonicTimePoint::now() - cycle_start).nanoseconds();
-                updateGroupStats(
-                    group,
+                group.telemetry.recordCycle(
                     cycle_missed,
                     cycle_max_jitter,
                     raw_cycle > 0LL ? raw_cycle : 0LL,
+                    group.option.page_fault_sample_interval,
                     local_reset_epoch,
+                    local_cycle_counter,
                     baseline_faults
                 );
             }
@@ -1470,6 +1422,8 @@ namespace core {
                 runDueMaintenance(osal::MonotonicTimePoint::now(), next_supervise);
             }
         }
+
+        group.telemetry.storeExitPageFaultDelta(local_reset_epoch, baseline_faults);
     }
 
     inline void Executor::runMaintenanceLoop() noexcept
@@ -1505,6 +1459,7 @@ namespace core {
                 {
                     if (ev.tag == 0ULL)
                     {
+                        (void)maint_stop_event_.tryWait();
                         continue;
                     }
                     const std::size_t idx = static_cast<std::size_t>(ev.tag - 1ULL);

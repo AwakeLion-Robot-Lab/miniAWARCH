@@ -986,4 +986,85 @@ TEST(NodeTest, ConcurrentStepStatsAndSnapshotReaders)
     EXPECT_TRUE(node.isFinished());
 }
 
+TEST(NodeTest, ConcurrentExternalStopAndSelfFaultInTickDoesNotDeadlock)
+{
+    std::atomic<bool> in_tick { false };
+    std::atomic<bool> release_tick { false };
+    std::atomic<int> safe_entries { 0 };
+    std::atomic<int> stop_entries { 0 };
+
+    class RaceNode final: public Node {
+    public:
+        RaceNode(
+            std::atomic<bool>& in_t,
+            std::atomic<bool>& rel_t,
+            std::atomic<int>& safe,
+            std::atomic<int>& stops
+        ):
+            Node("node/stop_fault_race"),
+            in_tick_(in_t),
+            release_tick_(rel_t),
+            safe_entries_(safe),
+            stop_entries_(stops)
+        {}
+
+    protected:
+        void tick(const TickInfo&) override
+        {
+            in_tick_.store(true, std::memory_order_release);
+            while (!release_tick_.load(std::memory_order_acquire))
+            {
+                mar::osal::sleepFor(Duration::fromMicroseconds(200));
+            }
+            (void)fault();
+        }
+
+        void onStop() override
+        {
+            stop_entries_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        void enterSafeState() override
+        {
+            safe_entries_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+    private:
+        std::atomic<bool>& in_tick_;
+        std::atomic<bool>& release_tick_;
+        std::atomic<int>& safe_entries_;
+        std::atomic<int>& stop_entries_;
+    };
+
+    RaceNode node(in_tick, release_tick, safe_entries, stop_entries);
+    ASSERT_TRUE(node.initialize().ok());
+    ASSERT_TRUE(node.start().ok());
+
+    std::thread stepper([&]() {
+        TickInfo info {};
+        EXPECT_FALSE(node.step(info));
+    });
+
+    while (!in_tick.load(std::memory_order_acquire))
+    {
+        mar::osal::sleepFor(Duration::fromMicroseconds(200));
+    }
+
+    std::thread stopper([&]() {
+        const auto res = node.stop();
+        EXPECT_TRUE(res.ok());
+    });
+
+    mar::osal::sleepFor(Duration::fromMilliseconds(10));
+    release_tick.store(true, std::memory_order_release);
+
+    stepper.join();
+    stopper.join();
+
+    EXPECT_EQ(stop_entries.load(), 1);
+    EXPECT_EQ(safe_entries.load(), 1);
+    EXPECT_TRUE(node.isFaulted());
+    ASSERT_TRUE(node.shutdown().ok());
+}
+
 } // namespace

@@ -1555,4 +1555,125 @@ TEST(ExecutorTest, SignalSafeWakeupStatsAndConcurrency)
     }
 }
 
+TEST(ExecutorTest, QuiescentLifecycleBarrierImmediateTimerStopAndMutedRawFDTrigger)
+{
+    {
+        std::atomic<bool> in_tick { false };
+        std::atomic<bool> release_tick { false };
+        std::atomic<bool> race_detected { false };
+        std::atomic<bool> shutdown_ran { false };
+
+        const std::string svc_name = "exec_quiesce/" + mar::test::uniqueTestName("lc");
+        NodeOption nopt {};
+        nopt.enable_lifecycle_service = true;
+        nopt.lifecycle_service_name = svc_name;
+
+        Node guarded(
+            "quiesce_node",
+            mar::core::Lifecycle::Callbacks {
+                .on_shutdown =
+                    [&]() {
+                        if (in_tick.load(std::memory_order_acquire))
+                        {
+                            race_detected.store(true, std::memory_order_release);
+                        }
+                        shutdown_ran.store(true, std::memory_order_release);
+                    },
+            },
+            [&](const mar::osal::TickInfo&) {
+                in_tick.store(true, std::memory_order_release);
+                while (!release_tick.load(std::memory_order_acquire))
+                {
+                    mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(1));
+                }
+                in_tick.store(false, std::memory_order_release);
+            },
+            std::move(nopt)
+        );
+
+        Executor exec;
+        exec.addNode(
+            guarded,
+            NodeExecOption { 0U, ExecMode::Periodic, mar::osal::Duration::fromMilliseconds(2), 0 }
+        );
+        exec.start();
+
+        ASSERT_TRUE(waitUntilCondition(
+            [&]() { return in_tick.load(std::memory_order_acquire); },
+            mar::osal::Duration::fromSeconds(1)
+        ));
+
+        mar::comm::ipc::ServiceClient<LifecycleService> cli(svc_name);
+        auto pending = cli.callAsync(
+            LifecycleServiceRequest { LifecycleCommand::Shutdown, {} },
+            mar::osal::Duration::fromSeconds(2)
+        );
+        ASSERT_TRUE(pending.ok());
+
+        mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(25));
+        EXPECT_FALSE(shutdown_ran.load(std::memory_order_acquire));
+        release_tick.store(true, std::memory_order_release);
+
+        const auto reply = pending.value->wait();
+        ASSERT_TRUE(reply.ok());
+        EXPECT_EQ(reply.value->snapshot.state, LifecycleState::Finished);
+        EXPECT_TRUE(shutdown_ran.load(std::memory_order_acquire));
+        EXPECT_FALSE(race_detected.load(std::memory_order_acquire));
+        exec.stop();
+    }
+
+    {
+        ExecutorOption pt_opt {};
+        pt_opt.default_group.wait_strategy = WaitStrategy::PeriodicTimer;
+        pt_opt.default_group.page_fault_sample_interval = 0ULL;
+        Executor exec(pt_opt);
+        Node slow("slow_pt_node");
+        exec.addNode(
+            slow,
+            NodeExecOption { 0U, ExecMode::Periodic, mar::osal::Duration::fromSeconds(10), 0 }
+        );
+        exec.start();
+        mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(15));
+
+        const mar::osal::MonotonicTimePoint t0 = mar::osal::MonotonicTimePoint::now();
+        exec.stop();
+        const mar::osal::Duration elapsed = mar::osal::MonotonicTimePoint::now() - t0;
+        EXPECT_LT(elapsed, mar::osal::Duration::fromMilliseconds(500));
+    }
+
+    {
+        int pipe_fds[2] { -1, -1 };
+        ASSERT_EQ(::pipe2(pipe_fds, O_NONBLOCK | O_CLOEXEC), 0);
+        const char byte = 'X';
+        ASSERT_EQ(::write(pipe_fds[1], &byte, 1U), 1);
+
+        ExecutorOption opt {};
+        opt.default_group.fault_policy = FaultPolicy::Isolate;
+        Executor exec(opt);
+
+        std::atomic<int> fault_ticks { 0 };
+        Node fault_fd_node("fault_fd_node", {}, [&](const mar::osal::TickInfo&) {
+            fault_ticks.fetch_add(1, std::memory_order_relaxed);
+            throw std::runtime_error("leave pipe unread on fault");
+        });
+        exec.addNode(fault_fd_node, NodeExecOption { 0U, ExecMode::EventDriven, {}, 0 });
+        exec.addFDTrigger(0U, pipe_fds[0], mar::osal::EventMask::Readable, fault_fd_node);
+
+        exec.start();
+        ASSERT_TRUE(waitUntilCondition(
+            [&]() { return fault_fd_node.isFaulted(); },
+            mar::osal::Duration::fromSeconds(1)
+        ));
+        const std::uint64_t cycles_after_fault = exec.getGroupStats(0U).cycle_count;
+        mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(40));
+        const std::uint64_t cycles_later = exec.getGroupStats(0U).cycle_count;
+        exec.stop();
+
+        (void)::close(pipe_fds[0]);
+        (void)::close(pipe_fds[1]);
+        EXPECT_EQ(fault_ticks.load(), 1);
+        EXPECT_LE(cycles_later - cycles_after_fault, 2ULL);
+    }
+}
+
 } // namespace

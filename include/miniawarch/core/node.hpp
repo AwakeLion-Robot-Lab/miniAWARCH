@@ -16,6 +16,7 @@
 #define CORE__NODE_HPP
 
 // C++ standard library
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -205,6 +206,37 @@ namespace core {
         comm::ipc::ServiceSpecCpt<LifecycleService>,
         "LifecycleService must satisfy ServiceSpecCpt"
     );
+} // namespace core
+
+namespace comm {
+    namespace layout {
+        template<>
+        struct TypeTag<core::LifecycleSnapshot> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.core.LifecycleSnapshot";
+            }
+        };
+
+        template<>
+        struct TypeTag<core::LifecycleServiceRequest> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.core.LifecycleServiceRequest";
+            }
+        };
+
+        template<>
+        struct TypeTag<core::LifecycleServiceResponse> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.core.LifecycleServiceResponse";
+            }
+        };
+    } // namespace layout
+} // namespace comm
+
+namespace core {
 
     /***
      * @brief per-node execution counter and duration snapshot
@@ -425,12 +457,12 @@ namespace core {
         /***
          * @brief query whether the node reports itself in a safe state (defaults to `true`)
          */
-        [[nodiscard]] virtual bool isSafeState() const noexcept;
+        [[nodiscard]] inline virtual bool isSafeState() const noexcept;
 
         /***
          * @brief query whether this node drives its own execution thread (defaults to `false`)
          */
-        [[nodiscard]] virtual bool isSelfDriven() const noexcept;
+        [[nodiscard]] inline virtual bool isSelfDriven() const noexcept;
 
         /***
          * @brief execute one gated `tick(info)` cycle when `isRunning()` is `true`
@@ -515,78 +547,78 @@ namespace core {
         /***
          * @brief resource initialization hook (`Constructed -> Ready`; defaults to `true`)
          */
-        virtual bool onInit();
+        inline virtual bool onInit();
 
         /***
          * @brief execution enablement hook (`Ready -> Running`; defaults to `true`)
          */
-        virtual bool onStart();
+        inline virtual bool onStart();
 
         /***
          * @brief primary per-cycle execution hook invoked by `step()` while `Running`
          */
-        virtual void tick(const osal::TickInfo& info);
+        inline virtual void tick(const osal::TickInfo& info);
 
         /***
          * @brief output pause hook (`Running -> Ready`; defaults to no-op)
          */
-        virtual void onStop();
+        inline virtual void onStop();
 
         /***
          * @brief resource release hook (`-> Finished`, strictly gated by `isInitialized()`)
          */
-        virtual void onShutdown();
+        inline virtual void onShutdown();
 
         /***
          * @brief safety mitigation hook invoked ahead of `onError()` whenever entering `Faulted`
          */
-        virtual void enterSafeState();
+        inline virtual void enterSafeState();
 
         /***
          * @brief fault handling hook receiving the state active immediately before fault entry
          */
-        virtual void onError(LifecycleState prev_state);
+        inline virtual void onError(LifecycleState prev_state);
 
         /***
          * @brief recovery hook (`Faulted -> Ready/Constructed`; defaults to `false`)
          */
-        virtual bool onRecover();
+        inline virtual bool onRecover();
 
         /***
          * @brief post-transition observer invoked under the lifecycle lock after every valid
          *        transition settles
          */
-        virtual void onTransition(const TransitionResult& result);
+        inline virtual void onTransition(const TransitionResult& result);
 
         /***
          * @brief internal framework extension hook invoked after `onInit()` returns `true`
          * @details used by derived runtime classes to start execution primitives before
          *          `Initialize` settles to `Ready`
          */
-        virtual bool onAfterInit();
+        inline virtual bool onAfterInit();
 
         /***
          * @brief internal framework extension hook invoked before `onStop()` after `isRunning()`
          *        has turned `false`
          */
-        virtual void onBeforeStop();
+        inline virtual void onBeforeStop();
 
         /***
          * @brief internal framework extension hook invoked before `enterSafeState()` and
          *        `onError()` after `isRunning()` has turned `false`
          */
-        virtual void onBeforeError(LifecycleState prev_state);
+        inline virtual void onBeforeError(LifecycleState prev_state);
 
         /***
          * @brief internal framework extension hook invoked before `onShutdown()` during teardown
          */
-        virtual void onBeforeShutdown();
+        inline virtual void onBeforeShutdown();
 
         /***
          * @brief internal framework extension hook invoked after settling and before
          *        `onTransition()`
          */
-        virtual void onAfterTransition(const TransitionResult& result);
+        inline virtual void onAfterTransition(const TransitionResult& result);
 
         /***
          * @brief emit a zero-heap log event tagged with `getName()` when a logger is attached
@@ -614,12 +646,73 @@ namespace core {
          */
         void initLifecycleService(const NodeOption& opt);
 
+        static constexpr std::size_t kMaxTlsStepFrames = 32U;
+
+        struct tls_step_frame_t {
+            const Node* node { nullptr };
+            bool deferred_fault { false };
+        };
+
+        struct tls_step_frames_t {
+            std::array<tls_step_frame_t, kMaxTlsStepFrames> entries {};
+            std::size_t count { 0U };
+        };
+
+        class step_execution_guard_t {
+        public:
+            explicit step_execution_guard_t(Node& self) noexcept;
+            ~step_execution_guard_t() noexcept;
+
+            step_execution_guard_t(const step_execution_guard_t&) = delete;
+            step_execution_guard_t& operator=(const step_execution_guard_t&) = delete;
+
+            [[nodiscard]] bool acquired() const noexcept
+            {
+                return acquired_;
+            }
+
+            [[nodiscard]] bool deferredFault() const noexcept
+            {
+                return slot_index_ < kMaxTlsStepFrames
+                    && tls_step_frames_.entries[slot_index_].deferred_fault;
+            }
+
+        private:
+            Node& self_;
+            std::size_t slot_index_ { kMaxTlsStepFrames };
+            bool acquired_ { false };
+        };
+
+        class step_drain_guard_t {
+        public:
+            explicit step_drain_guard_t(Node& self) noexcept;
+            ~step_drain_guard_t() noexcept;
+
+            step_drain_guard_t(const step_drain_guard_t&) = delete;
+            step_drain_guard_t& operator=(const step_drain_guard_t&) = delete;
+
+        private:
+            Node& self_;
+            bool owns_drain_ { false };
+        };
+
+        [[nodiscard]] std::uint64_t selfStepDepth() const noexcept;
+
+        static constexpr std::uint64_t kStepDrainBit = std::uint64_t { 1 } << 63U;
+
+        static thread_local tls_step_frames_t tls_step_frames_;
+
         static_assert(
             std::atomic<std::uint64_t>::is_always_lock_free
                 && std::atomic<std::int64_t>::is_always_lock_free
                 && std::atomic<utils::Logger*>::is_always_lock_free,
             "Node hot-path statistics and logger pointer atomics must be lock-free"
         );
+
+        /***
+         * @brief lock-free quiescent gate (MSB: draining flag; low 63 bits: in-flight `step()`)
+         */
+        alignas(utils::kCacheLineSize) std::atomic<std::uint64_t> step_gate_ { 0ULL };
 
         /***
          * @brief completed `step()` count, aligned to isolate hot-path stats and `logger_`

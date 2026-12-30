@@ -19,6 +19,9 @@
 #include <stdexcept>
 #include <utility>
 
+// miniAWARCH library
+#include "miniawarch/core/lifecycle.hpp"
+
 namespace mar {
 namespace core {
     namespace details {
@@ -593,7 +596,17 @@ namespace core {
 
         if (callbacks_.on_transition)
         {
-            callbacks_.on_transition(result);
+            try
+            {
+                callbacks_.on_transition(result);
+            } catch (...)
+            {
+                error_count_.fetch_add(1ULL, std::memory_order_release);
+                if (result.error_exception == nullptr)
+                {
+                    result.error_exception = std::current_exception();
+                }
+            }
         }
         return result;
     }

@@ -26,6 +26,7 @@
 // miniAWARCH library
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/core/node.hpp"
+#include "miniawarch/impl/core/rt_loop_utils_impl.hpp"
 
 namespace mar {
 namespace core {
@@ -103,6 +104,103 @@ namespace core {
         initLifecycleService(opt);
     }
 
+    inline thread_local Node::tls_step_frames_t Node::tls_step_frames_ {};
+
+    inline std::uint64_t Node::selfStepDepth() const noexcept
+    {
+        std::uint64_t depth = 0ULL;
+        for (std::size_t i = 0U; i < tls_step_frames_.count; ++i)
+        {
+            if (tls_step_frames_.entries[i].node == this)
+            {
+                ++depth;
+            }
+        }
+        return depth;
+    }
+
+    inline Node::step_execution_guard_t::step_execution_guard_t(Node& self) noexcept:
+        self_(self)
+    {
+        if (tls_step_frames_.count >= kMaxTlsStepFrames)
+        {
+            return;
+        }
+        std::uint64_t gate = self_.step_gate_.load(std::memory_order_acquire);
+        for (;;)
+        {
+            if ((gate & kStepDrainBit) != 0ULL || !self_.isRunning())
+            {
+                return;
+            }
+            if (self_.step_gate_.compare_exchange_weak(
+                    gate,
+                    gate + 1ULL,
+                    std::memory_order_acq_rel,
+                    std::memory_order_acquire
+                ))
+            {
+                break;
+            }
+        }
+
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (!self_.isRunning())
+        {
+            const std::uint64_t prev = self_.step_gate_.fetch_sub(1ULL, std::memory_order_acq_rel);
+            if ((prev & kStepDrainBit) != 0ULL)
+            {
+                self_.step_gate_.notify_all();
+            }
+            return;
+        }
+
+        slot_index_ = tls_step_frames_.count++;
+        tls_step_frames_.entries[slot_index_] = tls_step_frame_t { &self_, false };
+        acquired_ = true;
+    }
+
+    inline Node::step_execution_guard_t::~step_execution_guard_t() noexcept
+    {
+        if (!acquired_)
+        {
+            return;
+        }
+        if (slot_index_ < tls_step_frames_.count)
+        {
+            tls_step_frames_.count = slot_index_;
+        }
+        const std::uint64_t prev = self_.step_gate_.fetch_sub(1ULL, std::memory_order_acq_rel);
+        if ((prev & kStepDrainBit) != 0ULL)
+        {
+            self_.step_gate_.notify_all();
+        }
+    }
+
+    inline Node::step_drain_guard_t::step_drain_guard_t(Node& self) noexcept: self_(self)
+    {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        const std::uint64_t prev =
+            self_.step_gate_.fetch_or(kStepDrainBit, std::memory_order_acq_rel);
+        owns_drain_ = (prev & kStepDrainBit) == 0ULL;
+        const std::uint64_t self_depth = self_.selfStepDepth();
+
+        std::uint64_t gate = prev | kStepDrainBit;
+        while ((gate & ~kStepDrainBit) > self_depth)
+        {
+            self_.step_gate_.wait(gate, std::memory_order_acquire);
+            gate = self_.step_gate_.load(std::memory_order_acquire);
+        }
+    }
+
+    inline Node::step_drain_guard_t::~step_drain_guard_t() noexcept
+    {
+        if (owns_drain_)
+        {
+            (void)self_.step_gate_.fetch_and(~kStepDrainBit, std::memory_order_release);
+        }
+    }
+
     inline Lifecycle::Callbacks Node::makeLifecycleBridge()
     {
         Lifecycle::Callbacks bridge {};
@@ -117,14 +215,17 @@ namespace core {
             return onStart();
         };
         bridge.on_stop = [this]() {
+            step_drain_guard_t drain(*this);
             onBeforeStop();
             onStop();
         };
         bridge.on_shutdown = [this]() {
+            step_drain_guard_t drain(*this);
             onBeforeShutdown();
             onShutdown();
         };
         bridge.on_error = [this](LifecycleState prev_state) {
+            step_drain_guard_t drain(*this);
             onBeforeError(prev_state);
             std::exception_ptr safe_ex {};
             try
@@ -200,6 +301,22 @@ namespace core {
 
     inline TransitionResult Node::transition(LifecycleTransition trans)
     {
+        if (selfStepDepth() > 0ULL)
+        {
+            const TransitionResult res = lifecycle_.tryTransition(trans);
+            if (res.status == TransitionStatus::Busy && trans == LifecycleTransition::Fault)
+            {
+                for (std::size_t i = tls_step_frames_.count; i > 0U; --i)
+                {
+                    if (tls_step_frames_.entries[i - 1U].node == this)
+                    {
+                        tls_step_frames_.entries[i - 1U].deferred_fault = true;
+                        break;
+                    }
+                }
+            }
+            return res;
+        }
         return lifecycle_.transition(trans);
     }
 
@@ -210,32 +327,32 @@ namespace core {
 
     inline TransitionResult Node::initialize()
     {
-        return lifecycle_.initialize();
+        return transition(LifecycleTransition::Initialize);
     }
 
     inline TransitionResult Node::start()
     {
-        return lifecycle_.start();
+        return transition(LifecycleTransition::Start);
     }
 
     inline TransitionResult Node::stop()
     {
-        return lifecycle_.stop();
+        return transition(LifecycleTransition::Stop);
     }
 
     inline TransitionResult Node::recover()
     {
-        return lifecycle_.recover();
+        return transition(LifecycleTransition::Recover);
     }
 
     inline TransitionResult Node::fault()
     {
-        return lifecycle_.fault();
+        return transition(LifecycleTransition::Fault);
     }
 
     inline TransitionResult Node::shutdown()
     {
-        return lifecycle_.shutdown();
+        return transition(LifecycleTransition::Shutdown);
     }
 
     inline std::string_view Node::getName() const noexcept
@@ -315,24 +432,38 @@ namespace core {
 
     inline bool Node::step(const osal::TickInfo& info) noexcept
     {
-        if (!isRunning())
+        osal::MonotonicTimePoint start_tp {};
+        bool faulted = false;
+        bool deferred_fault = false;
         {
-            return false;
+            step_execution_guard_t guard(*this);
+            if (!guard.acquired())
+            {
+                return false;
+            }
+
+            start_tp = osal::MonotonicTimePoint::now();
+            try
+            {
+                tick(info);
+            } catch (const std::exception& ex)
+            {
+                log(utils::LogLevel::level::ERROR, ex.what());
+                faulted = true;
+            } catch (...)
+            {
+                log(utils::LogLevel::level::ERROR, "uncaught non-standard exception in Node::tick");
+                faulted = true;
+            }
+            deferred_fault = guard.deferredFault();
         }
 
-        const osal::MonotonicTimePoint start_tp = osal::MonotonicTimePoint::now();
-        try
+        if (faulted || deferred_fault)
         {
-            tick(info);
-        } catch (const std::exception& ex)
-        {
-            log(utils::LogLevel::level::ERROR, ex.what());
-            (void)fault();
-            return false;
-        } catch (...)
-        {
-            log(utils::LogLevel::level::ERROR, "uncaught non-standard exception in Node::tick");
-            (void)fault();
+            if (!isFinished())
+            {
+                (void)fault();
+            }
             return false;
         }
 
@@ -341,16 +472,7 @@ namespace core {
 
         tick_count_.fetch_add(1ULL, std::memory_order_relaxed);
         last_tick_ns_.store(elapsed_ns, std::memory_order_relaxed);
-
-        std::int64_t observed_max = max_tick_ns_.load(std::memory_order_relaxed);
-        while (elapsed_ns > observed_max
-               && !max_tick_ns_.compare_exchange_weak(
-                   observed_max,
-                   elapsed_ns,
-                   std::memory_order_relaxed,
-                   std::memory_order_relaxed
-               ))
-        {}
+        details::updateAtomicMax(max_tick_ns_, elapsed_ns);
 
         return true;
     }
