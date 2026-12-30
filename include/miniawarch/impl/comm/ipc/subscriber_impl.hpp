@@ -281,6 +281,17 @@ namespace comm {
                 throw std::runtime_error(err_msg);
             }
 
+            if (header->topic_state.load(std::memory_order_acquire) != layout::TopicState::Active)
+            {
+                throw std::runtime_error("Subscriber: topic publisher is not active");
+            }
+            if (!region.isRangeLocked(layout::kPublisherLockOffset, 1U))
+            {
+                throw std::runtime_error(
+                    "Subscriber: topic publisher lock is not held (stale segment)"
+                );
+            }
+
             if (!attachSession(std::move(region), header, false))
             {
                 throw std::runtime_error("Subscriber: pool subscriber registry capacity exhausted");

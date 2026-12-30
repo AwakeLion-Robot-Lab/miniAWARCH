@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <deque>
 #include <exception>
 #include <limits>
 #include <memory>
@@ -71,6 +72,7 @@ namespace comm {
                 WouldBlock = 1U,
                 Disconnected = 2U,
                 Ready = 3U,
+                PeerEof = 4U,
             };
 
             struct alignas(8) service_frame_header_t {
@@ -505,9 +507,23 @@ namespace comm {
 
             class service_server_transport_t {
             public:
+                static constexpr std::size_t kMaxPendingRepliesPerClient = 64U;
+
+                struct pending_reply_t {
+                    service_frame_kind_t kind { service_frame_kind_t::Response };
+                    ServiceError error { ServiceError::None };
+                    std::uint64_t request_id { 0ULL };
+                    std::uint64_t contract_hash { 0ULL };
+                    std::vector<std::byte> payload {};
+                    bool is_success { false };
+                };
+
                 struct client_slot_t {
                     int fd { -1 };
                     ServicePeerInfo peer {};
+                    std::deque<pending_reply_t> pending_replies {};
+                    bool eof_reached { false };
+                    std::uint32_t registered_events { EPOLLIN | EPOLLRDHUP };
                 };
 
                 struct received_request_t {
@@ -708,6 +724,102 @@ namespace comm {
                     return ServicePeerInfo {}; // GCOVR_EXCL_LINE
                 }
 
+                [[nodiscard]] server_read_outcome_t sendOrQueueReply(
+                    int client_fd,
+                    service_frame_kind_t kind,
+                    ServiceError error,
+                    std::uint64_t request_id,
+                    std::uint64_t contract_hash,
+                    const void* payload_ptr,
+                    std::size_t payload_size,
+                    bool is_success
+                ) noexcept
+                {
+                    client_slot_t* slot = findClientSlot(client_fd);
+                    if (slot == nullptr)
+                    {
+                        return server_read_outcome_t::Disconnected;
+                    }
+
+                    if (slot->pending_replies.empty())
+                    {
+                        int send_err = 0;
+                        const ssize_t sent = sendServiceFrame(
+                            client_fd,
+                            kind,
+                            error,
+                            request_id,
+                            contract_hash,
+                            payload_ptr,
+                            payload_size,
+                            send_err
+                        );
+                        if (sent >= 0)
+                        {
+                            if (is_success)
+                            {
+                                ++response_count_;
+                            }
+                            return server_read_outcome_t::Processed;
+                        }
+                        if (is_success && send_err == EMSGSIZE)
+                        {
+                            return failRequest(
+                                client_fd,
+                                request_id,
+                                contract_hash,
+                                ServiceError::PayloadTooLarge,
+                                "response exceeds socket datagram limit"
+                            );
+                        }
+                        if (send_err != EAGAIN && send_err != EWOULDBLOCK)
+                        {
+                            if (is_success)
+                            {
+                                ++error_count_;
+                            }
+                            return isPeerDisconnectErrno(send_err)
+                                ? server_read_outcome_t::Disconnected
+                                : server_read_outcome_t::Processed;
+                        }
+                    }
+
+                    if (slot->pending_replies.size() >= kMaxPendingRepliesPerClient)
+                    {
+                        if (is_success)
+                        {
+                            ++error_count_;
+                        }
+                        return server_read_outcome_t::Processed;
+                    }
+
+                    try
+                    {
+                        pending_reply_t entry {};
+                        entry.kind = kind;
+                        entry.error = error;
+                        entry.request_id = request_id;
+                        entry.contract_hash = contract_hash;
+                        entry.is_success = is_success;
+                        if (payload_size > 0U && payload_ptr != nullptr)
+                        {
+                            const auto* src = static_cast<const std::byte*>(payload_ptr);
+                            entry.payload.assign(src, src + payload_size);
+                        }
+                        slot->pending_replies.push_back(std::move(entry));
+                    } catch (...)
+                    {
+                        if (is_success)
+                        {
+                            ++error_count_;
+                        }
+                        return server_read_outcome_t::Processed;
+                    }
+
+                    updateClientEpoll(*slot);
+                    return server_read_outcome_t::Processed;
+                }
+
                 [[nodiscard]] bool sendErrorReply(
                     int client_fd,
                     std::uint64_t request_id,
@@ -717,18 +829,17 @@ namespace comm {
                 ) noexcept
                 {
                     const std::size_t msg_len = std::min(message.size(), kServiceErrorPayloadCap);
-                    int send_err = 0;
-                    const ssize_t sent = sendServiceFrame(
-                        client_fd,
-                        service_frame_kind_t::ErrorResponse,
-                        error,
-                        request_id,
-                        contract_hash,
-                        message.data(),
-                        msg_len,
-                        send_err
-                    );
-                    return !(sent < 0 && isPeerDisconnectErrno(send_err));
+                    return sendOrQueueReply(
+                               client_fd,
+                               service_frame_kind_t::ErrorResponse,
+                               error,
+                               request_id,
+                               contract_hash,
+                               message.data(),
+                               msg_len,
+                               false
+                           )
+                        != server_read_outcome_t::Disconnected;
                 }
 
                 [[nodiscard]] server_read_outcome_t failRequest(
@@ -753,8 +864,7 @@ namespace comm {
                     std::size_t payload_size
                 ) noexcept
                 {
-                    int send_err = 0;
-                    const ssize_t sent = sendServiceFrame(
+                    return sendOrQueueReply(
                         client_fd,
                         service_frame_kind_t::Response,
                         ServiceError::None,
@@ -762,26 +872,8 @@ namespace comm {
                         contract_hash,
                         payload_ptr,
                         payload_size,
-                        send_err
+                        true
                     );
-                    if (sent >= 0)
-                    {
-                        ++response_count_;
-                        return server_read_outcome_t::Processed;
-                    }
-                    if (send_err == EMSGSIZE)
-                    {
-                        return failRequest(
-                            client_fd,
-                            request_id,
-                            contract_hash,
-                            ServiceError::PayloadTooLarge,
-                            "response exceeds socket datagram limit"
-                        );
-                    }
-                    ++error_count_;
-                    return isPeerDisconnectErrno(send_err) ? server_read_outcome_t::Disconnected
-                                                           : server_read_outcome_t::Processed;
                 }
 
                 [[nodiscard]] received_request_t receiveAndValidateRequest(
@@ -812,7 +904,7 @@ namespace comm {
                     }
                     if (n == 0)
                     {
-                        out.outcome = server_read_outcome_t::Disconnected;
+                        out.outcome = server_read_outcome_t::PeerEof;
                         return out;
                     }
 
@@ -930,14 +1022,53 @@ namespace comm {
                                 continue;
                             }
 
+                            if ((ev_mask & EPOLLERR) != 0U)
+                            {
+                                removeClient(fd);
+                                continue;
+                            }
+
+                            client_slot_t* slot = findClientSlot(fd);
+                            if (slot == nullptr)
+                            {
+                                continue;
+                            }
+
+                            if (!slot->pending_replies.empty())
+                            {
+                                bool flushed_any = false;
+                                if (!flushPendingReplies(*slot, flushed_any))
+                                {
+                                    removeClient(fd);
+                                    continue;
+                                }
+                                if (flushed_any)
+                                {
+                                    progressed = true;
+                                }
+                            }
+
                             bool disconnected = false;
-                            while (running_ && processed < max_batch)
+                            while (running_ && processed < max_batch && !slot->eof_reached
+                                   && slot->pending_replies.size() < kMaxPendingRepliesPerClient)
                             {
                                 const server_read_outcome_t outcome = dispatch_fn(ctx, fd);
                                 if (outcome == server_read_outcome_t::Processed)
                                 {
                                     ++processed;
                                     progressed = true;
+                                    slot = findClientSlot(fd);
+                                    if (slot == nullptr)
+                                    {
+                                        disconnected = true;
+                                        break;
+                                    }
+                                }
+                                else if (outcome == server_read_outcome_t::PeerEof)
+                                {
+                                    slot->eof_reached = true;
+                                    updateClientEpoll(*slot);
+                                    break;
                                 }
                                 else if (outcome == server_read_outcome_t::Disconnected)
                                 {
@@ -951,10 +1082,18 @@ namespace comm {
                                 }
                             }
 
-                            if (running_ && !disconnected
-                                && (ev_mask & (EPOLLERR | EPOLLHUP | EPOLLRDHUP)) != 0U)
+                            if (running_ && !disconnected)
                             {
-                                removeClient(fd);
+                                slot = findClientSlot(fd);
+                                if (slot != nullptr)
+                                {
+                                    const bool peer_gone = (ev_mask & EPOLLHUP) != 0U;
+                                    if ((slot->eof_reached && slot->pending_replies.empty())
+                                        || (peer_gone && slot->eof_reached))
+                                    {
+                                        removeClient(fd);
+                                    }
+                                }
                             }
                         }
 
@@ -966,10 +1105,21 @@ namespace comm {
                         {
                             continue;
                         }
-                        if (deadline == nullptr
-                            || osal::MonotonicTimePoint::now() >= *deadline) // GCOVR_EXCL_BR_LINE
+                        if (deadline == nullptr)
                         {
                             break;
+                        }
+                        const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
+                        if (now >= *deadline) // GCOVR_EXCL_BR_LINE
+                        {
+                            break;
+                        }
+                        if (nfds > 0)
+                        {
+                            const osal::Duration remaining = *deadline - now;
+                            osal::sleepFor(
+                                std::min(osal::Duration::fromMilliseconds(1), remaining)
+                            );
                         }
                     }
                     return processed;
@@ -1029,10 +1179,108 @@ namespace comm {
                             // GCOVR_EXCL_STOP
                         }
 
-                        clients_.push_back(client_slot_t { client_fd, peer });
+                        client_slot_t slot {};
+                        slot.fd = client_fd;
+                        slot.peer = peer;
+                        clients_.push_back(std::move(slot));
                         ++accepted;
                     }
                     return accepted;
+                }
+
+                [[nodiscard]] client_slot_t* findClientSlot(int client_fd) noexcept
+                {
+                    for (client_slot_t& slot: clients_)
+                    {
+                        if (slot.fd == client_fd)
+                        {
+                            return &slot;
+                        }
+                    }
+                    return nullptr;
+                }
+
+                void updateClientEpoll(client_slot_t& slot) noexcept
+                {
+                    if (epoll_fd_ < 0 || slot.fd < 0)
+                    {
+                        return;
+                    }
+                    std::uint32_t desired = 0U;
+                    if (!slot.eof_reached
+                        && slot.pending_replies.size() < kMaxPendingRepliesPerClient)
+                    {
+                        desired |= (EPOLLIN | EPOLLRDHUP);
+                    }
+                    if (!slot.pending_replies.empty())
+                    {
+                        desired |= EPOLLOUT;
+                    }
+                    if (desired == slot.registered_events)
+                    {
+                        return;
+                    }
+                    struct epoll_event ev {};
+                    ev.events = desired;
+                    ev.data.fd = slot.fd;
+                    if (::epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, slot.fd, &ev) == 0)
+                    {
+                        slot.registered_events = desired;
+                    }
+                }
+
+                [[nodiscard]] bool
+                flushPendingReplies(client_slot_t& slot, bool& out_flushed_any) noexcept
+                {
+                    out_flushed_any = false;
+                    while (!slot.pending_replies.empty())
+                    {
+                        pending_reply_t& front = slot.pending_replies.front();
+                        int send_err = 0;
+                        const ssize_t sent = sendServiceFrame(
+                            slot.fd,
+                            front.kind,
+                            front.error,
+                            front.request_id,
+                            front.contract_hash,
+                            front.payload.empty() ? nullptr : front.payload.data(),
+                            front.payload.size(),
+                            send_err
+                        );
+                        if (sent >= 0)
+                        {
+                            if (front.is_success)
+                            {
+                                ++response_count_;
+                            }
+                            slot.pending_replies.pop_front();
+                            out_flushed_any = true;
+                            continue;
+                        }
+                        if (send_err == EAGAIN || send_err == EWOULDBLOCK)
+                        {
+                            break;
+                        }
+                        ++error_count_;
+                        if (isPeerDisconnectErrno(send_err))
+                        {
+                            return false;
+                        }
+                        if (front.is_success && send_err == EMSGSIZE)
+                        {
+                            constexpr std::string_view kErrMsg =
+                                "response payload exceeds socket limit";
+                            front.kind = service_frame_kind_t::ErrorResponse;
+                            front.error = ServiceError::PayloadTooLarge;
+                            front.is_success = false;
+                            front.payload.resize(kErrMsg.size());
+                            std::memcpy(front.payload.data(), kErrMsg.data(), kErrMsg.size());
+                            continue;
+                        }
+                        slot.pending_replies.pop_front();
+                    }
+                    updateClientEpoll(slot);
+                    return true;
                 }
 
                 void removeClient(int client_fd) noexcept
@@ -1046,7 +1294,10 @@ namespace comm {
                         if (clients_[i].fd == client_fd)
                         {
                             ::close(clients_[i].fd);
-                            clients_[i] = clients_.back();
+                            if (i + 1U < clients_.size())
+                            {
+                                clients_[i] = std::move(clients_.back());
+                            }
                             clients_.pop_back();
                             return;
                         }
@@ -1246,7 +1497,8 @@ namespace comm {
                         iov_count = 3U;
                     }
 
-                    const ssize_t n = recvSeqpacketIov(sock_fd_, iov, iov_count, msg_flags, recv_err);
+                    const ssize_t n =
+                        recvSeqpacketIov(sock_fd_, iov, iov_count, msg_flags, recv_err);
                     if (n < 0)
                     {
                         out.status = (recv_err == EAGAIN || recv_err == EWOULDBLOCK)
@@ -1349,6 +1601,7 @@ namespace comm {
                 osal::MonotonicTimePoint deadline {};
                 osal::Duration backoff {};
                 osal::Duration max_backoff {};
+                osal::Duration attempt_timeout_cap {};
                 std::uint64_t total_attempts { 1ULL };
                 std::uint64_t attempt { 0ULL };
 
@@ -1362,27 +1615,32 @@ namespace comm {
                                                                        : osal::Duration::zero()
                     ),
                     max_backoff(retry.max_backoff >= backoff ? retry.max_backoff : backoff),
+                    attempt_timeout_cap(
+                        retry.attempt_timeout > osal::Duration::zero() ? retry.attempt_timeout
+                                                                       : osal::Duration::zero()
+                    ),
                     total_attempts(static_cast<std::uint64_t>(retry.max_retries) + 1ULL)
                 {}
 
                 [[nodiscard]] std::optional<osal::Duration> nextAttemptTimeout() noexcept
                 {
+                    if (attempt >= total_attempts)
+                    {
+                        return std::nullopt;
+                    }
                     const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
                     if (now >= deadline)
                     {
                         return std::nullopt;
                     }
                     const osal::Duration remaining = deadline - now;
-                    const std::uint64_t remaining_attempts = total_attempts - attempt;
                     ++attempt;
-                    if (remaining_attempts <= 1ULL)
+                    if (attempt_timeout_cap > osal::Duration::zero()
+                        && attempt_timeout_cap < remaining)
                     {
-                        return remaining;
+                        return attempt_timeout_cap;
                     }
-                    return osal::Duration::fromNanoseconds(std::max<std::int64_t>(
-                        1LL,
-                        remaining.nanoseconds() / static_cast<std::int64_t>(remaining_attempts)
-                    ));
+                    return remaining;
                 }
 
                 bool sleepBeforeNextRetry() noexcept
@@ -1407,6 +1665,30 @@ namespace comm {
                                                                      : (backoff + backoff);
                     }
                     return true;
+                }
+            };
+
+            template<typename PayloadT, bool Serialized>
+            struct service_recv_buffer_t {
+                alignas(PayloadT) std::array<std::byte, Serialized ? 1U : sizeof(PayloadT)>
+                    raw_pod {};
+                void* ptr { nullptr };
+                std::size_t len { 0U };
+                std::size_t exact_pod { 0U };
+
+                explicit service_recv_buffer_t(service_aligned_buffer_t& aligned_buf) noexcept
+                {
+                    if constexpr (Serialized)
+                    {
+                        ptr = aligned_buf.data();
+                        len = aligned_buf.size();
+                    }
+                    else
+                    {
+                        ptr = raw_pod.data();
+                        len = raw_pod.size();
+                        exact_pod = sizeof(PayloadT);
+                    }
                 }
             };
 
@@ -1520,25 +1802,9 @@ namespace comm {
                 {
                     while (sock_fd_ >= 0)
                     {
-                        alignas(RespT) std::array<std::byte, kSerializedResponse ? 1U : sizeof(RespT)>
-                            raw_pod {};
-                        void* buf_ptr = nullptr;
-                        std::size_t buf_len = 0U;
-                        std::size_t exact_pod = 0U;
-                        if constexpr (kSerializedResponse)
-                        {
-                            buf_ptr = resp_buf_.data();
-                            buf_len = resp_buf_.size();
-                        }
-                        else
-                        {
-                            buf_ptr = raw_pod.data();
-                            buf_len = raw_pod.size();
-                            exact_pod = sizeof(RespT);
-                        }
-
+                        service_recv_buffer_t<RespT, kSerializedResponse> recv_buf(resp_buf_);
                         const client_parsed_reply_t reply =
-                            receiveReplyFrame(buf_ptr, buf_len, exact_pod);
+                            receiveReplyFrame(recv_buf.ptr, recv_buf.len, recv_buf.exact_pod);
                         if (reply.status == client_frame_status_t::WouldBlock)
                         {
                             return;
@@ -1590,7 +1856,7 @@ namespace comm {
                         else
                         {
                             slot->result.emplace(
-                                ServiceResult<RespT>::ok(std::bit_cast<RespT>(raw_pod))
+                                ServiceResult<RespT>::ok(std::bit_cast<RespT>(recv_buf.raw_pod))
                             );
                         }
                         slot->completed = true;
@@ -1961,28 +2227,14 @@ namespace comm {
         details::server_read_outcome_t
         ServiceServer<ReqT, RespT>::handleClientReadable(int client_fd) noexcept
         {
-            alignas(ReqT) std::array<std::byte, kSerializedRequest ? 1U : sizeof(ReqT)> raw_pod {};
-            void* buf_ptr = nullptr;
-            std::size_t buf_len = 0U;
-            std::size_t exact_pod = 0U;
-            if constexpr (kSerializedRequest)
-            {
-                buf_ptr = req_buf_.data();
-                buf_len = req_buf_.size();
-            }
-            else
-            {
-                buf_ptr = raw_pod.data();
-                buf_len = raw_pod.size();
-                exact_pod = sizeof(ReqT);
-            }
+            details::service_recv_buffer_t<ReqT, kSerializedRequest> recv_buf(req_buf_);
 
             const auto recvd = transport_->receiveAndValidateRequest(
                 client_fd,
-                buf_ptr,
-                buf_len,
+                recv_buf.ptr,
+                recv_buf.len,
                 kContractHash,
-                exact_pod
+                recv_buf.exact_pod
             );
             if (recvd.outcome != details::server_read_outcome_t::Ready)
             {
@@ -2009,7 +2261,7 @@ namespace comm {
             }
             else
             {
-                decoded_req.emplace(std::bit_cast<ReqT>(raw_pod));
+                decoded_req.emplace(std::bit_cast<ReqT>(recv_buf.raw_pod));
             }
 
             if (!handler_)
@@ -2204,7 +2456,10 @@ namespace comm {
             while (const auto attempt_timeout = schedule.nextAttemptTimeout())
             {
                 last_result = call(req, *attempt_timeout);
-                if (last_result.ok() || !isTransientServiceError(last_result.error))
+                const bool should_retry = (last_result.error == ServiceError::Timeout)
+                    ? retry.retry_on_timeout
+                    : isTransientServiceError(last_result.error);
+                if (last_result.ok() || !should_retry)
                 {
                     return last_result;
                 }

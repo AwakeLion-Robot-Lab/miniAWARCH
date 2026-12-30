@@ -28,6 +28,7 @@
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/osal/shm.hpp"
+#include "miniawarch/osal/time.hpp"
 #include "miniawarch/utils/packet_buffer.hpp"
 
 /***
@@ -232,6 +233,18 @@ namespace comm {
              */
             [[nodiscard]] CleanupResult cleanupDeadSubscribers() noexcept;
 
+            /***
+             * @brief configure optional cooldown-throttled automatic dead-subscriber reclamation
+             * @param cooldown minimum monotonic interval between automatic
+             *                 `cleanupDeadSubscribers()` scans on pool exhaustion (`<= 0` disables)
+             */
+            void setAutoReclaimCooldown(osal::Duration cooldown) noexcept;
+
+            /***
+             * @brief get configured automatic dead-subscriber reclamation cooldown (`0` if off)
+             */
+            [[nodiscard]] osal::Duration getAutoReclaimCooldown() const noexcept;
+
         private:
             friend class BasePublisher<Publisher<MsgT>, MsgT>;
 
@@ -273,6 +286,11 @@ namespace comm {
              * @brief CRTP dropped-frame counter getter (pool drops plus serialization errors)
              */
             [[nodiscard]] std::uint64_t droppedCountImpl() const noexcept;
+
+            /***
+             * @brief reserve a pool slot, retrying once after throttled dead-subscriber reclamation
+             */
+            [[nodiscard]] std::optional<WriteHandle> tryReservePoolSlot() noexcept;
 
             /***
              * @brief validate `capacity` and `depth` and compute total shared-memory byte length
@@ -333,6 +351,16 @@ namespace comm {
              * @brief monotonic serialization error counter (`SerializedPool` mode)
              */
             std::uint64_t serialize_errors_ { 0 };
+
+            /***
+             * @brief optional automatic dead-subscriber reclamation cooldown (`0` = disabled)
+             */
+            osal::Duration auto_reclaim_cooldown_ { osal::Duration::zero() };
+
+            /***
+             * @brief monotonic timestamp of the last automatic reclamation scan
+             */
+            osal::MonotonicTimePoint last_reclaim_check_ { osal::MonotonicTimePoint::epoch() };
         };
 
     } // namespace ipc

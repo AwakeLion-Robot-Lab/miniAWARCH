@@ -1752,6 +1752,9 @@ TEST(IpcPubSubTest, MultiProcessPublisherRestartReconnectAndOldHandleSafety)
     ASSERT_TRUE(kept_epoch2_rh.has_value());
     EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->frame_id, 203U);
     EXPECT_EQ(kept_epoch2_rh->as<LargeImageMsg>()->pixels[0], 37U);
+
+    const std::string shm_name = "/aw_" + mar::comm::layout::encodeTopicSHMName(topic);
+    (void)::shm_unlink(shm_name.c_str());
 }
 
 TEST(IpcPubSubTest, SequentialReconnectAfterIncompatiblePublisher)
@@ -2193,6 +2196,168 @@ TEST(IpcPubSubTest, HeaderValidationCorruptTopicAndRegistryExhaustion)
         ASSERT_TRUE(wh.has_value());
         ASSERT_TRUE(pkt.commit(std::move(*wh), 4U));
         EXPECT_FALSE(sub.tryBorrow().has_value());
+    }
+}
+
+TEST(IpcPubSubTest, SubscriberRejectsZombieSegmentAndPublisherAutoReclaimsDeadSubscribers)
+{
+    {
+        const std::string topic = uniqueTopic("zombie_ctor");
+        int ready_pipe[2] { -1, -1 };
+        ASSERT_EQ(::pipe(ready_pipe), 0);
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0)
+        {
+            (void)::close(ready_pipe[0]);
+            Publisher<SmallImuMsg> pub(topic, 8U);
+            (void)pub.publish(SmallImuMsg { 11ULL, 1U, 0.0F, 0.0F, 0.0F, 0.0F, 0.0F, 9.81F });
+            const char c = 'R';
+            if (::write(ready_pipe[1], &c, 1) != 1)
+            {
+                ::_exit(2);
+            }
+            (void)::close(ready_pipe[1]);
+            for (;;)
+            {
+                ::pause();
+            }
+        }
+        (void)::close(ready_pipe[1]);
+        char sig = 0;
+        ASSERT_EQ(::read(ready_pipe[0], &sig, 1), 1);
+        (void)::close(ready_pipe[0]);
+        ASSERT_EQ(::kill(child, SIGKILL), 0);
+        int status = 0;
+        ASSERT_EQ(::waitpid(child, &status, 0), child);
+
+        EXPECT_THROW((Subscriber<SmallImuMsg>(topic)), std::runtime_error);
+        const std::string shm_name = "/aw_" + mar::comm::layout::encodeTopicSHMName(topic);
+        (void)::shm_unlink(shm_name.c_str());
+    }
+
+    {
+        const std::string topic = uniqueTopic("auto_reclaim");
+        int pub_created_pipe[2] { -1, -1 };
+        int sub_ready_pipe[2] { -1, -1 };
+        int pub_ready_pipe[2] { -1, -1 };
+        int pinned_pipe[2] { -1, -1 };
+        ASSERT_EQ(::pipe(pub_created_pipe), 0);
+        ASSERT_EQ(::pipe(sub_ready_pipe), 0);
+        ASSERT_EQ(::pipe(pub_ready_pipe), 0);
+        ASSERT_EQ(::pipe(pinned_pipe), 0);
+
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0)
+        {
+            (void)::close(pub_created_pipe[1]);
+            (void)::close(sub_ready_pipe[0]);
+            (void)::close(pub_ready_pipe[1]);
+            (void)::close(pinned_pipe[0]);
+            char created = 0;
+            if (::read(pub_created_pipe[0], &created, 1) != 1)
+            {
+                ::_exit(2);
+            }
+            (void)::close(pub_created_pipe[0]);
+            Subscriber<LargeImageMsg> sub(topic, ReceivePolicy::Sequential);
+            const char s = 'S';
+            if (::write(sub_ready_pipe[1], &s, 1) != 1)
+            {
+                ::_exit(3);
+            }
+            char go = 0;
+            if (::read(pub_ready_pipe[0], &go, 1) != 1)
+            {
+                ::_exit(4);
+            }
+            auto rh1 = sub.tryBorrow();
+            const char c1 = rh1.has_value() ? '1' : 'E';
+            if (::write(pinned_pipe[1], &c1, 1) != 1)
+            {
+                ::_exit(5);
+            }
+            if (::read(pub_ready_pipe[0], &go, 1) != 1)
+            {
+                ::_exit(6);
+            }
+            auto rh2 = sub.tryBorrow();
+            const char c2 = (rh1.has_value() && rh2.has_value()) ? 'P' : 'E';
+            if (::write(pinned_pipe[1], &c2, 1) != 1)
+            {
+                ::_exit(7);
+            }
+            (void)::close(sub_ready_pipe[1]);
+            (void)::close(pub_ready_pipe[0]);
+            (void)::close(pinned_pipe[1]);
+            for (;;)
+            {
+                ::pause();
+            }
+        }
+
+        struct ChildReaper {
+            pid_t pid { -1 };
+
+            void reapNow() noexcept
+            {
+                if (pid > 0)
+                {
+                    (void)::kill(pid, SIGKILL);
+                    int st = 0;
+                    (void)::waitpid(pid, &st, 0);
+                    pid = -1;
+                }
+            }
+
+            ~ChildReaper() noexcept
+            {
+                reapNow();
+            }
+        } reaper { child };
+
+        (void)::close(pub_created_pipe[0]);
+        (void)::close(sub_ready_pipe[1]);
+        (void)::close(pub_ready_pipe[0]);
+        (void)::close(pinned_pipe[1]);
+
+        Publisher<LargeImageMsg> pub(topic, 2U);
+        pub.setAutoReclaimCooldown(mar::osal::Duration::fromMilliseconds(5));
+        EXPECT_EQ(pub.getAutoReclaimCooldown(), mar::osal::Duration::fromMilliseconds(5));
+
+        const char created_sig = 'C';
+        ASSERT_EQ(::write(pub_created_pipe[1], &created_sig, 1), 1);
+        (void)::close(pub_created_pipe[1]);
+
+        char s_sig = 0;
+        ASSERT_EQ(::read(sub_ready_pipe[0], &s_sig, 1), 1);
+        (void)::close(sub_ready_pipe[0]);
+        ASSERT_EQ(s_sig, 'S');
+
+        ASSERT_TRUE(pub.publish(LargeImageMsg {}));
+        const char go1 = '1';
+        ASSERT_EQ(::write(pub_ready_pipe[1], &go1, 1), 1);
+        char sig1 = 0;
+        ASSERT_EQ(::read(pinned_pipe[0], &sig1, 1), 1);
+        ASSERT_EQ(sig1, '1');
+
+        ASSERT_TRUE(pub.publish(LargeImageMsg {}));
+        const char go2 = '2';
+        ASSERT_EQ(::write(pub_ready_pipe[1], &go2, 1), 1);
+        (void)::close(pub_ready_pipe[1]);
+
+        char sig = 0;
+        ASSERT_EQ(::read(pinned_pipe[0], &sig, 1), 1);
+        (void)::close(pinned_pipe[0]);
+        ASSERT_EQ(sig, 'P');
+
+        EXPECT_FALSE(pub.publish(LargeImageMsg {}));
+
+        reaper.reapNow();
+
+        mar::osal::sleepFor(mar::osal::Duration::fromMilliseconds(10));
+        EXPECT_TRUE(pub.publish(LargeImageMsg {}));
     }
 }
 

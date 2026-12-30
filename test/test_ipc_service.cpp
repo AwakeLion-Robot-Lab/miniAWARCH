@@ -1506,4 +1506,90 @@ TEST(IpcServiceTest, TransportDisconnectBackpressureAndSocketLimitEdgeCases)
     }
 }
 
+TEST(IpcServiceTest, HalfClosePipelinedDrainAndCallResilientTimeoutSemantics)
+{
+    {
+        const std::string name = uniqueSvc("half_close_pipe");
+        ServiceServer<AddRequest, AddResponse> srv(name);
+        srv.setHandler([](const AddRequest& r) {
+            return ServiceResult<AddResponse>::ok(AddResponse { r.a + r.b });
+        });
+
+        const int raw = connectRawServiceSocket(name);
+        ASSERT_GE(raw, 0);
+
+        using Header = mar::comm::ipc::details::service_frame_header_t;
+        using Kind = mar::comm::ipc::details::service_frame_kind_t;
+
+        constexpr std::size_t kPipeline = 6U;
+        for (std::size_t i = 1U; i <= kPipeline; ++i)
+        {
+            Header hdr {};
+            hdr.kind = static_cast<std::uint8_t>(Kind::Request);
+            hdr.request_id = i;
+            hdr.contract_hash = ServiceServer<AddRequest, AddResponse>::kContractHash;
+            hdr.payload_size = sizeof(AddRequest);
+            AddRequest req { static_cast<std::int32_t>(i), 100 };
+            ASSERT_GT(sendRawIovFrame(raw, hdr, &req, sizeof(req)), 0);
+        }
+        ASSERT_EQ(::shutdown(raw, SHUT_WR), 0);
+
+        std::size_t total_served = 0U;
+        for (int round = 0; round < 10 && total_served < kPipeline; ++round)
+        {
+            total_served += srv.process(2U);
+        }
+        EXPECT_EQ(total_served, kPipeline);
+        EXPECT_EQ(srv.getResponseCount(), kPipeline);
+
+        for (std::size_t i = 1U; i <= kPipeline; ++i)
+        {
+            Header rep_hdr {};
+            AddResponse rep_body {};
+            struct iovec iov[2] = {
+                { &rep_hdr, sizeof(rep_hdr) },
+                { &rep_body, sizeof(rep_body) },
+            };
+            struct msghdr m {};
+            m.msg_iov = iov;
+            m.msg_iovlen = 2U;
+            ASSERT_EQ(
+                ::recvmsg(raw, &m, 0),
+                static_cast<ssize_t>(sizeof(rep_hdr) + sizeof(rep_body))
+            );
+            EXPECT_EQ(rep_hdr.request_id, i);
+            EXPECT_EQ(rep_body.sum, static_cast<std::int32_t>(i) + 100);
+        }
+        (void)::close(raw);
+    }
+
+    {
+        const std::string name = uniqueSvc("slow_non_idempotent");
+        std::atomic<int> handler_calls { 0 };
+        ServiceServer<AddRequest, AddResponse> srv(name);
+        srv.setHandler([&](const AddRequest& r) {
+            handler_calls.fetch_add(1, std::memory_order_relaxed);
+            mar::osal::sleepFor(Duration::fromMilliseconds(45));
+            return ServiceResult<AddResponse>::ok(AddResponse { r.a + r.b });
+        });
+
+        std::atomic<bool> stop_srv { false };
+        std::thread srv_thread([&]() {
+            while (!stop_srv.load(std::memory_order_acquire))
+            {
+                (void)srv.processFor(Duration::fromMilliseconds(10));
+            }
+        });
+
+        ServiceClient<AddRequest, AddResponse> cli(name);
+        const auto res = cli.callResilient(AddRequest { 20, 22 }, Duration::fromMilliseconds(120));
+        ASSERT_TRUE(res.ok());
+        EXPECT_EQ(res.value->sum, 42);
+        EXPECT_EQ(handler_calls.load(), 1);
+
+        stop_srv.store(true, std::memory_order_release);
+        srv_thread.join();
+    }
+}
+
 } // namespace

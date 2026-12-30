@@ -189,6 +189,16 @@ namespace comm {
             };
 
             /***
+             * @brief concept satisfied by `flatc --gen-object-api --gen-name-strings` native tables
+             *        whose paired `TableType` exposes `GetFullyQualifiedName()`
+             */
+            template<typename T>
+            concept HasTableTypeFullyQualifiedNameCpt = requires {
+                typename T::TableType;
+                requires HasConstexprFullyQualifiedNameCpt<typename T::TableType>;
+            };
+
+            /***
              * @brief extract compiler-generated type signature string for `MsgT`
              */
             template<typename MsgT>
@@ -362,11 +372,19 @@ namespace comm {
         }
 
         /***
+         * @brief concept satisfied by zero-heap real-time payload types (`Inline` or `RawPool`)
+         */
+        template<typename T>
+        concept RTPayloadCpt = RawPODMessageCpt<T>
+            || (is_raw_variable_v<T> && RawPODMessageCpt<RawHeaderT<T>>);
+
+        /***
          * @brief customization point providing a stable explicit name for `MsgT`
          * @tparam MsgT message type
-         * @details uses `MsgT::GetFullyQualifiedName()` automatically when available (such as
-         *          `flatc --gen-name-strings` output), or falls back to compiler signature;
-         *          specialize `TypeTag<MyMsg>` to pin custom C++ type identity
+         * @details uses `MsgT::GetFullyQualifiedName()` or
+         *          `MsgT::TableType::GetFullyQualifiedName()` automatically when available
+         *          (`flatc --gen-name-strings`), or falls back to compiler signature; specialize
+         *          `TypeTag<MyMsg>` to pin custom C++ type identity
          */
         template<typename MsgT>
         struct TypeTag {
@@ -379,6 +397,10 @@ namespace comm {
                 if constexpr (details::HasConstexprFullyQualifiedNameCpt<MsgT>)
                 {
                     return MsgT::GetFullyQualifiedName();
+                }
+                else if constexpr (details::HasTableTypeFullyQualifiedNameCpt<MsgT>)
+                {
+                    return MsgT::TableType::GetFullyQualifiedName();
                 }
                 else
                 {
@@ -559,7 +581,8 @@ namespace comm {
             alignas(kCacheLineSize) std::atomic<TopicState> topic_state;
 
             /***
-             * @brief bitmask of claimed pool subscriber slots (`0..61`, guarded per bit by OFD lock)
+             * @brief bitmask of claimed pool subscriber slots (`0..61`, guarded per bit by OFD
+             *        lock)
              */
             std::atomic<std::uint64_t> active_sub;
 

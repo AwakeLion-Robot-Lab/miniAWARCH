@@ -25,6 +25,7 @@
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <optional>
 #include <stdexcept>
@@ -383,7 +384,8 @@ namespace comm {
         const char* key_pool { nullptr };
         std::byte* data_pool { nullptr };
         std::uint32_t bucket_mask { 0U };
-        std::unique_ptr<std::uint8_t[]> owned_slots;
+        mutable std::mutex slot_lock_mtx {};
+        std::unique_ptr<std::atomic<std::uint8_t>[]> owned_slots;
 
         explicit storage_t(osal::SHM<osal::SHMType::Normal>&& region) noexcept:
             shm(std::move(region))
@@ -516,7 +518,7 @@ namespace comm {
                 : nullptr;
             bucket_mask = header->bucket_count - 1U;
             owned_slots = (header->slot_count > 0U)
-                ? std::make_unique<std::uint8_t[]>(header->slot_count)
+                ? std::make_unique<std::atomic<std::uint8_t>[]>(header->slot_count)
                 : nullptr;
         }
 
@@ -590,7 +592,12 @@ namespace comm {
 
         void ensureSlotWriteLock(std::uint32_t slot_index)
         {
-            if (owned_slots[slot_index] != 0U)
+            if (owned_slots[slot_index].load(std::memory_order_acquire) != 0U)
+            {
+                return;
+            }
+            std::lock_guard<std::mutex> lock(slot_lock_mtx);
+            if (owned_slots[slot_index].load(std::memory_order_relaxed) != 0U)
             {
                 return;
             }
@@ -602,17 +609,22 @@ namespace comm {
                     "Blackboard: write lock for key is already held by another Blackboard instance"
                 );
             }
-            owned_slots[slot_index] = 1U;
+            owned_slots[slot_index].store(1U, std::memory_order_release);
         }
 
         void releaseSlotWriteLock(std::uint32_t slot_index) noexcept
         {
-            if (owned_slots[slot_index] == 0U)
+            if (owned_slots[slot_index].load(std::memory_order_acquire) == 0U)
             {
                 return;
             }
+            std::lock_guard<std::mutex> lock(slot_lock_mtx);
+            if (owned_slots[slot_index].load(std::memory_order_relaxed) == 0U)
+            {
+                return;
+            }
+            owned_slots[slot_index].store(0U, std::memory_order_release);
             (void)shm.unlockRange(slotLockOffset(slot_index), 1U);
-            owned_slots[slot_index] = 0U;
         }
 
         [[nodiscard]] const entry_t*

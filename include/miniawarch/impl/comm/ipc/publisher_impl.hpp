@@ -262,6 +262,43 @@ namespace comm {
         }
 
         template<typename MsgT>
+        inline void Publisher<MsgT>::setAutoReclaimCooldown(osal::Duration cooldown) noexcept
+        {
+            auto_reclaim_cooldown_ =
+                cooldown > osal::Duration::zero() ? cooldown : osal::Duration::zero();
+        }
+
+        template<typename MsgT>
+        inline osal::Duration Publisher<MsgT>::getAutoReclaimCooldown() const noexcept
+        {
+            return auto_reclaim_cooldown_;
+        }
+
+        template<typename MsgT>
+        inline std::optional<typename Publisher<MsgT>::WriteHandle>
+        Publisher<MsgT>::tryReservePoolSlot() noexcept
+        {
+            auto handle = pkt_->tryReserve();
+            if (handle || auto_reclaim_cooldown_ <= osal::Duration::zero())
+            {
+                return handle;
+            }
+            const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();
+            if (last_reclaim_check_ != osal::MonotonicTimePoint::epoch()
+                && (now - last_reclaim_check_) < auto_reclaim_cooldown_)
+            {
+                return std::nullopt;
+            }
+            last_reclaim_check_ = now;
+            const CleanupResult cleaned = cleanupDeadSubscribers();
+            if (cleaned.freed_slots == 0U)
+            {
+                return std::nullopt;
+            }
+            return pkt_->tryReserve();
+        }
+
+        template<typename MsgT>
         inline bool Publisher<MsgT>::publishImpl(const MsgT& msg) noexcept(!kSerializedMode)
             requires(!kRawVariable)
         {
@@ -285,7 +322,7 @@ namespace comm {
             }
             else if constexpr (kSerializedMode)
             {
-                auto handle = pkt_->tryReserve();
+                auto handle = tryReservePoolSlot();
                 if (!handle)
                 {
                     return false;
@@ -303,7 +340,7 @@ namespace comm {
             }
             else
             {
-                auto handle = pkt_->tryReserve();
+                auto handle = tryReservePoolSlot();
                 if (!handle)
                 {
                     return false;
@@ -318,7 +355,7 @@ namespace comm {
         Publisher<MsgT>::tryLoanImpl() noexcept
             requires(kChannelMode == layout::ChannelMode::RawPool)
         {
-            return pkt_->tryReserve();
+            return tryReservePoolSlot();
         }
 
         template<typename MsgT>

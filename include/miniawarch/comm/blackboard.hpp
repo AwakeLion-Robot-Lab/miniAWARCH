@@ -166,10 +166,46 @@ namespace comm {
              * @brief construct an unbound invalid handle
              */
             constexpr SlotHandle() noexcept = default;
-            constexpr SlotHandle(const SlotHandle&) noexcept = default;
-            constexpr SlotHandle(SlotHandle&&) noexcept = default;
-            constexpr SlotHandle& operator=(const SlotHandle&) noexcept = default;
-            constexpr SlotHandle& operator=(SlotHandle&&) noexcept = default;
+            constexpr SlotHandle(const SlotHandle&) noexcept
+                requires(kIsConst)
+            = default;
+            constexpr SlotHandle(const SlotHandle&)
+                requires(!kIsConst)
+            = delete;
+            constexpr SlotHandle(SlotHandle&& other) noexcept
+                requires(kIsConst)
+            = default;
+            constexpr SlotHandle(SlotHandle&& other) noexcept
+                requires(!kIsConst)
+                :
+                storage_(std::exchange(other.storage_, nullptr)),
+                ctrl_(std::exchange(other.ctrl_, nullptr)),
+                base_buf_(std::exchange(other.base_buf_, nullptr)),
+                slot_stride_(std::exchange(other.slot_stride_, 0U)),
+                slot_index_(std::exchange(other.slot_index_, 0U))
+            {}
+            constexpr SlotHandle& operator=(const SlotHandle&) noexcept
+                requires(kIsConst)
+            = default;
+            constexpr SlotHandle& operator=(const SlotHandle&)
+                requires(!kIsConst)
+            = delete;
+            constexpr SlotHandle& operator=(SlotHandle&& other) noexcept
+                requires(kIsConst)
+            = default;
+            constexpr SlotHandle& operator=(SlotHandle&& other) noexcept
+                requires(!kIsConst)
+            {
+                if (this != &other)
+                {
+                    storage_ = std::exchange(other.storage_, nullptr);
+                    ctrl_ = std::exchange(other.ctrl_, nullptr);
+                    base_buf_ = std::exchange(other.base_buf_, nullptr);
+                    slot_stride_ = std::exchange(other.slot_stride_, 0U);
+                    slot_index_ = std::exchange(other.slot_index_, 0U);
+                }
+                return *this;
+            }
 
             /***
              * @brief implicitly convert a writable handle into a read-only handle

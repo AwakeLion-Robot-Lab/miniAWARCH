@@ -77,6 +77,19 @@ namespace comm {
             ServicePayloadCpt<ServiceEmpty> && sizeof(ServiceEmpty) == 1U,
             "ServiceEmpty must be a 1-byte ServicePayloadCpt type"
         );
+    } // namespace ipc
+
+    namespace layout {
+        template<>
+        struct TypeTag<ipc::ServiceEmpty> {
+            static constexpr std::string_view getName() noexcept
+            {
+                return "mar.comm.ipc.ServiceEmpty";
+            }
+        };
+    } // namespace layout
+
+    namespace ipc {
 
         /***
          * @brief concept satisfied by service specification descriptors pairing request, response,
@@ -183,9 +196,11 @@ namespace comm {
         [[nodiscard]] constexpr std::string_view toString(ServiceError error) noexcept;
 
         /***
-         * @brief check whether `error` is transient and eligible for `callResilient()` retries
+         * @brief check whether `error` is a transient service failure class
          * @param error service error enumerator
          * @return `true` for `Timeout`, `NoServer`, and `Transport`; `false` otherwise
+         * @details `callResilient()` retries `NoServer` and `Transport` automatically, and
+         *          retries `Timeout` only when `RetryConfig::retry_on_timeout` is `true`.
          */
         [[nodiscard]] constexpr bool isTransientServiceError(ServiceError error) noexcept;
 
@@ -268,6 +283,17 @@ namespace comm {
              * @brief upper bound on exponential backoff sleep between retries
              */
             osal::Duration max_backoff { osal::Duration::fromMilliseconds(500) };
+
+            /***
+             * @brief optional per-attempt timeout cap (`<= 0` uses the full remaining budget)
+             */
+            osal::Duration attempt_timeout { osal::Duration::zero() };
+
+            /***
+             * @brief whether `ServiceError::Timeout` is retried (`false` prevents duplicating
+             *        non-idempotent requests already accepted by the server)
+             */
+            bool retry_on_timeout { false };
         };
 
         namespace details {
@@ -782,14 +808,15 @@ namespace comm {
             callResilient(const ReqT& req, osal::Duration total_timeout) noexcept;
 
             /***
-             * @brief invoke the service with bounded exponential backoff retries on transient errors
-             * @details retries only when `isTransientServiceError(err)` is `true` (`Timeout`,
-             *          `NoServer`, `Transport`); stops immediately on permanent errors
-             *          (`ServiceFailed`, `ContractMismatch`, `PayloadTooLarge`, `SerializeError`,
-             *          `DeserializeError`, `QueueFull`, `InvalidState`).
+             * @brief invoke the service with bounded exponential backoff retries on transient
+             *        errors
+             * @details retries `NoServer` and `Transport`, and retries `Timeout` only when
+             *          `retry.retry_on_timeout` is `true` (default `false`); stops immediately on
+             *          permanent errors (`ServiceFailed`, `ContractMismatch`, `PayloadTooLarge`,
+             *          `SerializeError`, `DeserializeError`, `QueueFull`, `InvalidState`).
              * @param req request payload
              * @param total_timeout total monotonic wall-clock budget across all attempts and sleeps
-             * @param retry retry count and backoff bounds
+             * @param retry retry count, per-attempt cap, timeout-retry flag, and backoff bounds
              * @return final `ServiceResult<RespT>`
              */
             [[nodiscard]] ServiceResult<RespT> callResilient(

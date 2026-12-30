@@ -2015,6 +2015,15 @@ TEST(BlackboardTest, SlotHandleReadIfChangedFastPathAndConcurrency)
     ASSERT_TRUE(final_snap.has_value());
     EXPECT_EQ(final_snap->seq, kIterations + 1ULL);
     EXPECT_EQ(final_snap->checksum, final_snap->seq ^ final_snap->x ^ final_snap->y);
+
+    static_assert(!std::is_copy_constructible_v<Blackboard::SlotHandle<std::uint64_t>>);
+    static_assert(!std::is_copy_assignable_v<Blackboard::SlotHandle<std::uint64_t>>);
+    static_assert(std::is_nothrow_move_constructible_v<Blackboard::SlotHandle<std::uint64_t>>);
+    static_assert(std::is_copy_constructible_v<Blackboard::SlotHandle<const std::uint64_t>>);
+
+    auto moved_w = std::move(w_handle);
+    EXPECT_FALSE(w_handle.isValid());
+    EXPECT_TRUE(moved_w.isValid());
 }
 
 } // namespace
