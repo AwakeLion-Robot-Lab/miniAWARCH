@@ -140,12 +140,17 @@ namespace comm {
 
             z_publisher_options_t pub_opts {};
             z_publisher_options_default(&pub_opts);
-            pub_opts.encoding = z_encoding_move(&enc_guard.enc);
             pub_opts.congestion_control = option.congestion_control;
             pub_opts.priority = option.priority;
             pub_opts.is_express = option.is_express;
 
+            details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+            if (!op.ok())
+            {
+                throw std::invalid_argument("ZenohPublisher requires an open ZenohSession");
+            }
             /* z_declare_publisher() steals pub_opts.encoding ownership even on error */
+            pub_opts.encoding = z_encoding_move(&enc_guard.enc);
             const z_result_t rc = z_declare_publisher(
                 session_state_->loan(),
                 &pub_,
@@ -167,7 +172,13 @@ namespace comm {
         inline ZenohPublisher<MsgT>::~ZenohPublisher() noexcept
         {
             if (z_internal_publisher_check(&pub_))
-                (void)z_undeclare_publisher(z_publisher_move(&pub_));
+            {
+                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                if (op.ok() || session_state_->waitUntilClosedIfSafe())
+                {
+                    (void)z_undeclare_publisher(z_publisher_move(&pub_));
+                }
+            }
             session_state_.reset();
         }
 
@@ -180,6 +191,7 @@ namespace comm {
         {
             if constexpr (kSerializedMode)
             {
+                std::lock_guard<std::mutex> ws_lk(workspace_mtx_);
                 const auto serialized = Serializer<MsgT>::serialize(
                     msg,
                     std::span<std::byte>(workspace_.get(), workspace_capacity_)
@@ -258,7 +270,8 @@ namespace comm {
         template<typename MsgT>
         inline bool ZenohPublisher<MsgT>::hasMatchingSubscribers() const noexcept
         {
-            if (!session_state_->isOpen())
+            details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+            if (!op.ok())
                 return false;
 #if Z_FEATURE_MATCHING == 1
             z_matching_status_t status {};
@@ -412,10 +425,15 @@ namespace comm {
             std::span<const std::byte> attachment
         ) noexcept
         {
-            if (!session_state_->isOpen() || bytes.size() > kMaxPayloadSize
-                || attachment.size() > kMaxPayloadSize
+            if (bytes.size() > kMaxPayloadSize || attachment.size() > kMaxPayloadSize
                 || (!bytes.empty() && bytes.data() == nullptr)
                 || (!attachment.empty() && attachment.data() == nullptr))
+            {
+                return recordDrop();
+            }
+
+            details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+            if (!op.ok())
             {
                 return recordDrop();
             }

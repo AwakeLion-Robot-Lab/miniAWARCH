@@ -21,7 +21,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
-#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -225,20 +224,79 @@ namespace comm {
              *          remain constructed even if `ZenohSession` closes or destructs early
              */
             struct zenoh_session_state_t {
+                static constexpr std::uint64_t kCloseBit = std::uint64_t { 1 } << 63U;
+                static constexpr std::uint8_t kPhaseOpen = 0U;
+                static constexpr std::uint8_t kPhaseClosing = 1U;
+                static constexpr std::uint8_t kPhaseClosed = 2U;
+
+                struct callback_frame_t {
+                    const zenoh_session_state_t* state { nullptr };
+                    callback_frame_t* prev { nullptr };
+                };
+
+                inline static thread_local callback_frame_t* tls_callback_head { nullptr };
+
+                struct callback_scope_t {
+                    callback_frame_t frame {};
+
+                    explicit callback_scope_t(const zenoh_session_state_t* state) noexcept:
+                        frame { state, tls_callback_head }
+                    {
+                        tls_callback_head = &frame;
+                    }
+
+                    ~callback_scope_t() noexcept
+                    {
+                        tls_callback_head = frame.prev;
+                    }
+
+                    callback_scope_t(const callback_scope_t&) = delete;
+                    callback_scope_t& operator=(const callback_scope_t&) = delete;
+                };
+
+                struct op_guard_t {
+                    const zenoh_session_state_t* state { nullptr };
+                    bool acquired { false };
+
+                    explicit op_guard_t(const zenoh_session_state_t* s) noexcept: state(s)
+                    {
+                        if (state != nullptr)
+                        {
+                            acquired = state->tryAcquireOp();
+                        }
+                    }
+
+                    ~op_guard_t() noexcept
+                    {
+                        if (acquired)
+                        {
+                            state->releaseOp();
+                        }
+                    }
+
+                    op_guard_t(const op_guard_t&) = delete;
+                    op_guard_t& operator=(const op_guard_t&) = delete;
+
+                    [[nodiscard]] bool ok() const noexcept
+                    {
+                        return acquired;
+                    }
+                };
+
                 /***
                  * @brief underlying `zenoh-pico` owned session handle
                  */
                 z_owned_session_t session {};
 
                 /***
-                 * @brief latch tracking whether `close()` has completed
+                 * @brief lock-free gate (MSB: close requested; low 63 bits: active session ops)
                  */
-                std::atomic<bool> closed { false };
+                mutable std::atomic<std::uint64_t> op_gate { 0ULL };
 
                 /***
-                 * @brief mutex serializing idempotent session close
+                 * @brief teardown phase synchronizing `z_close()` with post-close undeclares
                  */
-                std::mutex close_mtx;
+                std::atomic<std::uint8_t> close_phase { kPhaseOpen };
 
                 zenoh_session_state_t() noexcept;
                 ~zenoh_session_state_t() noexcept;
@@ -246,6 +304,10 @@ namespace comm {
                 zenoh_session_state_t(const zenoh_session_state_t&) = delete;
                 zenoh_session_state_t& operator=(const zenoh_session_state_t&) = delete;
 
+                [[nodiscard]] bool isOnCallbackThread() const noexcept;
+                [[nodiscard]] bool tryAcquireOp() const noexcept;
+                void releaseOp() const noexcept;
+                [[nodiscard]] bool waitUntilClosedIfSafe() const noexcept;
                 void close() noexcept;
                 [[nodiscard]] bool isOpen() const noexcept;
                 [[nodiscard]] const z_loaned_session_t* loan() const noexcept;

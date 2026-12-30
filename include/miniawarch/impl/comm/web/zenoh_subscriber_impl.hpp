@@ -98,6 +98,15 @@ namespace comm {
         }
 
         template<typename MsgT>
+        inline void ZenohSubscriber<MsgT>::dropHandlers() noexcept
+        {
+            if (z_internal_ring_handler_sample_check(&ring_handler_))
+                z_ring_handler_sample_drop(z_ring_handler_sample_move(&ring_handler_));
+            if (z_internal_fifo_handler_sample_check(&fifo_handler_))
+                z_fifo_handler_sample_drop(z_fifo_handler_sample_move(&fifo_handler_));
+        }
+
+        template<typename MsgT>
         inline bool ZenohSubscriber<MsgT>::recordDeserializeError() noexcept
         {
             deserialize_errors_.fetch_add(1U, std::memory_order_relaxed);
@@ -113,8 +122,7 @@ namespace comm {
             Base(topic),
             session_state_(details::zenoh_session_access_t::getState(session)),
             policy_(option.policy),
-            queue_depth_(option.queue_depth),
-            callback_mode_(false)
+            queue_depth_(option.queue_depth)
         {
             const z_view_keyexpr_t ke = initAndValidateEndpoint();
 
@@ -156,20 +164,27 @@ namespace comm {
             z_subscriber_options_t sub_opts {};
             z_subscriber_options_default(&sub_opts);
 
-            const z_result_t rc = z_declare_subscriber(
-                session_state_->loan(),
-                &sub_,
-                z_view_keyexpr_loan(&ke),
-                z_closure_sample_move(&closure),
-                &sub_opts
-            );
+            z_result_t rc = _Z_ERR_GENERIC;
+            {
+                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                if (!op.ok())
+                {
+                    dropHandlers();
+                    z_closure_sample_drop(z_closure_sample_move(&closure));
+                    throw std::invalid_argument("ZenohSubscriber requires an open ZenohSession");
+                }
+                rc = z_declare_subscriber(
+                    session_state_->loan(),
+                    &sub_,
+                    z_view_keyexpr_loan(&ke),
+                    z_closure_sample_move(&closure),
+                    &sub_opts
+                );
+            }
             if (rc != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
                 // GCOVR_EXCL_START
-                if (z_internal_ring_handler_sample_check(&ring_handler_))
-                    z_ring_handler_sample_drop(z_ring_handler_sample_move(&ring_handler_));
-                if (z_internal_fifo_handler_sample_check(&fifo_handler_))
-                    z_fifo_handler_sample_drop(z_fifo_handler_sample_move(&fifo_handler_));
+                dropHandlers();
                 throw std::runtime_error(
                     "ZenohSubscriber failed to declare pull subscriber (err="
                     + std::to_string(static_cast<int>(rc)) + ")"
@@ -187,7 +202,6 @@ namespace comm {
             Base(topic),
             session_state_(details::zenoh_session_access_t::getState(session)),
             policy_(ReceivePolicy::Sequential),
-            queue_depth_(0U),
             callback_mode_(true),
             callback_state_(std::make_unique<callback_state_t>())
         {
@@ -197,6 +211,7 @@ namespace comm {
                 throw std::invalid_argument("ZenohSubscriber callback must not be empty");
 
             callback_state_->callback = std::move(callback);
+            callback_state_->session_state = session_state_.get();
 
             z_owned_closure_sample_t closure {};
             z_internal_closure_sample_null(&closure);
@@ -210,13 +225,22 @@ namespace comm {
             z_subscriber_options_t sub_opts {};
             z_subscriber_options_default(&sub_opts);
 
-            const z_result_t rc = z_declare_subscriber(
-                session_state_->loan(),
-                &sub_,
-                z_view_keyexpr_loan(&ke),
-                z_closure_sample_move(&closure),
-                &sub_opts
-            );
+            z_result_t rc = _Z_ERR_GENERIC;
+            {
+                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                if (!op.ok())
+                {
+                    z_closure_sample_drop(z_closure_sample_move(&closure));
+                    throw std::invalid_argument("ZenohSubscriber requires an open ZenohSession");
+                }
+                rc = z_declare_subscriber(
+                    session_state_->loan(),
+                    &sub_,
+                    z_view_keyexpr_loan(&ke),
+                    z_closure_sample_move(&closure),
+                    &sub_opts
+                );
+            }
             if (rc != _Z_RES_OK) // GCOVR_EXCL_BR_LINE
             {
                 // GCOVR_EXCL_START
@@ -233,11 +257,14 @@ namespace comm {
         {
             /* undeclare waits for in-flight callbacks before releasing handler/callback/session */
             if (z_internal_subscriber_check(&sub_))
-                (void)z_undeclare_subscriber(z_subscriber_move(&sub_));
-            if (z_internal_ring_handler_sample_check(&ring_handler_))
-                z_ring_handler_sample_drop(z_ring_handler_sample_move(&ring_handler_));
-            if (z_internal_fifo_handler_sample_check(&fifo_handler_))
-                z_fifo_handler_sample_drop(z_fifo_handler_sample_move(&fifo_handler_));
+            {
+                details::zenoh_session_state_t::op_guard_t op(session_state_.get());
+                if (op.ok() || session_state_->waitUntilClosedIfSafe())
+                {
+                    (void)z_undeclare_subscriber(z_subscriber_move(&sub_));
+                }
+            }
+            dropHandlers();
             callback_state_.reset();
             session_state_.reset();
         }
@@ -483,6 +510,7 @@ namespace comm {
                 return; // GCOVR_EXCL_LINE
 
             auto* state = static_cast<callback_state_t*>(context);
+            details::zenoh_session_state_t::callback_scope_t cb_scope(state->session_state);
             try
             {
                 std::lock_guard<std::mutex> lk(state->mtx);

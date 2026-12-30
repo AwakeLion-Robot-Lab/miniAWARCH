@@ -218,6 +218,7 @@ namespace comm {
              */
             struct callback_state_t {
                 RawCallback callback {};
+                const details::zenoh_session_state_t* session_state { nullptr };
                 std::mutex mtx;
                 std::vector<std::byte> rx_buf {};
             };
@@ -259,6 +260,11 @@ namespace comm {
              * @brief null native handles, validate open session and keyexpr, and build view
              */
             [[nodiscard]] z_view_keyexpr_t initAndValidateEndpoint();
+
+            /***
+             * @brief drop any initialized pull-mode ring or FIFO sample handlers
+             */
+            void dropHandlers() noexcept;
 
             /***
              * @brief increment deserialization error counter and return `false`

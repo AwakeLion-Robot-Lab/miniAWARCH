@@ -20,7 +20,6 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
-#include <utility>
 
 // POSIX headers
 #include <pthread.h>
@@ -118,23 +117,109 @@ namespace comm {
                     z_session_drop(z_session_move(&session));
             }
 
+            inline bool zenoh_session_state_t::isOnCallbackThread() const noexcept
+            {
+                for (const callback_frame_t* cur = tls_callback_head; cur != nullptr;
+                     cur = cur->prev)
+                {
+                    if (cur->state == this)
+                    {
+                        return true;
+                    }
+                }
+                return false;
+            }
+
+            inline bool zenoh_session_state_t::tryAcquireOp() const noexcept
+            {
+                std::uint64_t gate = op_gate.load(std::memory_order_acquire);
+                for (;;)
+                {
+                    if ((gate & kCloseBit) != 0ULL)
+                    {
+                        return false;
+                    }
+                    if (op_gate.compare_exchange_weak(
+                            gate,
+                            gate + 1ULL,
+                            std::memory_order_acq_rel,
+                            std::memory_order_acquire
+                        ))
+                    {
+                        if (!z_internal_session_check(&session)
+                            || z_session_is_closed(z_session_loan(&session)))
+                        {
+                            releaseOp();
+                            return false;
+                        }
+                        return true;
+                    }
+                }
+            }
+
+            inline void zenoh_session_state_t::releaseOp() const noexcept
+            {
+                const std::uint64_t prev = op_gate.fetch_sub(1ULL, std::memory_order_acq_rel);
+                if ((prev & kCloseBit) != 0ULL && (prev & ~kCloseBit) == 1ULL)
+                {
+                    op_gate.notify_all();
+                }
+            }
+
+            inline bool zenoh_session_state_t::waitUntilClosedIfSafe() const noexcept
+            {
+                if (isOnCallbackThread())
+                {
+                    return close_phase.load(std::memory_order_acquire) == kPhaseClosed;
+                }
+                while (close_phase.load(std::memory_order_acquire) == kPhaseClosing)
+                {
+                    close_phase.wait(kPhaseClosing, std::memory_order_acquire);
+                }
+                return true;
+            }
+
             inline void zenoh_session_state_t::close() noexcept
             {
-                std::lock_guard<std::mutex> lk(close_mtx);
-                if (!closed.load(std::memory_order_acquire))
+                (void)op_gate.fetch_or(kCloseBit, std::memory_order_acq_rel);
+
+                std::uint8_t expected = kPhaseOpen;
+                if (close_phase.compare_exchange_strong(
+                        expected,
+                        kPhaseClosing,
+                        std::memory_order_acq_rel,
+                        std::memory_order_acquire
+                    ))
                 {
+                    if (isOnCallbackThread())
+                    {
+                        close_phase.store(kPhaseOpen, std::memory_order_release);
+                        close_phase.notify_all();
+                        return;
+                    }
+
+                    std::uint64_t gate = op_gate.load(std::memory_order_acquire);
+                    while ((gate & ~kCloseBit) != 0ULL)
+                    {
+                        op_gate.wait(gate, std::memory_order_acquire);
+                        gate = op_gate.load(std::memory_order_acquire);
+                    }
                     if (z_internal_session_check(&session))
+                    {
                         (void)z_close(z_session_loan_mut(&session), nullptr);
-                    closed.store(true, std::memory_order_release);
+                    }
+                    close_phase.store(kPhaseClosed, std::memory_order_release);
+                    close_phase.notify_all();
+                    return;
                 }
+
+                (void)waitUntilClosedIfSafe();
             }
 
             inline bool zenoh_session_state_t::isOpen() const noexcept
             {
-                if (closed.load(std::memory_order_acquire))
-                    return false;
-                return z_internal_session_check(&session)
-                    && !z_session_is_closed(z_session_loan(&session));
+                op_guard_t op(this);
+                return op.ok();
             }
 
             inline const z_loaned_session_t* zenoh_session_state_t::loan() const noexcept
@@ -332,7 +417,8 @@ namespace comm {
 
         inline std::string ZenohSession::getZID() const
         {
-            if (!isOpen())
+            details::zenoh_session_state_t::op_guard_t op(state_.get());
+            if (!op.ok())
                 return {};
 
             const z_id_t zid = z_info_zid(state_->loan());

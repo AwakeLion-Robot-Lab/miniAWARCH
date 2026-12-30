@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -100,7 +101,8 @@ namespace comm {
             static constexpr bool kSerializedMode = (kPayloadType == ZenohPayloadType::FlatBuffers);
 
             /***
-             * @brief compile-time maximum wire payload size enforced by `zenoh-pico` (`Z_FRAG_MAX_SIZE`)
+             * @brief compile-time maximum wire payload size enforced by `zenoh-pico`
+             *        (`Z_FRAG_MAX_SIZE`)
              */
             static constexpr std::size_t kMaxPayloadSize =
                 static_cast<std::size_t>(Z_FRAG_MAX_SIZE);
@@ -349,6 +351,11 @@ namespace comm {
              * @brief pre-allocated 64-byte-aligned FlatBuffers workspace (`nullptr` otherwise)
              */
             std::unique_ptr<std::byte[], aligned_workspace_deleter_t> workspace_ {};
+
+            /***
+             * @brief mutex serializing FlatBuffers `workspace_` encoding across concurrent callers
+             */
+            mutable std::mutex workspace_mtx_ {};
 
             /***
              * @brief workspace byte capacity (`0` when unused)

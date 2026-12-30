@@ -903,6 +903,70 @@ TEST(ZenohValidation, ClientFailureOptionsWrongSizesAndShortRawVariable)
             return var_sub.getDeserializeErrorCount() >= 1U;
         }));
     }
+
+    {
+        LoopbackSessionPair race_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("close_race");
+        mar::ZenohPublisher<mar::msg::LogT> fb_pub(*race_pair.listener, topic, 2048U);
+
+        std::atomic<bool> stop_pub { false };
+        std::vector<std::thread> writers;
+        for (int t = 0; t < 2; ++t)
+        {
+            writers.emplace_back([&, t]() {
+                mar::msg::LogT msg;
+                msg.tag = "close_race";
+                msg.message = "concurrent publish during close";
+                for (int i = 0; i < 64 && !stop_pub.load(std::memory_order_acquire); ++i)
+                {
+                    msg.seq = static_cast<std::uint64_t>(t * 1000 + i);
+                    (void)fb_pub.publish(msg);
+                }
+            });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        race_pair.listener->close();
+        stop_pub.store(true, std::memory_order_release);
+        for (std::thread& w : writers)
+        {
+            w.join();
+        }
+        EXPECT_FALSE(race_pair.listener->isOpen());
+    }
+
+    {
+        LoopbackSessionPair cb_pair;
+        const std::string topic = "test/zenoh/" + mar::test::uniqueTestName("cb_close_race");
+        mar::ZenohPublisher<PODSample> pub(*cb_pair.listener, topic);
+        mar::ZenohPublisher<PODSample> echo_pub(*cb_pair.connector, topic + "/echo");
+        std::atomic<bool> in_callback { false };
+        std::atomic<bool> allow_exit { false };
+
+        mar::ZenohSubscriber<PODSample> sub(
+            *cb_pair.connector,
+            topic,
+            [&](std::string_view, std::span<const std::byte>, std::string_view) {
+                in_callback.store(true, std::memory_order_release);
+                while (!allow_exit.load(std::memory_order_acquire))
+                {
+                    (void)cb_pair.connector->isOpen();
+                    (void)cb_pair.connector->getZID();
+                    (void)echo_pub.publish(PODSample { 1ULL, 1U, { 0.0F, 0.0F, 0.0F } });
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+            }
+        );
+
+        ASSERT_TRUE(waitUntil([&]() { return pub.hasMatchingSubscribers(); }));
+        ASSERT_TRUE(pub.publish(PODSample { 1ULL, 2U, { 1.0F, 2.0F, 3.0F } }));
+        ASSERT_TRUE(waitUntil([&]() { return in_callback.load(std::memory_order_acquire); }));
+
+        std::thread closer([&]() { cb_pair.connector->close(); });
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        allow_exit.store(true, std::memory_order_release);
+        closer.join();
+        EXPECT_FALSE(cb_pair.connector->isOpen());
+    }
 }
 
 } // namespace
