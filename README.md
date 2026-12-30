@@ -203,7 +203,7 @@ flowchart TB
 | `miniawarch-comm-ipc` | `include/miniawarch/comm/` | Wire layout, FlatBuffers slot serialization, tri-channel local IPC, local request/response services, shared blackboards, shared-memory coordinate transforms, and multi-sensor synchronizers. |
 | `miniawarch-comm-web` | `include/miniawarch/comm/web/` | Shallow `zenoh-pico` remote pub/sub wrappers reusing local topic names and borrowed shared-memory slices. |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/` | Built-in FlatBuffers schemas (`Header`, `Imu`, `Servo`, `Log`, `TransformBatch`) compiled into headers and compile-time traits. |
-| `miniawarch-core` | `include/miniawarch/core/` | Deterministic five-state lifecycle management (`Lifecycle`), composable base node (`Node`) with safety hooks, timing stats, and optional local IPC lifecycle control, multi-group scheduler/orchestrator (`Executor`), and self-driven real-time node (`RTNode`). |
+| `miniawarch-core` | `include/miniawarch/core/`, `include/miniawarch/miniawarch.hpp` | Deterministic five-state lifecycle management (`Lifecycle`), composable base node (`Node`) with safety hooks, timing stats, and optional local IPC lifecycle control, multi-group scheduler/orchestrator (`Executor`), self-driven real-time node (`RTNode`), and unified umbrella facade. |
 
 See [docs/design/README.md](docs/design/README.md) for the complete header map, memory layouts, and concurrency invariants.
 

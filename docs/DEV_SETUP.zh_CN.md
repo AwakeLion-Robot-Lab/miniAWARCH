@@ -119,6 +119,8 @@ xmake install -o /path/to/prefix
 
 安装内容包括公共头文件、`miniawarch/comm/msg/` 下生成的消息头文件、CMake 配置文件（`miniAWARCHConfig.cmake`、`miniAWARCHConfigVersion.cmake`、`*Targets.cmake`）和 `pkg-config` 的 `.pc` 文件。多架构系统可指定 `--libdir=lib64` 或 `--libdir=lib/aarch64-linux-gnu`。
 
+CMake 包（`find_package(miniAWARCH REQUIRED COMPONENTS ...)`）通过 `find_dependency()` 自动解析内部组件与第三方依赖（`Eigen3`、`manif`、`ryml`、`tinyxml2`、`flatbuffers`、`zenohpico`）。生成的 `.pc` 文件声明内部 `miniawarch-*` 组件依赖、编译选项与系统库；使用 `pkg-config` 接入 `miniawarch-utils`、`miniawarch-comm-ipc`、`miniawarch-comm-web` 或 `miniawarch-core` 时，需同时提供对应的第三方头文件与库路径。
+
 ## 实时内核与运行权限说明
 
 共享内存通信可以在标准 Linux 内核上运行。部署到开发板时，检查以下设置：

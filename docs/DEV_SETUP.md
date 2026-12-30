@@ -119,6 +119,8 @@ xmake install -o /path/to/prefix
 
 The installation includes public headers, generated message headers under `miniawarch/comm/msg/`, CMake package files (`miniAWARCHConfig.cmake`, `miniAWARCHConfigVersion.cmake`, `*Targets.cmake`), and `pkg-config` files. Set `--libdir=lib64` or `--libdir=lib/aarch64-linux-gnu` for a multiarch layout.
 
+CMake packages (`find_package(miniAWARCH REQUIRED COMPONENTS ...)`) resolve both internal components and third-party libraries (`Eigen3`, `manif`, `ryml`, `tinyxml2`, `flatbuffers`, `zenohpico`) through `find_dependency()`. Installed `.pc` files declare internal `miniawarch-*` component dependencies, compile flags, and system libraries; pass third-party include and library flags alongside `pkg-config` when consuming `miniawarch-utils`, `miniawarch-comm-ipc`, `miniawarch-comm-web`, or `miniawarch-core`.
+
 ## Real-time kernel and runtime permissions
 
 Shared-memory IPC runs on a standard Linux kernel. Check these settings on the target board:

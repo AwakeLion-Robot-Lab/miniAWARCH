@@ -349,8 +349,11 @@ namespace comm {
             requires tf::TreesContainPathCpt<ToT, typename PoseT::LinkType, Tree>;
 
         /***
-         * @brief iterate every managed directed edge in compile-time pack order with zero
-         *        allocation, invoking `visitor(const TransformEdgeSnapshot&)`
+         * @brief iterate every managed directed edge in compile-time pack order from the local
+         *        mirror with zero heap allocation, invoking `visitor(const TransformEdgeSnapshot&)`
+         * @details reads the local mirror without performing shared-memory synchronization; call
+         *          `DynamicTransform::syncAll()` beforehand when up-to-date dynamic edges are
+         *          needed
          */
         template<typename VisitorFn>
             requires std::invocable<VisitorFn&, const TransformEdgeSnapshot&>
@@ -1044,15 +1047,21 @@ namespace comm {
     /* --------------------------- Operations: Wire Batch Packing --------------------------- */
 
     /***
-     * @brief append all valid edges from one or more shared transform trees into a wire batch
-     *        object such as `mar::msg::TransformBatchT`
+     * @brief append all valid edges from one or more shared transform trees' local mirrors into a
+     *        FlatBuffers Object-API wire batch such as `mar::msg::TransformBatchT`
+     * @details allocates `TransformEdgeT` nodes and frame strings on the heap; invoke outside hard
+     *          real-time loops and call `DynamicTransform::syncAll()` beforehand to refresh dynamic
+     *          mirrors from shared memory
      */
     template<typename BatchT, SharedTransformCpt... SourceTs>
     void appendTransformEdges(BatchT& batch, const SourceTs&... sources);
 
     /***
-     * @brief construct and populate a wire transform batch object (such as
-     *        `mar::msg::TransformBatchT`) from one or more shared transform trees
+     * @brief construct and populate a FlatBuffers Object-API wire transform batch (such as
+     *        `mar::msg::TransformBatchT`) from one or more shared transform trees' local mirrors
+     * @details allocates header and edge objects on the heap; invoke outside hard real-time loops
+     *          and call `DynamicTransform::syncAll()` beforehand to refresh dynamic mirrors from
+     *          shared memory
      */
     template<typename BatchT, SharedTransformCpt... SourceTs>
     [[nodiscard]] BatchT packTransformBatch(

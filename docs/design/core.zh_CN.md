@@ -146,11 +146,11 @@ flowchart TB
 
 `Node` 在 `Lifecycle` 之上提供统一的虚函数钩子接口（`onInit()`、`onStart()`、`tick(const osal::TickInfo&)`、`onStop()`、`onShutdown()`、`enterSafeState()`、`onError(LifecycleState)`、`onRecover()`、`onTransition(const TransitionResult&)`），同时提供回调构造函数（`Node(name, callbacks, on_tick, opt)`）用于简洁的内联节点构建。子类直接将 `Publisher`、`Subscriber`、`Blackboard`、`Synchronizer` 与 `ServiceServer` 声明为自身成员（例如在 `onInit()` 中初始化 `std::optional<Publisher<T>>`，在 `onShutdown()` 中释放），保留对零拷贝 `tryLoan()` / `tryBorrow()`、`tryView()` 以及 `WaitSet` 文件描述符的直接访问能力。
 
-派生运行时类（例如 `RTNode`）通过专用的 `protected` 模板方法钩子扩展生命周期转移（`onAfterInit()`、`onBeforeStop()`、`onBeforeError()`、`onBeforeShutdown()`、`onAfterTransition()`、`isSelfDriven()`）：
+派生运行时类（例如 `RTNode`）通过专用的 `protected` 模板方法钩子扩展生命周期转移（`onBeforeInit()`、`onInitRollback()`、`onAfterInit()`、`onBeforeStop()`、`onBeforeError()`、`onBeforeShutdown()`、`onAfterShutdown()`、`onAfterTransition()`、`isSelfDriven()`）：
 
-- `onInit()` 优先执行；仅在其返回 `true` 后执行 `onAfterInit()` 以启动派生执行原语，随后 `Initialize` 落定到 `Ready`。
-- `onBeforeStop()`、`onBeforeError()` 与 `onBeforeShutdown()` 在 `isRunning()` 变为 `false` 之后、用户停机或故障钩子之前执行。
-- `onAfterTransition()` 在状态落定之后、用户 `onTransition()` 之前执行。
+- `onBeforeInit()` 最先执行以准备派生运行时资源；随后执行 `onInit()` 与 `onAfterInit()`，若其中任一步返回 `false` 或抛出异常，则调用 `onInitRollback()` 回滚前置框架资源，再由 `Lifecycle` 落定到 `Faulted`（`initialized == false`）。
+- `onBeforeStop()`、`onBeforeError()` 与 `onBeforeShutdown()` 在 `isRunning()` 变为 `false` 之后、用户停机或故障钩子之前执行；`onAfterShutdown()` 在 `stop()` 与 `shutdown()` 观测到 `isFinished()` 时执行，确保外部调用方能回收自关闭工作线程。
+- `onAfterTransition()` 在状态落定之后、用户 `onTransition()` 之前执行。当 `Executor` 将原始描述符触发器绑定到节点时，`Node::transition_wakeup_`（由冷路径 `transition_wakeup_mtx_` 保护）在成功状态转移后通知对应执行组的 `stop_event`，使纯 `EventDriven` 原始描述符触发器在 C++ 直接调用 `recover()` + `start()` 后即时解除静音。
 
 #### 有序 `enterSafeState()` 安全停机与异常安全的 `step()`
 
@@ -161,7 +161,7 @@ flowchart TB
 3. 无条件执行 `onError(prev_state)` 完成故障记录或恢复准备。
 4. 若第 2 步捕获到异常则重新抛出，由 `Lifecycle` 记录到 `TransitionResult::error_exception`。
 
-`Node::step(const osal::TickInfo& info) noexcept` 通过无锁静默期屏障（`step_gate_`，最高位 `kStepDrainBit` 加低 63 位在途步进计数，并与 `Lifecycle::packed_state_` 之间配对 `std::atomic_thread_fence(std::memory_order_seq_cst)`）保护每次 `tick(info)` 执行。在 `onStop()`、`onShutdown()` 或 `enterSafeState()` 执行前，`step_drain_guard_t` 置位 `kStepDrainBit` 并等待所有外部线程上的在途 `step()` 退出；而在 `tick()` 内部自触发的状态转移（`selfStepDepth() > 0`）改走 `lifecycle_.tryTransition()`（遇到 `Busy` 且请求为 `Fault` 时在 `tls_step_frame_t` 记录延迟故障并在退出守卫后补发），避免与外部并发停机发生 AB-BA 死锁。`step()` 捕获 `std::exception` 与非标准异常（挂载 `Logger*` 时以 `LogLevel::level::ERROR` 记录日志并触发 `fault()`），并将单调时钟测得的纳秒耗时写入独立缓存行的松弛原子统计字段（`tick_count_`、`last_tick_ns_` 与 `details::updateAtomicMax(max_tick_ns_, ...)`）。
+`Node::step(const osal::TickInfo& info) noexcept` 通过无锁静默期屏障（`step_gate_`，最高位 `kStepDrainBit` 加低 63 位在途步进计数，并与 `Lifecycle::packed_state_` 之间配对 `std::atomic_thread_fence(std::memory_order_seq_cst)`）保护每次 `tick(info)` 执行。在 `onStop()`、`onShutdown()` 或 `enterSafeState()` 执行前，`step_drain_guard_t` 置位 `kStepDrainBit` 并等待所有外部线程上的在途 `step()` 退出；而在 `tick()` 内部自触发的状态转移（`selfStepDepth() > 0`）改走 `lifecycle_.tryTransition()`（遇到 `Busy` 且请求为 `Fault` 时记录 `deferred_fault` 并在退出守卫后补发；每当 `tick()` 内的 `transition()` 或 `tryTransition()` 落定到 `LifecycleState::Faulted`（含直接 `fault()`、`tryTransition(Fault)` 或抛出异常的 `stop()`），则记录 `self_faulted`），既消除与外部并发停机的 AB-BA 死锁，又保证任意步进内故障均令 `step()` 返回 `false` 且不累加 `tick_count_`。`step()` 捕获 `std::exception` 与非标准异常（挂载 `Logger*` 时以 `LogLevel::level::ERROR` 记录日志并触发 `fault()`），并将单调时钟测得的纳秒耗时写入独立缓存行的松弛原子统计字段（`tick_count_`、`last_tick_ns_` 与 `details::updateAtomicMax(max_tick_ns_, ...)`）。
 
 #### 共享路径校验与按需启用的配置、日志和本地控制服务
 
@@ -180,7 +180,7 @@ flowchart TB
 1. **为什么 `Executor` 直接以 `Node*` 为调度单元，并与 `RTNode` 清晰分工？**
 
    - **现状依据**：[core/node.hpp](../../include/miniawarch/core/node.hpp) 已确定浅层封装边界：每个 `Node` 子类直接持有 `Publisher`、`Subscriber`、`Blackboard`、`Synchronizer` 与 `ServiceServer`，并对外暴露统一的 `bool step(const osal::TickInfo&) noexcept`、`isSelfDriven()` 与 `getLifecycleServiceWaitFD()` / `processLifecycleService()`。同时，[osal/thread.hpp](../../include/miniawarch/osal/thread.hpp) 已完整实现 `Thread`、`ThreadOption`（`Other`/`Batch`/`Idle`/`FIFO`/`RR`、`SCHED_RESET_ON_FORK`、`CPUSet`、有界线程内存、`prefault_bytes`、零堆启动握手）和 `lockProcessMemory()`。
-   - **设计方案**：`Executor` 直接编排 `Node*`、显式 `Event`/fd 触发器以及冷路径维护任务。当节点为被动节点（`isSelfDriven() == false`）时，由所属执行组线程按周期或事件触发 `node.step(info)`；当节点为自驱动节点（`isSelfDriven() == true`，例如规划中的 `RTNode`）时，`Executor` 仅将其纳入两阶段生命周期协调、`LifecycleService` 转发与故障巡检，不在执行器线程上重复步进。
+   - **设计方案**：`Executor` 直接编排 `Node*`、显式 `Event`/fd 触发器以及冷路径维护任务。当节点为被动节点（`isSelfDriven() == false`）时，由所属执行组线程按周期或事件触发 `node.step(info)`；当节点为自驱动节点（`isSelfDriven() == true`，例如 `RTNode`）时，`Executor` 仅将其纳入两阶段生命周期协调、`LifecycleService` 转发与故障巡检，不在执行器线程上重复步进。
 
 2. **如何用单一 `Executor` 同时适配单核开发板与多核实时隔离拓扑？**
 
@@ -195,7 +195,7 @@ flowchart TB
    - **现场问题**：高频单频控制循环追求最低 `clock_nanosleep(TIMER_ABSTIME)` 唤醒抖动；多频率混合组或需要监听 CAN/UART 套接字、`Event` 及 `LifecycleService` 描述符的组，则必须在一个阻塞点上同时等待“最近一个到期周期”和“任意就绪描述符”，且在收到 `SIGINT`/`SIGTERM` 时立刻唤醒，避免等待长周期（如 1 Hz 节点等满 1 秒）才退出。
    - **设计方案**：每个执行组内置一条异步信号安全的 `osal::Event stop_event_` 与一块定长 `osal::WaitSet`（单组上限由模板或固定配置决定，默认 `32` 槽），并按组内任务形态自动选择等待引擎：
      - **纯单频硬实时快速路径（`WaitStrategy::PeriodicTimer`）**：当执行组配置为 `WaitStrategy::PeriodicTimer` 且仅挂载同频周期节点、无外部 fd 时，循环通过共享 `details::waitNextPeriodicTick()` 驱动与 `stop_event_` 复用在 `WaitSet<2>` 中的可中断 `CLOCK_MONOTONIC` `timerfd`（`TFD_TIMER_ABSTIME`），以 O(1) 超时跳过与可选极短末尾 `spin_tail` 补偿产出 `TickInfo`，即便面对长周期也能即时响应 `requestStop()`。
-     - **统一混合等待路径（默认 `WaitStrategy::WaitSet`）**：将 `stop_event_` 与本组全部 `Event`/原始 fd（含维护组自动接入的节点 `getLifecycleServiceWaitFD()`）注册进 `WaitSet`。目标节点离开 `Running` 时经 `WaitSet::setFDEnabled()` O(1) 静音原始描述符触发器（防止水平触发 `ppoll` 忙等），节点生命周期代次变化时自动唤醒并恢复。每轮先扫描组内所有周期节点取最早到期时刻 `earliest = min(next_wakeup_i)`，再调用 `wait_set.waitUntil(earliest)`（若无周期节点则调用 `wait_set.wait()`）：
+     - **统一混合等待路径（默认 `WaitStrategy::WaitSet`）**：将 `stop_event_` 与本组全部 `Event`/原始 fd（含维护组自动接入的节点 `getLifecycleServiceWaitFD()`）注册进 `WaitSet`。目标节点离开 `Running` 时经 `WaitSet::setFDEnabled()` O(1) 静音原始描述符触发器（防止水平触发 `ppoll` 忙等）；`Executor` 将原始描述符触发节点的 `transition_wakeup_` 绑定至 `group->stop_event`（停机时在 `transition_wakeup_mtx_` 保护下同步清零），使 `LifecycleService` 远程指令与 C++ 直接调用 `recover()` + `start()` 均能即时唤醒执行组并恢复触发。每轮先扫描组内所有周期节点取最早到期时刻 `earliest = min(next_wakeup_i)`，再调用 `wait_set.waitUntil(earliest)`（若无周期节点则调用 `wait_set.wait()`）：
        - `stop_event_` 就绪：立刻退出等待循环，零延迟响应停机；
        - 外部 fd / `LifecycleService` fd 就绪：按 `ReadyEvent::tag` O(1) 定位目标节点，若为 `LifecycleService` 则调用 `processLifecycleService()`，若为事件驱动节点则构造 `TickInfo`（填充 `actual_wakeup` 与 `dt`）并调用 `node.step(info)`；
        - 周期节点到期（`now >= next_wakeup_i`）：按与 `PeriodicTimer` 相同的绝对相位网格计算 `missed_ticks`（O(1) 跳过已错过节拍，无累积漂移），按固定注册序调用 `node.step(info)`。
@@ -357,8 +357,8 @@ exec.spin();
 - `struct RTNodeOption`：`NodeOption node_option`、`osal::Duration period { 10 ms }`、`osal::Duration spin_tail {}`、`osal::ThreadOption thread_option`、`std::uint64_t page_fault_sample_interval { 0ULL }`。
 - `struct RTNodeStats`：`std::uint64_t cycle_count`、`std::uint64_t overrun_count`、`std::int64_t max_jitter_ns`、`std::int64_t max_cycle_ns`、`osal::PageFaultStats page_faults`。
 - `class RTNode : public Node`（`using Ptr = std::unique_ptr<RTNode>;`，不可拷贝、不可移动，`isSelfDriven() == true`）：
-  - `onAfterInit()` 经 `details::scoped_timer_fd_t` 创建 `CLOCK_MONOTONIC` `timerfd` 并拉起独立 `osal::Thread` 进入空闲 `wake_event_` 等待门控。
-  - `onAfterTransition()` 在进入 `Running` 时置位 `run_enabled_` 并唤醒 `wake_event_`；`onBeforeStop()` 与 `onBeforeError()` 立即暂停并唤醒工作线程；`onBeforeShutdown()` 退出并回收工作线程。
+  - `onBeforeInit()` 在用户 `onInit()` 执行之前经 `details::scoped_timer_fd_t` 创建 `CLOCK_MONOTONIC` `timerfd` 并拉起独立 `osal::Thread` 进入空闲 `wake_event_` 等待门控；若 `onInit()` 或 `onAfterInit()` 返回 `false` 或抛出异常，则由 `onInitRollback()` 停机并回收工作线程。
+  - `onAfterTransition()` 在进入 `Running` 时置位 `run_enabled_` 并唤醒 `wake_event_`；`onBeforeStop()` 与 `onBeforeError()` 立即暂停并唤醒工作线程；`onBeforeShutdown()` 与 `onAfterShutdown()` 在外部调用路径退出并回收工作线程，而在 `tick()` 内自调用 `shutdown()` 时将关闭 `timer_fd_` 与清零 `worker_tid_` 推迟到 `runWorkerLoop()` 退出前执行。
   - 工作循环与 `Executor` 共用 `details::waitNextPeriodicTick()` 与 `details::rt_loop_telemetry_t`（`run_enabled_` 仅由生命周期钩子与 `stopWorkerThread()` 修改，防止高频 `stop()` -> `start()` 丢失启动唤醒）。重写 `tick()` 或虚钩子的派生类必须在派生类析构前显式调用 `stop()` 或 `shutdown()`；未派生的回调驱动 `RTNode` 可在 `~RTNode()` 中无回调安全停机并回收工作线程。
 
 ## 实现与内存布局

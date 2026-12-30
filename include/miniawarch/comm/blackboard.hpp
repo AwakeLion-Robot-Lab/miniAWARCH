@@ -146,7 +146,10 @@ namespace comm {
          * @tparam T trivially copyable standard-layout payload type (`const U` prunes writes)
          * @details bound once via `Blackboard::resolve<T>(key)` after schema validation. Remains
          *          valid across moves of the owning `Blackboard` (whose mapped `scope_t` resides
-         *          on the heap) and must not outlive that `Blackboard` instance.
+         *          on the heap) and must not outlive that `Blackboard` instance. Per-slot write
+         *          exclusivity is enforced across distinct `Blackboard` instances via Linux OFD
+         *          byte locks; callers sharing one `Blackboard` instance must serialize writes to
+         *          the same key.
          */
         template<typename T>
             requires layout::RawPODMessageCpt<std::remove_const_t<T>>
@@ -510,6 +513,9 @@ namespace comm {
          * @tparam T expected payload type (`const U` produces a read-only handle)
          * @param key entry key or local alias
          * @return bound `SlotHandle<T>` targeting the resolved `LocalData` slot
+         * @details write exclusivity is tracked per `Blackboard` instance via Linux OFD locks;
+         *          same-instance handles and `set()` calls targeting the same key share that
+         *          instance's lock ownership and must be serialized by the caller.
          * @throw std::invalid_argument empty `key`
          * @throw std::logic_error called before `create()` or on a moved-from `Blackboard`
          * @throw std::out_of_range `key` does not exist in this blackboard or its ancestor chain

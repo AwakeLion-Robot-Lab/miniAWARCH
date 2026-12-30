@@ -146,7 +146,7 @@ const auto stats = logger.getStats();
 ![miniAWARCH 双队列异步日志流水线](../assets/diagrams/utils-logger-pipeline.zh_CN.svg)
 
 - 定长内联 `LogEvent`（单调与墙上微秒时间戳、缓存 PID/TID、源码位置、序号、内联 `host_`/`tag_`/`msg_`、`isTruncated()`）。
-- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、`config_slot_t::data` / `async_state_t::running` / `appender_list_mtx_` 按 64 字节缓存行隔离、`work_seq`/`flush_seq` 采用 `Acquire-Release` 唤醒同步（`active_config_slot_`/`readers` 保留 Dekker `seq_cst` 语义，且 `flush()` 先读取 `flush_seq` 再检查 `worker_active`）、严格遵守 `lifecycle_mtx -> appender_call_mtx_ -> appender_list_mtx_` 锁序防止 `drainBatch()` 期间移除输出端引发悬空访问、经 `pthread_atfork` 子进程 `fork_epoch` 与原子 `owner_fork_epoch` / `worker_joinable` 刷新缓存 PID/TID 并防止 `fork()` 后子进程 `flush()`/`stop()` 挂起、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
+- 按需分配 `async_state_`（`Option::async == false` 时跳过队列分配）、`sizeof(Logger) <= 512`、`config_slot_t::data` / `async_state_t::running` / `appender_list_mtx_` 按 64 字节缓存行隔离、`work_seq`/`flush_seq` 采用 `Acquire-Release` 唤醒同步（`active_config_slot_`/`readers` 保留 Dekker `seq_cst` 语义，且 `flush()` 先读取 `flush_seq` 再检查 `worker_active`）、严格遵守 `lifecycle_mtx -> appender_call_mtx_ -> appender_list_mtx_` 锁序防止 `drainBatch()` 期间移除输出端引发悬空访问、经 `pthread_atfork` 子进程 `fork_epoch` 与 `invalidateIfForked()`（基于原子 `owner_fork_epoch` 与 `worker_joinable`）刷新缓存 PID/TID，拒绝子进程重启继承异步日志（`start()` 抛出 `std::runtime_error`）并防止 `fork()` 后 `flush()`/`stop()` 挂起、按页对齐的 `worker_stack_size`（默认 `kDefaultWorkerStackSize = 256 KiB`、`getMinWorkerStackSize()`）、`getStats()` 返回 `Logger::Stats`、无锁双缓冲运行期过滤、线程局部重入防死锁守卫、`ConsoleAppender`（`setColorEnabled()`）、按体积轮转 `FileAppender`、非阻塞 POSIX `TCPAppender`（`Option`、`TCPLogFormat::JSONLine` / `PlainText`、预解析多地址连接、有界超时、限频重连与 `getDroppedCount()` / `getWriteErrors()` / `getReconnectCount()` / `isConnected()`）、`hexdump()` 与 `AssertHook`。
 
 ### 经校验实时参数快照（`utils/param`）
 
@@ -173,7 +173,7 @@ const auto stats = logger.getStats();
 
 ### 硬件加速 CRC（`utils/crc`）
 
-- 覆盖 8/16/32 位宽（`CRCWidthCpt`）的 `CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>`：内置 `CRC8`、`CRC8Maxim`、`CRC16CCITT`、`CRC16Modbus`、`CRC32`、`CRC32C`；x86_64 AVX-512 `VPCLMULQDQ`/`PCLMULQDQ`/`SSE4.2` 与 AArch64 ARMv8 `+crc` 运行期自动分派；编译期 `constexpr` `Slicing-by-8` 软件路径；`compute()`、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine()`、`crc32cCombine()`）。
+- 覆盖 8/16/32 位宽（`CRCWidthCpt`）的 `CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>`：内置 `CRC8`、`CRC8Maxim`、`CRC16CCITT`、`CRC16Modbus`、`CRC32`、`CRC32C`；x86_64 AVX-512 `VPCLMULQDQ`（采用 `_mm512_zextsi128_si512` 显式零扩展初始状态）/`PCLMULQDQ`/`SSE4.2` 与 AArch64 ARMv8 `+crc` 运行期自动分派；编译期 `constexpr` `Slicing-by-8` 软件路径；`compute()`、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine()`、`crc32cCombine()`）。
 
 ### 坐标变换（`utils/tf_traits`）
 

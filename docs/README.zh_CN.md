@@ -204,7 +204,7 @@ flowchart TB
 | `miniawarch-comm-ipc`  | `include/miniawarch/comm/`                            | 协议布局、FlatBuffers 槽内序列化、三通道本地共享内存通信、本地请求应答服务、层级共享黑板、共享内存坐标变换与多传感器同步器。                                                                       |
 | `miniawarch-comm-web`  | `include/miniawarch/comm/web/`                        | 基于 `zenoh-pico` 的浅层远程发布订阅封装，复用本地话题名与共享内存借用切片。                                                                                                                       |
 | `miniawarch-comm-msgs` | `include/miniawarch/comm/msg/`                        | 内置 FlatBuffers 消息 Schema（`Header`、`Imu`、`Servo`、`Log`、`TransformBatch`），在构建期生成头文件与编译期类型特征。                                                                            |
-| `miniawarch-core`      | `include/miniawarch/core/`                            | 确定性五态生命周期状态机（`Lifecycle`）、可组合基础节点（`Node`，含安全停机钩子、执行耗时统计与可选本地生命周期控制服务）、多执行组调度编排器（`Executor`）以及自驱动实时节点（`RTNode`）。          |
+| `miniawarch-core`      | `include/miniawarch/core/`、`include/miniawarch/miniawarch.hpp` | 确定性五态生命周期状态机（`Lifecycle`）、可组合基础节点（`Node`，含安全停机钩子、执行耗时统计与可选本地生命周期控制服务）、多执行组调度编排器（`Executor`）、自驱动实时节点（`RTNode`）以及统一聚合门面。 |
 
 完整头文件清单、内存布局与跨层不变式见[设计文档总览](design/README.zh_CN.md)。
 
