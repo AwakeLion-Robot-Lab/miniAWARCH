@@ -590,18 +590,18 @@ namespace utils {
         /***
          * @brief destructor closing owned file descriptors when configured
          */
-        ~ConsoleAppender() override;
+        inline ~ConsoleAppender() override;
 
         /***
          * @brief format and write a log event directly to the file descriptor
          * @param event log event to write
          */
-        void append(const LogEvent& event) noexcept override;
+        inline void append(const LogEvent& event) noexcept override;
 
         /***
          * @brief no-op flush (`append()` writes directly to `fd_` without user-space buffering)
          */
-        void flush() noexcept override;
+        inline void flush() noexcept override;
 
         /***
          * @brief get cumulative failed `write()` count
@@ -672,18 +672,18 @@ namespace utils {
         /***
          * @brief destructor flushing buffered bytes and closing the log file
          */
-        ~FileAppender() override;
+        inline ~FileAppender() override;
 
         /***
          * @brief buffer, rotate as needed, and write a formatted log event
          * @param event log event to persist
          */
-        void append(const LogEvent& event) noexcept override;
+        inline void append(const LogEvent& event) noexcept override;
 
         /***
          * @brief flush buffered bytes to the file descriptor and run `fsync()` if enabled
          */
-        void flush() noexcept override;
+        inline void flush() noexcept override;
 
         /***
          * @brief update size rotation threshold in bytes (0 disables rotation)
@@ -915,18 +915,18 @@ namespace utils {
         /***
          * @brief destructor closing the active TCP socket if open
          */
-        ~TCPAppender() override;
+        inline ~TCPAppender() override;
 
         /***
          * @brief encode and transmit a structured log event over TCP without heap allocation
          * @param event log event to emit
          */
-        void append(const LogEvent& event) noexcept override;
+        inline void append(const LogEvent& event) noexcept override;
 
         /***
          * @brief no-op flush (`append()` transmits directly with `TCP_NODELAY`)
          */
-        void flush() noexcept override;
+        inline void flush() noexcept override;
 
         /***
          * @brief check whether the TCP socket is currently connected
@@ -1531,7 +1531,8 @@ namespace utils {
             std::atomic<bool> worker_active { false };
             std::mutex lifecycle_mtx;
             pthread_t worker {};
-            bool worker_joinable { false };
+            std::atomic<bool> worker_joinable { false };
+            std::atomic<std::uint64_t> owner_fork_epoch { 0ULL };
         };
 
         /***
@@ -1556,7 +1557,7 @@ namespace utils {
         };
 
         /***
-         * @brief thread-local pointer detecting re-entrant `stop()` from an appender callback
+         * @brief thread-local pointer guarding re-entrant lifecycle/appender calls inside callbacks
          */
         inline static thread_local const Logger* active_worker_logger_ = nullptr;
 

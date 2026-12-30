@@ -41,6 +41,7 @@
 #include <poll.h>
 #include <pthread.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 // GoogleTest library
@@ -2097,6 +2098,71 @@ TEST(LoggerAsync, ConcurrentSubmitRaceWithStopAndFlush)
         const std::uint64_t total_accepted = accepted.load(std::memory_order_acquire);
         EXPECT_GT(total_accepted, 0U);
         EXPECT_EQ(cap.count(), total_accepted);
+    }
+
+    {
+        Logger logger(
+            "appender-remove-race",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 128U, .critical_capacity = 16U, .async = true }
+        );
+        logger.start();
+
+        std::atomic<bool> stop_flag { false };
+        std::thread producer([&]() {
+            while (!stop_flag.load(std::memory_order_acquire))
+            {
+                (void)logger.log(LogLevel::level::INFO, "rem", "payload");
+            }
+        });
+
+        for (int iter = 0; iter < 50; ++iter)
+        {
+            auto ephemeral = std::make_unique<CaptureAppender>();
+            logger.setAppender(ephemeral.get());
+            std::this_thread::sleep_for(std::chrono::microseconds(200));
+            logger.removeAppender(ephemeral.get());
+            ephemeral.reset();
+        }
+
+        stop_flag.store(true, std::memory_order_release);
+        producer.join();
+        logger.stop();
+    }
+
+    {
+        CaptureAppender parent_cap;
+        Logger forked_logger(
+            "fork-safe",
+            LogLevel::level::VERBOSE,
+            Logger::Option { .normal_capacity = 32U, .critical_capacity = 8U, .async = true }
+        );
+        forked_logger.setAppender(&parent_cap);
+        forked_logger.start();
+        ASSERT_TRUE(forked_logger.log(LogLevel::level::INFO, "parent", "before fork"));
+        forked_logger.flush();
+
+        const pid_t parent_pid = ::getpid();
+        const pid_t child = ::fork();
+        ASSERT_GE(child, 0);
+        if (child == 0)
+        {
+            forked_logger.flush();
+            forked_logger.stop();
+            LogEvent child_ev;
+            child_ev.captureRuntimeContext();
+            const bool pid_ok =
+                child_ev.getPID() == static_cast<std::uint32_t>(::getpid())
+                && child_ev.getPID() != static_cast<std::uint32_t>(parent_pid);
+            ::_exit(pid_ok ? 0 : 1);
+        }
+
+        int status = 0;
+        ASSERT_EQ(::waitpid(child, &status, 0), child);
+        ASSERT_TRUE(WIFEXITED(status));
+        EXPECT_EQ(WEXITSTATUS(status), 0);
+        forked_logger.stop();
+        forked_logger.removeAppender(&parent_cap);
     }
 }
 

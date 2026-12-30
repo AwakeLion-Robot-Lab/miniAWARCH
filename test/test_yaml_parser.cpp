@@ -881,6 +881,25 @@ seq_items:
     }
     EXPECT_THROW(qcfg.save(blocker / "out.yaml"), std::runtime_error);
     EXPECT_THROW((void)YAMLConfig::fromFile(blocker), std::runtime_error);
+
+    /* Multiline literal and folded block scalars survive document unwrap and compaction */
+    const std::string block_yaml =
+        "---\n"
+        "literal: |\n"
+        "  line_one\n"
+        "  line_two\n"
+        "folded: >\n"
+        "  part_a\n"
+        "  part_b\n";
+    YAMLConfig block_cfg = YAMLConfig::fromString(block_yaml);
+    for (int i = 0; i < 64; ++i)
+    {
+        block_cfg.set("churn", std::string(64U, static_cast<char>('a' + (i % 26))));
+    }
+    const std::string dumped = block_cfg.toString();
+    const YAMLConfig reloaded = YAMLConfig::fromString(dumped);
+    EXPECT_EQ(reloaded.get<std::string>("literal"), "line_one\nline_two\n");
+    EXPECT_EQ(reloaded.get<std::string>("folded"), "part_a part_b\n");
 }
 
 } // namespace

@@ -1093,9 +1093,10 @@ namespace utils {
                 {
                     const ryml::id_type dst_ch = dst.append_child(dst_id);
                     dst.set_key(dst_ch, copyToArena(dst, src.key(ch)));
-                    if (src.is_key_quoted(ch))
+                    const ryml::NodeType key_style = src.type(ch) & ryml::KEY_STYLE;
+                    if (key_style != ryml::NOTYPE)
                     {
-                        dst.set_key_style(dst_ch, ryml::KEY_DQUO);
+                        dst.set_key_style(dst_ch, key_style);
                     }
                     cloneSubtree(src, ch, dst, dst_ch);
                 }
@@ -1130,9 +1131,10 @@ namespace utils {
                 else
                 {
                     dst.set_val(dst_id, copyToArena(dst, src.val(src_id)));
+                    const ryml::NodeType val_style = src.type(src_id) & ryml::VAL_STYLE;
                     dst.set_val_style(
                         dst_id,
-                        src.is_val_quoted(src_id) ? ryml::VAL_DQUO : ryml::VAL_PLAIN
+                        val_style != ryml::NOTYPE ? val_style : ryml::VAL_PLAIN
                     );
                 }
             }

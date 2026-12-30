@@ -111,24 +111,60 @@ namespace utils {
             return rc;
         }
 
+        inline std::atomic<std::uint64_t>& forkEpochStorage() noexcept
+        {
+            static std::atomic<std::uint64_t> epoch { 0ULL };
+            return epoch;
+        }
+
+        inline void onForkChild() noexcept
+        {
+            forkEpochStorage().fetch_add(1ULL, std::memory_order_relaxed);
+        }
+
+        inline std::uint64_t currentForkEpoch() noexcept
+        {
+            static const int atfork_registered = ::pthread_atfork(nullptr, nullptr, &onForkChild);
+            (void)atfork_registered;
+            return forkEpochStorage().load(std::memory_order_relaxed);
+        }
+
         inline std::uint32_t currentPid() noexcept
         {
-            static const std::uint32_t cached_pid = static_cast<std::uint32_t>(::getpid());
-            return cached_pid;
+            struct pid_cache_t {
+                std::uint64_t epoch { std::numeric_limits<std::uint64_t>::max() };
+                std::uint32_t pid { 0U };
+            };
+            thread_local pid_cache_t cache {};
+            const std::uint64_t epoch = currentForkEpoch();
+            if (cache.epoch != epoch)
+            {
+                cache.pid = static_cast<std::uint32_t>(::getpid());
+                cache.epoch = epoch;
+            }
+            return cache.pid;
         }
 
         inline std::uint32_t currentTid() noexcept
         {
-            thread_local const std::uint32_t cached_tid = []() noexcept -> std::uint32_t {
+            struct tid_cache_t {
+                std::uint64_t epoch { std::numeric_limits<std::uint64_t>::max() };
+                std::uint32_t tid { 0U };
+            };
+            thread_local tid_cache_t cache {};
+            const std::uint64_t epoch = currentForkEpoch();
+            if (cache.epoch != epoch)
+            {
 #if defined(SYS_gettid)
-                return static_cast<std::uint32_t>(::syscall(SYS_gettid));
+                cache.tid = static_cast<std::uint32_t>(::syscall(SYS_gettid));
 #else
-                return static_cast<std::uint32_t>(
+                cache.tid = static_cast<std::uint32_t>(
                     reinterpret_cast<std::uintptr_t>(::pthread_self())
                 );
 #endif
-            }();
-            return cached_tid;
+                cache.epoch = epoch;
+            }
+            return cache.tid;
         }
 
         struct line_builder_t {
@@ -413,7 +449,8 @@ namespace utils {
 
     inline void LogEvent::captureRuntimeContext() noexcept
     {
-        monotonic_us_ = static_cast<std::uint64_t>(details::logger_detail::clockUs(CLOCK_MONOTONIC));
+        monotonic_us_ =
+            static_cast<std::uint64_t>(details::logger_detail::clockUs(CLOCK_MONOTONIC));
         realtime_us_ = details::logger_detail::clockUs(CLOCK_REALTIME);
         pid_ = details::logger_detail::currentPid();
         tid_ = details::logger_detail::currentTid();
@@ -759,8 +796,7 @@ namespace utils {
 
     inline ConsoleAppender::ConsoleAppender(std::string_view stream_type):
         BaseAppender(LogLevel::level::VERBOSE, kLogFmtDefault, true),
-        fd_(resolveStreamFd(stream_type)),
-        close_on_destroy_(false)
+        fd_(resolveStreamFd(stream_type))
     {}
 
     inline ConsoleAppender::ConsoleAppender(int fd, bool close_on_destroy):
@@ -947,14 +983,17 @@ namespace utils {
         std::array<char, kPathCapacity + 1> dir_buf {};
         std::memcpy(dir_buf.data(), file_path_.data(), file_path_len_ + 1U);
 
-        /* walk intermediate '/' separators and create missing parent directories */
         for (std::size_t i = 1U; i < file_path_len_; ++i)
         {
             if (dir_buf[i] == '/')
             {
                 dir_buf[i] = '\0';
                 if (::mkdir(dir_buf.data(), 0755) != 0 && errno != EEXIST)
-                    details::logger_detail::throwErrno("FileAppender failed to create parent directory");
+                {
+                    details::logger_detail::throwErrno(
+                        "FileAppender failed to create parent directory"
+                    );
+                }
                 dir_buf[i] = '/';
             }
         }
@@ -1488,9 +1527,16 @@ namespace utils {
                 options_.normal_capacity,
                 options_.critical_capacity
             );
+            async_state_->owner_fork_epoch.store(
+                details::logger_detail::currentForkEpoch(),
+                std::memory_order_release
+            );
         }
 
-        name_len_ = details::logger_detail::copyBounded(name_, name.empty() ? std::string_view("root") : name);
+        name_len_ = details::logger_detail::copyBounded(
+            name_,
+            name.empty() ? std::string_view("root") : name
+        );
         initHostname();
     }
 
@@ -1585,10 +1631,10 @@ namespace utils {
         if (st.running.load(std::memory_order_acquire))
             return;
 
-        if (st.worker_joinable) // GCOVR_EXCL_BR_LINE
+        if (st.worker_joinable.load(std::memory_order_acquire)) // GCOVR_EXCL_BR_LINE
         { // GCOVR_EXCL_START
             (void)::pthread_join(st.worker, nullptr);
-            st.worker_joinable = false;
+            st.worker_joinable.store(false, std::memory_order_release);
         } // GCOVR_EXCL_STOP
 
         details::logger_detail::pthread_attr_guard_t attr_guard;
@@ -1610,7 +1656,10 @@ namespace utils {
 
         const std::uint64_t prev_sub =
             st.submission_state.fetch_and(~kStoppedMask, std::memory_order_release);
-        /* publish active/running state before launching background worker thread */
+        st.owner_fork_epoch.store(
+            details::logger_detail::currentForkEpoch(),
+            std::memory_order_release
+        );
         st.worker_active.store(true, std::memory_order_release);
         st.running.store(true, std::memory_order_release);
         const int rc = ::pthread_create(&st.worker, &attr_guard.attr, &Logger::workerEntry, this);
@@ -1628,7 +1677,7 @@ namespace utils {
                 "Logger::start failed to create worker thread"
             );
         } // GCOVR_EXCL_STOP
-        st.worker_joinable = true;
+        st.worker_joinable.store(true, std::memory_order_release);
     }
 
     inline void Logger::stop()
@@ -1639,8 +1688,16 @@ namespace utils {
         if (async_state_)
         {
             auto& st = *async_state_;
+            if (st.owner_fork_epoch.load(std::memory_order_acquire)
+                != details::logger_detail::currentForkEpoch())
+            {
+                st.submission_state.store(kStoppedMask, std::memory_order_release);
+                st.running.store(false, std::memory_order_release);
+                st.worker_active.store(false, std::memory_order_release);
+                st.worker_joinable.store(false, std::memory_order_release);
+                return;
+            }
             std::lock_guard<std::mutex> lk(st.lifecycle_mtx);
-            /* close producer admission before draining in-flight submissions */
             st.submission_state.fetch_or(kStoppedMask, std::memory_order_acq_rel);
 
             auto state = st.submission_state.load(std::memory_order_acquire);
@@ -1651,16 +1708,14 @@ namespace utils {
             }
 
             st.running.store(false, std::memory_order_release);
-            /* wake worker so it drains remaining items and exits */
             st.work_seq.fetch_add(1U, std::memory_order_release);
             st.work_seq.notify_all();
-            if (st.worker_joinable)
+            if (st.worker_joinable.load(std::memory_order_acquire))
             {
                 (void)::pthread_join(st.worker, nullptr);
-                st.worker_joinable = false;
+                st.worker_joinable.store(false, std::memory_order_release);
             }
 
-            /* drain any events queued when worker was never started */
             while (drainBatch() > 0U)
             {}
         }
@@ -1676,6 +1731,14 @@ namespace utils {
         if (async_state_)
         {
             auto& st = *async_state_;
+            if (st.owner_fork_epoch.load(std::memory_order_acquire)
+                != details::logger_detail::currentForkEpoch())
+            {
+                st.running.store(false, std::memory_order_release);
+                st.worker_active.store(false, std::memory_order_release);
+                st.worker_joinable.store(false, std::memory_order_release);
+                return;
+            }
             if (st.worker_active.load(std::memory_order_acquire))
             {
                 /* capture exact MPMCQueue write watermarks at flush entry */
@@ -1814,7 +1877,8 @@ namespace utils {
             return LogLevel::level::VERBOSE;
 
         const std::uint32_t idx = acquireConfigSlot();
-        const auto* entry = findTagLevelEntry((*config_slots_)[idx].data, details::logger_detail::clipTag(tag));
+        const auto* entry =
+            findTagLevelEntry((*config_slots_)[idx].data, details::logger_detail::clipTag(tag));
         const LogLevel::level result =
             entry != nullptr ? entry->level : LogLevel::level::VERBOSE;
         releaseConfigSlot(idx);
@@ -1890,6 +1954,14 @@ namespace utils {
 
     inline void Logger::removeAppender(BaseAppender* appender)
     {
+        if (active_worker_logger_ == this)
+        {
+            throw std::invalid_argument(
+                "Logger::removeAppender cannot be called from an appender callback"
+            );
+        }
+
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         std::lock_guard<std::mutex> lk(appender_list_mtx_);
         for (std::size_t i = 0U; i < appender_count_; ++i)
         {
@@ -1906,6 +1978,14 @@ namespace utils {
 
     inline void Logger::clearAppenders() noexcept
     {
+        if (active_worker_logger_ == this)
+        {
+            std::lock_guard<std::mutex> lk(appender_list_mtx_);
+            appenders_.fill(nullptr);
+            appender_count_ = 0U;
+            return;
+        }
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         std::lock_guard<std::mutex> lk(appender_list_mtx_);
         appenders_.fill(nullptr);
         appender_count_ = 0U;
@@ -1971,12 +2051,18 @@ namespace utils {
 
         if (!async_state_)
         {
+            std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
             std::array<BaseAppender*, kMaxAppenders> snapshot {};
             const std::size_t count = snapshotAppenders(snapshot);
-            std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
             dispatch_guard_t guard(this);
             dispatchEvent(event, snapshot, count);
             return true;
+        }
+
+        if (async_state_->owner_fork_epoch.load(std::memory_order_acquire)
+            != details::logger_detail::currentForkEpoch())
+        {
+            return false;
         }
 
         if (!beginSubmission())
@@ -2091,7 +2177,11 @@ namespace utils {
         for (std::size_t offset = 0U; offset < size; offset += cols)
         {
             std::array<char, LogEvent::kMsgCapacity + 1U> line {};
-            details::logger_detail::line_builder_t builder { line.data(), LogEvent::kMsgCapacity, 0U };
+            details::logger_detail::line_builder_t builder {
+                line.data(),
+                LogEvent::kMsgCapacity,
+                0U,
+            };
 
             std::array<char, 64> header {};
             const int hlen = std::snprintf(
@@ -2252,9 +2342,9 @@ namespace utils {
 
     inline void Logger::flushAllAppenders() noexcept
     {
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         std::array<BaseAppender*, kMaxAppenders> snapshot {};
         const std::size_t count = snapshotAppenders(snapshot);
-        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         dispatch_guard_t guard(this);
         for (std::size_t i = 0U; i < count; ++i)
             snapshot[i]->flush();
@@ -2281,10 +2371,9 @@ namespace utils {
     inline std::size_t Logger::drainBatch() noexcept
     {
         auto& st = *async_state_;
+        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         std::array<BaseAppender*, kMaxAppenders> snapshot {};
         const std::size_t app_count = snapshotAppenders(snapshot);
-
-        std::lock_guard<std::mutex> call_lk(appender_call_mtx_);
         dispatch_guard_t guard(this);
 
         /* prioritize critical events (8:1) while preserving normal progress */

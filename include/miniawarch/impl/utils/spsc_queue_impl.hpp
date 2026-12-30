@@ -114,7 +114,7 @@ namespace utils {
             return false;
 
         auto* elem = std::launder(reinterpret_cast<DataT*>(buffer_ + curr_rIdx));
-        val = *elem;
+        val = std::move(*elem);
         elem->~DataT();
         rIdx_.store((curr_rIdx + 1) & mask_, std::memory_order_release);
         return true;

@@ -36,6 +36,7 @@
 
 // miniAWARCH library
 #include "miniawarch/utils/logger.hpp"
+#include "miniawarch/utils/tf_traits.hpp"
 
 namespace mar {
 namespace utils {
@@ -93,6 +94,16 @@ namespace utils {
             double z {};
             double w { 1 };
 
+            /***
+             * @brief Construct and normalize a rotation from explicit `(x, y, z, w)` components.
+             */
+            [[nodiscard]] static Rotation
+            fromXYZW(double qx, double qy, double qz, double qw) noexcept;
+            /***
+             * @brief Construct and normalize a rotation from Hamilton `(w, x, y, z)` components.
+             */
+            [[nodiscard]] static Rotation
+            fromWXYZ(double qw, double qx, double qy, double qz) noexcept;
             /*** @brief Reset to the identity rotation. */
             void clear() noexcept;
             /*** @brief Parse roll, pitch and yaw in radians. @throw ParseError on bad input. */
@@ -107,7 +118,9 @@ namespace utils {
             void setFromQuaternion(double qx, double qy, double qz, double qw) noexcept;
             /*** @brief Set the fixed-axis roll, pitch and yaw in radians. */
             void setFromRPY(double roll, double pitch, double yaw) noexcept;
-            /*** @brief Return the quaternion inverse, mapping zero or non-finite inputs to identity. */
+            /***
+             * @brief Return the quaternion inverse, mapping zero or non-finite inputs to identity.
+             */
             [[nodiscard]] Rotation getInverse() const noexcept;
             /*** @brief Compose rotations using the Hamilton product. */
             [[nodiscard]] Rotation operator*(const Rotation& other) const noexcept;
@@ -123,6 +136,32 @@ namespace utils {
             /*** @brief Reset to the identity pose. */
             void clear() noexcept;
         };
+
+        /***
+         * @brief Convert a URDF `(x, y, z, w)` rotation into a normalized `mar::tf::Rotation`
+         *        `(w, x, y, z)`.
+         */
+        template<tf::ScalarCpt ScalarT = double>
+        [[nodiscard]] tf::Rotation<ScalarT> toTFRotation(const Rotation& rot) noexcept;
+
+        /***
+         * @brief Convert a `mar::tf::Rotation` `(w, x, y, z)` into a normalized URDF
+         *        `(x, y, z, w)` rotation.
+         */
+        template<tf::ScalarCpt ScalarT = double>
+        [[nodiscard]] Rotation fromTFRotation(const tf::Rotation<ScalarT>& rot) noexcept;
+
+        /***
+         * @brief Convert a URDF `Pose` into a `mar::tf::Transform` (`(x,y,z,w)` -> `(w,x,y,z)`).
+         */
+        template<tf::ScalarCpt ScalarT = double>
+        [[nodiscard]] tf::Transform<ScalarT> toTFTransform(const Pose& pose) noexcept;
+
+        /***
+         * @brief Convert a `mar::tf::Transform` into a URDF `Pose` (`(w,x,y,z)` -> `(x,y,z,w)`).
+         */
+        template<tf::ScalarCpt ScalarT = double>
+        [[nodiscard]] Pose fromTFTransform(const tf::Transform<ScalarT>& tf_val) noexcept;
 
         /*** @brief Red, green, blue and alpha components in [0, 1]. */
         struct Color {
@@ -434,7 +473,7 @@ namespace utils {
              * @throw ParseError if the document or tree is invalid.
              */
             [[nodiscard]] static Model
-            fromString(std::string_view xml_text, Logger* logger = &getLogger());
+            fromString(std::string_view xml_text, Logger* logger = nullptr);
             /***
              * @brief Parse a URDF 1.0 model from a regular file and retain its path.
              * @param file_path Source file.
@@ -443,7 +482,7 @@ namespace utils {
              * @throw ParseError if reading or parsing the file fails.
              */
             [[nodiscard]] static Model
-            fromFile(const std::filesystem::path& file_path, Logger* logger = &getLogger());
+            fromFile(const std::filesystem::path& file_path, Logger* logger = nullptr);
 
             /*** @brief Return the robot name. */
             [[nodiscard]] const std::string& getName() const noexcept;

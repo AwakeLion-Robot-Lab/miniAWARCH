@@ -936,5 +936,31 @@ TEST(UrdfParser, AdditionalValidationAndBoundaryPaths)
     /* Parent map referencing undefined link */
     auto model = Model::fromString(kRobot, nullptr);
     EXPECT_THROW(model.initRoot({ { "ghost", "base" } }), ParseError);
+
+    /* Default logger parameter is silent nullptr and explicit quaternion/TF helpers round-trip */
+    const auto silent_model = Model::fromString(R"(<robot name="silent"><link name="a"/></robot>)");
+    EXPECT_EQ(silent_model.getName(), "silent");
+
+    const Rotation from_xyzw = Rotation::fromXYZW(0.0, 0.0, std::sin(0.5), std::cos(0.5));
+    const Rotation from_wxyz = Rotation::fromWXYZ(std::cos(0.5), 0.0, 0.0, std::sin(0.5));
+    EXPECT_NEAR(from_xyzw.x, from_wxyz.x, 1e-12);
+    EXPECT_NEAR(from_xyzw.y, from_wxyz.y, 1e-12);
+    EXPECT_NEAR(from_xyzw.z, from_wxyz.z, 1e-12);
+    EXPECT_NEAR(from_xyzw.w, from_wxyz.w, 1e-12);
+
+    const Pose urdf_pose { Vector3 { 1.25, -2.5, 3.75 }, from_wxyz };
+    const mar::tf::Transform<double> tf_val = toTFTransform<double>(urdf_pose);
+    EXPECT_NEAR(tf_val.translation.x, 1.25, 1e-12);
+    EXPECT_NEAR(tf_val.translation.y, -2.5, 1e-12);
+    EXPECT_NEAR(tf_val.translation.z, 3.75, 1e-12);
+    EXPECT_NEAR(tf_val.rotation.w, std::cos(0.5), 1e-12);
+    EXPECT_NEAR(tf_val.rotation.z, std::sin(0.5), 1e-12);
+
+    const Pose back = fromTFTransform(tf_val);
+    EXPECT_NEAR(back.position.x, 1.25, 1e-12);
+    EXPECT_NEAR(back.position.y, -2.5, 1e-12);
+    EXPECT_NEAR(back.position.z, 3.75, 1e-12);
+    EXPECT_NEAR(back.rotation.w, std::cos(0.5), 1e-12);
+    EXPECT_NEAR(back.rotation.z, std::sin(0.5), 1e-12);
 }
 } // namespace

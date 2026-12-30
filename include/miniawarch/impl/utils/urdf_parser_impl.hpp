@@ -193,9 +193,75 @@ namespace utils {
             return { x + other.x, y + other.y, z + other.z };
         }
 
+        inline Rotation
+        Rotation::fromXYZW(double qx, double qy, double qz, double qw) noexcept
+        {
+            Rotation out {};
+            out.setFromQuaternion(qx, qy, qz, qw);
+            return out;
+        }
+
+        inline Rotation
+        Rotation::fromWXYZ(double qw, double qx, double qy, double qz) noexcept
+        {
+            Rotation out {};
+            out.setFromQuaternion(qx, qy, qz, qw);
+            return out;
+        }
+
         inline void Rotation::clear() noexcept
         {
             *this = {};
+        }
+
+        template<tf::ScalarCpt ScalarT>
+        inline tf::Rotation<ScalarT> toTFRotation(const Rotation& rot) noexcept
+        {
+            Rotation norm = rot;
+            norm.normalize();
+            return tf::Rotation<ScalarT> {
+                static_cast<ScalarT>(norm.w),
+                static_cast<ScalarT>(norm.x),
+                static_cast<ScalarT>(norm.y),
+                static_cast<ScalarT>(norm.z),
+            };
+        }
+
+        template<tf::ScalarCpt ScalarT>
+        inline Rotation fromTFRotation(const tf::Rotation<ScalarT>& rot) noexcept
+        {
+            return Rotation::fromWXYZ(
+                static_cast<double>(rot.w),
+                static_cast<double>(rot.x),
+                static_cast<double>(rot.y),
+                static_cast<double>(rot.z)
+            );
+        }
+
+        template<tf::ScalarCpt ScalarT>
+        inline tf::Transform<ScalarT> toTFTransform(const Pose& pose) noexcept
+        {
+            return tf::Transform<ScalarT> {
+                tf::Translation<ScalarT> {
+                    static_cast<ScalarT>(pose.position.x),
+                    static_cast<ScalarT>(pose.position.y),
+                    static_cast<ScalarT>(pose.position.z),
+                },
+                toTFRotation<ScalarT>(pose.rotation),
+            };
+        }
+
+        template<tf::ScalarCpt ScalarT>
+        inline Pose fromTFTransform(const tf::Transform<ScalarT>& tf_val) noexcept
+        {
+            return Pose {
+                Vector3 {
+                    static_cast<double>(tf_val.translation.x),
+                    static_cast<double>(tf_val.translation.y),
+                    static_cast<double>(tf_val.translation.z),
+                },
+                fromTFRotation<ScalarT>(tf_val.rotation),
+            };
         }
 
         inline void Rotation::init(std::string_view str)
