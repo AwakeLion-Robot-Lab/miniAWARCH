@@ -4,21 +4,35 @@ local miniawarch_root = path.directory(path.directory(os.scriptdir()))
 package("tinyxml2_host")
     set_kind("binary")
     set_homepage("https://github.com/leethomason/tinyxml2")
-    set_description("Host-built tinyxml2 static library for cross-build urdf_tf_gen")
+    set_description("Uninstrumented host tinyxml2 static library for urdf_tf_gen")
     set_license("zlib")
     add_urls("https://github.com/leethomason/tinyxml2/archive/refs/tags/$(version).tar.gz")
     add_versions("11.0.0", "5556deb5081fb246ee92afae73efd943c889cef0cafea92b0b82422d6a18f289")
-    add_deps("cmake")
     on_install(function (package)
-        import("package.tools.cmake").install(package, {
-            "-DBUILD_TESTING=OFF",
-            "-DBUILD_SHARED_LIBS=OFF",
-            "-DCMAKE_BUILD_TYPE=Release",
-            "-DCMAKE_INSTALL_LIBDIR=lib",
+        import("lib.detect.find_tool")
+        local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
+        local host_ar = find_tool("ar")
+        assert(host_cxx, "tinyxml2_host: host C++ compiler not found")
+        assert(host_ar, "tinyxml2_host: host ar archiver not found")
+        os.vrunv(host_cxx.program, {
+            "-O2",
+            "-DNDEBUG",
+            "-fPIC",
+            "-c", "tinyxml2.cpp",
+            "-o", "tinyxml2.o",
+        })
+        os.mkdir(package:installdir("include"))
+        os.mkdir(package:installdir("lib"))
+        os.cp("tinyxml2.h", package:installdir("include"))
+        os.vrunv(host_ar.program, {
+            "rcs",
+            path.join(package:installdir("lib"), "libtinyxml2.a"),
+            "tinyxml2.o",
         })
     end)
     on_test(function (package)
         assert(os.isfile(path.join(package:installdir("include"), "tinyxml2.h")))
+        assert(os.isfile(path.join(package:installdir("lib"), "libtinyxml2.a")))
     end)
 package_end()
 
