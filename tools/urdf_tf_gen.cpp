@@ -337,6 +337,7 @@ bool parseCli(int argc, char** argv, CliOptions& opts)
 bool collectTreeLinks(
     const mar::urdf::LinkConstSharedPtr& link,
     const std::string& parent_ident,
+    const std::string& scalar_type,
     std::set<std::string>& used_idents,
     std::vector<GeneratedLink>& out_links,
     std::string& error
@@ -354,13 +355,24 @@ bool collectTreeLinks(
             + cpp_ident + "'";
         return false;
     }
+    if (parent_ident.empty())
+    {
+        used_idents.insert("RootLink");
+    }
 
     mar::urdf::Joint::Type joint_type = mar::urdf::Joint::Type::Unknown;
     if (link->parent_joint)
     {
         try
         {
-            (void)mar::urdf::extractJointKinematics<double>(*link->parent_joint);
+            if (scalar_type == "float")
+            {
+                (void)mar::urdf::extractJointKinematics<float>(*link->parent_joint);
+            }
+            else
+            {
+                (void)mar::urdf::extractJointKinematics<double>(*link->parent_joint);
+            }
         } catch (const std::exception& ex)
         {
             error = ex.what();
@@ -383,7 +395,7 @@ bool collectTreeLinks(
 
     for (const auto& child: sorted_children)
     {
-        if (!collectTreeLinks(child, cpp_ident, used_idents, out_links, error))
+        if (!collectTreeLinks(child, cpp_ident, scalar_type, used_idents, out_links, error))
         {
             return false;
         }
@@ -445,8 +457,11 @@ std::string renderHeader(
 
     out << "} // namespace tf\n";
     out << "} // namespace mar\n\n";
-    out << "namespace " << opts.cpp_namespace << " {\n\n";
-    out << "using RootLink = " << links.front().cpp_ident << ";\n";
+    out << "namespace " << opts.cpp_namespace << " {\n";
+    if (links.front().cpp_ident != "RootLink")
+    {
+        out << "\nusing RootLink = " << links.front().cpp_ident << ";\n";
+    }
 
     auto emitAliasList = [&](std::string_view alias_name,
                              std::string_view template_name,
@@ -523,10 +538,13 @@ int main(int argc, char** argv)
     }
 
     std::set<std::string> used_idents {
-        "RootLink", "StaticTree", "StaticTf", "DynamicTree", "DynamicTf",
+        "StaticTree",
+        "StaticTf",
+        "DynamicTree",
+        "DynamicTf",
     };
     std::vector<GeneratedLink> links;
-    if (!collectTreeLinks(root, {}, used_idents, links, error))
+    if (!collectTreeLinks(root, {}, opts.scalar_type, used_idents, links, error))
     {
         std::cerr << "urdf_tf_gen: " << error << "\n";
         return 1;

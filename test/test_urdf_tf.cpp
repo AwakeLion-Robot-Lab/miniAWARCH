@@ -100,11 +100,26 @@ struct ScopedTempDir {
     {
         std::error_code ec;
         std::filesystem::remove_all(path, ec);
+        if (path.has_parent_path())
+        {
+            std::filesystem::remove(path.parent_path(), ec);
+        }
     }
 };
 
-int runProcessQuiet(const std::string& bin, const std::vector<std::string>& args)
+struct ProcessResult {
+    int exit_code { -1 };
+    std::string stderr_text {};
+};
+
+ProcessResult runProcess(const std::string& bin, const std::vector<std::string>& args)
 {
+    int err_pipe[2] { -1, -1 };
+    if (::pipe(err_pipe) != 0)
+    {
+        return {};
+    }
+
     std::vector<char*> argv;
     argv.reserve(args.size() + 2U);
     argv.push_back(const_cast<char*>(bin.c_str()));
@@ -117,29 +132,61 @@ int runProcessQuiet(const std::string& bin, const std::vector<std::string>& args
     const pid_t pid = ::fork();
     if (pid < 0)
     {
-        return -1;
+        ::close(err_pipe[0]);
+        ::close(err_pipe[1]);
+        return {};
     }
     if (pid == 0)
     {
+        ::close(err_pipe[0]);
         const int devnull = ::open("/dev/null", O_WRONLY);
         if (devnull >= 0)
         {
             (void)::dup2(devnull, STDOUT_FILENO);
-            (void)::dup2(devnull, STDERR_FILENO);
             ::close(devnull);
         }
+        (void)::dup2(err_pipe[1], STDERR_FILENO);
+        ::close(err_pipe[1]);
         ::execv(bin.c_str(), argv.data());
         ::_exit(127);
     }
+
+    ::close(err_pipe[1]);
+    ProcessResult result {};
+    char buf[256];
+    for (;;)
+    {
+        const ssize_t n = ::read(err_pipe[0], buf, sizeof(buf));
+        if (n > 0)
+        {
+            result.stderr_text.append(buf, static_cast<std::size_t>(n));
+        }
+        else if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        else
+        {
+            break;
+        }
+    }
+    ::close(err_pipe[0]);
+
     int status = 0;
     while (::waitpid(pid, &status, 0) < 0)
     {
         if (errno != EINTR)
         {
-            return -1;
+            return result;
         }
     }
-    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    result.exit_code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return result;
+}
+
+int runProcessQuiet(const std::string& bin, const std::vector<std::string>& args)
+{
+    return runProcess(bin, args).exit_code;
 }
 
 TEST(UrdfTfTest, GeneratedTopologyAndSharedMemoryEndToEnd)
@@ -533,18 +580,20 @@ TEST(UrdfTfTest, CodeGeneratorCliValidationAndScalarOptions)
   </joint>
 </robot>)xml";
     }
-    EXPECT_NE(
-        runProcessQuiet(
-            tool_bin,
-            {
-                "--urdf",
-                floating_urdf.string(),
-                "--output",
-                (scratch.path / "floating.hpp").string(),
-            }
-        ),
-        0
+    const ProcessResult floating_res = runProcess(
+        tool_bin,
+        {
+            "--urdf",
+            floating_urdf.string(),
+            "--output",
+            (scratch.path / "floating.hpp").string(),
+        }
     );
+    EXPECT_NE(floating_res.exit_code, 0);
+    EXPECT_NE(floating_res.stderr_text.find("Unsupported URDF joint type"), std::string::npos)
+        << floating_res.stderr_text;
+    EXPECT_NE(floating_res.stderr_text.find("free_joint"), std::string::npos)
+        << floating_res.stderr_text;
 
     // 4. Reject PascalCase identifier collision across distinct link names
     const auto collide_urdf = scratch.path / "collide.urdf";
@@ -571,6 +620,111 @@ TEST(UrdfTfTest, CodeGeneratorCliValidationAndScalarOptions)
         ),
         0
     );
+
+    // 5. Accept root link named 'root_link' without self-alias, while rejecting non-root 'root_link'
+    const auto root_named_urdf = scratch.path / "root_named.urdf";
+    {
+        std::ofstream out(root_named_urdf);
+        out << R"xml(<robot name="root_named">
+  <link name="root_link"/>
+  <link name="child_link"/>
+  <joint name="j1" type="fixed">
+    <parent link="root_link"/>
+    <child link="child_link"/>
+    <origin xyz="0.2 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>)xml";
+    }
+    const auto root_named_hdr = scratch.path / "root_named_tf_generated.hpp";
+    const ProcessResult root_named_res = runProcess(
+        tool_bin,
+        {
+            "--urdf",
+            root_named_urdf.string(),
+            "--output",
+            root_named_hdr.string(),
+        }
+    );
+    EXPECT_EQ(root_named_res.exit_code, 0) << root_named_res.stderr_text;
+    ASSERT_TRUE(std::filesystem::is_regular_file(root_named_hdr));
+    {
+        std::ifstream root_in(root_named_hdr);
+        std::ostringstream root_buf;
+        root_buf << root_in.rdbuf();
+        const std::string root_gen = root_buf.str();
+        EXPECT_NE(
+            root_gen.find("struct RootLink: mar::tf::Link<RootLink, double>"),
+            std::string::npos
+        );
+        EXPECT_EQ(root_gen.find("using RootLink ="), std::string::npos);
+    }
+
+    const auto child_root_urdf = scratch.path / "child_root.urdf";
+    {
+        std::ofstream out(child_root_urdf);
+        out << R"xml(<robot name="child_root">
+  <link name="base_link"/>
+  <link name="root_link"/>
+  <joint name="j1" type="fixed">
+    <parent link="base_link"/>
+    <child link="root_link"/>
+  </joint>
+</robot>)xml";
+    }
+    const ProcessResult child_root_res = runProcess(
+        tool_bin,
+        {
+            "--urdf",
+            child_root_urdf.string(),
+            "--output",
+            (scratch.path / "child_root.hpp").string(),
+        }
+    );
+    EXPECT_NE(child_root_res.exit_code, 0);
+    EXPECT_NE(child_root_res.stderr_text.find("RootLink"), std::string::npos);
+
+    // 6. Reject out-of-range float origins at codegen time when --scalar float is requested
+    const auto huge_origin_urdf = scratch.path / "huge_origin.urdf";
+    {
+        std::ofstream out(huge_origin_urdf);
+        out << R"xml(<robot name="huge_origin">
+  <link name="base_link"/>
+  <link name="tip_link"/>
+  <joint name="j1" type="fixed">
+    <parent link="base_link"/>
+    <child link="tip_link"/>
+    <origin xyz="1e300 0 0" rpy="0 0 0"/>
+  </joint>
+</robot>)xml";
+    }
+    EXPECT_EQ(
+        runProcessQuiet(
+            tool_bin,
+            {
+                "--urdf",
+                huge_origin_urdf.string(),
+                "--output",
+                (scratch.path / "huge_double.hpp").string(),
+                "--scalar",
+                "double",
+            }
+        ),
+        0
+    );
+    const ProcessResult huge_float_res = runProcess(
+        tool_bin,
+        {
+            "--urdf",
+            huge_origin_urdf.string(),
+            "--output",
+            (scratch.path / "huge_float.hpp").string(),
+            "--scalar",
+            "float",
+        }
+    );
+    EXPECT_NE(huge_float_res.exit_code, 0);
+    EXPECT_NE(huge_float_res.stderr_text.find("overflow"), std::string::npos)
+        << huge_float_res.stderr_text;
 }
 #endif
 

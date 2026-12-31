@@ -76,7 +76,7 @@
 | `R-UTILS-05` | `utils/yaml_parser` | 已实现 | 提供值语义 YAML 1.2 配置管理，支持多线程无锁并发只读、零堆分配点分路径访问、严格强类型读写、只读树遍历与防断电原子保存。 |
 | `R-UTILS-06` | `utils/crc` | 已实现 | 提供编译期与运行期硬件加速的 8/16/32 位 CRC 预设，支持流式更新与分段校验合并。 |
 | `R-UTILS-07` | `utils/tf_traits` | 已实现 | 基于 `eigen 5.0.1` 与 `manif 0.0.5` 提供编译期三维坐标变换树、强类型坐标系位姿转换与子树视图，遵循 ROS REP-0103、REP-0105 与 Hamilton 四元数约定。 |
-| `R-UTILS-08` | `utils/urdf_parser` | 已实现 | 基于 `tinyxml2 11.0.0` 提供仅头文件 URDF 1.0 XML 解析器，支持快速失败树拓扑校验、弱引用父连杆回指、位姿/速度/传感器/模型状态辅助解析、URDF 与 TF 显式转换辅助函数，以及可选接入 `mar::Logger` 的诊断输出。 |
+| `R-UTILS-08` | `utils/urdf_parser` | 已实现 | 基于 `tinyxml2 11.0.0` 提供仅头文件 URDF 1.0 XML 解析器，支持快速失败树拓扑校验、弱引用父连杆回指、位姿/速度/传感器/模型状态辅助解析、URDF 到 TF 桥接（`JointKinematics`、`makeStaticTreeFromURDF()`、`StaticTransform::fromURDF()` 与构建期 `urdf_tf_gen` / `miniawarch.urdf_tf`），以及可选接入 `mar::Logger` 的诊断输出。 |
 | `R-UTILS-09` | `utils/param` | 已实现 | 提供无锁双缓冲经校验实时参数快照（`Param<T>`），支持互斥串行冷路径更新、`YAMLConfig` 初值加载与热重载、变更检测读取及拒绝更新计数。 |
 
 ### 通信层（`miniawarch-comm-ipc`、`miniawarch-comm-web` 与 `miniawarch-comm-msgs`）
