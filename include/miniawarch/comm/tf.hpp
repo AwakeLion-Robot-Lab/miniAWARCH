@@ -173,8 +173,9 @@ namespace comm {
          */
         template<typename UrdfModelT, typename... ChildTs>
         concept URDFStaticModelForCpt = requires(const UrdfModelT& model) {
-            { makeStaticTreeFromURDF<ChildTs...>(model) }
-                -> std::same_as<tf::TransformTree<ChildTs...>>;
+            {
+                makeStaticTreeFromURDF<ChildTs...>(model)
+            } -> std::same_as<tf::TransformTree<ChildTs...>>;
         };
 
         struct transform_access_t;
@@ -544,6 +545,8 @@ namespace comm {
          * @param name logical blackboard name
          * @param model parsed URDF model supplying all managed fixed edges
          * @param open_mode creation policy (`CreateOrRecover` or `CreateExclusive`)
+         * @note callers must include `miniawarch/utils/urdf_parser.hpp` (or
+         *       `miniawarch/miniawarch.hpp`) so `makeStaticTreeFromURDF` is found via ADL
          */
         template<typename UrdfModelT>
         [[nodiscard]] static StaticTransform fromURDF(
@@ -560,6 +563,8 @@ namespace comm {
          * @param parent_name existing parent blackboard name
          * @param model parsed URDF model supplying all managed fixed edges
          * @param open_mode creation policy (`CreateOrRecover` or `CreateExclusive`)
+         * @note callers must include `miniawarch/utils/urdf_parser.hpp` (or
+         *       `miniawarch/miniawarch.hpp`) so `makeStaticTreeFromURDF` is found via ADL
          */
         template<typename UrdfModelT>
         [[nodiscard]] static StaticTransform fromURDF(

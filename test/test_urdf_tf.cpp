@@ -411,6 +411,31 @@ TEST(UrdfTfTest, RejectsInvalidTopologyAndJointDefinitions)
         (void)mar::urdf::extractJointKinematics<double>(bad_limits),
         mar::urdf::ParseError
     );
+
+    // Narrowing overflow when extracting float kinematics from finite double values
+    mar::urdf::Joint huge_origin {};
+    huge_origin.name = "huge_origin";
+    huge_origin.type = mar::urdf::Joint::Type::Fixed;
+    huge_origin.parent_to_joint_origin_transform.position = { 1e300, 0.0, 0.0 };
+    EXPECT_THROW(
+        (void)mar::urdf::extractJointKinematics<float>(huge_origin),
+        mar::urdf::ParseError
+    );
+
+    mar::urdf::Joint huge_limits {};
+    huge_limits.name = "huge_limits";
+    huge_limits.type = mar::urdf::Joint::Type::Revolute;
+    huge_limits.axis = { 0.0, 0.0, 1.0 };
+    huge_limits.limits = std::make_shared<mar::urdf::JointLimits>(mar::urdf::JointLimits {
+        -1e300,
+        1e300,
+        5.0,
+        1.0,
+    });
+    EXPECT_THROW(
+        (void)mar::urdf::extractJointKinematics<float>(huge_limits),
+        mar::urdf::ParseError
+    );
 }
 
 #if defined(MINIAWARCH_URDF_TF_GEN_BIN)
@@ -451,7 +476,7 @@ TEST(UrdfTfTest, CodeGeneratorCliValidationAndScalarOptions)
     EXPECT_NE(generated.find("using StaticTf = mar::tf::StaticTransform<"), std::string::npos);
     EXPECT_NE(generated.find("using DynamicTf = mar::tf::DynamicTransform<"), std::string::npos);
 
-    // 2. Reject reserved 'mar' namespace and invalid scalar
+    // 2. Reject reserved 'mar' / 'mar::*' namespaces and invalid scalar
     EXPECT_NE(
         runProcessQuiet(
             tool_bin,
@@ -462,6 +487,20 @@ TEST(UrdfTfTest, CodeGeneratorCliValidationAndScalarOptions)
                 (scratch.path / "bad_ns.hpp").string(),
                 "--namespace",
                 "mar",
+            }
+        ),
+        0
+    );
+    EXPECT_NE(
+        runProcessQuiet(
+            tool_bin,
+            {
+                "--urdf",
+                std::string(kFixturePath),
+                "--output",
+                (scratch.path / "bad_sub_ns.hpp").string(),
+                "--namespace",
+                "mar::tf",
             }
         ),
         0

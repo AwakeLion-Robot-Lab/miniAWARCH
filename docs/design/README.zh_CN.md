@@ -9,7 +9,7 @@
 首次阅读本仓库代码时，顺着依赖方向从底层往上看：
 
 1. [OSAL 与 HAL 设计文档](osal.zh_CN.md)：共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）、实时线程（`thread`）以及通用 Linux 外设驱动（`hal/uart`、`hal/gpio`、`hal/spi`、`hal/pwm`）。
-2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、经校验实时参数快照（`Param<T>`）、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器（`utils/urdf_parser`）、URDF 到 TF 桥接（`utils/urdf_tf`、`tools/urdf_tf_gen.cpp`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
+2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、经校验实时参数快照（`Param<T>`）、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器与 URDF 到 TF 桥接（`utils/urdf_parser`、`tools/urdf_tf_gen.cpp`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
 3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：七节完整设计思考（设计思考零至六）、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复、本地请求应答服务（`comm/ipc/service`）、层级共享内存黑板、共享内存坐标变换（`comm/tf`、`comm/msg/tf.fbs`）与远程 `zenoh-pico` 封装（`comm/web`）。
 4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md)：`BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
 5. [核心运行时设计文档](core.zh_CN.md)：Linux 内核调度原理（设计思考零）、`core/lifecycle` 五态生命周期状态机、`core/node` 可组合基础节点（`enterSafeState()`、静默期 `step_gate_` 屏障、零堆分配 `step()` 统计与可选本地进程间 `LifecycleService`）、`core/executor` 多执行组调度与生命周期编排器，以及 `core/rt_node` 自驱动实时节点 `RTNode`。
@@ -51,7 +51,7 @@ flowchart TB
 | `miniawarch-al` | `osal/shm.hpp`、`osal/time.hpp`、`osal/event.hpp`、`osal/thread.hpp` | `impl/osal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（HAL） | `hal/gpio.hpp`、`hal/pwm.hpp`、`hal/spi.hpp`、`hal/uart.hpp` | `impl/hal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（AMP） | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | 规划中（阶段四） | — |
-| `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/param.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/urdf_tf.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp`、`tools/urdf_tf_gen.cpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
+| `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/param.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp`、`tools/urdf_tf_gen.cpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
 | `miniawarch-comm-ipc` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/tf.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/service.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/tf_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
 | `miniawarch-comm-ipc`（桥接） | `comm/ipc/bridge.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |

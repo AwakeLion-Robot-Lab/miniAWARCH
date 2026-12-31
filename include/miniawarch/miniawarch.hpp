@@ -39,7 +39,6 @@
 #include "miniawarch/utils/spsc_queue.hpp"
 #include "miniawarch/utils/tf_traits.hpp"
 #include "miniawarch/utils/urdf_parser.hpp"
-#include "miniawarch/utils/urdf_tf.hpp"
 #include "miniawarch/utils/yaml_parser.hpp"
 
 // miniAWARCH Communication (Core & Shared-Memory IPC)

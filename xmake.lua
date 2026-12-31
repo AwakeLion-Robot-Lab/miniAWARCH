@@ -75,9 +75,9 @@ add_requireconfs("*.eigen", {version = "5.0.1", system = false, override = true}
 
 includes("xmake/rules/*.lua")
 
+add_requires("tinyxml2_host 11.0.0", {host = true})
 if is_cross() then
     add_requires("flatbuffers~host v25.12.19", {host = true, kind = "binary", alias = "flatbuffers_host"})
-    add_requires("tinyxml2_host 11.0.0", {host = true})
 end
 
 namespace("fosu-awakelion")
@@ -182,11 +182,15 @@ namespace("fosu-awakelion")
                 add_deps("miniawarch-comm-msgs")
                 add_rules("miniawarch.urdf_tf")
                 add_files("test/urdf/*.urdf")
-                on_load(function (target)
-                    local exe_ext = is_host("windows") and ".exe" or ""
-                    local tool_bin = path.join(target:autogendir(), "rules", "urdf_tf", "urdf_tf_gen" .. exe_ext)
-                    target:add("defines", 'MINIAWARCH_URDF_TF_GEN_BIN="' .. tool_bin:gsub("\\", "/") .. '"')
-                end)
+                if not is_cross() then
+                    on_load(function (target)
+                        if not target:is_plat("cross") and target:arch() == os.arch() then
+                            local exe_ext = is_host("windows") and ".exe" or ""
+                            local tool_bin = path.join(target:autogendir(), "rules", "urdf_tf", "urdf_tf_gen" .. exe_ext)
+                            target:add("defines", 'MINIAWARCH_URDF_TF_GEN_BIN="' .. tool_bin:gsub("\\", "/") .. '"')
+                        end
+                    end)
+                end
             end
             if name == "test_ipc_service" or name == "test_tf" then
                 add_deps("miniawarch-comm-msgs")

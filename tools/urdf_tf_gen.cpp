@@ -27,7 +27,6 @@
 
 // miniAWARCH library
 #include "miniawarch/utils/urdf_parser.hpp"
-#include "miniawarch/utils/urdf_tf.hpp"
 
 namespace {
 
@@ -111,11 +110,6 @@ bool validateNamespace(std::string_view ns, std::string& error)
         error = "namespace must not be empty";
         return false;
     }
-    if (ns == "mar")
-    {
-        error = "namespace 'mar' is reserved by miniAWARCH";
-        return false;
-    }
     std::size_t start = 0U;
     while (start <= ns.size())
     {
@@ -126,6 +120,11 @@ bool validateNamespace(std::string_view ns, std::string& error)
         {
             error = "invalid C++ namespace segment '" + std::string(segment) + "' in '"
                 + std::string(ns) + "'";
+            return false;
+        }
+        if (start == 0U && segment == "mar")
+        {
+            error = "namespace '" + std::string(ns) + "' uses reserved root namespace 'mar'";
             return false;
         }
         if (sep == std::string_view::npos)
@@ -412,7 +411,7 @@ std::string renderHeader(
     out << "#include <string_view>\n\n";
     out << "// miniAWARCH library\n";
     out << "#include \"miniawarch/comm/tf.hpp\"\n";
-    out << "#include \"miniawarch/utils/urdf_tf.hpp\"\n\n";
+    out << "#include \"miniawarch/utils/urdf_parser.hpp\"\n\n";
     out << "namespace " << opts.cpp_namespace << " {\n\n";
 
     for (const GeneratedLink& link: links)

@@ -14,6 +14,7 @@ package("tinyxml2_host")
             "-DBUILD_TESTING=OFF",
             "-DBUILD_SHARED_LIBS=OFF",
             "-DCMAKE_BUILD_TYPE=Release",
+            "-DCMAKE_INSTALL_LIBDIR=lib",
         })
     end)
     on_test(function (package)
@@ -36,7 +37,6 @@ rule("miniawarch.urdf_tf")
         }
         target:data_set("miniawarch.urdf_tf.paths", paths)
         target:data_set("miniawarch.urdf_tf.generate", function (t, opt)
-            import("core.project.config")
             import("core.project.depend")
             import("core.project.project")
             import("lib.detect.find_tool")
@@ -81,9 +81,11 @@ rule("miniawarch.urdf_tf")
 
             local tinyxml_libdirs = table.wrap(tinyxml_pkg:get("linkdirs"))
             if #tinyxml_libdirs == 0 then
-                local libdir = path.join(tinyxml_pkg:installdir(), "lib")
-                if os.isdir(libdir) then
-                    tinyxml_libdirs = {libdir}
+                for _, sub in ipairs({"lib", "lib64"}) do
+                    local libdir = path.join(tinyxml_pkg:installdir(), sub)
+                    if os.isdir(libdir) then
+                        table.insert(tinyxml_libdirs, libdir)
+                    end
                 end
             end
             local tinyxml_links = table.wrap(tinyxml_pkg:get("links"))
@@ -98,38 +100,17 @@ rule("miniawarch.urdf_tf")
             local tool_src = path.join(miniawarch_root, "tools", "urdf_tf_gen.cpp")
             local tool_deps = {
                 tool_src,
+                path.join(inc_root, "miniawarch", "utils", "tf_traits.hpp"),
+                path.join(inc_root, "miniawarch", "impl", "utils", "tf_traits_impl.hpp"),
                 path.join(inc_root, "miniawarch", "utils", "urdf_parser.hpp"),
                 path.join(inc_root, "miniawarch", "impl", "utils", "urdf_parser_impl.hpp"),
-                path.join(inc_root, "miniawarch", "utils", "urdf_tf.hpp"),
-                path.join(inc_root, "miniawarch", "impl", "utils", "urdf_tf_impl.hpp"),
             }
             local exe_ext = is_host("windows") and ".exe" or ""
             local tool_bin = path.join(paths.outdir, "urdf_tf_gen" .. exe_ext)
             local prog = opt and opt.progress or 0
-            local cross_build = t:is_plat("cross") or (t:plat() ~= os.host()) or (t:arch() ~= os.arch())
-            local cxx_prog
-            local extra_flags = {}
-            if not cross_build then
-                cxx_prog = t:tool("cxx")
-                if t:policy("build.sanitizer.address") then
-                    table.insert(extra_flags, "-fsanitize=address")
-                end
-                if t:policy("build.sanitizer.undefined") then
-                    table.insert(extra_flags, "-fsanitize=undefined")
-                end
-                if t:policy("build.sanitizer.thread") then
-                    table.insert(extra_flags, "-fsanitize=thread")
-                end
-                local cfg_ldflags = tostring(config.get("ldflags") or "")
-                if cfg_ldflags:find("%-%-coverage") then
-                    table.insert(extra_flags, "--coverage")
-                end
-            end
-            if not cxx_prog then
-                local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
-                assert(host_cxx, "miniawarch.urdf_tf: host C++ compiler not found")
-                cxx_prog = host_cxx.program
-            end
+            local host_cxx = find_tool("c++") or find_tool("g++") or find_tool("clang++")
+            assert(host_cxx, "miniawarch.urdf_tf: host C++ compiler not found")
+            local cxx_prog = host_cxx.program
             depend.on_changed(function ()
                 progress.show(prog, "${color.build.object}building host urdf_tf_gen")
                 local args = {
@@ -141,9 +122,6 @@ rule("miniawarch.urdf_tf")
                     "-DEIGEN_DONT_PARALLELIZE",
                     "-I", inc_root,
                 }
-                for _, f in ipairs(extra_flags) do
-                    table.insert(args, f)
-                end
                 for _, d in ipairs(sys_incs) do
                     table.insert(args, "-isystem")
                     table.insert(args, d)
@@ -164,7 +142,7 @@ rule("miniawarch.urdf_tf")
             end, {
                 files = tool_deps,
                 dependfile = tool_bin .. ".d",
-                values = {cxx_prog, extra_flags, sys_incs, tinyxml_libdirs, tinyxml_links, tool_bin},
+                values = {cxx_prog, sys_incs, tinyxml_libdirs, tinyxml_links, tool_bin},
                 changed = not os.isfile(tool_bin),
             })
 
