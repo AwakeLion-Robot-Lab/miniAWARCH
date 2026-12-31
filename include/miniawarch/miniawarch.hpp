@@ -54,6 +54,7 @@
 #include "miniawarch/comm/layout.hpp"
 #include "miniawarch/comm/serializer.hpp"
 #include "miniawarch/comm/tf.hpp"
+#include "miniawarch/comm/ticsync.hpp"
 
 // miniAWARCH Communication (Remote Zenoh-Pico)
 #if defined(ZENOH_LINUX) && __has_include(<zenoh-pico.h>)
