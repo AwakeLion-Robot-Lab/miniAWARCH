@@ -9,7 +9,7 @@
 首次阅读本仓库代码时，顺着依赖方向从底层往上看：
 
 1. [OSAL 与 HAL 设计文档](osal.zh_CN.md)：共享内存（`shm`）、时钟与周期定时器（`time`）、`eventfd` 与 `WaitSet`（`event`）、实时线程（`thread`）以及通用 Linux 外设驱动（`hal/uart`、`hal/gpio`、`hal/spi`、`hal/pwm`）。
-2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、经校验实时参数快照（`Param<T>`）、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器（`utils/urdf_parser`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
+2. [基础工具层设计文档](utils.zh_CN.md)：对齐工具、无锁环形队列、`Seqlock`、`MemPool`、`PacketBuffer`、经校验实时参数快照（`Param<T>`）、异步 `Logger`、`YAMLConfig`、URDF 1.0 解析器与 URDF 到 TF 桥接（`utils/urdf_parser`、`tools/urdf_tf_gen.cpp`）、硬件加速 `CRC` 与编译期 `TransformTree`（`utils/tf_traits`）。
 3. [共享内存 IPC 设计文档](comm-ipc.zh_CN.md)：七节完整设计思考（设计思考零至六）、序列化实测对比、共享内存布局、连续采样、进程崩溃恢复、本地请求应答服务（`comm/ipc/service`）、层级共享内存黑板、共享内存坐标变换（`comm/tf`、`comm/msg/tf.fbs`）与远程 `zenoh-pico` 封装（`comm/web`）。
 4. [多通道同步器设计文档](comm-synchronizer.zh_CN.md)：`BaseSynchronizer`、`SEAMSynchronizer`、`LatestTimeSynchronizer`、池槽位余量保留与周期域超时切换。
 5. [核心运行时设计文档](core.zh_CN.md)：Linux 内核调度原理（设计思考零）、`core/lifecycle` 五态生命周期状态机、`core/node` 可组合基础节点（`enterSafeState()`、静默期 `step_gate_` 屏障、零堆分配 `step()` 统计与可选本地进程间 `LifecycleService`）、`core/executor` 多执行组调度与生命周期编排器，以及 `core/rt_node` 自驱动实时节点 `RTNode`。
@@ -51,7 +51,7 @@ flowchart TB
 | `miniawarch-al` | `osal/shm.hpp`、`osal/time.hpp`、`osal/event.hpp`、`osal/thread.hpp` | `impl/osal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（HAL） | `hal/gpio.hpp`、`hal/pwm.hpp`、`hal/spi.hpp`、`hal/uart.hpp` | `impl/hal/*_impl.hpp` | 已实现 | [osal.zh_CN.md](osal.zh_CN.md) |
 | `miniawarch-al`（AMP） | `osal/rpmsg.hpp` | `impl/osal/rpmsg_impl.hpp` | 规划中（阶段四） | — |
-| `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/param.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
+| `miniawarch-utils` | `utils/align.hpp`、`utils/crc.hpp`、`utils/spsc_queue.hpp`、`utils/mpmc_queue.hpp`、`utils/seqlock.hpp`、`utils/mempool.hpp`、`utils/packet_buffer.hpp`、`utils/param.hpp`、`utils/logger.hpp`、`utils/yaml_parser.hpp`、`utils/urdf_parser.hpp`、`utils/tf_traits.hpp` | `impl/utils/*_impl.hpp`、`tools/urdf_tf_gen.cpp` | 已实现 | [utils.zh_CN.md](utils.zh_CN.md) |
 | `miniawarch-comm-ipc` | `comm/layout.hpp`、`comm/serializer.hpp`、`comm/blackboard.hpp`、`comm/tf.hpp`、`comm/base_publisher.hpp`、`comm/base_subscriber.hpp`、`comm/base_synchronizer.hpp`、`comm/ipc/publisher.hpp`、`comm/ipc/subscriber.hpp`、`comm/ipc/service.hpp`、`comm/ipc/seam_synchronizer.hpp`、`comm/ipc/latest_time_synchronizer.hpp` | `impl/comm/blackboard_impl.hpp`、`impl/comm/tf_impl.hpp`、`impl/comm/ipc/*_impl.hpp`、`tools/fbs_traits_gen.cpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md)、[comm-synchronizer.zh_CN.md](comm-synchronizer.zh_CN.md) |
 | `miniawarch-comm-ipc`（桥接） | `comm/ipc/bridge.hpp` | — | 规划中（阶段一） | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
 | `miniawarch-comm-web` | `comm/web/zenoh_session.hpp`、`comm/web/zenoh_publisher.hpp`、`comm/web/zenoh_subscriber.hpp` | `impl/comm/web/*_impl.hpp` | 已实现 | [comm-ipc.zh_CN.md](comm-ipc.zh_CN.md) |
@@ -85,6 +85,7 @@ flowchart TB
 | [test_logger.cpp](../../test/test_logger.cpp) | 编译期日志裁剪、双队列关键日志隔离、`sizeof(Logger) <= 512`、同步模式跳过队列分配、受限 POSIX 工作线程内存（`pthread_getattr_np`）、`Logger::Stats`、重入防死锁守卫、并发移除输出端串行保护、`fork()` 后进程/线程标识刷新与异步安全退出、双缓冲动态过滤、`ConsoleAppender`、轮转 `FileAppender`、非阻塞回环 `TCPAppender`（`JSONLine` NDJSON 转义、`PlainText`、离线丢弃与限频自动重连、异步并发压测）、`hexdump` 与 `AssertHook`。 |
 | [test_yaml_parser.cpp](../../test/test_yaml_parser.cpp) | YAML 1.2 文档形态与锚点别名展开、严格强类型 `get<T>()`/`set<T>()`、原生 `getRoot()` 遍历、`VALNIL` 覆写清除、内部自动内存区整理、YAML 1.2 引号转义、原子 `save()`、值语义深拷贝移动以及多线程 `const` 无锁并发只读。 |
 | [test_urdf_parser.cpp](../../test/test_urdf_parser.cpp) | URDF 1.0 版本号与经典区域设置浮点解析、`Vector3`/`Rotation`（含万向锁 RPY 往返）/`Color`/`Pose`/`Twist`、`Model::fromString()`/`fromFile()` 完整连杆/关节/材质/几何/惯性/联动解析与弱引用父连杆回指、畸形 XML/重复名称/未定义引用/环路拓扑快速失败、`parseSensor()`/`parseModelState()`、`Logger` `"urdf"` 标签路由与 `nullptr` 静默以及多线程 `const Model` 并发只读。 |
+| [test_urdf_tf.cpp](../../test/test_urdf_tf.cpp) | 构建期 `miniawarch.urdf_tf`（`urdf_tf_gen`）代码生成、`makeStaticTreeFromURDF()` 与 `StaticTransform::fromURDF()`、拓扑不变时的运行期外参热更新、在 `EIGEN_RUNTIME_NO_MALLOC` 下与 `Eigen::Isometry3d` 比对的斜轴 `Continuous`/`Revolute` 及 `Prismatic` `JointKinematics` 求值、`float`/`double` 精度一致性、限位校验、`packTransformBatch()` 打包往返以及非法拓扑、转轴、限位与命令行参数的快速失败拦截。 |
 | [test_shm.cpp](../../test/test_shm.cpp) | `Normal`、`Persistent` 与 `memfd_create()` 尺寸封存 `Anonymous` 映射、`SHMOpenMode`、活跃持有者 `EWOULDBLOCK`、`fork()` 共享、OFD 字节锁与 `SIGKILL` 崩溃残留恢复且保持旧映射有效。 |
 | [test_mempool.cpp](../../test/test_mempool.cpp) | 64 字节对齐、24 字节 `WriteHandle` 与 32 字节 `ReadHandle` 生命周期、`(offset, size)` 溢出拦截、`as<T>()` 校验、未提交槽位自动归还、48 位代次防 ABA 以及多线程压力测试。 |
 | [test_packet_buffer.cpp](../../test/test_packet_buffer.cpp) | 三缓存行 `ControlBlock`、小深度（`slot_count < 8`）下 `ring_desc_` 64 字节对齐、元数据不匹配拦截、`tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、切片边界、丢弃计数、并发覆盖与顺序读取暂时借用失败重试。 |

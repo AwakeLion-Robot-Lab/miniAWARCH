@@ -384,6 +384,38 @@ namespace comm {
 
     template<tf::ChildLinkCpt... ChildTs>
         requires details::FixedChildLinksCpt<ChildTs...>
+    template<typename UrdfModelT>
+    inline StaticTransform<ChildTs...> StaticTransform<ChildTs...>::fromURDF(
+        std::string_view name,
+        const UrdfModelT& model,
+        osal::SHMOpenMode open_mode
+    )
+        requires details::URDFStaticModelForCpt<UrdfModelT, ChildTs...>
+    {
+        return StaticTransform(name, makeStaticTreeFromURDF<ChildTs...>(model), open_mode);
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
+    template<typename UrdfModelT>
+    inline StaticTransform<ChildTs...> StaticTransform<ChildTs...>::fromURDF(
+        std::string_view name,
+        std::string_view parent_name,
+        const UrdfModelT& model,
+        osal::SHMOpenMode open_mode
+    )
+        requires details::URDFStaticModelForCpt<UrdfModelT, ChildTs...>
+    {
+        return StaticTransform(
+            name,
+            parent_name,
+            makeStaticTreeFromURDF<ChildTs...>(model),
+            open_mode
+        );
+    }
+
+    template<tf::ChildLinkCpt... ChildTs>
+        requires details::FixedChildLinksCpt<ChildTs...>
     inline void StaticTransform<ChildTs...>::pullAllImmutableOnce()
     {
         const osal::MonotonicTimePoint now = osal::MonotonicTimePoint::now();

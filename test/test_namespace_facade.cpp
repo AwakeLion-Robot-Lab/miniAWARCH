@@ -223,6 +223,7 @@ static_assert(std::is_same_v<mar::urdf::Model, mar::utils::urdf::Model>);
 static_assert(std::is_same_v<mar::urdf::Link, mar::utils::urdf::Link>);
 static_assert(std::is_same_v<mar::urdf::Joint, mar::utils::urdf::Joint>);
 static_assert(std::is_same_v<mar::urdf::Rotation, mar::utils::urdf::Rotation>);
+static_assert(std::is_same_v<mar::urdf::JointKinematics<double>, mar::tf::JointKinematics<double>>);
 static_assert(!std::is_same_v<mar::urdf::Rotation, mar::tf::Rotation<double>>);
 static_assert(!std::is_same_v<mar::urdf::Joint, mar::tf::Joint<facade_tf_links::SensorLink>>);
 
