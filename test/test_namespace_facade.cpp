@@ -183,6 +183,21 @@ static_assert(std::is_same_v<
 static_assert(std::is_same_v<
               mar::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg>,
               mar::comm::ipc::LatestTimeSynchronizer<FacadePodMsg, FacadePodMsg>>);
+static_assert(std::is_same_v<mar::TICSync<>, mar::comm::TICSync<>>);
+static_assert(std::is_same_v<mar::TICSync<32>, mar::comm::TICSync<32>>);
+static_assert(std::is_same_v<mar::TICSyncMode, mar::comm::TICSyncMode>);
+static_assert(std::is_same_v<mar::TICSyncState, mar::comm::TICSyncState>);
+static_assert(std::is_same_v<mar::TICSyncUpdateStatus, mar::comm::TICSyncUpdateStatus>);
+static_assert(std::is_same_v<mar::TICSyncOption, mar::comm::TICSyncOption>);
+static_assert(std::is_same_v<mar::TICSyncStats, mar::comm::TICSyncStats>);
+static_assert(std::is_same_v<mar::TICSyncSnapshot, mar::comm::TICSyncSnapshot>);
+static_assert(
+    std::is_same_v<mar::CounterUnwrapper<std::uint32_t>, mar::comm::CounterUnwrapper<std::uint32_t>>
+);
+static_assert(mar::RawPODMessageCpt<mar::TICSyncSnapshot>);
+static_assert(mar::toString(mar::TICSyncMode::TwoWay) == "TwoWay");
+static_assert(mar::toString(mar::TICSyncState::Synced) == "Synced");
+static_assert(mar::toString(mar::TICSyncUpdateStatus::Accepted) == "Accepted");
 static_assert(std::is_same_v<mar::ReceivePolicy, mar::comm::ReceivePolicy>);
 static_assert(std::is_same_v<mar::ChannelMode, mar::comm::layout::ChannelMode>);
 static_assert(std::is_same_v<mar::ServiceEmpty, mar::comm::ipc::ServiceEmpty>);
