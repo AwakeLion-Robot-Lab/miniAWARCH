@@ -70,13 +70,15 @@ add_repositories("awakelion https://github.com/AwakeLion-Robot-Lab/awakelion-xma
 add_requires("eigen 5.0.1", {system = false})
 add_requires("manif 0.0.5", "rapidyaml 0.16.0", "flatbuffers v25.12.19", "zenoh-pico 1.10.2",
     "tinyxml2 11.0.0")
-if is_cross() then
-    add_requires("flatbuffers~host v25.12.19", {host = true, kind = "binary", alias = "flatbuffers_host"})
-end
 add_requires("gtest 1.17.0", {configs = {main = true}})
 add_requireconfs("*.eigen", {version = "5.0.1", system = false, override = true})
 
 includes("xmake/rules/*.lua")
+
+if is_cross() then
+    add_requires("flatbuffers~host v25.12.19", {host = true, kind = "binary", alias = "flatbuffers_host"})
+    add_requires("tinyxml2_host 11.0.0", {host = true})
+end
 
 namespace("fosu-awakelion")
     -- communication library for zero-copy IPC
@@ -175,6 +177,16 @@ namespace("fosu-awakelion")
                 add_deps("miniawarch-comm-msgs")
                 add_rules("miniawarch.flatbuffers")
                 add_files("test/fbs/*.fbs")
+            end
+            if name == "test_urdf_tf" then
+                add_deps("miniawarch-comm-msgs")
+                add_rules("miniawarch.urdf_tf")
+                add_files("test/urdf/*.urdf")
+                on_load(function (target)
+                    local exe_ext = is_host("windows") and ".exe" or ""
+                    local tool_bin = path.join(target:autogendir(), "rules", "urdf_tf", "urdf_tf_gen" .. exe_ext)
+                    target:add("defines", 'MINIAWARCH_URDF_TF_GEN_BIN="' .. tool_bin:gsub("\\", "/") .. '"')
+                end)
             end
             if name == "test_ipc_service" or name == "test_tf" then
                 add_deps("miniawarch-comm-msgs")

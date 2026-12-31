@@ -18,7 +18,7 @@
 
 - **对齐与无锁并发基础件**：[align.hpp](../../include/miniawarch/utils/align.hpp)、[spsc_queue.hpp](../../include/miniawarch/utils/spsc_queue.hpp)、[mpmc_queue.hpp](../../include/miniawarch/utils/mpmc_queue.hpp)、[seqlock.hpp](../../include/miniawarch/utils/seqlock.hpp)。
 - **共享内存存储**：[mempool.hpp](../../include/miniawarch/utils/mempool.hpp)、[packet_buffer.hpp](../../include/miniawarch/utils/packet_buffer.hpp)。
-- **日志、配置管理、实时参数快照、URDF 1.0 解析与 CRC**：[param.hpp](../../include/miniawarch/utils/param.hpp)、[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
+- **日志、配置管理、实时参数快照、URDF 1.0 解析、URDF-TF 桥接与 CRC**：[param.hpp](../../include/miniawarch/utils/param.hpp)、[logger.hpp](../../include/miniawarch/utils/logger.hpp)、[yaml_parser.hpp](../../include/miniawarch/utils/yaml_parser.hpp)、[urdf_parser.hpp](../../include/miniawarch/utils/urdf_parser.hpp)、[urdf_tf.hpp](../../include/miniawarch/utils/urdf_tf.hpp)、[crc.hpp](../../include/miniawarch/utils/crc.hpp)。
 - **坐标变换**：[tf_traits.hpp](../../include/miniawarch/utils/tf_traits.hpp)（基于 `eigen 5.0.1` 与 `manif 0.0.5` 的编译期连续内存 POD 坐标变换树，配合跨进程共享内存封装 [comm/tf.hpp](../../include/miniawarch/comm/tf.hpp)，构建时启用 `EIGEN_DONT_PARALLELIZE`，调试模式启用 `EIGEN_RUNTIME_NO_MALLOC`）。
 
 ## 设计思考
@@ -71,6 +71,13 @@
 - **快速失败解析与拓扑校验**：`Model::fromString()` 与 `Model::fromFile()` 拦截内嵌空字节、通过尾部注释标记拦截 TinyXML2 顶层多余闭合标签提前截断问题，允许跨连杆重复出现内容一致的内联 `<visual><material>` 并共享同一材质实例，并对非法版本、顶层重复名称、同名冲突内联材质、未定义材质或联动关节、自联动与循环联动、缺失关节限位、多父节点、多根节点及环路连杆图抛出 `ParseError`。
 - **无环所有权管理**：`Model` 以 `std::shared_ptr` 持有 `links_`、`joints_`、`materials_` 与 `root_link_`，各 `Link` 通过 `std::weak_ptr<Link>` 保存父连杆回指（`getParent()`/`setParent()`），释放时无循环引用泄漏。
 
+### URDF 到 TF 桥接（`utils/urdf_tf` 与 `tools/urdf_tf_gen.cpp`）
+
+头文件：[urdf_tf.hpp](../../include/miniawarch/utils/urdf_tf.hpp) 与 [urdf_tf_impl.hpp](../../include/miniawarch/impl/utils/urdf_tf_impl.hpp)；构建期生成工具：[urdf_tf_gen.cpp](../../tools/urdf_tf_gen.cpp) 及 XMake 规则 [urdf_tf.lua](../../xmake/rules/urdf_tf.lua)。
+
+- **构建期拓扑生成（`urdf_tf_gen` / `miniawarch.urdf_tf`）**：复用 `urdf_parser.hpp` 解析 `.urdf` 文件，生成包含 CRTP `Link` 标签类型（带 `kName`）、`mar::tf::Joint<ChildT>` 特化（`fixed` 映射为 `FixedJoint`，`continuous`/`revolute`/`prismatic` 映射为 `DynamicJoint`）以及 `RootLink`、`StaticTree`、`StaticTf`、`DynamicTree`、`DynamicTf` 别名的精简头文件。非法转轴、非法限位、不支持的关节类型（`floating`/`planar`）与标识符冲突均在构建期立即报错。
+- **运行期数值加载与关节运动学（`mar::urdf` 与 `mar::tf`）**：`makeStaticTreeFromURDF<ChildTs...>(model)` 与 `StaticTransform::fromURDF()` 从运行期 `mar::urdf::Model` 校验并填充全部固定外参，修改标定数值时免重编译即可生效。`JointKinematics<ScalarT>` 将校验后的初始位姿、单位化转轴、关节类型与限位保存为可平凡复制 POD，支持在实时循环中零堆分配调用 `evaluate(position)` 与 `isWithinLimits(position)`，并提供单次求值接口 `computeJointTransform()`。
+
 ### 硬件加速 CRC（`utils/crc`）：免全局指令集参数的便携加速
 
 硬件 CRC 指令（x86_64 的 `SSE4.2`、`PCLMULQDQ`、`AVX-512 VPCLMULQDQ` 与 AArch64 的 ARMv8 `+crc`）速度远超逐字节计算，但在编译参数里全局打开 `-mavx512f` 或 `-march=armv8-a+crc` 会让二进制无法在老硬件上运行。
@@ -87,8 +94,8 @@
 
 关联 [PRD.zh_CN.md](../PRD.zh_CN.md)：`R-RT-01`、`R-RT-05`、`R-RT-06`、`R-RT-07`、`R-UTILS-01` 至 `R-UTILS-09`。
 
-- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SPSCQueue` 与 `MPMCQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Param<T>` 的 `getVersion()`/`getRejectedCount()`/`read()`/`readIfChanged()`/`tryReadIfChanged()`、`Logger` 日志提交与 `getStats()`、`const YAMLConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`、`CRC` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口，以及 `utils/tf_traits` 的 POD 读接口与条件 `noexcept` 写接口（`getTransform()`、`getTranslation()`、`getRotation()`、`setTransform()`、`setState()`、`getRawData()`），以及零堆内存分配的 `lookupSE3()`、`lookupTransform()` 与 `cast()`（在 `NDEBUG` 或 `MANIF_NO_DEBUG` 下为 `noexcept`，并在 `EIGEN_RUNTIME_NO_MALLOC` 调试构建中通过 `Eigen::internal::set_is_malloc_allowed(false)` 核验）。
-- **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`Param<T>` 构造（`fromYAML()`）与互斥串行更新（`tryUpdate()`、`tryReloadFromYAML()`）、`YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`、`urdf::Model::fromFile()`/`fromString()` 与 `parseDouble()`（构造完成后的 `const urdf::Model` 支持多线程并发只读），以及非法容量或内存对齐配置在入口立即抛出类型化异常。
+- **热路径（无锁、零堆内存分配、`noexcept`）**：`utils/align` 辅助函数、`SPSCQueue` 与 `MPMCQueue` 入队出队、`Seqlock` 读写、`MemPool` 的 `tryAlloc()`/`tryAcquire()` 与句柄析构、`PacketBuffer` 的 `tryReserve()`/`commit()`/`discard()`/`tryAcquire()`、`Param<T>` 的 `getVersion()`/`getRejectedCount()`/`read()`/`readIfChanged()`/`tryReadIfChanged()`、`Logger` 日志提交与 `getStats()`、`const YAMLConfig` 点分路径 `has()`/`isNull()` 与标量 `get<T>()`、`CRC` 的全部 `compute()`/`init()`/`update()`/`finalize()`/`combine()` 接口、`utils/urdf_tf` 中的 `JointKinematics::evaluate()`/`isWithinLimits()`，以及 `utils/tf_traits` 的 POD 读接口与条件 `noexcept` 写接口（`getTransform()`、`getTranslation()`、`getRotation()`、`setTransform()`、`setState()`、`getRawData()`），以及零堆内存分配的 `lookupSE3()`、`lookupTransform()` 与 `cast()`（在 `NDEBUG` 或 `MANIF_NO_DEBUG` 下为 `noexcept`，并在 `EIGEN_RUNTIME_NO_MALLOC` 调试构建中通过 `Eigen::internal::set_is_malloc_allowed(false)` 核验）。
+- **冷路径（出错即抛出异常）**：队列/内存池/日志器初始化、`Param<T>` 构造（`fromYAML()`）与互斥串行更新（`tryUpdate()`、`tryReloadFromYAML()`）、`YAMLConfig::fromFile()`/`fromString()`/`set()`/`save()`、`urdf::Model::fromFile()`/`fromString()`、`parseDouble()`、`extractJointKinematics()`、`computeJointTransform()` 与 `makeStaticTreeFromURDF()`（构造完成后的 `const urdf::Model` 支持多线程并发只读），以及非法容量或内存对齐配置在入口立即抛出类型化异常。
 
 ## 使用场景
 
@@ -171,6 +178,13 @@ const auto stats = logger.getStats();
 - **模型与数据结构（`mar::utils::urdf`，别名为 `mar::urdf`）**：`ParseError`、`Version`、`Vector3`、`Rotation`（`x, y, z, w`，带万向锁处理的 `getRPY()`/`setFromRPY()`、`getInverse()` 与四元数/向量乘法）、`Pose`、`Color`、`Twist`、`Geometry`（`Sphere`、`Box`、`Cylinder`、`Mesh`）、`Material`、`Inertial`、`Visual`、`Collision`、`JointDynamics`、`JointLimits`、`JointSafety`、`JointCalibration`、`JointMimic`、`Joint`（`Revolute`、`Continuous`、`Prismatic`、`Floating`、`Planar`、`Fixed`）、`Link`、`Model`（`fromString()`、`fromFile()`、`getName()`、`getFilePath()`、`getRoot()`、`getLink()`、`getLinks()`、`getJoint()`、`getJoints()`、`getMaterial()`、`getMaterials()`、`initTree()`、`initRoot()`、`clear()`）、`VisualSensor`（`Camera`、`Ray`）、`Sensor`、`Time`、`JointState` 与 `ModelState`。
 - **独立辅助解析**：`parsePose()`、`parseTwist()`、`parseSensor()`、`parseModelState()`（解析失败经 `Logger*` 记录错误并保持输出对象不变），以及经典区域设置 `parseDouble()`。
 
+### URDF 到 TF 桥接（`utils/urdf_tf` 与 `tools/urdf_tf_gen.cpp`）
+
+头文件：[urdf_tf.hpp](../../include/miniawarch/utils/urdf_tf.hpp) 与 [urdf_tf_impl.hpp](../../include/miniawarch/impl/utils/urdf_tf_impl.hpp)；构建期生成工具：[urdf_tf_gen.cpp](../../tools/urdf_tf_gen.cpp) 及 XMake 规则 [urdf_tf.lua](../../xmake/rules/urdf_tf.lua)。
+
+- **构建期拓扑生成（`urdf_tf_gen` / `miniawarch.urdf_tf`）**：复用 `urdf_parser.hpp` 解析 `.urdf` 文件，生成包含 CRTP `Link` 标签类型（带 `kName`）、`mar::tf::Joint<ChildT>` 特化（`fixed` 映射为 `FixedJoint`，`continuous`/`revolute`/`prismatic` 映射为 `DynamicJoint`）以及 `RootLink`、`StaticTree`、`StaticTf`、`DynamicTree`、`DynamicTf` 别名的精简头文件。非法转轴、非法限位、不支持的关节类型（`floating`/`planar`）与标识符冲突均在构建期立即报错。
+- **运行期数值加载与关节运动学（`mar::urdf` 与 `mar::tf`）**：`makeStaticTreeFromURDF<ChildTs...>(model)` 与 `StaticTransform::fromURDF()` 从运行期 `mar::urdf::Model` 校验并填充全部固定外参，修改标定数值时免重编译即可生效。`JointKinematics<ScalarT>` 将校验后的初始位姿、单位化转轴、关节类型与限位保存为可平凡复制 POD，支持在实时循环中零堆分配调用 `evaluate(position)` 与 `isWithinLimits(position)`，并提供单次求值接口 `computeJointTransform()`。
+
 ### 硬件加速 CRC（`utils/crc`）
 
 - 覆盖 8/16/32 位宽（`CRCWidthCpt`）的 `CRC<WidthT, Poly, Init, RefIn, RefOut, XorOut>`：内置 `CRC8`、`CRC8Maxim`、`CRC16CCITT`、`CRC16Modbus`、`CRC32`、`CRC32C`；x86_64 AVX-512 `VPCLMULQDQ`（采用 `_mm512_zextsi128_si512` 显式零扩展初始状态）/`PCLMULQDQ`/`SSE4.2` 与 AArch64 ARMv8 `+crc` 运行期自动分派；编译期 `constexpr` `Slicing-by-8` 软件路径；`compute()`、流式 `init()`/`update()`/`finalize()` 及 `combine()`（`crc32Combine()`、`crc32cCombine()`）。
@@ -186,7 +200,7 @@ const auto stats = logger.getStats();
 
 ## 验证方案
 
-由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_param.cpp](../../test/test_param.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_urdf_parser.cpp](../../test/test_urdf_parser.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
+由 [test_align.cpp](../../test/test_align.cpp)、[test_mempool.cpp](../../test/test_mempool.cpp)、[test_packet_buffer.cpp](../../test/test_packet_buffer.cpp)、[test_param.cpp](../../test/test_param.cpp)、[test_logger.cpp](../../test/test_logger.cpp)、[test_yaml_parser.cpp](../../test/test_yaml_parser.cpp)、[test_urdf_parser.cpp](../../test/test_urdf_parser.cpp)、[test_urdf_tf.cpp](../../test/test_urdf_tf.cpp)、[test_crc.cpp](../../test/test_crc.cpp) 与 [test_tf_traits.cpp](../../test/test_tf_traits.cpp) 覆盖：
 
 - 对齐与溢出边界、`SPSCQueue` 三缓存行 `static_assert` 布局与仅可移动 `pop()`、队列并发、48 位代次防 ABA 与零泄漏多线程内存池压力测试。
 - `Param<T>` 编译期 `ParamValueCpt` 与 `noexcept` 特征、无默认构造函数 POD 读写、校验器接受/拒绝与 `getRejectedCount()`、`fromYAML()` / `tryReloadFromYAML()`、`readIfChanged()` / `tryReadIfChanged()`、原地修改器更新及多写多读无撕裂单调版本压测。
@@ -194,5 +208,6 @@ const auto stats = logger.getStats();
 - 日志编译期裁剪、关键队列隔离、`sizeof(Logger) <= 512`、同步模式零队列分配、`pthread_getattr_np` 线程内存核验、重入防死锁守卫、文件轮转以及回环 `TCPAppender`（`JSONLine` NDJSON 转义、`PlainText`、离线丢弃统计、服务端延迟启动与自动重连、异步并发压测）。
 - YAML 1.2 锚点别名展开、`VALNIL` 覆写清除、自动内存区整理、原子 `save()` 与多线程 `const` 无锁并发只读。
 - URDF 1.0 版本号与经典区域设置去空白数值校验、`Rotation` 万向锁 RPY 往返与非有限/次正规数防护、`Model::fromString()`/`fromFile()` 完整连杆/关节/材质/几何/惯性/联动解析、重复内联材质复用与冲突拦截、弱引用父连杆释放、畸形 XML/重复名称/未定义引用/自联动与循环联动/环路连杆拓扑快速失败、`parseSensor()`/`parseModelState()`、`Logger` `"urdf"` 标签路由与 `nullptr` 静默以及多线程 `const Model` 并发只读。
+- URDF 到 TF 代码生成（经 `miniawarch.urdf_tf` 调用 `urdf_tf_gen`）、`makeStaticTreeFromURDF()` 与 `StaticTransform::fromURDF()`、拓扑不变时的运行期外参热更新、斜轴 `Continuous`/`Revolute` 与 `Prismatic` 运动学与 `Eigen::Isometry3d` 精度比对、`float`/`double` 精度一致性、限位校验、`packTransformBatch()` 打包往返，以及拓扑失配、零转轴、反向限位、非有限坐标和不支持关节类型的快速失败拦截。
 - 全长度与非对齐偏移下的 CRC 多后端逐字节交叉核对、`constexpr` 标准向量、非对称反射与 `combine()`。
 - `Translation`、`Rotation`、`Transform`、`StampedTransform`、`Joint` 与 `TransformTree` 的连续内存 POD 布局及 `RawPODMessageCpt` 验证；直接存入 `Blackboard` 槽位往返；编译期 `LCAT` 与空参数包概念约束；POD 四元数向量旋转/求逆/乘法与防溢出 `Rotation::normalized()`；`manif::SE3` 与 `Eigen::Isometry` 双向往返；强类型 `Pose` `cast()`；`float`/`double` 混合精度提升；`TransformTreeView` 子树视图；状态与脏标记关节；调试模式单位四元数断言；以及在 `EIGEN_RUNTIME_NO_MALLOC` 下启用 `Eigen::internal::set_is_malloc_allowed(false)` 的零堆分配核验。

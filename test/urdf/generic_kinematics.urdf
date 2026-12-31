@@ -1,0 +1,44 @@
+<?xml version="1.0"?>
+<robot name="generic_kinematics">
+  <link name="world_frame"/>
+  <link name="chassis_frame"/>
+  <link name="turret_frame"/>
+  <link name="arm_frame"/>
+  <link name="slider_frame"/>
+  <link name="sensor_frame"/>
+
+  <joint name="world_to_chassis" type="fixed">
+    <parent link="world_frame"/>
+    <child link="chassis_frame"/>
+    <origin xyz="0.15 -0.05 0.25" rpy="0 0 0.2"/>
+  </joint>
+
+  <joint name="chassis_to_turret" type="continuous">
+    <parent link="chassis_frame"/>
+    <child link="turret_frame"/>
+    <origin xyz="0.10 0.0 0.30" rpy="0.15 -0.08 0.35"/>
+    <axis xyz="0 1 2"/>
+  </joint>
+
+  <joint name="turret_to_arm" type="revolute">
+    <parent link="turret_frame"/>
+    <child link="arm_frame"/>
+    <origin xyz="0.0 0.08 0.12" rpy="0.0 0.25 -0.1"/>
+    <axis xyz="0 1 0"/>
+    <limit lower="-1.2" upper="1.2" effort="10" velocity="2"/>
+  </joint>
+
+  <joint name="arm_to_slider" type="prismatic">
+    <parent link="arm_frame"/>
+    <child link="slider_frame"/>
+    <origin xyz="0.20 0.0 0.0" rpy="0.3 -0.2 0.1"/>
+    <axis xyz="1 1 0"/>
+    <limit lower="0.0" upper="0.5" effort="20" velocity="1"/>
+  </joint>
+
+  <joint name="slider_to_sensor" type="fixed">
+    <parent link="slider_frame"/>
+    <child link="sensor_frame"/>
+    <origin xyz="0.05 -0.02 0.08" rpy="-0.1 0.05 0.4"/>
+  </joint>
+</robot>

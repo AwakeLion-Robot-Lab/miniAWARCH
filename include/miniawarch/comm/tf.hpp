@@ -166,6 +166,17 @@ namespace comm {
                     const typename ChildTs::Transform&>
                 && ...);
 
+        /***
+         * @brief constraint satisfied when `UrdfModelT` supports building a fixed
+         *        `tf::TransformTree<ChildTs...>` via ADL-resolved
+         *        `makeStaticTreeFromURDF<ChildTs...>(model)`
+         */
+        template<typename UrdfModelT, typename... ChildTs>
+        concept URDFStaticModelForCpt = requires(const UrdfModelT& model) {
+            { makeStaticTreeFromURDF<ChildTs...>(model) }
+                -> std::same_as<tf::TransformTree<ChildTs...>>;
+        };
+
         struct transform_access_t;
     } // namespace details
 
@@ -525,6 +536,39 @@ namespace comm {
             std::string_view parent_name,
             osal::SHMOpenMode open_mode
         );
+
+        /***
+         * @brief create a standalone static transform blackboard populated from a parsed URDF
+         *        model
+         * @tparam UrdfModelT parsed URDF model type (such as `mar::urdf::Model`)
+         * @param name logical blackboard name
+         * @param model parsed URDF model supplying all managed fixed edges
+         * @param open_mode creation policy (`CreateOrRecover` or `CreateExclusive`)
+         */
+        template<typename UrdfModelT>
+        [[nodiscard]] static StaticTransform fromURDF(
+            std::string_view name,
+            const UrdfModelT& model,
+            osal::SHMOpenMode open_mode = osal::SHMOpenMode::CreateOrRecover
+        )
+            requires details::URDFStaticModelForCpt<UrdfModelT, ChildTs...>;
+
+        /***
+         * @brief create a child static transform blackboard populated from a parsed URDF model
+         * @tparam UrdfModelT parsed URDF model type (such as `mar::urdf::Model`)
+         * @param name logical child blackboard name
+         * @param parent_name existing parent blackboard name
+         * @param model parsed URDF model supplying all managed fixed edges
+         * @param open_mode creation policy (`CreateOrRecover` or `CreateExclusive`)
+         */
+        template<typename UrdfModelT>
+        [[nodiscard]] static StaticTransform fromURDF(
+            std::string_view name,
+            std::string_view parent_name,
+            const UrdfModelT& model,
+            osal::SHMOpenMode open_mode = osal::SHMOpenMode::CreateOrRecover
+        )
+            requires details::URDFStaticModelForCpt<UrdfModelT, ChildTs...>;
 
     private:
         struct internal_tag_t {};
